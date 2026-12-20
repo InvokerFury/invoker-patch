@@ -4,6 +4,20 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 4: CVE intelligence core)
+- `invoker-worker` service: scheduled, multi-replica-safe feed synchronisation, health and Prometheus endpoints,
+  graceful shutdown, `sync <provider>` one-shot command; hardened systemd unit and Compose service.
+- `cve-intelligence` crate: CISA KEV and FIRST EPSS adapters with validation and integrity checks, bounded HTTPS
+  downloads with retry, backoff, `Retry-After` and conditional requests, untrusted-text cleaning.
+- Migration: `cves`, `cve_history` (material changes only), `cve_sources` (sync state, freshness, cursor).
+- Last-known-good protection: failed or suspicious runs (outage, malformed or truncated feed, shrinking catalog,
+  older EPSS scores) keep existing data and back off.
+- API: `GET /api/v1/intel/sources` (freshness, `current` flag), `POST /api/v1/intel/sources/{provider}/sync`,
+  `GET /api/v1/cves` (search, KEV, severity, EPSS filters, sorting), `GET /api/v1/cves/{id}` with history,
+  `GET /api/v1/cves/summary`.
+- Data retention in the worker: audit log, package inventory history and CVE history (`[retention]` config).
+- CI job `intel-live` syncing the real KEV and EPSS feeds.
+
 ### Added (Sprint 3)
 - Agent update detection: DNF 4/5 `check-update` and `updateinfo` (advisory id, type, severity), APT `-s dist-upgrade`
   simulation with security-suite classification; cache-only, never refreshes metadata; metadata age reported.

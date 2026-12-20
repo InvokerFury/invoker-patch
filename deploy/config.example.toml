@@ -35,6 +35,33 @@ heartbeat_interval_secs = 60
 inventory_interval_secs = 3600
 offline_after_secs = 300
 
+[intel]
+# CVE intelligence synchronisation (invoker-worker).
+enabled = true
+worker_bind = "127.0.0.1:9091"
+http_timeout_secs = 300
+max_download_bytes = 536870912
+max_attempts = 4
+# Flag a source stale after this many missed intervals.
+stale_after_intervals = 3
+
+[intel.kev]
+enabled = true
+url = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+interval_secs = 21600
+
+[intel.epss]
+enabled = true
+url = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
+interval_secs = 86400
+
+[retention]
+# Days to keep history; 0 keeps it forever.
+audit_days = 400
+inventory_history_days = 365
+cve_history_days = 730
+interval_secs = 21600
+
 [log]
 format = "json"
 filter = "info,sqlx=warn,tower_http=info"

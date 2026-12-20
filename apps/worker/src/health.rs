@@ -1,0 +1,45 @@
+//! Liveness, readiness and Prometheus metrics for the worker.
+
+use axum::Router;
+use axum::extract::State;
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::get;
+use metrics_exporter_prometheus::PrometheusHandle;
+use sqlx::PgPool;
+
+#[derive(Clone)]
+struct HealthState {
+    pool: PgPool,
+    metrics: Option<PrometheusHandle>,
+}
+
+pub fn router(pool: PgPool, metrics: Option<PrometheusHandle>) -> Router {
+    Router::new()
+        .route("/health/live", get(|| async { "ok" }))
+        .route("/health/ready", get(ready))
+        .route("/metrics", get(render_metrics))
+        .with_state(HealthState { pool, metrics })
+}
+
+async fn ready(State(s): State<HealthState>) -> impl IntoResponse {
+    match invoker_database::ping(&s.pool).await {
+        Ok(()) => (StatusCode::OK, "ok"),
+        Err(e) => {
+            tracing::warn!(error = %e, "readiness check failed");
+            (StatusCode::SERVICE_UNAVAILABLE, "database_unavailable")
+        }
+    }
+}
+
+async fn render_metrics(State(s): State<HealthState>) -> impl IntoResponse {
+    match &s.metrics {
+        Some(h) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
+            h.render(),
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}

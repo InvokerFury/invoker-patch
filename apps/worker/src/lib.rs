@@ -1,0 +1,14 @@
+//! Background worker: scheduled CVE intelligence synchronisation.
+//!
+//! Each provider is claimed atomically in `cve_sources`, so several worker
+//! replicas can run without double-processing. A run downloads the feed,
+//! validates it, and applies it in one transaction; any failure leaves the
+//! previously synchronised data in place and is recorded on the source.
+//!
+//! The worker also applies data retention to historical tables.
+
+pub mod health;
+pub mod retention;
+pub mod sync;
+
+pub use sync::{Feed, RunOutcome, Syncer};

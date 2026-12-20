@@ -180,6 +180,46 @@ jobs:
               print("  ", u["name"], u["arch"], u.get("installed"), "->", u["version"], u["advisories"][:2])
           PY
 
+  intel-live:
+    # Synchronises the real CISA KEV and FIRST EPSS feeds into a scratch database
+    # and checks the stored result. Fails if a feed is unreachable or malformed.
+    runs-on: ubuntu-24.04
+    needs: [test]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: invoker
+          POSTGRES_PASSWORD: invoker-ci
+          POSTGRES_DB: invoker
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U invoker" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      INVOKER_DATABASE__URL: postgres://invoker:invoker-ci@localhost:5432/invoker
+      INVOKER_LOG__FORMAT: pretty
+      PGURL: postgres://invoker:invoker-ci@localhost:5432/invoker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release -p invoker-worker
+      - name: Sync CISA KEV
+        run: ./target/release/invoker-worker sync cisa_kev
+      - name: Sync FIRST EPSS
+        run: ./target/release/invoker-worker sync first_epss
+      - name: Second KEV sync is incremental
+        run: ./target/release/invoker-worker sync cisa_kev | tee kev2.txt && grep -Eq 'not_modified|unchanged_version' kev2.txt
+      - name: Check stored intelligence
+        run: |
+          psql "$PGURL" -v ON_ERROR_STOP=1 -c "SELECT provider, status, last_records, data_version, last_duration_ms FROM cve_sources ORDER BY provider"
+          psql "$PGURL" -v ON_ERROR_STOP=1 -c "SELECT count(*) FILTER (WHERE kev) AS kev, count(epss_score) AS epss, count(*) AS cves FROM cves"
+          test "$(psql "$PGURL" -tAc "SELECT count(*) FROM cve_sources WHERE status = 'ok'")" = 2
+          test "$(psql "$PGURL" -tAc "SELECT count(*) FROM cves WHERE kev")" -gt 1000
+          test "$(psql "$PGURL" -tAc "SELECT count(*) FROM cves WHERE epss_score IS NOT NULL")" -gt 200000
+          psql "$PGURL" -c "SELECT id, epss_score, kev_date_added FROM cves WHERE kev ORDER BY epss_score DESC NULLS LAST LIMIT 5"
+
   container:
     runs-on: ubuntu-24.04
     needs: [test, frontend]

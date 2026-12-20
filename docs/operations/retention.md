@@ -3,9 +3,10 @@
 | Data | Retention | Mechanism |
 |---|---|---|
 | Sessions | Deleted 7 days after expiry or revocation | API maintenance task every 5 minutes |
-| Audit log | Not purged yet. `invoker_audit::purge_older_than` exists; the Sprint 4 worker will schedule it with a configurable period (proposed default 400 days) | BRIN index on `occurred_at` keeps range scans cheap |
-
-| Package inventory history | Not purged yet. `inventory::purge_history_older_than` exists; the Sprint 4 worker will schedule it (proposed default 365 days) | BRIN index on `observed_at`; first inventory of a host is a baseline and writes no history |
+| Audit log | `retention.audit_days` (default 400, minimum 90, 0 = keep) | Worker retention pass every `retention.interval_secs` (6 h); BRIN index on `occurred_at` |
+| Package inventory history | `retention.inventory_history_days` (default 365, 0 = keep) | Worker retention pass; BRIN index on `observed_at`; first inventory of a host is a baseline and writes no history |
+| CVE history | `retention.cve_history_days` (default 730, 0 = keep) | Worker retention pass; only material changes are written (KEV added/removed, EPSS moves of at least 0.1) |
+| CVE records (`cves`) | Kept | One row per CVE (about 320k with EPSS); updated in place, never deleted when a feed fails |
 | Package inventory (current) | Replaced in place on each changed inventory | Rows only for currently installed packages |
 | Heartbeats | Not stored as rows | Only `agents.last_seen_at` and `health` are updated |
 
@@ -19,3 +20,12 @@ history) must document retention here before they merge.
   every changed report, so it does not grow over time.
 - `vendor_advisories` keeps one row per advisory id ever seen (small);
   `last_seen_at` shows whether any host still references it.
+
+## CVE intelligence (Sprint 4)
+
+- `cves` is a current-state table: each sync updates rows in place. A daily
+  EPSS snapshot touches every scored CVE (about 320k rows, roughly 9 s on a
+  laptop-class database); autovacuum handles the dead tuples.
+- `cve_history` grows only with material changes, so its volume is small
+  (KEV adds a few entries a week; large EPSS moves are rare).
+- `cve_sources` has one row per provider.

@@ -8,6 +8,7 @@ pub mod audit;
 pub mod auth;
 pub mod health;
 pub mod hosts;
+pub mod intel;
 pub mod roles;
 pub mod tokens;
 pub mod users;
@@ -31,6 +32,11 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/permissions", get(roles::permissions))
         .route("/audit-logs", get(audit::list))
+        .route("/intel/sources", get(intel::sources))
+        .route("/intel/sources/{provider}/sync", post(intel::request_sync))
+        .route("/cves", get(intel::list))
+        .route("/cves/summary", get(intel::summary))
+        .route("/cves/{id}", get(intel::get))
         .route("/hosts", get(hosts::list))
         .route("/hosts/summary", get(hosts::summary))
         .route("/hosts/{id}", get(hosts::get))

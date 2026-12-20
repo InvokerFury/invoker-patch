@@ -28,6 +28,10 @@ the ability to change packages on every managed server.
 | Compromised or decommissioned agent | Revocation checked in DB on every request | `enrollment_heartbeat_inventory_and_revocation` |
 | Replay of agent requests | ±300 s timestamp + per-agent nonce cache | same test (replayed nonce → 403) |
 | Malicious inventory payload | Size limits, control-char rejection, decompressed body limit (32 MiB), typed parsing | `agent-protocol` unit tests |
+| Poisoned or hostile intelligence feed | HTTPS only with certificate verification; CVE id/date/score validation; control chars stripped and length caps; feed text stored as data only, never executed or templated | `invalid_ids_are_rejected_and_text_is_cleaned`, `kev_sync_tracks_inclusion_removal_and_changes` |
+| Feed outage or truncated feed wiping intelligence | Transactional apply; integrity checks (declared count, invalid-row ratio); shrink guard (>10 % drop refused); older EPSS refused; failures keep last-known-good data | `failures_keep_last_known_good_data`, `epss_sync_records_material_moves` |
+| Oversized or compressed-bomb feed | Streaming download cap and decompressed-size cap (`intel.max_download_bytes`) | `gzip_is_detected_and_bounded` |
+| Stale intelligence shown as current | Per-source freshness; API `current` flag false when any enabled source is stale | `cve_intelligence_endpoints` |
 | Forced weak first password | Temporary passwords set `must_change_password`; API blocks other routes until changed | `user_lifecycle_with_forced_password_change` |
 
 ## Known gaps (tracked)

@@ -19,8 +19,8 @@ a health check on `/health/ready`. Migrations run automatically at start-up.
 
 ## Native (systemd)
 
-1. Build: `cargo build --release -p invoker-api-server` and `deploy/scripts/build-frontend.sh /usr/share/invoker/web`.
-2. Install `target/release/invoker-api` to `/usr/local/bin/`.
+1. Build: `cargo build --release -p invoker-api-server -p invoker-worker` and `deploy/scripts/build-frontend.sh /usr/share/invoker/web`.
+2. Install `target/release/invoker-api` and `target/release/invoker-worker` to `/usr/local/bin/`.
 3. `useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin invoker`
 4. Copy `deploy/config.example.toml` to `/etc/invoker/config.toml`.
 5. Create `/etc/invoker/invoker.env` (owner root, mode 0600):
@@ -28,6 +28,10 @@ a health check on `/health/ready`. Migrations run automatically at start-up.
 6. Install `deploy/systemd/invoker-api.service` to `/etc/systemd/system/`, then
    `systemctl daemon-reload && systemctl enable --now invoker-api`.
 7. `invoker-api --config /etc/invoker/config.toml create-admin --username admin` (password on stdin).
+8. Install `deploy/systemd/invoker-worker.service` and `systemctl enable --now invoker-worker`.
+   The worker needs outbound HTTPS to the intelligence feeds (or internal mirrors, see
+   [CVE intelligence](../operations/cve-intelligence.md)). Set `HTTPS_PROXY` in
+   `/etc/invoker/invoker.env` if egress goes through a proxy.
 
 ## Agent channel
 
@@ -66,6 +70,12 @@ or clients can spoof their address.
 | `/health/live` | Liveness (process up) |
 | `/health/ready` | Readiness (database reachable) |
 | `/metrics` | Prometheus. Not authenticated: block it at the proxy or restrict by network |
+
+The worker serves the same three endpoints on `intel.worker_bind` (default
+`127.0.0.1:9091`). Its metrics include `invoker_intel_sync_total{provider,result}`,
+`invoker_intel_sync_duration_seconds`, `invoker_intel_records` and
+`invoker_intel_last_success_timestamp_seconds`; alert when the last success is
+older than the source's interval times `intel.stale_after_intervals`.
 
 ## Backup and restore
 
