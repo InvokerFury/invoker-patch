@@ -1,0 +1,57 @@
+//! OpenAPI document generated from handler annotations.
+
+use axum::Json;
+use utoipa::OpenApi;
+use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
+
+use crate::routes;
+
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "Invoker Patch API", description = "Linux patch and vulnerability management"),
+    paths(
+        routes::health::live, routes::health::ready,
+        routes::auth::login, routes::auth::logout, routes::auth::me, routes::auth::change_password,
+        routes::tokens::list, routes::tokens::create, routes::tokens::revoke,
+        routes::users::list, routes::users::get, routes::users::create, routes::users::update,
+        routes::users::set_roles, routes::users::reset_password,
+        routes::roles::permissions, routes::roles::list, routes::roles::get, routes::roles::create,
+        routes::roles::update, routes::roles::delete,
+        routes::audit::list,
+    ),
+    modifiers(&Security),
+    tags(
+        (name = "auth", description = "Sessions, passwords and API tokens"),
+        (name = "users", description = "User administration"),
+        (name = "roles", description = "Roles and permissions"),
+        (name = "audit", description = "Audit trail"),
+        (name = "health", description = "Probes"),
+    )
+)]
+pub struct ApiDoc;
+
+struct Security;
+
+impl utoipa::Modify for Security {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "session",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(
+                crate::principal::SESSION_COOKIE,
+            ))),
+        );
+        components.add_security_scheme(
+            "api_token",
+            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+        );
+    }
+}
+
+pub fn document_json() -> anyhow::Result<String> {
+    Ok(ApiDoc::openapi().to_pretty_json()?)
+}
+
+pub async fn serve() -> Json<utoipa::openapi::OpenApi> {
+    Json(ApiDoc::openapi())
+}

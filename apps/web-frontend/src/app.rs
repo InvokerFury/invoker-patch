@@ -1,0 +1,126 @@
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::components::{A, Route, Router, Routes};
+use leptos_router::path;
+
+use crate::api;
+use crate::pages::{account, audit, login, overview, roles, users};
+use crate::theme;
+use crate::types::Me;
+
+/// Session state shared through context.
+#[derive(Clone, Copy)]
+pub struct Session(pub RwSignal<Option<Me>>);
+
+impl Session {
+    pub fn can(&self, permission: &str) -> bool {
+        self.0
+            .with(|m| m.as_ref().is_some_and(|m| m.can(permission)))
+    }
+
+    pub fn set(&self, me: Option<Me>) {
+        api::set_csrf(me.as_ref().and_then(|m| m.csrf_token.clone()));
+        self.0.set(me);
+    }
+}
+
+pub fn use_session() -> Session {
+    expect_context::<Session>()
+}
+
+#[component]
+pub fn App() -> impl IntoView {
+    theme::apply(&theme::current());
+    let session = Session(RwSignal::new(None));
+    provide_context(session);
+    let loaded = RwSignal::new(false);
+    spawn_local(async move {
+        if let Ok(me) = api::get::<Me>("/auth/me").await {
+            session.set(Some(me));
+        }
+        loaded.set(true);
+    });
+
+    move || {
+        if !loaded.get() {
+            return view! { <p class="center muted">"Loading…"</p> }.into_any();
+        }
+        match session.0.get() {
+            None => view! { <login::LoginPage/> }.into_any(),
+            Some(me) if me.user.must_change_password => {
+                view! { <account::ForcedPasswordChange/> }.into_any()
+            }
+            Some(_) => view! { <Shell/> }.into_any(),
+        }
+    }
+}
+
+#[component]
+fn Shell() -> impl IntoView {
+    let session = use_session();
+    let theme_sig = RwSignal::new(theme::current());
+    let toggle_theme = move |_| {
+        let next = if theme_sig.get() == "dark" {
+            "light"
+        } else {
+            "dark"
+        };
+        theme::apply(next);
+        theme_sig.set(next.to_owned());
+    };
+    let logout = move |_| {
+        spawn_local(async move {
+            let _ = api::send::<(), ()>("POST", "/auth/logout", None).await;
+            session.set(None);
+        });
+    };
+    let username = move || {
+        session.0.with(|m| {
+            m.as_ref()
+                .map(|m| m.user.username.clone())
+                .unwrap_or_default()
+        })
+    };
+
+    view! {
+        <Router>
+            <div class="layout">
+                <nav class="sidebar" aria-label="Main">
+                    <div class="brand">"Invoker Patch"</div>
+                    <A href="/">"Overview"</A>
+                    <Show when=move || session.can("users.read")><A href="/users">"Users"</A></Show>
+                    <Show when=move || session.can("roles.read")><A href="/roles">"Roles"</A></Show>
+                    <Show when=move || session.can("audit.read")><A href="/audit">"Audit log"</A></Show>
+                    <A href="/account">"My account"</A>
+                </nav>
+                <div class="main">
+                    <header class="topbar">
+                        <span class="muted">"Signed in as " <strong>{username}</strong></span>
+                        <button class="ghost" on:click=toggle_theme aria-label="Toggle colour theme">
+                            {move || if theme_sig.get() == "dark" { "Light theme" } else { "Dark theme" }}
+                        </button>
+                        <button class="ghost" on:click=logout>"Sign out"</button>
+                    </header>
+                    <main>
+                        <Routes fallback=|| view! { <p>"Page not found."</p> }>
+                            <Route path=path!("/") view=overview::OverviewPage/>
+                            <Route path=path!("/users") view=users::UsersPage/>
+                            <Route path=path!("/roles") view=roles::RolesPage/>
+                            <Route path=path!("/audit") view=audit::AuditPage/>
+                            <Route path=path!("/account") view=account::AccountPage/>
+                        </Routes>
+                    </main>
+                </div>
+            </div>
+        </Router>
+    }
+}
+
+/// Renders an error banner when `err` holds a message.
+#[component]
+pub fn ErrorBanner(err: RwSignal<Option<String>>) -> impl IntoView {
+    move || {
+        err.get()
+            .map(|e| view! { <div class="error" role="alert">{e}</div> })
+    }
+}

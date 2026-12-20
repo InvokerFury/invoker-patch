@@ -1,0 +1,263 @@
+//! Configuration loading for Invoker Patch services.
+//!
+//! Values are layered: built-in defaults, then an optional TOML file, then
+//! environment variables prefixed with `INVOKER_` (nested keys use `__`, e.g.
+//! `INVOKER_DATABASE__URL`). Secrets such as the database URL must come from
+//! the environment or a root-only file, never from the repository.
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use figment::Figment;
+use figment::providers::{Env, Format, Serialized, Toml};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("failed to load configuration: {0}")]
+    Load(#[from] Box<figment::Error>),
+    #[error("invalid configuration: {0}")]
+    Invalid(String),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    Pretty,
+    Json,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServerConfig {
+    /// Socket address the HTTP server binds to.
+    pub bind: SocketAddr,
+    /// Directory holding the built web frontend (index.html + wasm). Optional.
+    pub frontend_dir: Option<PathBuf>,
+    /// Maximum request body in bytes.
+    pub max_body_bytes: usize,
+    /// Per-request timeout in seconds.
+    pub request_timeout_secs: u64,
+    /// Number of reverse proxies in front of the server whose
+    /// `X-Forwarded-For` entries are trusted for client IPs. 0 = none.
+    pub trusted_proxy_hops: usize,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind: SocketAddr::from(([127, 0, 0, 1], 8080)),
+            frontend_dir: None,
+            max_body_bytes: 2 * 1024 * 1024,
+            request_timeout_secs: 30,
+            trusted_proxy_hops: 0,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DatabaseConfig {
+    /// PostgreSQL connection URL. Contains credentials: never log it.
+    pub url: String,
+    pub max_connections: u32,
+    pub min_connections: u32,
+    pub acquire_timeout_secs: u64,
+    /// Run pending migrations when the server starts.
+    pub run_migrations: bool,
+}
+
+impl Default for DatabaseConfig {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            max_connections: 20,
+            min_connections: 1,
+            acquire_timeout_secs: 5,
+            run_migrations: true,
+        }
+    }
+}
+
+impl fmt::Debug for DatabaseConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DatabaseConfig")
+            .field("url", &"<redacted>")
+            .field("max_connections", &self.max_connections)
+            .field("min_connections", &self.min_connections)
+            .field("acquire_timeout_secs", &self.acquire_timeout_secs)
+            .field("run_migrations", &self.run_migrations)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthConfig {
+    /// Session expires after this many minutes without activity.
+    pub session_idle_minutes: i64,
+    /// Session expires this many hours after login regardless of activity.
+    pub session_absolute_hours: i64,
+    /// Set the `Secure` attribute on cookies. Only disable for local HTTP dev.
+    pub cookie_secure: bool,
+    /// Failed logins allowed per username+IP inside the window.
+    pub login_max_attempts: u32,
+    pub login_window_secs: u64,
+    pub password_min_length: usize,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            session_idle_minutes: 30,
+            session_absolute_hours: 12,
+            cookie_secure: true,
+            login_max_attempts: 5,
+            login_window_secs: 900,
+            password_min_length: 12,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LogConfig {
+    pub format: LogFormat,
+    /// `tracing_subscriber::EnvFilter` directive, e.g. `info,sqlx=warn`.
+    pub filter: String,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            format: LogFormat::Json,
+            filter: "info,sqlx=warn,tower_http=info".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppConfig {
+    pub server: ServerConfig,
+    pub database: DatabaseConfig,
+    pub auth: AuthConfig,
+    pub log: LogConfig,
+}
+
+impl AppConfig {
+    /// Load configuration from defaults, an optional TOML file and the environment.
+    pub fn load(file: Option<&Path>) -> Result<Self, ConfigError> {
+        Self::from_figment(Self::figment(file))
+    }
+
+    pub fn figment(file: Option<&Path>) -> Figment {
+        let mut fig = Figment::from(Serialized::defaults(AppConfig::default()));
+        if let Some(path) = file {
+            fig = fig.merge(Toml::file_exact(path));
+        }
+        fig.merge(Env::prefixed("INVOKER_").split("__"))
+    }
+
+    pub fn from_figment(fig: Figment) -> Result<Self, ConfigError> {
+        let cfg: AppConfig = fig.extract().map_err(|e| ConfigError::Load(Box::new(e)))?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let invalid = |m: &str| Err(ConfigError::Invalid(m.to_owned()));
+        if self.database.url.is_empty() {
+            return invalid("database.url is required (set INVOKER_DATABASE__URL)");
+        }
+        if !(self.database.url.starts_with("postgres://")
+            || self.database.url.starts_with("postgresql://"))
+        {
+            return invalid("database.url must be a postgres:// URL");
+        }
+        if self.database.max_connections == 0
+            || self.database.min_connections > self.database.max_connections
+        {
+            return invalid("database pool sizes are inconsistent");
+        }
+        if self.auth.session_idle_minutes <= 0 || self.auth.session_absolute_hours <= 0 {
+            return invalid("session lifetimes must be positive");
+        }
+        if self.auth.password_min_length < 12 {
+            return invalid("auth.password_min_length must be at least 12");
+        }
+        if self.auth.login_max_attempts == 0 || self.auth.login_window_secs == 0 {
+            return invalid("login rate limit must be positive");
+        }
+        if self.server.max_body_bytes < 1024 {
+            return invalid("server.max_body_bytes is too small");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+// figment's test Jail API returns its large error type; this is test-only.
+#[allow(clippy::result_large_err)]
+mod tests {
+    use super::*;
+    use figment::Jail;
+
+    #[test]
+    fn env_overrides_file_and_defaults() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "c.toml",
+                r#"
+                [server]
+                bind = "0.0.0.0:9000"
+                [database]
+                url = "postgres://file/db"
+                "#,
+            )?;
+            jail.set_env("INVOKER_DATABASE__URL", "postgres://env/db");
+            jail.set_env("INVOKER_AUTH__SESSION_IDLE_MINUTES", "10");
+            let cfg = AppConfig::load(Some(Path::new("c.toml"))).expect("load");
+            assert_eq!(cfg.server.bind.port(), 9000);
+            assert_eq!(cfg.database.url, "postgres://env/db");
+            assert_eq!(cfg.auth.session_idle_minutes, 10);
+            assert!(cfg.auth.cookie_secure);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn missing_database_url_is_rejected() {
+        Jail::expect_with(|_| {
+            let err = AppConfig::load(None).expect_err("must fail");
+            assert!(err.to_string().contains("database.url"));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn weak_password_policy_is_rejected() {
+        let mut cfg = AppConfig::default();
+        cfg.database.url = "postgres://x/y".into();
+        cfg.auth.password_min_length = 8;
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn debug_output_redacts_database_url() {
+        let mut cfg = AppConfig::default();
+        cfg.database.url = "postgres://user:secret@host/db".into();
+        let out = format!("{cfg:?}");
+        assert!(!out.contains("secret"));
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        Jail::expect_with(|jail| {
+            jail.create_file("c.toml", "[database]\nurl='postgres://a/b'\nbogus=1\n")?;
+            assert!(AppConfig::load(Some(Path::new("c.toml"))).is_err());
+            Ok(())
+        });
+    }
+}

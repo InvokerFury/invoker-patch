@@ -1,0 +1,27 @@
+//! Periodic housekeeping in the API process: expired session cleanup and
+//! pool metrics. Heavier scheduled work moves to the worker in Sprint 4.
+
+use std::time::Duration;
+
+use invoker_database::repo::sessions;
+use invoker_observability::names;
+
+use crate::state::AppState;
+
+pub fn spawn(state: AppState) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(300));
+        loop {
+            tick.tick().await;
+            match sessions::purge_expired(&state.pool, time::Duration::days(7)).await {
+                Ok(n) if n > 0 => tracing::info!(removed = n, "purged expired sessions"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(error = %e, "session purge failed"),
+            }
+            let size = f64::from(state.pool.size());
+            let idle = state.pool.num_idle() as f64;
+            metrics::gauge!(names::DB_POOL_CONNECTIONS, "state" => "idle").set(idle);
+            metrics::gauge!(names::DB_POOL_CONNECTIONS, "state" => "active").set(size - idle);
+        }
+    });
+}

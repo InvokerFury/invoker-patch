@@ -1,0 +1,147 @@
+//! Structured API errors. Internal details are logged, never returned.
+
+use axum::Json;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use invoker_database::DbError;
+use serde::Serialize;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error("authentication required")]
+    Unauthenticated,
+    #[error("invalid username or password")]
+    InvalidCredentials,
+    #[error("missing permission `{0}`")]
+    Forbidden(String),
+    #[error("CSRF token missing or invalid")]
+    Csrf,
+    #[error("password change required")]
+    PasswordChangeRequired,
+    #[error("resource not found")]
+    NotFound,
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
+    Validation(String),
+    #[error("too many attempts, retry in {0} seconds")]
+    RateLimited(u64),
+    #[error("internal server error")]
+    Internal(#[source] anyhow::Error),
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct ErrorBody {
+    pub error: ErrorDetail,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct ErrorDetail {
+    /// Stable machine-readable code.
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ApiError {
+    pub fn status(&self) -> StatusCode {
+        match self {
+            ApiError::Unauthenticated | ApiError::InvalidCredentials => StatusCode::UNAUTHORIZED,
+            ApiError::Forbidden(_) | ApiError::Csrf | ApiError::PasswordChangeRequired => {
+                StatusCode::FORBIDDEN
+            }
+            ApiError::NotFound => StatusCode::NOT_FOUND,
+            ApiError::Conflict(_) => StatusCode::CONFLICT,
+            ApiError::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            ApiError::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
+            ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            ApiError::Unauthenticated => "unauthenticated",
+            ApiError::InvalidCredentials => "invalid_credentials",
+            ApiError::Forbidden(_) => "forbidden",
+            ApiError::Csrf => "csrf_failed",
+            ApiError::PasswordChangeRequired => "password_change_required",
+            ApiError::NotFound => "not_found",
+            ApiError::Conflict(_) => "conflict",
+            ApiError::Validation(_) => "validation_failed",
+            ApiError::RateLimited(_) => "rate_limited",
+            ApiError::Internal(_) => "internal_error",
+        }
+    }
+
+    pub fn validation(msg: impl Into<String>) -> Self {
+        ApiError::Validation(msg.into())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        if let ApiError::Internal(e) = &self {
+            tracing::error!(error = ?e, "internal error");
+        }
+        let status = self.status();
+        let body = ErrorBody {
+            error: ErrorDetail {
+                code: self.code(),
+                message: self.to_string(),
+            },
+        };
+        let mut resp = (status, Json(body)).into_response();
+        if let ApiError::RateLimited(secs) = self
+            && let Ok(v) = HeaderValue::from_str(&secs.to_string())
+        {
+            resp.headers_mut().insert(header::RETRY_AFTER, v);
+        }
+        resp
+    }
+}
+
+impl From<DbError> for ApiError {
+    fn from(e: DbError) -> Self {
+        match e {
+            DbError::NotFound => ApiError::NotFound,
+            DbError::Conflict(c) => ApiError::Conflict(conflict_message(&c)),
+            DbError::Constraint(c) => ApiError::Validation(constraint_message(&c)),
+            other => ApiError::Internal(other.into()),
+        }
+    }
+}
+
+impl From<invoker_rbac::Forbidden> for ApiError {
+    fn from(e: invoker_rbac::Forbidden) -> Self {
+        ApiError::Forbidden(e.0.code().to_owned())
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(e: sqlx::Error) -> Self {
+        DbError::classify(e).into()
+    }
+}
+
+fn conflict_message(constraint: &str) -> String {
+    match constraint {
+        "users_username_lower_uq" => "username already exists".into(),
+        "users_email_lower_uq" => "email already in use".into(),
+        "roles_name_uq" => "role name already exists".into(),
+        _ => "resource already exists".into(),
+    }
+}
+
+fn constraint_message(constraint: &str) -> String {
+    match constraint {
+        "users_username_check" => {
+            "username must be 3-64 characters: letters, digits, '.', '_', '-'".into()
+        }
+        "roles_name_check" => "role name must be 3-64 lowercase letters, digits or '_'".into(),
+        "user_roles_role_id_fkey" => "role is still assigned to users or does not exist".into(),
+        "role_permissions_permission_code_fkey" => "unknown permission".into(),
+        "builtin_role_immutable" => "built-in roles cannot be modified".into(),
+        _ => "request violates a data constraint".into(),
+    }
+}
+
+pub type ApiResult<T> = Result<T, ApiError>;

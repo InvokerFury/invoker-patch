@@ -1,0 +1,473 @@
+//! End-to-end API tests against a real PostgreSQL database.
+//! `#[sqlx::test]` creates an isolated database per test (needs DATABASE_URL).
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use invoker_api::AppState;
+use invoker_config::AppConfig;
+use invoker_rbac::Permission;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tower::ServiceExt;
+
+const ADMIN_PW: &str = "Correct-Horse-Battery-42";
+
+fn config() -> AppConfig {
+    let mut cfg = AppConfig::default();
+    cfg.database.url = "postgres://unused/test".into();
+    cfg.auth.cookie_secure = false;
+    cfg.auth.login_max_attempts = 3;
+    cfg
+}
+
+struct Client {
+    app: Router,
+    cookie: Option<String>,
+    csrf: Option<String>,
+    bearer: Option<String>,
+}
+
+impl Client {
+    async fn new(pool: &PgPool) -> Self {
+        let cfg = config();
+        invoker_api::bootstrap::create_admin(pool, &cfg, "admin", None, ADMIN_PW)
+            .await
+            .expect("bootstrap admin");
+        Self {
+            app: invoker_api::router(AppState::new(pool.clone(), cfg, None)),
+            cookie: None,
+            csrf: None,
+            bearer: None,
+        }
+    }
+
+    fn anon(&self) -> Self {
+        Self {
+            app: self.app.clone(),
+            cookie: None,
+            csrf: None,
+            bearer: None,
+        }
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        uri: &str,
+        body: Option<Value>,
+        with_csrf: bool,
+    ) -> (StatusCode, Value, Option<String>) {
+        let mut req = Request::builder().method(method).uri(uri);
+        if let Some(c) = &self.cookie {
+            req = req.header(header::COOKIE, c);
+        }
+        if let Some(b) = &self.bearer {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {b}"));
+        }
+        if with_csrf && let Some(t) = &self.csrf {
+            req = req.header("x-csrf-token", t);
+        }
+        let req = match body {
+            Some(b) => req
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b.to_string())),
+            None => req.body(Body::empty()),
+        }
+        .expect("request");
+        let resp = self.app.clone().oneshot(req).await.expect("response");
+        let status = resp.status();
+        let set_cookie = resp
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.split(';').next().unwrap_or_default().to_owned());
+        let bytes = resp.into_body().collect().await.expect("body").to_bytes();
+        let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, json, set_cookie)
+    }
+
+    async fn get(&self, uri: &str) -> (StatusCode, Value) {
+        let (s, v, _) = self.send("GET", uri, None, false).await;
+        (s, v)
+    }
+
+    async fn post(&self, uri: &str, body: Value) -> (StatusCode, Value) {
+        let (s, v, _) = self.send("POST", uri, Some(body), true).await;
+        (s, v)
+    }
+
+    async fn put(&self, uri: &str, body: Value) -> (StatusCode, Value) {
+        let (s, v, _) = self.send("PUT", uri, Some(body), true).await;
+        (s, v)
+    }
+
+    async fn patch(&self, uri: &str, body: Value) -> (StatusCode, Value) {
+        let (s, v, _) = self.send("PATCH", uri, Some(body), true).await;
+        (s, v)
+    }
+
+    async fn login(&mut self, username: &str, password: &str) -> (StatusCode, Value) {
+        let (s, v, cookie) = self
+            .send(
+                "POST",
+                "/api/v1/auth/login",
+                Some(json!({"username": username, "password": password})),
+                false,
+            )
+            .await;
+        if s == StatusCode::OK {
+            self.cookie = cookie;
+            self.csrf = v["csrf_token"].as_str().map(str::to_owned);
+        }
+        (s, v)
+    }
+
+    async fn role_id(&self, name: &str) -> String {
+        let (_, roles) = self.get("/api/v1/roles").await;
+        roles
+            .as_array()
+            .expect("roles")
+            .iter()
+            .find(|r| r["name"] == name)
+            .and_then(|r| r["id"].as_str())
+            .expect("role")
+            .to_owned()
+    }
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn seeded_permissions_match_rbac_enum(pool: PgPool) {
+    let mut db = invoker_database::repo::roles::all_permission_codes(&pool)
+        .await
+        .expect("codes");
+    let mut code: Vec<String> = Permission::ALL
+        .iter()
+        .map(|p| p.code().to_owned())
+        .collect();
+    db.sort();
+    code.sort();
+    assert_eq!(db, code);
+    for role in invoker_rbac::BuiltinRole::ALL {
+        let r = invoker_database::repo::roles::get_by_name(&pool, role.name())
+            .await
+            .expect("role");
+        let mut expected: Vec<String> = role
+            .permissions()
+            .iter()
+            .map(|p| p.code().to_owned())
+            .collect();
+        expected.sort();
+        assert_eq!(r.permissions, expected, "role {}", role.name());
+    }
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn health_and_unauthenticated_access(pool: PgPool) {
+    let c = Client::new(&pool).await;
+    assert_eq!(c.get("/health/live").await.0, StatusCode::OK);
+    assert_eq!(c.get("/health/ready").await.0, StatusCode::OK);
+    let (s, body) = c.get("/api/v1/users").await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["code"], "unauthenticated");
+    assert_eq!(c.get("/api/v1/openapi.json").await.0, StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn login_session_and_csrf(pool: PgPool) {
+    let mut c = Client::new(&pool).await;
+    let (s, me) = c.login("ADMIN", ADMIN_PW).await;
+    assert_eq!(s, StatusCode::OK, "{me}");
+    assert!(
+        c.cookie
+            .as_deref()
+            .is_some_and(|v| v.starts_with("invoker_session=ips_"))
+    );
+    assert_eq!(me["roles"], json!(["administrator"]));
+    assert_eq!(
+        me["permissions"].as_array().map(Vec::len),
+        Some(Permission::ALL.len())
+    );
+
+    let (s, me2) = c.get("/api/v1/auth/me").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(me2["csrf_token"], me["csrf_token"]);
+
+    // State-changing request without CSRF header is rejected.
+    let (s, body, _) = c.send("POST", "/api/v1/auth/logout", None, false).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "csrf_failed");
+
+    let (s, _, _) = c.send("POST", "/api/v1/auth/logout", None, true).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(c.get("/api/v1/auth/me").await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn failed_logins_are_rate_limited_and_audited(pool: PgPool) {
+    let mut c = Client::new(&pool).await;
+    for _ in 0..3 {
+        assert_eq!(
+            c.login("admin", "wrong-password-123").await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    // Even the right password is refused while blocked.
+    assert_eq!(
+        c.login("admin", ADMIN_PW).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // Unknown users give the same error as wrong passwords.
+    let mut other = c.anon();
+    let (s, body) = other.login("nobody", "whatever-password").await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_eq!(body["error"]["code"], "invalid_credentials");
+
+    let failures: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE action = 'auth.login' AND outcome = 'failure'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!(failures, 4);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn user_lifecycle_with_forced_password_change(pool: PgPool) {
+    let mut admin = Client::new(&pool).await;
+    admin.login("admin", ADMIN_PW).await;
+    let analyst_role = admin.role_id("security_analyst").await;
+
+    let (s, created) = admin
+        .post(
+            "/api/v1/users",
+            json!({"username": "alice", "email": "alice@example.com", "password": "Temporary-Pass-991", "role_ids": [analyst_role]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{created}");
+    assert_eq!(created["must_change_password"], true);
+    assert_eq!(created["roles"], json!(["security_analyst"]));
+    assert!(created.get("password_hash").is_none());
+
+    // Duplicate username (case-insensitive) conflicts.
+    let (s, _) = admin
+        .post(
+            "/api/v1/users",
+            json!({"username": "ALICE", "password": "Temporary-Pass-991"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    // Weak password rejected.
+    let (s, _) = admin
+        .post(
+            "/api/v1/users",
+            json!({"username": "bob", "password": "short"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let mut alice = admin.anon();
+    assert_eq!(
+        alice.login("alice", "Temporary-Pass-991").await.0,
+        StatusCode::OK
+    );
+    let (s, body) = alice.get("/api/v1/roles").await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "password_change_required");
+
+    let (s, body) = alice
+        .post("/api/v1/auth/password", json!({"current_password": "Temporary-Pass-991", "new_password": "Brand-New-Secret-77"}))
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
+
+    // Analyst lacks users.read.
+    let (s, body) = alice.get("/api/v1/users").await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["message"], "missing permission `users.read`");
+
+    // Deactivation revokes sessions.
+    let id = created["id"].as_str().expect("id");
+    let (s, _) = admin
+        .patch(&format!("/api/v1/users/{id}"), json!({"is_active": false}))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        alice.get("/api/v1/auth/me").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn privilege_escalation_is_blocked(pool: PgPool) {
+    let mut admin = Client::new(&pool).await;
+    admin.login("admin", ADMIN_PW).await;
+    let (s, role) = admin
+        .post(
+            "/api/v1/roles",
+            json!({"name": "user_manager", "permissions": ["users.read", "users.write", "roles.read"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{role}");
+    let role_id = role["id"].as_str().expect("id").to_owned();
+    let admin_role = admin.role_id("administrator").await;
+
+    let (s, _) = admin
+        .post(
+            "/api/v1/users",
+            json!({"username": "manager", "password": "Initial-Pass-1234", "role_ids": [role_id]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let mut mgr = admin.anon();
+    assert_eq!(
+        mgr.login("manager", "Initial-Pass-1234").await.0,
+        StatusCode::OK
+    );
+    let (s, _) = mgr
+        .post(
+            "/api/v1/auth/password",
+            json!({"current_password": "Initial-Pass-1234", "new_password": "Rotated-Pass-5678"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+
+    // Manager may create plain users but not administrators.
+    let (s, _) = mgr
+        .post(
+            "/api/v1/users",
+            json!({"username": "eve", "password": "Kappa-Secret-0001", "role_ids": [admin_role]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, eve) = mgr
+        .post(
+            "/api/v1/users",
+            json!({"username": "eve", "password": "Kappa-Secret-0001"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let eve_id = eve["id"].as_str().expect("id");
+    let (s, _) = mgr
+        .put(
+            &format!("/api/v1/users/{eve_id}/roles"),
+            json!({"role_ids": [admin_role]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // Manager cannot reset the administrator's password.
+    let (_, me) = admin.get("/api/v1/auth/me").await;
+    let admin_id = me["user"]["id"].as_str().expect("id");
+    let (s, _) = mgr
+        .post(
+            &format!("/api/v1/users/{admin_id}/reset-password"),
+            json!({"new_password": "Hijacked-Pass-999"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // Built-in roles are immutable.
+    let (s, _) = admin
+        .patch(
+            &format!("/api/v1/roles/{admin_role}"),
+            json!({"permissions": ["users.read"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn last_administrator_is_protected(pool: PgPool) {
+    let mut admin = Client::new(&pool).await;
+    admin.login("admin", ADMIN_PW).await;
+    let (_, me) = admin.get("/api/v1/auth/me").await;
+    let id = me["user"]["id"].as_str().expect("id");
+    let (s, _) = admin
+        .put(
+            &format!("/api/v1/users/{id}/roles"),
+            json!({"role_ids": []}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, _) = admin
+        .patch(&format!("/api/v1/users/{id}"), json!({"is_active": false}))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (_, me) = admin.get("/api/v1/auth/me").await;
+    assert_eq!(me["roles"], json!(["administrator"]));
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn api_tokens_are_scoped(pool: PgPool) {
+    let mut admin = Client::new(&pool).await;
+    admin.login("admin", ADMIN_PW).await;
+    let (s, created) = admin
+        .post(
+            "/api/v1/auth/tokens",
+            json!({"name": "ci", "permissions": ["users.read"], "expires_in_days": 7}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{created}");
+    let secret = created["secret"].as_str().expect("secret").to_owned();
+    assert!(secret.starts_with("ipt_"));
+
+    let tok = Client {
+        app: admin.app.clone(),
+        cookie: None,
+        csrf: None,
+        bearer: Some(secret),
+    };
+    assert_eq!(tok.get("/api/v1/users").await.0, StatusCode::OK);
+    assert_eq!(tok.get("/api/v1/audit-logs").await.0, StatusCode::FORBIDDEN);
+    let (s, _) = tok
+        .post(
+            "/api/v1/auth/tokens",
+            json!({"name": "x", "permissions": ["users.read"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    let (_, list) = admin.get("/api/v1/auth/tokens").await;
+    assert_eq!(list.as_array().map(Vec::len), Some(1));
+    assert!(list[0].get("token_hash").is_none());
+    let tid = list[0]["id"].as_str().expect("id");
+    let (s, _, _) = admin
+        .send("DELETE", &format!("/api/v1/auth/tokens/{tid}"), None, true)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(tok.get("/api/v1/users").await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn audit_log_records_actions(pool: PgPool) {
+    let mut admin = Client::new(&pool).await;
+    admin.login("admin", ADMIN_PW).await;
+    admin
+        .post(
+            "/api/v1/roles",
+            json!({"name": "viewer", "permissions": ["hosts.read"]}),
+        )
+        .await;
+    let (s, page) = admin.get("/api/v1/audit-logs?action=roles.&limit=10").await;
+    assert_eq!(s, StatusCode::OK, "{page}");
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["action"], "roles.create");
+    assert_eq!(page["items"][0]["actor_name"], "admin");
+    let (_, all) = admin.get("/api/v1/audit-logs").await;
+    let actions: Vec<&str> = all["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter_map(|i| i["action"].as_str())
+        .collect();
+    assert!(actions.contains(&"auth.login"));
+    assert!(actions.contains(&"users.bootstrap_admin"));
+
+    // Audit rows are immutable.
+    let res = sqlx::query("UPDATE audit_logs SET outcome = 'failure'")
+        .execute(&pool)
+        .await;
+    assert!(res.is_err());
+}

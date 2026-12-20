@@ -1,0 +1,52 @@
+use axum::Router;
+use axum::routing::{get, post, put};
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::state::AppState;
+
+pub mod audit;
+pub mod auth;
+pub mod health;
+pub mod roles;
+pub mod tokens;
+pub mod users;
+
+pub fn api_v1() -> Router<AppState> {
+    Router::new()
+        .route("/auth/login", post(auth::login))
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/me", get(auth::me))
+        .route("/auth/password", post(auth::change_password))
+        .route("/auth/tokens", get(tokens::list).post(tokens::create))
+        .route("/auth/tokens/{id}", axum::routing::delete(tokens::revoke))
+        .route("/users", get(users::list).post(users::create))
+        .route("/users/{id}", get(users::get).patch(users::update))
+        .route("/users/{id}/roles", put(users::set_roles))
+        .route("/users/{id}/reset-password", post(users::reset_password))
+        .route("/roles", get(roles::list).post(roles::create))
+        .route(
+            "/roles/{id}",
+            get(roles::get).patch(roles::update).delete(roles::delete),
+        )
+        .route("/permissions", get(roles::permissions))
+        .route("/audit-logs", get(audit::list))
+        .route("/openapi.json", get(crate::openapi::serve))
+        // Unknown API paths must return JSON 404, never the SPA index.
+        .fallback(health::not_found)
+}
+
+pub fn router(state: AppState) -> Router {
+    let mut app = Router::new()
+        .nest("/api/v1", api_v1())
+        .route("/health/live", get(health::live))
+        .route("/health/ready", get(health::ready))
+        .route("/metrics", get(health::metrics))
+        .route_layer(axum::middleware::from_fn(crate::middleware::record_metrics))
+        .fallback(health::not_found);
+
+    if let Some(dir) = state.cfg.server.frontend_dir.clone() {
+        let index = dir.join("index.html");
+        app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
+    }
+    crate::middleware::apply(app.with_state(state.clone()), &state)
+}

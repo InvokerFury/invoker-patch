@@ -1,0 +1,13 @@
+pub mod account;
+pub mod audit;
+pub mod login;
+pub mod overview;
+pub mod roles;
+pub mod users;
+
+/// Format an RFC 3339 timestamp for tables: `2026-12-20 17:30`.
+pub fn short_time(ts: &str) -> String {
+    ts.get(..16)
+        .map(|s| s.replace('T', " "))
+        .unwrap_or_else(|| ts.to_owned())
+}

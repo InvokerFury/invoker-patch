@@ -1,0 +1,136 @@
+use std::io::BufRead;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use anyhow::{Context, bail};
+use clap::{Parser, Subcommand};
+use invoker_config::AppConfig;
+
+#[derive(Parser)]
+#[command(name = "invoker-api", version, about = "Invoker Patch API server")]
+struct Cli {
+    /// Optional TOML configuration file. Environment variables (INVOKER_*) override it.
+    #[arg(long, short, env = "INVOKER_CONFIG")]
+    config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the HTTP server (default).
+    Serve,
+    /// Apply pending database migrations and exit.
+    Migrate,
+    /// Validate configuration and exit.
+    CheckConfig,
+    /// Create an administrator account. The password is read from stdin.
+    CreateAdmin {
+        #[arg(long)]
+        username: String,
+        #[arg(long)]
+        email: Option<String>,
+    },
+    /// Print the OpenAPI document as JSON.
+    Openapi,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let command = cli.command.unwrap_or(Command::Serve);
+    if let Command::Openapi = command {
+        println!("{}", invoker_api::openapi::document_json()?);
+        return Ok(());
+    }
+    let cfg = AppConfig::load(cli.config.as_deref()).context("loading configuration")?;
+    invoker_observability::init_tracing(&cfg.log)?;
+
+    match command {
+        Command::CheckConfig => {
+            println!("configuration OK");
+            Ok(())
+        }
+        Command::Migrate => {
+            let pool = invoker_database::connect(&cfg.database).await?;
+            invoker_database::migrate(&pool).await?;
+            tracing::info!("migrations applied");
+            Ok(())
+        }
+        Command::CreateAdmin { username, email } => {
+            let password = read_password()?;
+            let pool = invoker_database::connect(&cfg.database).await?;
+            invoker_database::migrate(&pool).await?;
+            let id = invoker_api::bootstrap::create_admin(
+                &pool,
+                &cfg,
+                &username,
+                email.as_deref(),
+                &password,
+            )
+            .await?;
+            println!("created administrator {username} ({id})");
+            Ok(())
+        }
+        Command::Serve => serve(cfg).await,
+        Command::Openapi => unreachable!(),
+    }
+}
+
+fn read_password() -> anyhow::Result<String> {
+    eprintln!("Enter the administrator password on stdin (it is not echoed to logs):");
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    let pw = line.trim_end_matches(['\r', '\n']).to_owned();
+    if pw.is_empty() {
+        bail!("empty password");
+    }
+    Ok(pw)
+}
+
+async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
+    let metrics = invoker_observability::init_metrics()?;
+    let pool = invoker_database::connect(&cfg.database)
+        .await
+        .context("connecting to database")?;
+    if cfg.database.run_migrations {
+        invoker_database::migrate(&pool)
+            .await
+            .context("running migrations")?;
+    }
+    let bind = cfg.server.bind;
+    let state = invoker_api::AppState::new(pool.clone(), cfg, Some(metrics));
+    invoker_api::maintenance::spawn(state.clone());
+    let app = invoker_api::router(state);
+
+    let listener = tokio::net::TcpListener::bind(bind)
+        .await
+        .with_context(|| format!("binding {bind}"))?;
+    tracing::info!(%bind, version = env!("CARGO_PKG_VERSION"), "invoker-api listening");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
+    pool.close().await;
+    tracing::info!("shutdown complete");
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            s.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! { _ = ctrl_c => {}, _ = term => {} }
+    tracing::info!("shutdown signal received, draining connections");
+}
