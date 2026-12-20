@@ -55,6 +55,20 @@ enabled = true
 url = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
 interval_secs = 86400
 
+[intel.nvd]
+# NIST NVD CVE API 2.0: descriptions, CVSS, dates, CWEs, CPEs, references.
+enabled = true
+url = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+interval_secs = 7200
+# Optional API key (50 instead of 5 requests per 30 s). Secret: set
+# INVOKER_INTEL__NVD__API_KEY in the environment file, never here.
+# api_key = ""
+page_size = 2000
+# 0 = NVD recommendation (6000 ms without a key, 600 ms with one).
+request_interval_ms = 0
+# The first full load (about 320k CVEs, ~160 pages) is spread over runs.
+max_pages_per_run = 100
+
 [retention]
 # Days to keep history; 0 keeps it forever.
 audit_days = 400

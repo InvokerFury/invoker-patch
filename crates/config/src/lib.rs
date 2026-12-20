@@ -201,6 +201,64 @@ impl Default for FeedConfig {
     }
 }
 
+/// NVD CVE API 2.0 settings.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NvdConfig {
+    pub enabled: bool,
+    /// Base URL of the CVE API, e.g. an internal mirror.
+    pub url: String,
+    pub interval_secs: u32,
+    /// Optional NVD API key (raises the rate limit from 5 to 50 requests per
+    /// 30 s). Secret: set it through `INVOKER_INTEL__NVD__API_KEY`.
+    pub api_key: Option<String>,
+    /// Results per page (NVD maximum 2000).
+    pub page_size: u32,
+    /// Pause between requests. 0 picks the NVD recommendation (6 s without a
+    /// key, 0.6 s with one).
+    pub request_interval_ms: u64,
+    /// Pages fetched per run; a long initial sync continues in the next run.
+    pub max_pages_per_run: u32,
+}
+
+impl Default for NvdConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: "https://services.nvd.nist.gov/rest/json/cves/2.0".into(),
+            interval_secs: 2 * 3600,
+            api_key: None,
+            page_size: 2000,
+            request_interval_ms: 0,
+            max_pages_per_run: 100,
+        }
+    }
+}
+
+impl fmt::Debug for NvdConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NvdConfig")
+            .field("enabled", &self.enabled)
+            .field("url", &self.url)
+            .field("interval_secs", &self.interval_secs)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("page_size", &self.page_size)
+            .field("request_interval_ms", &self.request_interval_ms)
+            .field("max_pages_per_run", &self.max_pages_per_run)
+            .finish()
+    }
+}
+
+impl NvdConfig {
+    pub fn request_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(match (self.request_interval_ms, &self.api_key) {
+            (0, Some(_)) => 600,
+            (0, None) => 6000,
+            (ms, _) => ms,
+        })
+    }
+}
+
 /// CVE intelligence worker settings.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -221,6 +279,8 @@ pub struct IntelConfig {
     pub kev: FeedConfig,
     /// FIRST EPSS daily scores (gzip CSV).
     pub epss: FeedConfig,
+    /// NVD CVE API 2.0 (descriptions, CVSS, dates, references).
+    pub nvd: NvdConfig,
 }
 
 impl Default for IntelConfig {
@@ -242,6 +302,7 @@ impl Default for IntelConfig {
                 interval_secs: 24 * 3600,
                 ..FeedConfig::default()
             },
+            nvd: NvdConfig::default(),
         }
     }
 }
@@ -358,6 +419,23 @@ impl AppConfig {
                 )));
             }
         }
+        let nvd = &self.intel.nvd;
+        if nvd.enabled && !nvd.url.starts_with("https://") {
+            return invalid("intel.nvd.url must be an https:// URL");
+        }
+        if !(1..=2000).contains(&nvd.page_size) || nvd.max_pages_per_run == 0 {
+            return invalid("intel.nvd.page_size must be 1-2000 and max_pages_per_run positive");
+        }
+        if nvd.interval_secs < 900 {
+            return invalid("intel.nvd.interval_secs must be at least 900");
+        }
+        if nvd
+            .api_key
+            .as_deref()
+            .is_some_and(|k| k.len() > 128 || k.chars().any(|c| !c.is_ascii_graphic()))
+        {
+            return invalid("intel.nvd.api_key is malformed");
+        }
         if self.intel.max_attempts == 0 || self.intel.stale_after_intervals == 0 {
             return invalid("intel.max_attempts and intel.stale_after_intervals must be positive");
         }
@@ -449,8 +527,10 @@ mod tests {
     fn debug_output_redacts_database_url() {
         let mut cfg = AppConfig::default();
         cfg.database.url = "postgres://user:secret@host/db".into();
+        cfg.intel.nvd.api_key = Some("nvd-key-secret".into());
         let out = format!("{cfg:?}");
         assert!(!out.contains("secret"));
+        assert_eq!(cfg.intel.nvd.request_interval().as_millis(), 600);
     }
 
     #[test]
