@@ -11,6 +11,19 @@ use time::{Date, OffsetDateTime};
 
 use crate::{DbResult, Page, PageRequest, like_pattern};
 
+/// `Option<Date>` as `"YYYY-MM-DD"` (or null) in JSON.
+mod iso_date_opt {
+    use serde::Serializer;
+    use time::Date;
+
+    pub fn serialize<S: Serializer>(d: &Option<Date>, s: S) -> Result<S::Ok, S::Error> {
+        match d {
+            Some(d) => s.serialize_str(&d.to_string()),
+            None => s.serialize_none(),
+        }
+    }
+}
+
 // ---------------------------------------------------------------- sources
 
 /// Synchronisation state and freshness of one intelligence provider.
@@ -22,7 +35,11 @@ pub struct SourceStatus {
     pub interval_secs: i32,
     /// `never`, `running`, `ok` or `failed`.
     pub status: String,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
     pub last_attempt_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
     pub last_success_at: Option<OffsetDateTime>,
     pub last_duration_ms: Option<i64>,
     /// Records received in the last successful run.
@@ -31,6 +48,8 @@ pub struct SourceStatus {
     pub last_error: Option<String>,
     /// Version of the data last applied (KEV catalogVersion, EPSS score date).
     pub data_version: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
     pub next_run_at: OffsetDateTime,
     /// No successful sync within `stale_after_intervals` x interval.
     pub stale: bool,
@@ -356,15 +375,21 @@ pub async fn epss_count(pool: &PgPool) -> DbResult<i64> {
 pub struct CveSummaryRow {
     pub id: String,
     pub description: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
     pub published_at: Option<OffsetDateTime>,
     pub cvss_score: Option<f64>,
     pub severity: Option<String>,
     pub epss_score: Option<f32>,
     pub epss_percentile: Option<f32>,
     pub kev: bool,
+    #[serde(with = "iso_date_opt")]
+    #[schema(value_type = Option<String>)]
     pub kev_date_added: Option<Date>,
     pub kev_ransomware: Option<bool>,
     pub sources: Vec<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
     pub updated_at: OffsetDateTime,
 }
 
@@ -372,7 +397,11 @@ pub struct CveSummaryRow {
 pub struct Cve {
     pub id: String,
     pub description: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
     pub published_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
     pub modified_at: Option<OffsetDateTime>,
     pub cvss_version: Option<String>,
     pub cvss_score: Option<f64>,
@@ -380,9 +409,15 @@ pub struct Cve {
     pub severity: Option<String>,
     pub epss_score: Option<f32>,
     pub epss_percentile: Option<f32>,
+    #[serde(with = "iso_date_opt")]
+    #[schema(value_type = Option<String>)]
     pub epss_date: Option<Date>,
     pub kev: bool,
+    #[serde(with = "iso_date_opt")]
+    #[schema(value_type = Option<String>)]
     pub kev_date_added: Option<Date>,
+    #[serde(with = "iso_date_opt")]
+    #[schema(value_type = Option<String>)]
     pub kev_due_date: Option<Date>,
     pub kev_ransomware: Option<bool>,
     pub kev_vendor: Option<String>,
@@ -390,12 +425,18 @@ pub struct Cve {
     pub kev_name: Option<String>,
     pub kev_required_action: Option<String>,
     pub sources: Vec<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
     pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
     pub updated_at: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
 pub struct CveChange {
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
     pub changed_at: OffsetDateTime,
     pub source: String,
     pub field: String,
