@@ -597,6 +597,21 @@ async fn cve_intelligence_endpoints(pool: PgPool) {
         ),
         (Some(2), Some(1), Some(1))
     );
+    // Ids sort by year and sequence number, not as text.
+    sqlx::query(
+        "INSERT INTO cves (id) VALUES ('CVE-2026-9999'), ('CVE-2026-10000'), ('CVE-2025-99999')",
+    )
+    .execute(&pool)
+    .await
+    .expect("seed ids");
+    let (_, page) = c.get("/api/v1/cves?sort=id&limit=3").await;
+    let ids: Vec<&str> = page["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|i| i["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(ids, ["CVE-2026-10000", "CVE-2026-9999", "CVE-2025-99999"]);
 
     assert_eq!(
         c.post("/api/v1/intel/sources/cisa_kev/sync", json!({}))

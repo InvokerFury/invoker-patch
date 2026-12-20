@@ -232,3 +232,127 @@ pub struct CreatedEnrollmentToken {
     pub ca_fingerprint: String,
     pub agent_endpoint: String,
 }
+
+// ---------------------------------------------------------------- CVE intelligence
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SourceStatus {
+    pub provider: String,
+    pub display_name: String,
+    pub enabled: bool,
+    pub interval_secs: i64,
+    pub status: String,
+    pub last_attempt_at: Option<String>,
+    pub last_success_at: Option<String>,
+    pub last_duration_ms: Option<i64>,
+    pub last_records: Option<i64>,
+    pub consecutive_failures: i64,
+    pub last_error: Option<String>,
+    pub data_version: Option<String>,
+    pub next_run_at: String,
+    pub stale: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SourcesResponse {
+    pub sources: Vec<SourceStatus>,
+    pub current: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IntelSummary {
+    pub total: i64,
+    pub kev: i64,
+    pub kev_recent: i64,
+    pub kev_ransomware: i64,
+    pub with_epss: i64,
+    pub epss_high: i64,
+    pub with_nvd: i64,
+    pub published_recent: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub medium: i64,
+    pub low: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CveRow {
+    pub id: String,
+    pub description: Option<String>,
+    pub published_at: Option<String>,
+    pub cvss_score: Option<f64>,
+    pub severity: Option<String>,
+    pub epss_score: Option<f32>,
+    pub epss_percentile: Option<f32>,
+    pub kev: bool,
+    pub kev_date_added: Option<String>,
+    pub kev_ransomware: Option<bool>,
+    pub sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CveReference {
+    pub url: String,
+    pub source: Option<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AdvisoryPackage {
+    pub distro: String,
+    pub distro_version: String,
+    pub package: String,
+    pub fixed_version: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CveAdvisory {
+    pub id: String,
+    pub source: String,
+    pub summary: Option<String>,
+    pub severity: Option<String>,
+    pub url: Option<String>,
+    pub published_at: Option<String>,
+    pub withdrawn_at: Option<String>,
+    pub packages: Vec<AdvisoryPackage>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CveChange {
+    pub changed_at: String,
+    pub source: String,
+    pub field: String,
+    pub old_value: Option<String>,
+    pub new_value: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CveDetail {
+    pub id: String,
+    pub description: Option<String>,
+    pub published_at: Option<String>,
+    pub modified_at: Option<String>,
+    pub cvss_version: Option<String>,
+    pub cvss_score: Option<f64>,
+    pub cvss_vector: Option<String>,
+    pub cvss_source: Option<String>,
+    pub severity: Option<String>,
+    pub epss_score: Option<f32>,
+    pub epss_percentile: Option<f32>,
+    pub epss_date: Option<String>,
+    pub kev: bool,
+    pub kev_date_added: Option<String>,
+    pub kev_due_date: Option<String>,
+    pub kev_ransomware: Option<bool>,
+    pub kev_vendor: Option<String>,
+    pub kev_product: Option<String>,
+    pub kev_name: Option<String>,
+    pub kev_required_action: Option<String>,
+    pub nvd_status: Option<String>,
+    pub sources: Vec<String>,
+    pub cwes: Vec<String>,
+    pub cpes: Vec<String>,
+    pub references: Vec<CveReference>,
+    pub advisories: Vec<CveAdvisory>,
+    pub history: Vec<CveChange>,
+}
