@@ -18,7 +18,7 @@ use crate::routes;
         routes::roles::permissions, routes::roles::list, routes::roles::get, routes::roles::create,
         routes::roles::update, routes::roles::delete,
         routes::audit::list,
-        routes::hosts::summary, routes::hosts::list, routes::hosts::get, routes::hosts::packages,
+        routes::hosts::summary, routes::hosts::list, routes::hosts::get, routes::hosts::packages, routes::hosts::updates,
         routes::hosts::package_changes, routes::hosts::repositories, routes::hosts::revoke,
         routes::hosts::create_token, routes::hosts::list_tokens, routes::hosts::revoke_token,
         crate::agent_channel::enroll,

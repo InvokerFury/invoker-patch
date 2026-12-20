@@ -28,7 +28,20 @@ DNF is preferred over YUM where both exist. The distribution is read from
   `/etc/apt/sources.list`, `sources.list.d/*.list` and deb822 `*.sources`.
   Credentials and query strings are removed from URLs before sending.
 
-Available updates and security advisories are collected from Sprint 3 on.
+## Available updates
+
+The agent reports every update the host's configured repositories offer,
+using only cached metadata. It never refreshes metadata or changes packages.
+
+| Family | Command | Security classification |
+|---|---|---|
+| RPM | `dnf -q -C check-update`, then `dnf -q -C updateinfo list --updates` (DNF 4 and 5) | vendor advisory type and severity (RHSA/RLSA/ALSA/ELSA...) |
+| Debian | `apt-get -s dist-upgrade` (simulation, no locking) | origin is a `-security` suite; USN/DSA mapping comes with CVE intelligence |
+
+Metadata is refreshed by the OS (`dnf-makecache.timer`, `apt-daily.timer`).
+The report carries the metadata age, and the dashboard flags hosts whose
+data is missing or older than 7 days as "stale update data". If no cache
+exists the host shows `unavailable` rather than "up to date".
 
 The agent runs only the fixed, read-only commands above, with an empty
 environment and `LC_ALL=C`. No value received from the server is ever

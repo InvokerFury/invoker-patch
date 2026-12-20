@@ -7,7 +7,8 @@ use crate::app::{ErrorBanner, use_session};
 use crate::pages::short_time;
 use crate::pages::users::Pager;
 use crate::types::{
-    FleetSummary, Host, HostDetail, HostRepository, InstalledPackage, PackageChange, Page,
+    AvailableUpdate, FleetSummary, Host, HostDetail, HostRepository, InstalledPackage,
+    PackageChange, Page,
 };
 
 const PAGE: i64 = 50;
@@ -46,6 +47,42 @@ fn bytes(n: u64) -> String {
     }
 }
 
+fn update_cell(h: &Host) -> AnyView {
+    match h.updates_state.as_deref() {
+        None => view! { <span class="muted">"—"</span> }.into_any(),
+        Some("ok") if h.update_count == 0 => {
+            view! { <span class="badge ok">"up to date"</span> }.into_any()
+        }
+        Some("ok") => {
+            let total = h.update_count;
+            let sec = h.security_update_count;
+            view! {
+                <span>{total}</span>
+                {(sec > 0).then(|| view! { " " <span class="badge bad">{sec}" security"</span> })}
+            }
+            .into_any()
+        }
+        Some(other) => {
+            let title = h.updates_error.clone().unwrap_or_default();
+            view! { <span class="badge warn" title=title>{other.to_owned()}</span> }.into_any()
+        }
+    }
+}
+
+fn severity_badge(sev: Option<&str>) -> AnyView {
+    match sev {
+        Some(s) => {
+            let cls = match s {
+                "critical" | "important" => "badge bad",
+                "moderate" => "badge warn",
+                _ => "badge",
+            };
+            view! { <span class=cls>{s.to_owned()}</span> }.into_any()
+        }
+        None => "".into_any(),
+    }
+}
+
 /// Fleet summary tiles, shared with the overview page.
 #[component]
 pub fn FleetTiles() -> impl IntoView {
@@ -59,6 +96,9 @@ pub fn FleetTiles() -> impl IntoView {
                     <a class="tile" href="/hosts?state=online"><span class="num">{s.online}</span><span>"Online"</span></a>
                     <a class="tile" href="/hosts?state=offline"><span class="num">{s.offline}</span><span>"Offline"</span></a>
                     <a class="tile" href="/hosts?reboot=1"><span class="num">{s.reboot_required}</span><span>"Reboot required"</span></a>
+                    <a class="tile" href="/hosts?security=1"><span class="num">{s.with_security_updates}</span><span>"Hosts with security updates"</span></a>
+                    <a class="tile"><span class="num">{s.security_updates}</span><span>"Security updates pending"</span></a>
+                    <a class="tile" title="Repository metadata missing or older than 7 days"><span class="num">{s.stale_update_data}</span><span>"Stale update data"</span></a>
                     <a class="tile" href="/hosts?state=revoked"><span class="num">{s.revoked}</span><span>"Revoked"</span></a>
                 </div>
             }
@@ -74,10 +114,17 @@ pub fn HostsPage() -> impl IntoView {
     let search = RwSignal::new(String::new());
     let state = RwSignal::new(initial.get("state").unwrap_or_default());
     let reboot = RwSignal::new(initial.get("reboot").is_some_and(|v| v == "1"));
+    let security = RwSignal::new(initial.get("security").is_some_and(|v| v == "1"));
     let offset = RwSignal::new(0i64);
 
     let hosts = LocalResource::new(move || {
-        let (q, st, rb, off) = (search.get(), state.get(), reboot.get(), offset.get());
+        let (q, st, rb, sec, off) = (
+            search.get(),
+            state.get(),
+            reboot.get(),
+            security.get(),
+            offset.get(),
+        );
         async move {
             let mut url = format!("/hosts?limit={PAGE}&offset={off}");
             if !q.is_empty() {
@@ -88,6 +135,9 @@ pub fn HostsPage() -> impl IntoView {
             }
             if rb {
                 url.push_str("&reboot_required=true");
+            }
+            if sec {
+                url.push_str("&security_updates=true");
             }
             api::get::<Page<Host>>(&url).await
         }
@@ -111,18 +161,23 @@ pub fn HostsPage() -> impl IntoView {
                     on:change=move |e| { offset.set(0); reboot.set(event_target_checked(&e)); }/>
                 " Reboot required"
             </label>
+            <label class="check">
+                <input type="checkbox" prop:checked=move || security.get()
+                    on:change=move |e| { offset.set(0); security.set(event_target_checked(&e)); }/>
+                " Security updates"
+            </label>
         </div>
         <table>
             <thead><tr>
                 <th scope="col">"Host"</th><th scope="col">"State"</th><th scope="col">"Operating system"</th>
-                <th scope="col">"Kernel"</th><th scope="col">"Packages"</th><th scope="col">"Reboot"</th>
+                <th scope="col">"Kernel"</th><th scope="col">"Packages"</th><th scope="col">"Updates"</th><th scope="col">"Reboot"</th>
                 <th scope="col">"Last seen (UTC)"</th><th scope="col">"Agent"</th>
             </tr></thead>
             <tbody>
                 {move || hosts.get().map(|res| match res {
-                    Err(e) => view! { <tr><td colspan="8" class="error">{e.message}</td></tr> }.into_any(),
+                    Err(e) => view! { <tr><td colspan="9" class="error">{e.message}</td></tr> }.into_any(),
                     Ok(page) if page.items.is_empty() => view! {
-                        <tr><td colspan="8" class="muted">"No hosts match. Create an enrollment token to add one."</td></tr>
+                        <tr><td colspan="9" class="muted">"No hosts match. Create an enrollment token to add one."</td></tr>
                     }.into_any(),
                     Ok(page) => page.items.into_iter().map(|h| {
                         let href = format!("/hosts/{}", h.id);
@@ -133,6 +188,7 @@ pub fn HostsPage() -> impl IntoView {
                                 <td>{opt(&h.os_name)}</td>
                                 <td><code>{opt(&h.kernel_version)}</code></td>
                                 <td>{h.package_count}</td>
+                                <td>{update_cell(&h)}</td>
                                 <td>{if h.reboot_required { view! { <span class="badge warn">"required"</span> }.into_any() } else { "—".into_any() }}</td>
                                 <td>{opt_time(&h.last_seen_at)}</td>
                                 <td>{h.agent_version.clone()}</td>
@@ -148,6 +204,7 @@ pub fn HostsPage() -> impl IntoView {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
+    Updates,
     Packages,
     Changes,
     Repositories,
@@ -160,7 +217,7 @@ pub fn HostDetailPage() -> impl IntoView {
     let id = Memo::new(move |_| params.with(|p| p.get("id").unwrap_or_default()));
     let reload = RwSignal::new(0u32);
     let err = RwSignal::new(None::<String>);
-    let tab = RwSignal::new(Tab::Packages);
+    let tab = RwSignal::new(Tab::Updates);
     let detail = LocalResource::new(move || {
         let id = id.get();
         reload.track();
@@ -175,6 +232,7 @@ pub fn HostDetailPage() -> impl IntoView {
             Ok(d) => view! { <HostHeader d=d reload=reload err=err/> }.into_any(),
         })}
         <div class="tabs" role="tablist">
+            <TabButton tab=tab value=Tab::Updates label="Updates"/>
             <TabButton tab=tab value=Tab::Packages label="Packages"/>
             <TabButton tab=tab value=Tab::Changes label="Package history"/>
             <TabButton tab=tab value=Tab::Repositories label="Repositories"/>
@@ -183,6 +241,7 @@ pub fn HostDetailPage() -> impl IntoView {
         {move || {
             let id = id.get();
             match tab.get() {
+                Tab::Updates => view! { <UpdatesTab id=id/> }.into_any(),
                 Tab::Packages => view! { <PackagesTab id=id/> }.into_any(),
                 Tab::Changes => view! { <ChangesTab id=id/> }.into_any(),
                 Tab::Repositories => view! { <ReposTab id=id/> }.into_any(),
@@ -246,6 +305,8 @@ fn HostHeader(
                     <dt>"Architecture"</dt><dd>{opt(&h.architecture)}</dd>
                     <dt>"Package manager"</dt><dd>{opt(&h.package_manager)}</dd>
                     <dt>"Reboot required"</dt><dd>{if h.reboot_required { "yes" } else { "no" }}</dd>
+                    <dt>"Available updates"</dt><dd>{update_cell(&h)}</dd>
+                    <dt>"Repository data from"</dt><dd>{freshness(&h)}</dd>
                 </dl>
             </section>
             <section class="card">
@@ -269,6 +330,80 @@ fn HostHeader(
                 </Show>
             </section>
         </div>
+    }
+}
+
+/// Age of the host's repository metadata; older than 7 days is flagged.
+fn freshness(h: &Host) -> AnyView {
+    let Some(ts) = h.updates_refreshed_at.clone() else {
+        return view! { <span class="muted">"unknown"</span> }.into_any();
+    };
+    let now = String::from(js_sys::Date::new_0().to_iso_string());
+    let age_days = (js_sys::Date::parse(&now) - js_sys::Date::parse(&ts)) / 86_400_000.0;
+    let label = format!("{} UTC", short_time(&ts));
+    if age_days > 7.0 {
+        view! { {label} " " <span class="badge warn">{format!("{age_days:.0} days old")}</span> }
+            .into_any()
+    } else {
+        label.into_any()
+    }
+}
+
+#[component]
+fn UpdatesTab(id: String) -> impl IntoView {
+    let search = RwSignal::new(String::new());
+    let security = RwSignal::new(false);
+    let offset = RwSignal::new(0i64);
+    let ups = LocalResource::new(move || {
+        let (id, q, sec, off) = (id.clone(), search.get(), security.get(), offset.get());
+        async move {
+            api::get::<Page<AvailableUpdate>>(&format!(
+                "/hosts/{}/updates?search={}&security={sec}&limit={PAGE}&offset={off}",
+                api::enc(&id),
+                api::enc(&q)
+            ))
+            .await
+        }
+    });
+    view! {
+        <div class="toolbar">
+            <input type="search" placeholder="Search updates" aria-label="Search updates"
+                on:input=move |e| { offset.set(0); search.set(event_target_value(&e)); }/>
+            <label class="check">
+                <input type="checkbox" prop:checked=move || security.get()
+                    on:change=move |e| { offset.set(0); security.set(event_target_checked(&e)); }/>
+                " Security only"
+            </label>
+        </div>
+        <p class="muted">"From the host's cached repository metadata. Patching arrives in a later sprint."</p>
+        <table>
+            <thead><tr>
+                <th scope="col">"Package"</th><th scope="col">"Installed"</th><th scope="col">"Available"</th>
+                <th scope="col">"Type"</th><th scope="col">"Severity"</th><th scope="col">"Advisories"</th>
+                <th scope="col">"Repository"</th><th scope="col">"Seen since (UTC)"</th>
+            </tr></thead>
+            <tbody>
+                {move || ups.get().map(|res| match res {
+                    Err(e) => view! { <tr><td colspan="8" class="error">{e.message}</td></tr> }.into_any(),
+                    Ok(page) if page.items.is_empty() => view! {
+                        <tr><td colspan="8" class="muted">"No updates available."</td></tr>
+                    }.into_any(),
+                    Ok(page) => page.items.into_iter().map(|u| view! {
+                        <tr>
+                            <td>{format!("{}.{}", u.name, u.arch)}</td>
+                            <td><code>{u.installed_version.clone().unwrap_or_else(|| "new".into())}</code></td>
+                            <td><code>{u.version.clone()}</code></td>
+                            <td>{if u.is_security { view! { <span class="badge bad">"security"</span> }.into_any() } else { view! { <span class="muted">"other"</span> }.into_any() }}</td>
+                            <td>{severity_badge(u.severity.as_deref())}</td>
+                            <td>{u.advisory_ids.join(", ")}</td>
+                            <td>{u.repository.clone().unwrap_or_default()}</td>
+                            <td>{short_time(&u.first_seen_at)}</td>
+                        </tr>
+                    }).collect_view().into_any(),
+                })}
+            </tbody>
+        </table>
+        <Pager total=Signal::derive(move || ups.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/>
     }
 }
 

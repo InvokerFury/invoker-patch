@@ -104,6 +104,18 @@ pub async fn apply_report(
     .execute(&mut **tx)
     .await?;
 
+    if let Some(st) = &report.update_status {
+        sqlx::query(
+            "UPDATE agents SET updates_state = $2, updates_refreshed_at = $3, updates_error = $4 WHERE id = $1",
+        )
+        .bind(agent_id)
+        .bind(&st.state)
+        .bind(st.metadata_refreshed_at.and_then(|t| OffsetDateTime::from_unix_timestamp(t).ok()))
+        .bind(st.error.as_deref())
+        .execute(&mut **tx)
+        .await?;
+    }
+
     if prev_hash.as_deref() == Some(report.inventory_hash.as_str()) {
         return Ok(IngestOutcome {
             unchanged: true,
@@ -297,6 +309,10 @@ pub async fn apply_report(
         .await?;
     }
 
+    if report.update_status.is_some() {
+        replace_updates(tx, agent_id, report).await?;
+    }
+
     sqlx::query("UPDATE agents SET inventory_hash = $2, package_count = $3 WHERE id = $1")
         .bind(agent_id)
         .bind(&report.inventory_hash)
@@ -308,6 +324,166 @@ pub async fn apply_report(
         unchanged: false,
         changes: changes.len(),
         packages: new.len(),
+    })
+}
+
+/// Replace a host's available updates, keeping `first_seen_at` for updates
+/// that are still offered, and record referenced vendor advisories.
+async fn replace_updates(
+    tx: &mut Transaction<'_, Postgres>,
+    agent_id: Uuid,
+    report: &InventoryReport,
+) -> DbResult<()> {
+    let mut uniq: BTreeMap<(&str, &str), &invoker_agent_protocol::AvailableUpdate> =
+        BTreeMap::new();
+    for u in &report.updates {
+        uniq.insert((u.name.as_str(), u.arch.as_str()), u);
+    }
+    let names: Vec<&str> = uniq.keys().map(|k| k.0).collect();
+    let arches: Vec<&str> = uniq.keys().map(|k| k.1).collect();
+    let versions: Vec<&str> = uniq.values().map(|u| u.version.as_str()).collect();
+    let installed: Vec<Option<&str>> = uniq.values().map(|u| u.installed.as_deref()).collect();
+    let repos: Vec<Option<&str>> = uniq.values().map(|u| u.repository.as_deref()).collect();
+    let security: Vec<bool> = uniq.values().map(|u| u.security).collect();
+    // Postgres has no ragged arrays; pass advisory ids as one comma-joined
+    // string per row (ids never contain commas: validated text, vendor format).
+    let advisories: Vec<String> = uniq
+        .values()
+        .map(|u| {
+            u.advisories
+                .iter()
+                .map(|a| a.id.replace(',', ""))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect();
+
+    sqlx::query(
+        "DELETE FROM package_updates pu WHERE pu.agent_id = $1 AND NOT EXISTS ( \
+           SELECT 1 FROM unnest($2::text[], $3::text[]) AS n(name, arch) \
+           WHERE n.name = pu.name AND n.arch = pu.arch)",
+    )
+    .bind(agent_id)
+    .bind(&names)
+    .bind(&arches)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO package_updates (agent_id, name, arch, version, installed_version, repository, is_security, advisory_ids) \
+         SELECT $1, n.name, n.arch, n.version, n.installed, n.repo, n.sec, \
+                CASE WHEN n.adv = '' THEN '{}'::text[] ELSE string_to_array(n.adv, ',') END \
+         FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::bool[], $8::text[]) \
+           AS n(name, arch, version, installed, repo, sec, adv) \
+         ON CONFLICT (agent_id, name, arch) DO UPDATE SET version = EXCLUDED.version, \
+           installed_version = EXCLUDED.installed_version, repository = EXCLUDED.repository, \
+           is_security = EXCLUDED.is_security, advisory_ids = EXCLUDED.advisory_ids, \
+           first_seen_at = CASE WHEN package_updates.version = EXCLUDED.version \
+                                THEN package_updates.first_seen_at ELSE now() END",
+    )
+    .bind(agent_id)
+    .bind(&names)
+    .bind(&arches)
+    .bind(&versions)
+    .bind(&installed)
+    .bind(&repos)
+    .bind(&security)
+    .bind(&advisories)
+    .execute(&mut **tx)
+    .await
+    .map_err(DbError::classify)?;
+
+    let mut adv: BTreeMap<&str, &invoker_agent_protocol::AdvisoryRef> = BTreeMap::new();
+    for u in &report.updates {
+        for a in &u.advisories {
+            adv.insert(a.id.as_str(), a);
+        }
+    }
+    if !adv.is_empty() {
+        let ids: Vec<&str> = adv.keys().copied().collect();
+        let kinds: Vec<&str> = adv.values().map(|a| a.kind.as_str()).collect();
+        let sev: Vec<Option<&str>> = adv.values().map(|a| a.severity.as_deref()).collect();
+        sqlx::query(
+            "INSERT INTO vendor_advisories (id, kind, severity) \
+             SELECT * FROM unnest($1::text[], $2::text[], $3::text[]) \
+             ON CONFLICT (id) DO UPDATE SET last_seen_at = now(), \
+               severity = COALESCE(EXCLUDED.severity, vendor_advisories.severity), \
+               kind = CASE WHEN vendor_advisories.kind = 'unknown' THEN EXCLUDED.kind ELSE vendor_advisories.kind END",
+        )
+        .bind(&ids)
+        .bind(&kinds)
+        .bind(&sev)
+        .execute(&mut **tx)
+        .await
+        .map_err(DbError::classify)?;
+    }
+
+    let total = i32::try_from(uniq.len()).unwrap_or(i32::MAX);
+    let sec = i32::try_from(uniq.values().filter(|u| u.security).count()).unwrap_or(i32::MAX);
+    sqlx::query("UPDATE agents SET update_count = $2, security_update_count = $3 WHERE id = $1")
+        .bind(agent_id)
+        .bind(total)
+        .bind(sec)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]
+pub struct AvailableUpdateRow {
+    pub name: String,
+    pub arch: String,
+    pub version: String,
+    pub installed_version: Option<String>,
+    pub repository: Option<String>,
+    pub is_security: bool,
+    pub advisory_ids: Vec<String>,
+    /// Highest vendor severity among the update's advisories.
+    pub severity: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub first_seen_at: OffsetDateTime,
+}
+
+pub async fn list_updates(
+    pool: &PgPool,
+    agent_id: Uuid,
+    search: Option<&str>,
+    security_only: bool,
+    page: PageRequest,
+) -> DbResult<Page<AvailableUpdateRow>> {
+    let page = page.clamped();
+    let pattern = search
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| like_pattern(s.trim()));
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM package_updates WHERE agent_id = $1 \
+           AND ($2::text IS NULL OR name ILIKE $2) AND (NOT $3 OR is_security)",
+    )
+    .bind(agent_id)
+    .bind(pattern.as_deref())
+    .bind(security_only)
+    .fetch_one(pool)
+    .await?;
+    let items = sqlx::query_as::<_, AvailableUpdateRow>(
+        "SELECT pu.name, pu.arch, pu.version, pu.installed_version, pu.repository, pu.is_security, \
+           pu.advisory_ids, pu.first_seen_at, \
+           (SELECT va.severity FROM vendor_advisories va WHERE va.id = ANY(pu.advisory_ids) AND va.severity IS NOT NULL \
+              ORDER BY array_position(ARRAY['critical','important','moderate','low'], va.severity) LIMIT 1) AS severity \
+         FROM package_updates pu WHERE pu.agent_id = $1 \
+           AND ($2::text IS NULL OR pu.name ILIKE $2) AND (NOT $3 OR pu.is_security) \
+         ORDER BY pu.is_security DESC, pu.name, pu.arch LIMIT $4 OFFSET $5",
+    )
+    .bind(agent_id)
+    .bind(pattern.as_deref())
+    .bind(security_only)
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await?;
+    Ok(Page {
+        items,
+        total,
+        limit: page.limit,
+        offset: page.offset,
     })
 }
 

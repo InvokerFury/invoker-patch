@@ -104,6 +104,16 @@ pub struct Host {
     pub package_manager: Option<String>,
     pub reboot_required: bool,
     pub package_count: i32,
+    #[serde(default)]
+    pub update_count: i32,
+    #[serde(default)]
+    pub security_update_count: i32,
+    #[serde(default)]
+    pub updates_state: Option<String>,
+    #[serde(default)]
+    pub updates_refreshed_at: Option<String>,
+    #[serde(default)]
+    pub updates_error: Option<String>,
     pub enrolled_at: String,
     pub last_seen_at: Option<String>,
     pub last_inventory_at: Option<String>,
@@ -136,6 +146,25 @@ pub struct FleetSummary {
     pub offline: i64,
     pub revoked: i64,
     pub reboot_required: i64,
+    #[serde(default)]
+    pub with_security_updates: i64,
+    #[serde(default)]
+    pub security_updates: i64,
+    #[serde(default)]
+    pub stale_update_data: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AvailableUpdate {
+    pub name: String,
+    pub arch: String,
+    pub version: String,
+    pub installed_version: Option<String>,
+    pub repository: Option<String>,
+    pub is_security: bool,
+    pub advisory_ids: Vec<String>,
+    pub severity: Option<String>,
+    pub first_seen_at: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

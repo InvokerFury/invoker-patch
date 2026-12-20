@@ -95,6 +95,37 @@ pub async fn packages(
     ))
 }
 
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct UpdateQuery {
+    /// Case-insensitive match on package name.
+    pub search: Option<String>,
+    /// Only security updates.
+    #[serde(default)]
+    pub security: bool,
+}
+
+/// Updates available to a host, security updates first.
+///
+/// Detection reads the host's cached repository metadata; check the host's
+/// `updates_refreshed_at` for freshness.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/updates", tag = "hosts", params(UpdateQuery, PageRequest),
+    responses((status = 200, body = Page<inventory::AvailableUpdateRow>)))]
+pub async fn updates(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Query(q): Query<UpdateQuery>,
+    Query(page): Query<PageRequest>,
+) -> ApiResult<Json<Page<inventory::AvailableUpdateRow>>> {
+    principal.require(Permission::InventoryRead)?;
+    if q.search.as_deref().is_some_and(|s| s.len() > 256) {
+        return Err(ApiError::validation("search term too long"));
+    }
+    Ok(Json(
+        inventory::list_updates(&state.pool, id, q.search.as_deref(), q.security, page).await?,
+    ))
+}
+
 /// Package change history of a host.
 #[utoipa::path(get, path = "/api/v1/hosts/{id}/package-changes", tag = "hosts", params(PageRequest),
     responses((status = 200, body = Page<inventory::PackageChange>)))]
