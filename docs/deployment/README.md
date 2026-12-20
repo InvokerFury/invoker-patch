@@ -1,0 +1,63 @@
+# Deployment
+
+Invoker Patch ships as one API binary (`invoker-api`) that also serves the WASM
+dashboard, plus PostgreSQL 15+. Always terminate TLS in front of it (nginx,
+HAProxy, Caddy, Traefik) and keep port 8080 private.
+
+## Docker Compose
+
+```bash
+cp deploy/docker/.env.example deploy/docker/.env    # set POSTGRES_PASSWORD (long, random)
+docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env up -d --build
+# create the first administrator (password read from stdin)
+docker compose -f deploy/docker/docker-compose.yml exec -T api \
+  invoker-api create-admin --username admin < /path/to/password-file
+```
+
+The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
+a health check on `/health/ready`. Migrations run automatically at start-up.
+
+## Native (systemd)
+
+1. Build: `cargo build --release -p invoker-api-server` and `deploy/scripts/build-frontend.sh /usr/share/invoker/web`.
+2. Install `target/release/invoker-api` to `/usr/local/bin/`.
+3. `useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin invoker`
+4. Copy `deploy/config.example.toml` to `/etc/invoker/config.toml`.
+5. Create `/etc/invoker/invoker.env` (owner root, mode 0600):
+   `INVOKER_DATABASE__URL=postgres://invoker:<password>@localhost/invoker`
+6. Install `deploy/systemd/invoker-api.service` to `/etc/systemd/system/`, then
+   `systemctl daemon-reload && systemctl enable --now invoker-api`.
+7. `invoker-api --config /etc/invoker/config.toml create-admin --username admin` (password on stdin).
+
+## Configuration
+
+All keys in `deploy/config.example.toml` can be overridden with environment variables:
+`INVOKER_<SECTION>__<KEY>`, e.g. `INVOKER_AUTH__SESSION_IDLE_MINUTES=15`.
+Unknown keys are rejected at start-up. `invoker-api check-config` validates without starting.
+
+Behind a reverse proxy set `server.trusted_proxy_hops = 1` so client IPs in the
+audit log and rate limiter come from `X-Forwarded-For`. Leave it at 0 otherwise,
+or clients can spoof their address.
+
+## Health and metrics
+
+| Endpoint | Use |
+|---|---|
+| `/health/live` | Liveness (process up) |
+| `/health/ready` | Readiness (database reachable) |
+| `/metrics` | Prometheus. Not authenticated: block it at the proxy or restrict by network |
+
+## Backup and restore
+
+```bash
+DATABASE_URL=postgres://... deploy/scripts/backup.sh /var/backups/invoker
+DATABASE_URL=postgres://.../empty_db deploy/scripts/restore.sh /var/backups/invoker/invoker-<ts>.dump
+```
+
+`restore.sh` verifies the SHA-256 checksum and refuses a non-empty target database.
+Test restores regularly.
+
+## Upgrades
+
+Back up, replace the binary or image, restart. Migrations are forward-only and run at
+start-up (set `database.run_migrations = false` to run `invoker-api migrate` manually).
