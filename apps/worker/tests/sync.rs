@@ -703,6 +703,11 @@ async fn osv_full_load_then_incremental_changes(pool: PgPool) {
         "no fix yet"
     );
     assert!(d.history.is_empty(), "initial load writes no history");
+    let only_osv = cves::get(&pool, "CVE-2026-2222")
+        .await
+        .expect("advisory-only CVE gets a catalogue row");
+    assert_eq!(only_osv.cve.sources, vec!["osv_almalinux".to_string()]);
+    assert_eq!(only_osv.advisories.len(), 1);
 
     // Incremental: ALSA-2026:1 gains a fix, ALSA-2026:3 is new, ALSA-2026:2 is withdrawn.
     let a1b = alsa(

@@ -668,6 +668,19 @@ pub async fn apply_osv(
     .fetch_one(&mut **tx)
     .await?;
 
+    // Advisory-only CVEs (not yet in NVD/KEV) still get a catalogue row so
+    // their detail page and history work; NVD fills in the rest later.
+    sqlx::query(
+        "INSERT INTO cves (id, sources) \
+         SELECT DISTINCT c, ARRAY[$1] FROM osv_changed x JOIN osv_in i ON i.id = x.id, unnest(i.cve_ids) c \
+         WHERE i.withdrawn IS NULL \
+         ON CONFLICT (id) DO UPDATE SET sources = array_append(cves.sources, $1), updated_at = now() \
+         WHERE NOT cves.sources @> ARRAY[$1]",
+    )
+    .bind(provider)
+    .execute(&mut **tx)
+    .await?;
+
     let mut new_fixes = 0;
     if record_changes {
         new_fixes = sqlx::query(
@@ -736,7 +749,11 @@ pub struct CveAdvisory {
     pub summary: Option<String>,
     pub severity: Option<String>,
     pub url: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
     pub published_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
     pub withdrawn_at: Option<OffsetDateTime>,
     /// Releases and fixed versions, e.g. `{"distro":"rhel","distro_version":"9","package":"openssl","fixed_version":"1:3.0.7-28.el9_4"}`.
     #[schema(value_type = Vec<Object>)]
