@@ -1,0 +1,136 @@
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{ValidationError, check_text, invalid};
+
+/// Sent once over the public HTTPS API with a one-time enrollment token.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EnrollRequest {
+    pub protocol_version: u32,
+    /// One-time enrollment token issued by an administrator.
+    pub token: String,
+    /// PEM PKCS#10 CSR for the agent's key; the private key never leaves the host.
+    pub csr_pem: String,
+    pub hostname: String,
+    /// `/etc/machine-id`, used to detect re-enrollment of the same host.
+    pub machine_id: String,
+    pub agent_version: String,
+}
+
+impl EnrollRequest {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        check_text("token", &self.token, 128)?;
+        check_text("hostname", &self.hostname, 253)?;
+        check_text("agent_version", &self.agent_version, 64)?;
+        if self.hostname.is_empty() {
+            return Err(invalid("hostname", "empty"));
+        }
+        if !(self.machine_id.len() == 32 && self.machine_id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(invalid("machine_id", "must be 32 hex characters"));
+        }
+        if self.csr_pem.len() > 8192 || !self.csr_pem.contains("BEGIN CERTIFICATE REQUEST") {
+            return Err(invalid("csr_pem", "not a PEM certificate request"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EnrollResponse {
+    pub agent_id: Uuid,
+    /// Client certificate for mTLS, signed by the platform's agent CA.
+    pub certificate_pem: String,
+    /// Agent CA certificate. The agent trusts only this CA on the agent channel.
+    pub ca_certificate_pem: String,
+    /// Base URL of the mTLS agent listener, e.g. `https://patch.example.com:8443`.
+    pub agent_endpoint: String,
+    pub config: AgentConfig,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RenewRequest {
+    pub csr_pem: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RenewResponse {
+    pub certificate_pem: String,
+}
+
+/// Server-controlled agent settings, refreshed on every heartbeat.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentConfig {
+    pub heartbeat_interval_secs: u32,
+    pub inventory_interval_secs: u32,
+    /// Ed25519 public key (base64) that signs jobs for this agent.
+    pub job_signing_key: Option<String>,
+}
+
+impl AgentConfig {
+    /// Clamp intervals so a bad server value cannot make agents spin.
+    pub fn sanitized(mut self) -> Self {
+        self.heartbeat_interval_secs = self.heartbeat_interval_secs.clamp(15, 3600);
+        self.inventory_interval_secs = self.inventory_interval_secs.clamp(300, 86_400);
+        self
+    }
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            heartbeat_interval_secs: 60,
+            inventory_interval_secs: 3600,
+            job_signing_key: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req() -> EnrollRequest {
+        EnrollRequest {
+            protocol_version: 1,
+            token: "ipe_abc".into(),
+            csr_pem: "-----BEGIN CERTIFICATE REQUEST-----\nx\n-----END CERTIFICATE REQUEST-----"
+                .into(),
+            hostname: "web01".into(),
+            machine_id: "0123456789abcdef0123456789abcdef".into(),
+            agent_version: "0.1.0".into(),
+        }
+    }
+
+    #[test]
+    fn valid_request_passes() {
+        assert!(req().validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_bad_fields() {
+        let mut r = req();
+        r.machine_id = "../../etc".into();
+        assert!(r.validate().is_err());
+        let mut r = req();
+        r.hostname = "web\n01".into();
+        assert!(r.validate().is_err());
+        let mut r = req();
+        r.csr_pem = "garbage".into();
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn config_is_clamped() {
+        let c = AgentConfig {
+            heartbeat_interval_secs: 0,
+            inventory_interval_secs: 10,
+            job_signing_key: None,
+        }
+        .sanitized();
+        assert_eq!(
+            (c.heartbeat_interval_secs, c.inventory_interval_secs),
+            (15, 300)
+        );
+    }
+}
