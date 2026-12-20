@@ -1,5 +1,7 @@
 pub mod account;
 pub mod audit;
+pub mod enrollment;
+pub mod hosts;
 pub mod login;
 pub mod overview;
 pub mod roles;

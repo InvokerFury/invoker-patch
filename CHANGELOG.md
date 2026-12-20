@@ -15,6 +15,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   collectors, yum/apt/deb822 repository parsing with credential stripping, reboot detection, offline spool,
   certificate renewal with key rotation, hardened systemd unit and install script.
 - Server revokes an agent's older certificates once a renewed certificate is used.
+- Dashboard: Hosts list with fleet tiles and filters, host detail (system, agent health, packages, package history,
+  repositories, hardware and disks, two-step revoke), Enroll hosts page (create/revoke tokens, one-time secret and
+  install command), fleet summary on the overview.
 
 ### Added (Sprint 1)
 - Sprint 0 repository assessment and architecture decision records (ADR-0001 to ADR-0006).
