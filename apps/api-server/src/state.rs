@@ -5,6 +5,9 @@ use invoker_config::AppConfig;
 use metrics_exporter_prometheus::PrometheusHandle;
 use sqlx::PgPool;
 
+use invoker_agent_protocol::replay::NonceCache;
+use invoker_pki::AgentCa;
+
 use crate::rate_limit::RateLimiter;
 
 #[derive(Clone)]
@@ -16,6 +19,25 @@ pub struct AppState {
     pub login_limiter: Arc<RateLimiter>,
     /// Failed logins per IP across usernames (password spraying), 4x looser to tolerate NAT.
     pub ip_limiter: Arc<RateLimiter>,
+    /// Present when the agent channel is enabled.
+    pub agents: Option<Arc<AgentRuntime>>,
+}
+
+/// Agent-channel state: CA, replay cache and enrollment rate limiter.
+pub struct AgentRuntime {
+    pub ca: AgentCa,
+    pub nonces: NonceCache,
+    pub enroll_limiter: RateLimiter,
+}
+
+impl AgentRuntime {
+    pub fn new(ca: AgentCa) -> Self {
+        Self {
+            ca,
+            nonces: NonceCache::new(200_000),
+            enroll_limiter: RateLimiter::new(20, Duration::from_secs(600)),
+        }
+    }
 }
 
 impl AppState {
@@ -29,6 +51,12 @@ impl AppState {
             metrics,
             login_limiter: Arc::new(limiter),
             ip_limiter: Arc::new(ip_limiter),
+            agents: None,
         }
+    }
+
+    pub fn with_agents(mut self, runtime: AgentRuntime) -> Self {
+        self.agents = Some(Arc::new(runtime));
+        self
     }
 }

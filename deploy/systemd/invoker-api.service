@@ -32,6 +32,9 @@ SystemCallArchitectures=native
 CapabilityBoundingSet=
 AmbientCapabilities=
 ReadOnlyPaths=/usr/share/invoker
+StateDirectory=invoker
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/invoker
 
 [Install]
 WantedBy=multi-user.target

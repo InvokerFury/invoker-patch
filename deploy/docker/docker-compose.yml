@@ -36,8 +36,16 @@ services:
       INVOKER_DATABASE__URL: postgres://invoker:${POSTGRES_PASSWORD}@db:5432/invoker
       INVOKER_AUTH__COOKIE_SECURE: ${INVOKER_COOKIE_SECURE:-true}
       INVOKER_SERVER__TRUSTED_PROXY_HOPS: ${INVOKER_TRUSTED_PROXY_HOPS:-0}
+      INVOKER_AGENT__ENABLED: "true"
+      INVOKER_AGENT__PUBLIC_ENDPOINT: ${INVOKER_AGENT_ENDPOINT:?set INVOKER_AGENT_ENDPOINT in .env}
+      INVOKER_AGENT__SERVER_NAMES: ${INVOKER_AGENT_SERVER_NAMES:-[localhost]}
+      INVOKER_AGENT__PKI_DIR: /var/lib/invoker/pki
     ports:
       - "${INVOKER_HTTP_BIND:-127.0.0.1:8080}:8080"
+      # mTLS agent channel: expose directly (TCP), never through a TLS-terminating proxy.
+      - "${INVOKER_AGENT_BIND:-0.0.0.0:8443}:8443"
+    volumes:
+      - pki:/var/lib/invoker/pki
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -45,6 +53,7 @@ services:
 
 volumes:
   pgdata:
+  pki:
 
 networks:
   backend:

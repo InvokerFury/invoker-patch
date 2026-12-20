@@ -22,6 +22,19 @@ login_max_attempts = 5
 login_window_secs = 900
 password_min_length = 12
 
+[agent]
+# Enable enrollment and the mTLS agent listener.
+enabled = true
+bind = "0.0.0.0:8443"
+# URL agents use for the mTLS channel. Must be reachable from managed hosts.
+public_endpoint = "https://patch.example.com:8443"
+server_names = ["patch.example.com"]
+pki_dir = "/var/lib/invoker/pki"
+cert_validity_days = 30
+heartbeat_interval_secs = 60
+inventory_interval_secs = 3600
+offline_after_secs = 300
+
 [log]
 format = "json"
 filter = "info,sqlx=warn,tower_http=info"

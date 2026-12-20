@@ -1,5 +1,6 @@
 //! Invoker Patch API server library: router, handlers and middleware.
 
+pub mod agent_channel;
 pub mod bootstrap;
 pub mod error;
 pub mod maintenance;

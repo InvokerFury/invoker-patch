@@ -7,6 +7,7 @@ use crate::state::AppState;
 pub mod audit;
 pub mod auth;
 pub mod health;
+pub mod hosts;
 pub mod roles;
 pub mod tokens;
 pub mod users;
@@ -30,6 +31,22 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/permissions", get(roles::permissions))
         .route("/audit-logs", get(audit::list))
+        .route("/hosts", get(hosts::list))
+        .route("/hosts/summary", get(hosts::summary))
+        .route("/hosts/{id}", get(hosts::get))
+        .route("/hosts/{id}/packages", get(hosts::packages))
+        .route("/hosts/{id}/package-changes", get(hosts::package_changes))
+        .route("/hosts/{id}/repositories", get(hosts::repositories))
+        .route("/hosts/{id}/revoke", post(hosts::revoke))
+        .route(
+            "/enrollment-tokens",
+            get(hosts::list_tokens).post(hosts::create_token),
+        )
+        .route(
+            "/enrollment-tokens/{id}",
+            axum::routing::delete(hosts::revoke_token),
+        )
+        .route("/agents/enroll", post(crate::agent_channel::enroll))
         .route("/openapi.json", get(crate::openapi::serve))
         // Unknown API paths must return JSON 404, never the SPA index.
         .fallback(health::not_found)

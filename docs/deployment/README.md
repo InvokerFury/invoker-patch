@@ -29,6 +29,24 @@ a health check on `/health/ready`. Migrations run automatically at start-up.
    `systemctl daemon-reload && systemctl enable --now invoker-api`.
 7. `invoker-api --config /etc/invoker/config.toml create-admin --username admin` (password on stdin).
 
+## Agent channel
+
+Agents enroll over the normal API and then use a separate mTLS listener
+(default port 8443, see [ADR-0007](../architecture/adr/0007-internal-agent-ca.md)).
+
+1. Set `[agent] enabled = true`, `public_endpoint` and `server_names` (or the
+   `INVOKER_AGENT_*` variables in Compose).
+2. Open TCP 8443 from managed hosts to the server. If a load balancer sits in
+   between, it must pass TCP through, not terminate TLS.
+3. Back up `agent.pki_dir` (agent CA and job-signing keys) together with the
+   database. Losing it forces every agent to re-enroll.
+4. In the dashboard, create an enrollment token (Hosts → Enrollment tokens or
+   `POST /api/v1/enrollment-tokens`). The response shows the secret once and the
+   CA fingerprint to pin on the agent.
+
+Revoking a host (`POST /api/v1/hosts/{id}/revoke`) invalidates its certificates
+immediately. A host can re-enroll with a new token; its history is kept.
+
 ## Configuration
 
 All keys in `deploy/config.example.toml` can be overridden with environment variables:

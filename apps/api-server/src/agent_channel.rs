@@ -1,0 +1,450 @@
+//! Agent channel: public enrollment endpoint and the mTLS agent listener.
+//!
+//! Enrollment (`POST /api/v1/agents/enroll`) runs on the normal API port
+//! because the agent has no certificate yet; it is authorised by a one-time
+//! token. Everything afterwards goes over a separate listener that requires
+//! a client certificate issued by the agent CA. Each request is checked
+//! against the database (certificate not revoked, agent active) and for
+//! replay (timestamp + nonce).
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration as StdDuration;
+
+use anyhow::Context;
+use axum::extract::{FromRequestParts, Request, State};
+use axum::http::request::Parts;
+use axum::routing::post;
+use axum::{Extension, Json, Router};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use invoker_agent_protocol::replay::{self, ReplayError};
+use invoker_agent_protocol::{
+    AgentConfig, EnrollRequest, EnrollResponse, Heartbeat, HeartbeatResponse, InventoryReport,
+    PROTOCOL_VERSION, RenewRequest, RenewResponse, headers,
+};
+use invoker_audit::{Actor, ActorType, AuditEvent, Outcome};
+use invoker_auth::token::{self, TokenKind};
+use invoker_database::repo::{agents, enrollment_tokens, inventory};
+use invoker_pki::ClientIdentity;
+use rustls::RootCertStore;
+use rustls::server::WebPkiClientVerifier;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+use time::{Duration, OffsetDateTime};
+use tokio::sync::{Semaphore, watch};
+use tower::{ServiceBuilder, ServiceExt};
+use tower_http::decompression::RequestDecompressionLayer;
+use tower_http::limit::RequestBodyLimitLayer;
+use uuid::Uuid;
+
+use crate::error::{ApiError, ApiResult};
+use crate::principal::RequestContext;
+use crate::state::{AgentRuntime, AppState};
+
+fn runtime(state: &AppState) -> ApiResult<&AgentRuntime> {
+    state
+        .agents
+        .as_deref()
+        .ok_or_else(|| ApiError::Unavailable("agent channel is disabled on this server".into()))
+}
+
+fn agent_config(state: &AppState, rt: &AgentRuntime) -> AgentConfig {
+    AgentConfig {
+        heartbeat_interval_secs: state.cfg.agent.heartbeat_interval_secs,
+        inventory_interval_secs: state.cfg.agent.inventory_interval_secs,
+        job_signing_key: Some(rt.ca.job_verifying_key_b64()),
+    }
+    .sanitized()
+}
+
+fn agent_actor(agent_id: Uuid, name: &str, ctx: &RequestContext) -> Actor {
+    Actor {
+        kind: ActorType::Agent,
+        id: Some(agent_id),
+        name: Some(name.to_owned()),
+        client_ip: ctx.client_ip,
+        request_id: ctx.request_id.clone(),
+    }
+}
+
+/// Enroll a host with a one-time token and receive a client certificate.
+#[utoipa::path(post, path = "/api/v1/agents/enroll", tag = "agents",
+    request_body(content = Object, description = "EnrollRequest from crates/agent-protocol"),
+    responses((status = 200, description = "Enrolled"), (status = 401, body = crate::error::ErrorBody)))]
+pub async fn enroll(
+    State(state): State<AppState>,
+    ctx: RequestContext,
+    Json(req): Json<EnrollRequest>,
+) -> ApiResult<Json<EnrollResponse>> {
+    let rt = runtime(&state)?;
+    let ip_key = ctx.client_ip.map(|i| i.to_string()).unwrap_or_default();
+    if let Err(wait) = rt.enroll_limiter.check(&ip_key) {
+        return Err(ApiError::RateLimited(wait.as_secs().max(1)));
+    }
+    if req.protocol_version != PROTOCOL_VERSION {
+        return Err(ApiError::validation(format!(
+            "unsupported protocol version {}",
+            req.protocol_version
+        )));
+    }
+    req.validate()
+        .map_err(|e| ApiError::validation(e.to_string()))?;
+    if !token::looks_valid(TokenKind::Enrollment, &req.token) {
+        rt.enroll_limiter.fail(&ip_key);
+        return Err(ApiError::InvalidCredentials);
+    }
+
+    let mut tx = state.pool.begin().await?;
+    let Some(token_id) =
+        enrollment_tokens::consume(&mut *tx, &token::hash_token(&req.token)).await?
+    else {
+        drop(tx);
+        rt.enroll_limiter.fail(&ip_key);
+        invoker_audit::record_detached(
+            &state.pool,
+            &ctx.anonymous_actor(Some(req.hostname.clone())),
+            &AuditEvent::new("agents.enroll").outcome(Outcome::Failure),
+        )
+        .await;
+        return Err(ApiError::InvalidCredentials);
+    };
+    let (agent_id, reenrolled) = agents::upsert_enrolled(
+        &mut tx,
+        &req.machine_id.to_lowercase(),
+        &req.hostname,
+        &req.agent_version,
+        token_id,
+    )
+    .await?;
+    if reenrolled {
+        agents::revoke_certificates(&mut *tx, agent_id, "re-enrolled").await?;
+    }
+    let issued = rt
+        .ca
+        .sign_agent_csr(
+            &req.csr_pem,
+            agent_id,
+            Duration::days(state.cfg.agent.cert_validity_days),
+        )
+        .map_err(|e| match e {
+            invoker_pki::PkiError::BadCsr => {
+                ApiError::validation("invalid certificate signing request")
+            }
+            other => ApiError::Internal(other.into()),
+        })?;
+    agents::insert_certificate(
+        &mut *tx,
+        agent_id,
+        &agents::NewCertificate {
+            serial_hex: &issued.serial_hex,
+            fingerprint_sha256: &issued.fingerprint_sha256,
+            not_before: issued.not_before,
+            not_after: issued.not_after,
+        },
+    )
+    .await?;
+    invoker_audit::record(
+        &mut *tx,
+        &agent_actor(agent_id, &req.hostname, &ctx),
+        &AuditEvent::new("agents.enroll")
+            .target("agent", agent_id)
+            .details(serde_json::json!({
+                "hostname": req.hostname,
+                "enrollment_token": token_id,
+                "reenrolled": reenrolled,
+                "certificate_serial": issued.serial_hex,
+            })),
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(EnrollResponse {
+        agent_id,
+        certificate_pem: issued.pem,
+        ca_certificate_pem: rt.ca.ca_pem().to_owned(),
+        agent_endpoint: state.cfg.agent.public_endpoint.clone(),
+        config: agent_config(&state, rt),
+    }))
+}
+
+/// An authenticated agent on the mTLS channel.
+#[derive(Clone, Debug)]
+pub struct AgentPrincipal {
+    pub agent_id: Uuid,
+    pub serial_hex: String,
+    pub ctx: RequestContext,
+}
+
+impl FromRequestParts<AppState> for AgentPrincipal {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let rt = runtime(state)?;
+        // Set per connection by the TLS listener after rustls verified the chain.
+        let ident = parts
+            .extensions
+            .get::<ClientIdentity>()
+            .cloned()
+            .ok_or(ApiError::Unauthenticated)?;
+        let header = |n: &str| parts.headers.get(n).and_then(|v| v.to_str().ok());
+        if header(headers::PROTOCOL).and_then(|v| v.parse::<u32>().ok()) != Some(PROTOCOL_VERSION) {
+            return Err(ApiError::validation(
+                "unsupported or missing protocol version",
+            ));
+        }
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let replay_err = |e: ReplayError| ApiError::Forbidden(format!("replay protection: {e}"));
+        replay::check_timestamp(header(headers::TIMESTAMP), now).map_err(replay_err)?;
+        let nonce = replay::check_nonce_format(header(headers::NONCE)).map_err(replay_err)?;
+        if !agents::certificate_is_valid(&state.pool, ident.agent_id, &ident.serial_hex).await? {
+            tracing::warn!(agent = %ident.agent_id, serial = %ident.serial_hex, "rejected revoked or unknown agent certificate");
+            return Err(ApiError::Unauthenticated);
+        }
+        rt.nonces
+            .check_and_insert(&ident.agent_id.to_string(), nonce, now)
+            .map_err(replay_err)?;
+        let mut ctx = RequestContext::from_parts(parts, 0);
+        if let Some(peer) = parts.extensions.get::<PeerAddr>() {
+            ctx.client_ip = Some(peer.0.ip());
+        }
+        Ok(AgentPrincipal {
+            agent_id: ident.agent_id,
+            serial_hex: ident.serial_hex,
+            ctx,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PeerAddr(pub SocketAddr);
+
+async fn heartbeat(
+    State(state): State<AppState>,
+    agent: AgentPrincipal,
+    Json(hb): Json<Heartbeat>,
+) -> ApiResult<Json<HeartbeatResponse>> {
+    let rt = runtime(&state)?;
+    hb.validate()
+        .map_err(|e| ApiError::validation(e.to_string()))?;
+    let health = serde_json::to_value(&hb.health).map_err(|e| ApiError::Internal(e.into()))?;
+    let needs_inventory = agents::record_heartbeat(
+        &state.pool,
+        agent.agent_id,
+        &hb.agent_version,
+        hb.reboot_required,
+        &health,
+    )
+    .await?;
+    Ok(Json(HeartbeatResponse {
+        server_time: OffsetDateTime::now_utc().unix_timestamp(),
+        config: agent_config(&state, rt),
+        inventory_requested: needs_inventory,
+    }))
+}
+
+#[derive(serde::Serialize)]
+struct InventoryAck {
+    unchanged: bool,
+    changes: usize,
+    packages: usize,
+}
+
+async fn inventory_report(
+    State(state): State<AppState>,
+    agent: AgentPrincipal,
+    Json(report): Json<InventoryReport>,
+) -> ApiResult<Json<InventoryAck>> {
+    report
+        .validate()
+        .map_err(|e| ApiError::validation(e.to_string()))?;
+    let mut tx = state.pool.begin().await?;
+    let out = inventory::apply_report(&mut tx, agent.agent_id, &report).await?;
+    if !out.unchanged && out.changes > 0 {
+        invoker_audit::record(
+            &mut *tx,
+            &agent_actor(agent.agent_id, &report.facts.hostname, &agent.ctx),
+            &AuditEvent::new("inventory.changed")
+                .target("agent", agent.agent_id)
+                .details(serde_json::json!({ "changes": out.changes, "packages": out.packages })),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    metrics::counter!("invoker_inventory_reports_total", "unchanged" => out.unchanged.to_string())
+        .increment(1);
+    Ok(Json(InventoryAck {
+        unchanged: out.unchanged,
+        changes: out.changes,
+        packages: out.packages,
+    }))
+}
+
+async fn renew(
+    State(state): State<AppState>,
+    agent: AgentPrincipal,
+    Json(req): Json<RenewRequest>,
+) -> ApiResult<Json<RenewResponse>> {
+    let rt = runtime(&state)?;
+    if req.csr_pem.len() > 8192 {
+        return Err(ApiError::validation("CSR too large"));
+    }
+    let issued = rt
+        .ca
+        .sign_agent_csr(
+            &req.csr_pem,
+            agent.agent_id,
+            Duration::days(state.cfg.agent.cert_validity_days),
+        )
+        .map_err(|_| ApiError::validation("invalid certificate signing request"))?;
+    let mut tx = state.pool.begin().await?;
+    agents::insert_certificate(
+        &mut *tx,
+        agent.agent_id,
+        &agents::NewCertificate {
+            serial_hex: &issued.serial_hex,
+            fingerprint_sha256: &issued.fingerprint_sha256,
+            not_before: issued.not_before,
+            not_after: issued.not_after,
+        },
+    )
+    .await?;
+    invoker_audit::record(
+        &mut *tx,
+        &agent_actor(agent.agent_id, "agent", &agent.ctx),
+        &AuditEvent::new("agents.certificate_renew")
+            .target("agent", agent.agent_id)
+            .details(serde_json::json!({
+                "previous_serial": agent.serial_hex,
+                "new_serial": issued.serial_hex,
+            })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(RenewResponse {
+        certificate_pem: issued.pem,
+    }))
+}
+
+/// Routes served on the mTLS listener.
+pub fn agent_router(state: AppState) -> Router {
+    let max_body = state.cfg.agent.max_body_bytes;
+    Router::new()
+        .route(invoker_agent_protocol::paths::HEARTBEAT, post(heartbeat))
+        .route(
+            invoker_agent_protocol::paths::INVENTORY,
+            post(inventory_report),
+        )
+        .route(invoker_agent_protocol::paths::RENEW, post(renew))
+        .fallback(crate::routes::health::not_found)
+        .with_state(state)
+        // Limit applies to the decompressed body (gzip bombs).
+        .layer(
+            ServiceBuilder::new()
+                .layer(RequestDecompressionLayer::new())
+                .layer(RequestBodyLimitLayer::new(max_body)),
+        )
+}
+
+/// Build the rustls server config: our server cert, client certs required
+/// and verified against the agent CA.
+pub fn tls_config(state: &AppState) -> anyhow::Result<rustls::ServerConfig> {
+    let rt = state.agents.as_deref().context("agent channel disabled")?;
+    // ring keeps the build free of a C toolchain dependency and matches the
+    // agent; it lacks post-quantum key exchange (tracked for Sprint 10).
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(rt.ca.ca_der().to_vec()))?;
+    let verifier =
+        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;
+    let (chain_pem, key_pem) = rt
+        .ca
+        .issue_server_cert(&state.cfg.agent.server_names, Duration::days(90))?;
+    let chain: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_slice_iter(chain_pem.as_bytes()).collect::<Result<_, _>>()?;
+    let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())?;
+    let mut cfg = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(chain, key)?;
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(cfg)
+}
+
+/// Run the mTLS listener until `shutdown` flips to true.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    state: AppState,
+    mut shutdown: watch::Receiver<bool>,
+) -> anyhow::Result<()> {
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(&state)?));
+    let app = agent_router(state.clone());
+    let permits = Arc::new(Semaphore::new(state.cfg.agent.max_connections));
+    loop {
+        let (tcp, peer) = tokio::select! {
+            res = listener.accept() => match res {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::warn!(error = %e, "agent listener accept failed");
+                    tokio::time::sleep(StdDuration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            _ = shutdown.changed() => break,
+        };
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            tracing::warn!(%peer, "agent connection limit reached; dropping connection");
+            continue;
+        };
+        let acceptor = acceptor.clone();
+        let app = app.clone();
+        let mut conn_shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let tls = match tokio::time::timeout(StdDuration::from_secs(10), acceptor.accept(tcp))
+                .await
+            {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    tracing::debug!(%peer, error = %e, "agent TLS handshake failed");
+                    return;
+                }
+                Err(_) => return,
+            };
+            let ident = tls
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|c| c.first())
+                .map(|c| invoker_pki::client_identity(c.as_ref()));
+            let ident = match ident {
+                Some(Ok(i)) => i,
+                _ => {
+                    tracing::warn!(%peer, "agent connection without a usable client certificate");
+                    return;
+                }
+            };
+            let svc = app.layer(Extension(ident)).layer(Extension(PeerAddr(peer)));
+            let hyper_svc =
+                hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                    svc.clone().oneshot(req.map(axum::body::Body::new))
+                });
+            let builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+            let conn = builder.serve_connection_with_upgrades(TokioIo::new(tls), hyper_svc);
+            tokio::pin!(conn);
+            tokio::select! {
+                res = conn.as_mut() => {
+                    if let Err(e) = res {
+                        tracing::debug!(%peer, error = %e, "agent connection ended with error");
+                    }
+                }
+                _ = conn_shutdown.changed() => {
+                    conn.as_mut().graceful_shutdown();
+                    let _ = conn.await;
+                }
+            }
+        });
+    }
+    tracing::info!("agent listener stopped");
+    Ok(())
+}

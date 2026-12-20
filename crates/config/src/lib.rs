@@ -137,6 +137,49 @@ impl Default for LogConfig {
     }
 }
 
+/// Agent channel (mTLS listener) and enrollment settings.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentChannelConfig {
+    /// Enable agent enrollment and the mTLS agent listener.
+    pub enabled: bool,
+    /// Socket address of the mTLS listener (separate from the dashboard API).
+    pub bind: SocketAddr,
+    /// URL agents use to reach the listener, e.g. `https://patch.example.com:8443`.
+    pub public_endpoint: String,
+    /// DNS names / IPs placed in the listener's server certificate.
+    pub server_names: Vec<String>,
+    /// Directory holding the agent CA and job-signing keys (mode 0700).
+    pub pki_dir: PathBuf,
+    /// Lifetime of agent client certificates; agents renew at two thirds.
+    pub cert_validity_days: i64,
+    pub heartbeat_interval_secs: u32,
+    pub inventory_interval_secs: u32,
+    /// An agent is shown offline after this long without a heartbeat.
+    pub offline_after_secs: i64,
+    /// Maximum decompressed request body on the agent channel.
+    pub max_body_bytes: usize,
+    pub max_connections: usize,
+}
+
+impl Default for AgentChannelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: SocketAddr::from(([0, 0, 0, 0], 8443)),
+            public_endpoint: String::new(),
+            server_names: vec!["localhost".into()],
+            pki_dir: PathBuf::from("/var/lib/invoker/pki"),
+            cert_validity_days: 30,
+            heartbeat_interval_secs: 60,
+            inventory_interval_secs: 3600,
+            offline_after_secs: 300,
+            max_body_bytes: 32 * 1024 * 1024,
+            max_connections: 4096,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
@@ -144,6 +187,7 @@ pub struct AppConfig {
     pub database: DatabaseConfig,
     pub auth: AuthConfig,
     pub log: LogConfig,
+    pub agent: AgentChannelConfig,
 }
 
 impl AppConfig {
@@ -192,6 +236,22 @@ impl AppConfig {
         }
         if self.server.max_body_bytes < 1024 {
             return invalid("server.max_body_bytes is too small");
+        }
+        if self.agent.enabled {
+            if !self.agent.public_endpoint.starts_with("https://") {
+                return invalid(
+                    "agent.public_endpoint must be an https:// URL when agents are enabled",
+                );
+            }
+            if self.agent.server_names.is_empty() {
+                return invalid("agent.server_names must not be empty");
+            }
+            if !(1..=397).contains(&self.agent.cert_validity_days) {
+                return invalid("agent.cert_validity_days must be between 1 and 397");
+            }
+            if self.agent.max_connections == 0 {
+                return invalid("agent.max_connections must be positive");
+            }
         }
         Ok(())
     }
@@ -245,6 +305,16 @@ mod tests {
         cfg.database.url = "postgres://x/y".into();
         cfg.auth.password_min_length = 8;
         assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn agent_channel_requires_https_endpoint() {
+        let mut cfg = AppConfig::default();
+        cfg.database.url = "postgres://x/y".into();
+        cfg.agent.enabled = true;
+        assert!(cfg.validate().is_err());
+        cfg.agent.public_endpoint = "https://patch.example.com:8443".into();
+        assert!(cfg.validate().is_ok());
     }
 
     #[test]
