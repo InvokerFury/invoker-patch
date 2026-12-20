@@ -1,0 +1,325 @@
+//! Host facts, heartbeats and inventory reports sent by agents.
+
+use invoker_package_inventory::{Package, PackageFormat};
+use serde::{Deserialize, Serialize};
+
+use crate::{AgentConfig, ValidationError, check_text, invalid};
+
+pub const MAX_PACKAGES: usize = 30_000;
+pub const MAX_REPOSITORIES: usize = 500;
+pub const MAX_DISKS: usize = 128;
+pub const MAX_ADDRESSES: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PackageManager {
+    Dnf,
+    Yum,
+    Apt,
+}
+
+impl PackageManager {
+    pub fn format(self) -> PackageFormat {
+        match self {
+            PackageManager::Dnf | PackageManager::Yum => PackageFormat::Rpm,
+            PackageManager::Apt => PackageFormat::Deb,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PackageManager::Dnf => "dnf",
+            PackageManager::Yum => "yum",
+            PackageManager::Apt => "apt",
+        }
+    }
+}
+
+/// Parsed `/etc/os-release`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OsInfo {
+    /// `ID`, e.g. `rhel`, `rocky`, `almalinux`, `ol`, `centos`, `debian`, `ubuntu`.
+    pub id: String,
+    /// `ID_LIKE` entries.
+    pub id_like: Vec<String>,
+    pub name: String,
+    /// `VERSION_ID`, e.g. `9.4`, `22.04`, `12`.
+    pub version_id: String,
+    pub pretty_name: String,
+    /// `VERSION_CODENAME` when present (Debian/Ubuntu).
+    pub codename: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CpuInfo {
+    pub model: String,
+    pub logical_cores: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DiskInfo {
+    pub mount_point: String,
+    pub filesystem: String,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repository {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    /// Base URL or mirror list, with any credentials stripped by the agent.
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HostFacts {
+    pub hostname: String,
+    pub fqdn: Option<String>,
+    pub machine_id: String,
+    pub os: OsInfo,
+    pub kernel_version: String,
+    pub architecture: String,
+    pub cpu: CpuInfo,
+    pub memory_total_bytes: u64,
+    pub memory_available_bytes: u64,
+    pub disks: Vec<DiskInfo>,
+    pub ip_addresses: Vec<String>,
+    pub package_manager: Option<PackageManager>,
+    pub reboot_required: bool,
+    pub uptime_secs: u64,
+}
+
+impl HostFacts {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        check_text("hostname", &self.hostname, 253)?;
+        if let Some(f) = &self.fqdn {
+            check_text("fqdn", f, 253)?;
+        }
+        for (field, v, max) in [
+            ("os.id", &self.os.id, 64),
+            ("os.name", &self.os.name, 128),
+            ("os.version_id", &self.os.version_id, 64),
+            ("os.pretty_name", &self.os.pretty_name, 256),
+            ("kernel_version", &self.kernel_version, 256),
+            ("architecture", &self.architecture, 32),
+            ("cpu.model", &self.cpu.model, 256),
+        ] {
+            check_text(field, v, max)?;
+        }
+        if self.disks.len() > MAX_DISKS {
+            return Err(invalid("disks", "too many entries"));
+        }
+        for d in &self.disks {
+            check_text("disks.mount_point", &d.mount_point, 4096)?;
+            check_text("disks.filesystem", &d.filesystem, 64)?;
+        }
+        if self.ip_addresses.len() > MAX_ADDRESSES {
+            return Err(invalid("ip_addresses", "too many entries"));
+        }
+        for a in &self.ip_addresses {
+            a.parse::<std::net::IpAddr>()
+                .map_err(|_| invalid("ip_addresses", "not an IP address"))?;
+        }
+        Ok(())
+    }
+}
+
+/// Self-reported agent health, sent with every heartbeat.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentHealth {
+    /// Unix time of the last successful inventory upload.
+    pub last_inventory_at: Option<i64>,
+    /// Reports waiting in the offline spool.
+    pub spooled_reports: u32,
+    /// Most recent collection or delivery error, if any.
+    pub last_error: Option<String>,
+    /// Resident memory of the agent process in bytes.
+    pub rss_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Heartbeat {
+    pub agent_version: String,
+    pub uptime_secs: u64,
+    pub reboot_required: bool,
+    pub load_average: [f32; 3],
+    pub health: AgentHealth,
+}
+
+impl Heartbeat {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        check_text("agent_version", &self.agent_version, 64)?;
+        if let Some(e) = &self.health.last_error {
+            check_text("health.last_error", e, 2048)?;
+        }
+        if self.load_average.iter().any(|l| !l.is_finite() || *l < 0.0) {
+            return Err(invalid("load_average", "must be finite and non-negative"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HeartbeatResponse {
+    /// Server Unix time, lets agents detect clock skew.
+    pub server_time: i64,
+    pub config: AgentConfig,
+    /// Server asks for a fresh inventory (e.g. after a patch job).
+    pub inventory_requested: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InventoryReport {
+    pub collected_at: i64,
+    pub facts: HostFacts,
+    pub format: PackageFormat,
+    pub packages: Vec<Package>,
+    pub repositories: Vec<Repository>,
+    /// SHA-256 over the sorted package list, lets the server skip unchanged inventories.
+    pub inventory_hash: String,
+}
+
+impl InventoryReport {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        self.facts.validate()?;
+        if let Some(pm) = self.facts.package_manager
+            && pm.format() != self.format
+        {
+            return Err(invalid("format", "does not match package manager"));
+        }
+        if self.packages.len() > MAX_PACKAGES {
+            return Err(invalid("packages", format!("more than {MAX_PACKAGES}")));
+        }
+        if self.repositories.len() > MAX_REPOSITORIES {
+            return Err(invalid("repositories", "too many entries"));
+        }
+        if !(self.inventory_hash.len() == 64
+            && self.inventory_hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(invalid("inventory_hash", "must be hex SHA-256"));
+        }
+        for p in &self.packages {
+            check_text("packages.name", &p.name, 256)?;
+            if p.name.is_empty() || p.version.is_empty() {
+                return Err(invalid("packages", "empty name or version"));
+            }
+            check_text("packages.version", &p.version, 256)?;
+            check_text("packages.release", &p.release, 256)?;
+            check_text("packages.arch", &p.arch, 32)?;
+            if let Some(r) = &p.repository {
+                check_text("packages.repository", r, 256)?;
+            }
+            if let Some(s) = &p.source_name {
+                check_text("packages.source_name", s, 256)?;
+            }
+        }
+        for r in &self.repositories {
+            check_text("repositories.id", &r.id, 256)?;
+            check_text("repositories.name", &r.name, 512)?;
+            if let Some(u) = &r.url {
+                check_text("repositories.url", u, 2048)?;
+                if u.contains('@')
+                    && u.contains("://")
+                    && u.split("://")
+                        .nth(1)
+                        .is_some_and(|rest| rest.split('/').next().is_some_and(|h| h.contains('@')))
+                {
+                    return Err(invalid("repositories.url", "must not contain credentials"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub(crate) fn facts() -> HostFacts {
+        HostFacts {
+            hostname: "web01".into(),
+            fqdn: Some("web01.example.com".into()),
+            machine_id: "0123456789abcdef0123456789abcdef".into(),
+            os: OsInfo {
+                id: "rocky".into(),
+                version_id: "9.4".into(),
+                ..Default::default()
+            },
+            kernel_version: "5.14.0-427.13.1.el9_4.x86_64".into(),
+            architecture: "x86_64".into(),
+            cpu: CpuInfo {
+                model: "Xeon".into(),
+                logical_cores: 4,
+            },
+            memory_total_bytes: 8 << 30,
+            memory_available_bytes: 4 << 30,
+            disks: vec![],
+            ip_addresses: vec!["10.0.0.5".into()],
+            package_manager: Some(PackageManager::Dnf),
+            reboot_required: false,
+            uptime_secs: 100,
+        }
+    }
+
+    fn report() -> InventoryReport {
+        InventoryReport {
+            collected_at: 0,
+            facts: facts(),
+            format: PackageFormat::Rpm,
+            packages: vec![Package {
+                name: "bash".into(),
+                epoch: None,
+                version: "5.1.8".into(),
+                release: "9.el9".into(),
+                arch: "x86_64".into(),
+                repository: Some("baseos".into()),
+                installed_at: None,
+                source_name: None,
+            }],
+            repositories: vec![Repository {
+                id: "baseos".into(),
+                name: "BaseOS".into(),
+                enabled: true,
+                url: Some("https://mirror/baseos".into()),
+            }],
+            inventory_hash: "a".repeat(64),
+        }
+    }
+
+    #[test]
+    fn valid_report() {
+        assert!(report().validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_format_mismatch_and_bad_ip() {
+        let mut r = report();
+        r.format = PackageFormat::Deb;
+        assert!(r.validate().is_err());
+        let mut r = report();
+        r.facts.ip_addresses = vec!["not-ip".into()];
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_repo_credentials() {
+        let mut r = report();
+        r.repositories[0].url = Some("https://user:pass@mirror/baseos".into());
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn heartbeat_rejects_nan_load() {
+        let hb = Heartbeat {
+            agent_version: "0.1".into(),
+            uptime_secs: 1,
+            reboot_required: false,
+            load_average: [f32::NAN, 0.0, 0.0],
+            health: AgentHealth::default(),
+        };
+        assert!(hb.validate().is_err());
+    }
+}

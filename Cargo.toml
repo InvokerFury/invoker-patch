@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/api-server",
     "apps/web-frontend",
+    "crates/agent-protocol",
     "crates/audit",
     "crates/auth",
     "crates/config",
@@ -13,6 +14,7 @@ members = [
 ]
 default-members = [
     "apps/api-server",
+    "crates/agent-protocol",
     "crates/audit",
     "crates/auth",
     "crates/config",
@@ -31,6 +33,7 @@ repository = "https://github.com/InvokerFury/invoker-patch"
 publish = false
 
 [workspace.dependencies]
+invoker-agent-protocol = { path = "crates/agent-protocol" }
 invoker-audit = { path = "crates/audit" }
 invoker-auth = { path = "crates/auth" }
 invoker-config = { path = "crates/config" }
