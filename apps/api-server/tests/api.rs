@@ -545,12 +545,17 @@ async fn cve_intelligence_endpoints(pool: PgPool) {
     }
     let (_, body) = c.get("/api/v1/intel/sources").await;
     assert_eq!(body["current"], true, "{body}");
+    assert!(body["sources"][0]["last_success_at"].is_string(), "{body}");
+    assert!(body["sources"][0]["next_run_at"].is_string());
     assert_eq!(body["sources"].as_array().map(Vec::len), Some(2));
 
     let (s, page) = c.get("/api/v1/cves?kev=true").await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(page["total"], 1);
     assert_eq!(page["items"][0]["id"], "CVE-2024-3094");
+    // Dates and timestamps are ISO strings, not serde tuples.
+    assert_eq!(page["items"][0]["kev_date_added"], "2026-12-01");
+    assert!(page["items"][0]["updated_at"].is_string());
     let (_, page) = c.get("/api/v1/cves?search=cve-2023").await;
     assert_eq!(page["total"], 1);
     let (_, page) = c.get("/api/v1/cves?search=%25").await;
@@ -572,6 +577,8 @@ async fn cve_intelligence_endpoints(pool: PgPool) {
         "stored as data"
     );
     assert_eq!(cve["history"][0]["field"], "kev");
+    assert!(cve["history"][0]["changed_at"].is_string());
+    assert_eq!(cve["epss_date"], "2026-12-01");
     assert_eq!(
         c.get("/api/v1/cves/not-a-cve").await.0,
         StatusCode::NOT_FOUND
