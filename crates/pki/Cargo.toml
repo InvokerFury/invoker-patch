@@ -9,7 +9,7 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
-ed25519-dalek = { version = "2", features = ["pkcs8", "pem"] }
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
 getrandom.workspace = true
 hex.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring", "x509-parser"] }
