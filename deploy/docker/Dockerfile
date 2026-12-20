@@ -14,14 +14,15 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin invoker
+ && useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin invoker \
+ && install -d -o invoker -g invoker -m 0700 /var/lib/invoker/pki
 COPY --from=build /out/invoker-api /usr/local/bin/invoker-api
 COPY --from=build /out/web /usr/share/invoker/web
 ENV INVOKER_SERVER__BIND=0.0.0.0:8080 \
     INVOKER_SERVER__FRONTEND_DIR=/usr/share/invoker/web \
     INVOKER_LOG__FORMAT=json
 USER invoker
-EXPOSE 8080
+EXPOSE 8080 8443
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD curl -fsS http://127.0.0.1:8080/health/ready || exit 1
 ENTRYPOINT ["/usr/local/bin/invoker-api"]
