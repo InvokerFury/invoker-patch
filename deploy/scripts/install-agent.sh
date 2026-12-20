@@ -1,0 +1,44 @@
+#!/bin/sh
+# Install the Invoker Patch agent from a local binary and enroll this host.
+#
+#   sudo INVOKER_ENROLL_TOKEN=ipe_... ./install-agent.sh \
+#       --binary ./invoker-agent --server https://patch.example.com \
+#       --ca-fingerprint <sha256 shown when the token was created>
+#
+# The token is read from the environment so it does not show up in `ps`
+# or shell history. Nothing is downloaded by this script.
+set -eu
+
+BINARY=""
+SERVER=""
+FINGERPRINT=""
+API_CA=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --binary) BINARY="$2"; shift 2 ;;
+        --server) SERVER="$2"; shift 2 ;;
+        --ca-fingerprint) FINGERPRINT="$2"; shift 2 ;;
+        --api-ca-file) API_CA="$2"; shift 2 ;;
+        *) echo "unknown option: $1" >&2; exit 2 ;;
+    esac
+done
+
+[ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
+[ -n "$BINARY" ] && [ -x "$BINARY" ] || { echo "--binary must point to the invoker-agent executable" >&2; exit 2; }
+[ -n "$SERVER" ] || { echo "--server is required" >&2; exit 2; }
+[ -n "$FINGERPRINT" ] || { echo "--ca-fingerprint is required" >&2; exit 2; }
+[ -n "${INVOKER_ENROLL_TOKEN:-}" ] || { echo "set INVOKER_ENROLL_TOKEN" >&2; exit 2; }
+
+SRC_DIR=$(dirname "$0")
+install -m 0755 "$BINARY" /usr/local/bin/invoker-agent
+install -d -m 0755 /etc/invoker-agent
+[ -f /etc/invoker-agent/agent.toml ] || install -m 0644 "$SRC_DIR/../agent/agent.example.toml" /etc/invoker-agent/agent.toml
+install -m 0644 "$SRC_DIR/../systemd/invoker-agent.service" /etc/systemd/system/invoker-agent.service
+
+set -- --server "$SERVER" --ca-fingerprint "$FINGERPRINT"
+[ -n "$API_CA" ] && set -- "$@" --api-ca-file "$API_CA"
+/usr/local/bin/invoker-agent --config /etc/invoker-agent/agent.toml enroll "$@"
+
+systemctl daemon-reload
+systemctl enable --now invoker-agent
+systemctl --no-pager --lines=5 status invoker-agent || true

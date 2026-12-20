@@ -44,6 +44,8 @@ Agents enroll over the normal API and then use a separate mTLS listener
    `POST /api/v1/enrollment-tokens`). The response shows the secret once and the
    CA fingerprint to pin on the agent.
 
+5. Install the agent on each host: see [agent.md](agent.md).
+
 Revoking a host (`POST /api/v1/hosts/{id}/revoke`) invalidates its certificates
 immediately. A host can re-enroll with a new token; its history is kept.
 

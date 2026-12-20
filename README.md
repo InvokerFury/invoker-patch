@@ -15,7 +15,7 @@ No PatchMon source code is used (see [Sprint 0 assessment](docs/architecture/spr
 |---|---|
 | Sprint 0: assessment, architecture decisions | COMPLETE |
 | Sprint 1: workspace, config, logging, PostgreSQL, Axum API, auth, RBAC, audit, Leptos shell, deployment foundation | TESTED |
-| Sprint 2: Linux agent (enrolment, mTLS, inventory) | TODO |
+| Sprint 2: Linux agent (enrolment, mTLS, inventory) | IMPLEMENTED (in review, PRs #1-#5) |
 | Sprint 3–10: package managers, CVE intelligence, assessment, patching, notifications, dashboard, integrations, hardening | TODO |
 
 See [CHANGELOG.md](CHANGELOG.md) for what each release contains.
@@ -28,12 +28,16 @@ Modular monolith ([ADR-0001](docs/architecture/adr/0001-modular-monolith.md)):
 |---|---|
 | `apps/api-server` | Axum HTTP API (`/api/v1`), serves the dashboard, `invoker-api` CLI |
 | `apps/web-frontend` | Leptos (Rust → WASM) dashboard |
+| `apps/linux-agent` | `invoker-agent`, the Linux agent ([docs](docs/deployment/agent.md)) |
 | `crates/config` | Layered TOML + `INVOKER_*` environment configuration |
 | `crates/observability` | Structured logging (JSON), Prometheus metrics |
 | `crates/database` | PostgreSQL pool, embedded migrations, identity repositories |
 | `crates/auth` | Argon2id passwords, password policy, opaque tokens |
 | `crates/rbac` | Permission catalogue and built-in roles |
 | `crates/audit` | Append-only audit trail |
+| `crates/package-inventory` | Package model, RPM and dpkg version comparison, inventory diff |
+| `crates/agent-protocol` | Agent wire protocol, typed signed jobs, replay protection |
+| `crates/pki` | Internal agent CA and job-signing key |
 | `migrations/` | SQLx migrations (applied automatically on start) |
 | `deploy/` | Dockerfile, Compose, systemd unit, backup/restore scripts |
 

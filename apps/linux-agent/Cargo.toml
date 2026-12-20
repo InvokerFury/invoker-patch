@@ -1,0 +1,44 @@
+[package]
+name = "invoker-agent"
+description = "Invoker Patch Linux agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "invoker-agent"
+path = "src/main.rs"
+
+[dependencies]
+invoker-agent-protocol.workspace = true
+invoker-package-inventory.workspace = true
+invoker-pki.workspace = true
+
+anyhow.workspace = true
+clap.workspace = true
+flate2 = "1"
+getrandom.workspace = true
+hex.workspace = true
+if-addrs = "0.16"
+reqwest.workspace = true
+rustix = { version = "1", features = ["fs"] }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["process", "fs", "io-util"] }
+toml = "1"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url = "2"
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
