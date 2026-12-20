@@ -1,0 +1,14 @@
+title = "invoker-patch gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "invoker-api-token"
+description = "Invoker Patch API or session token"
+regex = '''\bip[stc]_[A-Za-z0-9_-]{43}\b'''
+
+# Integration-test fixtures contain throwaway passwords for ephemeral test databases.
+[allowlist]
+description = "test fixtures and build output"
+paths = ['''apps/[^/]+/tests/.*\.rs$''', '''^target/''']

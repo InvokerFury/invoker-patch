@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, main, "release/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  WASM_BINDGEN_VERSION: 0.2.130
+
+jobs:
+  fmt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  clippy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (server crates)
+        run: cargo clippy --locked --workspace --exclude invoker-web --all-targets -- -D warnings
+      - name: Clippy (WASM frontend)
+        run: cargo clippy --locked -p invoker-web --target wasm32-unknown-unknown -- -D warnings
+
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: invoker
+          POSTGRES_PASSWORD: invoker-ci
+          POSTGRES_DB: invoker
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U invoker" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://invoker:invoker-ci@localhost:5432/invoker
+      INVOKER_DATABASE__URL: postgres://invoker:invoker-ci@localhost:5432/invoker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Unit and integration tests
+        run: cargo test --locked --workspace --exclude invoker-web
+      - name: Migrations apply cleanly and are idempotent
+        run: |
+          cargo run --locked -q -p invoker-api-server -- migrate
+          cargo run --locked -q -p invoker-api-server -- migrate
+      - name: OpenAPI document generates
+        run: cargo run --locked -q -p invoker-api-server -- openapi > openapi.json && test -s openapi.json
+
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
+      - run: ./deploy/scripts/build-frontend.sh dist/web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist/web
+          retention-days: 7
+
+  security:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-cyclonedx
+      - name: Dependency vulnerability scan
+        run: cargo audit
+      - name: Secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: SBOM (CycloneDX)
+        run: cargo cyclonedx --format json --all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: "**/*.cdx.json"
+          retention-days: 30
+
+  container:
+    runs-on: ubuntu-24.04
+    needs: [test, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build container image (not pushed)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          push: false
+          tags: invoker-patch/api:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
