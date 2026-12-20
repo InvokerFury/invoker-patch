@@ -159,7 +159,9 @@ jobs:
         run: |
           chmod +x invoker-agent
           docker run --rm -v "$PWD/invoker-agent:/usr/local/bin/invoker-agent:ro" "${{ matrix.image }}" \
-            sh -c 'test -s /etc/machine-id || echo 0123456789abcdef0123456789abcdef > /etc/machine-id; invoker-agent --config /nonexistent collect' > report.json
+            sh -c 'test -s /etc/machine-id || echo 0123456789abcdef0123456789abcdef > /etc/machine-id
+                   if command -v dnf >/dev/null; then dnf -q makecache >/dev/null 2>&1; else apt-get update -qq >/dev/null 2>&1; fi
+                   invoker-agent --config /nonexistent collect' > report.json
           python3 - <<'PY'
           import json
           r = json.load(open("report.json"))
@@ -167,8 +169,15 @@ jobs:
           assert r["packages"], "no packages"
           assert f["package_manager"] in ("dnf", "yum", "apt"), f["package_manager"]
           assert f["os"]["id"], "no os id"
+          st = r["update_status"]
+          assert st["state"] == "ok", st
+          ups = r["updates"]
           print(f["os"]["pretty_name"], f["package_manager"], r["format"], len(r["packages"]), "packages",
                 len(r["repositories"]), "repositories", "reboot_required", f["reboot_required"])
+          print("updates:", len(ups), "security:", sum(u["security"] for u in ups),
+                "with advisories:", sum(bool(u["advisories"]) for u in ups), "status:", st)
+          for u in ups[:3]:
+              print("  ", u["name"], u["arch"], u.get("installed"), "->", u["version"], u["advisories"][:2])
           PY
 
   container:

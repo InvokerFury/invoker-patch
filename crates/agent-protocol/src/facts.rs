@@ -9,6 +9,8 @@ pub const MAX_PACKAGES: usize = 30_000;
 pub const MAX_REPOSITORIES: usize = 500;
 pub const MAX_DISKS: usize = 128;
 pub const MAX_ADDRESSES: usize = 64;
+pub const MAX_UPDATES: usize = 10_000;
+pub const MAX_ADVISORIES_PER_UPDATE: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -170,6 +172,44 @@ pub struct HeartbeatResponse {
     pub inventory_requested: bool,
 }
 
+/// Vendor advisory referenced by an available update.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdvisoryRef {
+    /// e.g. `RHSA-2024:1234`, `ALSA-2024:1234`, `USN-6700-1`, `DSA-5678-1`.
+    pub id: String,
+    /// `security`, `bugfix`, `enhancement` or `unknown`.
+    pub kind: String,
+    /// Vendor severity when known: `critical`, `important`, `moderate`, `low`.
+    pub severity: Option<String>,
+}
+
+/// A newer package version that the host's configured repositories offer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvailableUpdate {
+    pub name: String,
+    pub arch: String,
+    /// Candidate version in native notation (`[epoch:]version-release`).
+    pub version: String,
+    /// Installed version in native notation, `None` when the update pulls in a new package.
+    pub installed: Option<String>,
+    pub repository: Option<String>,
+    /// True when the package manager classifies it as a security update.
+    pub security: bool,
+    #[serde(default)]
+    pub advisories: Vec<AdvisoryRef>,
+}
+
+/// Update detection state. Detection only reads cached repository metadata;
+/// it never refreshes it (the OS's own timers do).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateStatus {
+    /// `ok`, `unavailable` (no metadata cache) or `error`.
+    pub state: String,
+    /// When repository metadata was last refreshed on the host (Unix time).
+    pub metadata_refreshed_at: Option<i64>,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct InventoryReport {
     pub collected_at: i64,
@@ -179,6 +219,11 @@ pub struct InventoryReport {
     pub repositories: Vec<Repository>,
     /// SHA-256 over the sorted package list, lets the server skip unchanged inventories.
     pub inventory_hash: String,
+    /// Available updates (protocol 1 agents before 0.2 omit these).
+    #[serde(default)]
+    pub updates: Vec<AvailableUpdate>,
+    #[serde(default)]
+    pub update_status: Option<UpdateStatus>,
 }
 
 impl InventoryReport {
@@ -213,6 +258,51 @@ impl InventoryReport {
             }
             if let Some(s) = &p.source_name {
                 check_text("packages.source_name", s, 256)?;
+            }
+        }
+        if self.updates.len() > MAX_UPDATES {
+            return Err(invalid("updates", "too many entries"));
+        }
+        for u in &self.updates {
+            check_text("updates.name", &u.name, 256)?;
+            check_text("updates.arch", &u.arch, 32)?;
+            check_text("updates.version", &u.version, 256)?;
+            if u.name.is_empty() || u.version.is_empty() {
+                return Err(invalid("updates", "empty name or version"));
+            }
+            if let Some(i) = &u.installed {
+                check_text("updates.installed", i, 256)?;
+            }
+            if let Some(r) = &u.repository {
+                check_text("updates.repository", r, 256)?;
+            }
+            if u.advisories.len() > MAX_ADVISORIES_PER_UPDATE {
+                return Err(invalid("updates.advisories", "too many entries"));
+            }
+            for a in &u.advisories {
+                check_text("advisories.id", &a.id, 128)?;
+                if a.id.is_empty() {
+                    return Err(invalid("advisories.id", "empty"));
+                }
+                if !matches!(
+                    a.kind.as_str(),
+                    "security" | "bugfix" | "enhancement" | "unknown"
+                ) {
+                    return Err(invalid("advisories.kind", "unknown advisory kind"));
+                }
+                if let Some(sev) = &a.severity
+                    && !matches!(sev.as_str(), "critical" | "important" | "moderate" | "low")
+                {
+                    return Err(invalid("advisories.severity", "unknown severity"));
+                }
+            }
+        }
+        if let Some(st) = &self.update_status {
+            if !matches!(st.state.as_str(), "ok" | "unavailable" | "error") {
+                return Err(invalid("update_status.state", "unknown state"));
+            }
+            if let Some(e) = &st.error {
+                check_text("update_status.error", e, 2048)?;
             }
         }
         for r in &self.repositories {
@@ -286,7 +376,48 @@ mod tests {
                 url: Some("https://mirror/baseos".into()),
             }],
             inventory_hash: "a".repeat(64),
+            updates: vec![AvailableUpdate {
+                name: "bash".into(),
+                arch: "x86_64".into(),
+                version: "5.1.8-10.el9".into(),
+                installed: Some("5.1.8-9.el9".into()),
+                repository: Some("baseos".into()),
+                security: true,
+                advisories: vec![AdvisoryRef {
+                    id: "RLSA-2024:1234".into(),
+                    kind: "security".into(),
+                    severity: Some("important".into()),
+                }],
+            }],
+            update_status: Some(UpdateStatus {
+                state: "ok".into(),
+                metadata_refreshed_at: Some(1),
+                error: None,
+            }),
         }
+    }
+
+    #[test]
+    fn rejects_bad_update_fields() {
+        let mut r = report();
+        r.updates[0].advisories[0].severity = Some("apocalyptic".into());
+        assert!(r.validate().is_err());
+        let mut r = report();
+        r.updates[0].advisories[0].kind = "rm -rf".into();
+        assert!(r.validate().is_err());
+        let mut r = report();
+        r.updates[0].name = "bad\nname".into();
+        assert!(r.validate().is_err());
+    }
+
+    #[test]
+    fn old_reports_without_updates_still_parse() {
+        let mut v = serde_json::to_value(report()).expect("json");
+        let obj = v.as_object_mut().expect("object");
+        obj.remove("updates");
+        obj.remove("update_status");
+        let r: InventoryReport = serde_json::from_value(v).expect("parse");
+        assert!(r.updates.is_empty() && r.update_status.is_none());
     }
 
     #[test]

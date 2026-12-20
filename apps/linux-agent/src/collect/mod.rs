@@ -9,12 +9,13 @@ pub mod os;
 pub mod repos;
 pub mod rpm;
 pub mod system;
+pub mod updates;
 
 use std::time::Duration;
 
 use anyhow::{Context, bail};
 use invoker_agent_protocol::{
-    HostFacts, InventoryReport, MAX_PACKAGES, PackageManager, Repository,
+    AvailableUpdate, HostFacts, InventoryReport, MAX_PACKAGES, PackageManager, Repository,
 };
 use invoker_package_inventory::{Package, PackageFormat};
 use sha2::{Digest, Sha256};
@@ -81,6 +82,10 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
         PackageManager::Dnf | PackageManager::Yum => repos::yum_repositories(),
         PackageManager::Apt => repos::apt_repositories(),
     };
+    let detected = updates::detect(pm, &packages, timeout).await;
+    if let Some(e) = &detected.status.error {
+        tracing::warn!(state = %detected.status.state, error = %e, "update detection incomplete");
+    }
     let kernel = system::kernel_version();
     let reboot_required = reboot_required(pm, &packages, &kernel, timeout).await;
     let hostname = system::hostname();
@@ -104,11 +109,13 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
     };
     let report = InventoryReport {
         collected_at: time::OffsetDateTime::now_utc().unix_timestamp(),
-        inventory_hash: inventory_hash(format, &packages, &repositories),
+        inventory_hash: inventory_hash(format, &packages, &repositories, &detected.updates),
         facts,
         format,
         packages,
         repositories,
+        updates: detected.updates,
+        update_status: Some(detected.status),
     };
     report
         .validate()
@@ -147,7 +154,12 @@ pub fn sort_packages(packages: &mut [Package]) {
 
 /// SHA-256 over the canonical package and repository lists. The server skips
 /// package processing when the hash matches the previous report.
-pub fn inventory_hash(format: PackageFormat, packages: &[Package], repos: &[Repository]) -> String {
+pub fn inventory_hash(
+    format: PackageFormat,
+    packages: &[Package],
+    repos: &[Repository],
+    updates: &[AvailableUpdate],
+) -> String {
     let mut h = Sha256::new();
     h.update(format.as_str());
     h.update(b"\n");
@@ -178,6 +190,23 @@ pub fn inventory_hash(format: PackageFormat, packages: &[Package], repos: &[Repo
             .as_bytes(),
         );
     }
+    let mut ups: Vec<&AvailableUpdate> = updates.iter().collect();
+    ups.sort_by(|a, b| (&a.name, &a.arch, &a.version).cmp(&(&b.name, &b.arch, &b.version)));
+    for u in ups {
+        h.update(format!("u\t{}\t{}\t{}\t{}\t", u.name, u.arch, u.version, u.security).as_bytes());
+        for a in &u.advisories {
+            h.update(
+                format!(
+                    "{}/{}/{};",
+                    a.id,
+                    a.kind,
+                    a.severity.as_deref().unwrap_or("")
+                )
+                .as_bytes(),
+            );
+        }
+        h.update(b"\n");
+    }
     hex::encode(h.finalize())
 }
 
@@ -204,13 +233,13 @@ mod tests {
         let mut b = vec![pkg("bash", "5.1"), pkg("zlib", "1.2")];
         sort_packages(&mut a);
         sort_packages(&mut b);
-        let h1 = inventory_hash(PackageFormat::Rpm, &a, &[]);
-        assert_eq!(h1, inventory_hash(PackageFormat::Rpm, &b, &[]));
+        let h1 = inventory_hash(PackageFormat::Rpm, &a, &[], &[]);
+        assert_eq!(h1, inventory_hash(PackageFormat::Rpm, &b, &[], &[]));
         b[1].version = "1.3".into();
-        assert_ne!(h1, inventory_hash(PackageFormat::Rpm, &b, &[]));
+        assert_ne!(h1, inventory_hash(PackageFormat::Rpm, &b, &[], &[]));
         // Install time alone does not count as a change.
         a[0].installed_at = Some(2);
-        assert_eq!(h1, inventory_hash(PackageFormat::Rpm, &a, &[]));
+        assert_eq!(h1, inventory_hash(PackageFormat::Rpm, &a, &[], &[]));
         assert_eq!(h1.len(), 64);
     }
 }
