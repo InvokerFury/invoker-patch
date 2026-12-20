@@ -8,6 +8,7 @@ members = [
     "crates/config",
     "crates/database",
     "crates/observability",
+    "crates/package-inventory",
     "crates/rbac",
 ]
 default-members = [
@@ -17,6 +18,7 @@ default-members = [
     "crates/config",
     "crates/database",
     "crates/observability",
+    "crates/package-inventory",
     "crates/rbac",
 ]
 
@@ -34,6 +36,7 @@ invoker-auth = { path = "crates/auth" }
 invoker-config = { path = "crates/config" }
 invoker-database = { path = "crates/database" }
 invoker-observability = { path = "crates/observability" }
+invoker-package-inventory = { path = "crates/package-inventory" }
 invoker-rbac = { path = "crates/rbac" }
 
 anyhow = "1"
