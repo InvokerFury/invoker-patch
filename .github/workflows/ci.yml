@@ -115,6 +115,62 @@ jobs:
           path: "**/*.cdx.json"
           retention-days: 30
 
+  agent-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: musl
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - name: Build static agent
+        run: cargo build --locked --release -p invoker-agent --target x86_64-unknown-linux-musl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: invoker-agent-x86_64-linux-musl
+          path: target/x86_64-unknown-linux-musl/release/invoker-agent
+          retention-days: 7
+
+  # Runs the real collectors against each supported distribution's own
+  # package database. Read-only: nothing is installed or changed.
+  agent-distros:
+    runs-on: ubuntu-24.04
+    needs: agent-build
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - rockylinux/rockylinux:9
+          - almalinux:8
+          - almalinux:10
+          - oraclelinux:9
+          - quay.io/centos/centos:stream9
+          - debian:12
+          - ubuntu:22.04
+          - ubuntu:24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: invoker-agent-x86_64-linux-musl
+      - name: Collect inventory in ${{ matrix.image }}
+        run: |
+          chmod +x invoker-agent
+          docker run --rm -v "$PWD/invoker-agent:/usr/local/bin/invoker-agent:ro" "${{ matrix.image }}" \
+            sh -c 'test -s /etc/machine-id || echo 0123456789abcdef0123456789abcdef > /etc/machine-id; invoker-agent --config /nonexistent collect' > report.json
+          python3 - <<'PY'
+          import json
+          r = json.load(open("report.json"))
+          f = r["facts"]
+          assert r["packages"], "no packages"
+          assert f["package_manager"] in ("dnf", "yum", "apt"), f["package_manager"]
+          assert f["os"]["id"], "no os id"
+          print(f["os"]["pretty_name"], f["package_manager"], r["format"], len(r["packages"]), "packages",
+                len(r["repositories"]), "repositories", "reboot_required", f["reboot_required"])
+          PY
+
   container:
     runs-on: ubuntu-24.04
     needs: [test, frontend]

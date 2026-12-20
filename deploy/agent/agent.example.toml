@@ -1,0 +1,8 @@
+# /etc/invoker-agent/agent.toml
+# Heartbeat and inventory intervals are set by the server, not here.
+
+# Keys, certificates and the offline spool (created with mode 0700).
+state_dir = "/var/lib/invoker-agent"
+
+# Upper bound for one package query (rpm -qa, dpkg-query), in seconds.
+command_timeout_secs = 300

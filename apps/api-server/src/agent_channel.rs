@@ -227,6 +227,12 @@ async fn heartbeat(
     hb.validate()
         .map_err(|e| ApiError::validation(e.to_string()))?;
     let health = serde_json::to_value(&hb.health).map_err(|e| ApiError::Internal(e.into()))?;
+    let superseded =
+        agents::supersede_older_certificates(&state.pool, agent.agent_id, &agent.serial_hex)
+            .await?;
+    if superseded > 0 {
+        tracing::info!(agent = %agent.agent_id, count = superseded, "revoked certificates superseded by renewal");
+    }
     let needs_inventory = agents::record_heartbeat(
         &state.pool,
         agent.agent_id,

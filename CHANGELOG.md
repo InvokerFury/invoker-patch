@@ -11,6 +11,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Migrations: enrollment_tokens, operating_systems, agents, agent_certificates, repositories, package_inventory, package_inventory_history.
 - Agent enrollment API, mTLS agent listener (heartbeat, inventory, certificate renewal), host revocation.
 - Host APIs: list/filter, detail, packages, package changes, repositories, fleet summary; enrollment token management.
+- `invoker-agent` Linux agent: enrollment with CA pinning, mTLS heartbeats and gzip inventory uploads, RPM and dpkg
+  collectors, yum/apt/deb822 repository parsing with credential stripping, reboot detection, offline spool,
+  certificate renewal with key rotation, hardened systemd unit and install script.
+- Server revokes an agent's older certificates once a renewed certificate is used.
 
 ### Added (Sprint 1)
 - Sprint 0 repository assessment and architecture decision records (ADR-0001 to ADR-0006).
