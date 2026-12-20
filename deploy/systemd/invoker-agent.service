@@ -38,6 +38,8 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 CapabilityBoundingSet=CAP_DAC_READ_SEARCH
 StateDirectory=invoker-agent
+# dnf -C (cache-only update detection) may take its cache lock.
+ReadWritePaths=-/var/cache/dnf -/var/cache/libdnf5
 StateDirectoryMode=0700
 UMask=0077
 

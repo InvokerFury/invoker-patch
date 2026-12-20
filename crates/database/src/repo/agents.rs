@@ -22,6 +22,14 @@ pub struct Host {
     pub package_manager: Option<String>,
     pub reboot_required: bool,
     pub package_count: i32,
+    pub update_count: i32,
+    pub security_update_count: i32,
+    /// `ok`, `unavailable`, `error`, or null before the agent reports updates.
+    pub updates_state: Option<String>,
+    /// When repository metadata was last refreshed on the host.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub updates_refreshed_at: Option<OffsetDateTime>,
+    pub updates_error: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub enrolled_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -46,6 +54,7 @@ const HOST_SELECT: &str = "SELECT a.id, a.hostname, a.fqdn, a.status, \
     (a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $1)) AS online, \
     a.agent_version, os.distro_id AS os_distro, os.version_id AS os_version, os.name AS os_name, \
     a.kernel_version, a.architecture, a.package_manager, a.reboot_required, a.package_count, \
+    a.update_count, a.security_update_count, a.updates_state, a.updates_refreshed_at, a.updates_error, \
     a.enrolled_at, a.last_seen_at, a.last_inventory_at";
 
 #[derive(Clone, Debug, Default, serde::Deserialize, utoipa::IntoParams)]
@@ -56,6 +65,8 @@ pub struct HostFilter {
     pub state: Option<String>,
     pub os_distro: Option<String>,
     pub reboot_required: Option<bool>,
+    /// Only hosts with at least one security update.
+    pub security_updates: Option<bool>,
 }
 
 pub async fn list(
@@ -78,15 +89,17 @@ pub async fn list(
              OR ($3 = 'online' AND a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $1)) \
              OR ($3 = 'offline' AND a.status = 'active' AND (a.last_seen_at IS NULL OR a.last_seen_at <= now() - make_interval(secs => $1)))) \
         AND ($4::text IS NULL OR os.distro_id = $4) \
-        AND ($5::bool IS NULL OR a.reboot_required = $5)";
+        AND ($5::bool IS NULL OR a.reboot_required = $5) \
+        AND ($6::bool IS NULL OR (a.security_update_count > 0) = $6)";
     let items = sqlx::query_as::<_, Host>(sqlx::AssertSqlSafe(format!(
-        "{HOST_SELECT}{WHERE} ORDER BY lower(a.hostname), a.id LIMIT $6 OFFSET $7"
+        "{HOST_SELECT}{WHERE} ORDER BY lower(a.hostname), a.id LIMIT $7 OFFSET $8"
     )))
     .bind(secs)
     .bind(&pattern)
     .bind(f.state.as_deref())
     .bind(f.os_distro.as_deref())
     .bind(f.reboot_required)
+    .bind(f.security_updates)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
@@ -97,6 +110,7 @@ pub async fn list(
         .bind(f.state.as_deref())
         .bind(f.os_distro.as_deref())
         .bind(f.reboot_required)
+        .bind(f.security_updates)
         .fetch_one(pool)
         .await?;
     Ok(Page {
@@ -290,6 +304,12 @@ pub struct FleetSummary {
     pub offline: i64,
     pub revoked: i64,
     pub reboot_required: i64,
+    /// Active hosts with at least one security update available.
+    pub with_security_updates: i64,
+    /// Security updates available across active hosts.
+    pub security_updates: i64,
+    /// Active hosts whose repository metadata is older than 7 days or missing.
+    pub stale_update_data: i64,
 }
 
 pub async fn summary(pool: &PgPool, offline_after_secs: i64) -> DbResult<FleetSummary> {
@@ -298,7 +318,12 @@ pub async fn summary(pool: &PgPool, offline_after_secs: i64) -> DbResult<FleetSu
            count(*) FILTER (WHERE status = 'active' AND last_seen_at > now() - make_interval(secs => $1)) AS online, \
            count(*) FILTER (WHERE status = 'active' AND (last_seen_at IS NULL OR last_seen_at <= now() - make_interval(secs => $1))) AS offline, \
            count(*) FILTER (WHERE status = 'revoked') AS revoked, \
-           count(*) FILTER (WHERE status = 'active' AND reboot_required) AS reboot_required \
+           count(*) FILTER (WHERE status = 'active' AND reboot_required) AS reboot_required, \
+           count(*) FILTER (WHERE status = 'active' AND security_update_count > 0) AS with_security_updates, \
+           COALESCE(sum(security_update_count) FILTER (WHERE status = 'active'), 0)::bigint AS security_updates, \
+           count(*) FILTER (WHERE status = 'active' AND last_inventory_at IS NOT NULL AND \
+             (updates_state IS DISTINCT FROM 'ok' OR updates_refreshed_at IS NULL \
+              OR updates_refreshed_at < now() - interval '7 days')) AS stale_update_data \
          FROM agents",
     )
     .bind(offline_after_secs as f64)

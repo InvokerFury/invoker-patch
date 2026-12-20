@@ -4,6 +4,15 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 3)
+- Agent update detection: DNF 4/5 `check-update` and `updateinfo` (advisory id, type, severity), APT `-s dist-upgrade`
+  simulation with security-suite classification; cache-only, never refreshes metadata; metadata age reported.
+- Migration: `vendor_advisories`, `package_updates`; update counts and update-data state on `agents`.
+- API: `GET /api/v1/hosts/{id}/updates` (search, security filter), `security_updates` host filter, fleet summary
+  counts (hosts with security updates, pending security updates, stale update data).
+- Dashboard: Updates tab (security first, severity, advisories), update column and filter on Hosts, new fleet tiles,
+  repository-data freshness on host detail.
+
 ### Added (Sprint 2)
 - `package-inventory` crate: RPM EVR (`rpmvercmp`, `~`, `^`) and dpkg version comparison, inventory diffing.
 - `agent-protocol` crate: enrollment, heartbeat, inventory messages with validation; typed signed jobs; replay protection.

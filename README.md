@@ -15,8 +15,9 @@ No PatchMon source code is used (see [Sprint 0 assessment](docs/architecture/spr
 |---|---|
 | Sprint 0: assessment, architecture decisions | COMPLETE |
 | Sprint 1: workspace, config, logging, PostgreSQL, Axum API, auth, RBAC, audit, Leptos shell, deployment foundation | TESTED |
-| Sprint 2: Linux agent (enrolment, mTLS, inventory) | IMPLEMENTED (in review, PRs #1-#5) |
-| Sprint 3–10: package managers, CVE intelligence, assessment, patching, notifications, dashboard, integrations, hardening | TODO |
+| Sprint 2: Linux agent (enrolment, mTLS, inventory) | TESTED (merged) |
+| Sprint 3: update detection (DNF/YUM/APT, vendor advisories) | IMPLEMENTED (in review) |
+| Sprint 4–10: CVE intelligence, assessment, patching, notifications, dashboard, integrations, hardening | TODO |
 
 See [CHANGELOG.md](CHANGELOG.md) for what each release contains.
 

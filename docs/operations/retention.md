@@ -12,3 +12,10 @@
 The audit table blocks `UPDATE` with a trigger; only retention deletes rows.
 High-frequency tables added in later sprints (heartbeats, inventory history, CVE
 history) must document retention here before they merge.
+
+## Available updates (Sprint 3)
+
+- `package_updates` holds only the current set per host and is replaced on
+  every changed report, so it does not grow over time.
+- `vendor_advisories` keeps one row per advisory id ever seen (small);
+  `last_seen_at` shows whether any host still references it.

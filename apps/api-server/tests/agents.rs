@@ -8,8 +8,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use invoker_agent_protocol::{
-    AgentHealth, CpuInfo, EnrollRequest, EnrollResponse, Heartbeat, HostFacts, InventoryReport,
-    OsInfo, PackageManager, Repository, headers, paths,
+    AdvisoryRef, AgentHealth, AvailableUpdate, CpuInfo, EnrollRequest, EnrollResponse, Heartbeat,
+    HostFacts, InventoryReport, OsInfo, PackageManager, Repository, UpdateStatus, headers, paths,
 };
 use invoker_api::AppState;
 use invoker_api::state::AgentRuntime;
@@ -272,6 +272,8 @@ fn report(packages: Vec<Package>, hash: char) -> InventoryReport {
             url: None,
         }],
         inventory_hash: hash.to_string().repeat(64),
+        updates: vec![],
+        update_status: None,
     }
 }
 
@@ -380,6 +382,87 @@ async fn enrollment_heartbeat_inventory_and_revocation(pool: PgPool) {
     assert_eq!(repos[0]["repo_id"], "baseos");
     let (_, summary) = h.admin("GET", "/api/v1/hosts/summary", None).await;
     assert_eq!(summary["online"], 1);
+
+    // Available updates: one security update with an advisory, one bugfix.
+    let mut r3 = r2.clone();
+    r3.inventory_hash = "c".repeat(64);
+    r3.update_status = Some(UpdateStatus {
+        state: "ok".into(),
+        metadata_refreshed_at: Some(1_797_000_000),
+        error: None,
+    });
+    r3.updates = vec![
+        AvailableUpdate {
+            name: "openssl".into(),
+            arch: "x86_64".into(),
+            version: "1:3.0.7-28.el9_4".into(),
+            installed: Some("3.0.7-27.el9".into()),
+            repository: Some("baseos".into()),
+            security: true,
+            advisories: vec![AdvisoryRef {
+                id: "RLSA-2024:1234".into(),
+                kind: "security".into(),
+                severity: Some("important".into()),
+            }],
+        },
+        AvailableUpdate {
+            name: "bash".into(),
+            arch: "x86_64".into(),
+            version: "5.1.8-10.el9".into(),
+            installed: Some("5.1.8-9.el9".into()),
+            repository: Some("baseos".into()),
+            security: false,
+            advisories: vec![],
+        },
+    ];
+    let ack: Value = agent_post(&c, port, paths::INVENTORY, &r3, &nonce())
+        .await
+        .expect("inv")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(ack["changes"], 0, "updates alone change no packages");
+    let (_, ups) = h
+        .admin("GET", &format!("/api/v1/hosts/{id}/updates"), None)
+        .await;
+    assert_eq!(ups["total"], 2, "{ups}");
+    assert_eq!(ups["items"][0]["name"], "openssl", "security first");
+    assert_eq!(ups["items"][0]["severity"], "important");
+    assert_eq!(ups["items"][0]["advisory_ids"], json!(["RLSA-2024:1234"]));
+    let (_, ups) = h
+        .admin(
+            "GET",
+            &format!("/api/v1/hosts/{id}/updates?security=true"),
+            None,
+        )
+        .await;
+    assert_eq!(ups["total"], 1);
+    let (_, summary) = h.admin("GET", "/api/v1/hosts/summary", None).await;
+    assert_eq!(summary["with_security_updates"], 1);
+    assert_eq!(summary["security_updates"], 1);
+    assert_eq!(summary["stale_update_data"], 1, "metadata timestamp is old");
+    let (_, hosts) = h
+        .admin("GET", "/api/v1/hosts?security_updates=true", None)
+        .await;
+    assert_eq!(hosts["items"][0]["security_update_count"], 1);
+    assert_eq!(hosts["items"][0]["update_count"], 2);
+    assert_eq!(hosts["items"][0]["updates_state"], "ok");
+
+    // The update is applied: it disappears from the list.
+    let mut r4 = r3.clone();
+    r4.inventory_hash = "d".repeat(64);
+    r4.updates.retain(|u| u.name == "bash");
+    agent_post(&c, port, paths::INVENTORY, &r4, &nonce())
+        .await
+        .expect("inv");
+    let (_, ups) = h
+        .admin("GET", &format!("/api/v1/hosts/{id}/updates"), None)
+        .await;
+    assert_eq!(ups["total"], 1);
+    let (_, hosts) = h
+        .admin("GET", "/api/v1/hosts?security_updates=true", None)
+        .await;
+    assert_eq!(hosts["total"], 0);
 
     // Certificate renewal returns a new certificate.
     let csr = invoker_pki::csr_for_key(&key_pem, "web01").expect("csr");
