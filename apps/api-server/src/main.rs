@@ -99,20 +99,51 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
             .context("running migrations")?;
     }
     let bind = cfg.server.bind;
-    let state = invoker_api::AppState::new(pool.clone(), cfg, Some(metrics));
+    let agent_cfg = cfg.agent.clone();
+    let mut state = invoker_api::AppState::new(pool.clone(), cfg, Some(metrics));
+    if agent_cfg.enabled {
+        let ca =
+            invoker_pki::AgentCa::load_or_create(&agent_cfg.pki_dir).context("loading agent CA")?;
+        tracing::info!(fingerprint = %ca.fingerprint(), "agent CA loaded");
+        state = state.with_agents(invoker_api::state::AgentRuntime::new(ca));
+    }
     invoker_api::maintenance::spawn(state.clone());
-    let app = invoker_api::router(state);
 
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let agent_task = if agent_cfg.enabled {
+        let listener = tokio::net::TcpListener::bind(agent_cfg.bind)
+            .await
+            .with_context(|| format!("binding agent listener {}", agent_cfg.bind))?;
+        tracing::info!(bind = %agent_cfg.bind, "agent mTLS listener started");
+        Some(tokio::spawn(invoker_api::agent_channel::serve(
+            listener,
+            state.clone(),
+            stop_rx.clone(),
+        )))
+    } else {
+        None
+    };
+
+    let app = invoker_api::router(state);
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding {bind}"))?;
     tracing::info!(%bind, version = env!("CARGO_PKG_VERSION"), "invoker-api listening");
-    axum::serve(
+    let mut api_stop = stop_rx.clone();
+    let api = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    .with_graceful_shutdown(async move {
+        let _ = api_stop.changed().await;
+    });
+    let api_task = tokio::spawn(async move { api.await });
+    shutdown_signal().await;
+    let _ = stop_tx.send(true);
+    api_task.await??;
+    if let Some(t) = agent_task {
+        t.await??;
+    }
     pool.close().await;
     tracing::info!("shutdown complete");
     Ok(())

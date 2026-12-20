@@ -18,6 +18,10 @@ use crate::routes;
         routes::roles::permissions, routes::roles::list, routes::roles::get, routes::roles::create,
         routes::roles::update, routes::roles::delete,
         routes::audit::list,
+        routes::hosts::summary, routes::hosts::list, routes::hosts::get, routes::hosts::packages,
+        routes::hosts::package_changes, routes::hosts::repositories, routes::hosts::revoke,
+        routes::hosts::create_token, routes::hosts::list_tokens, routes::hosts::revoke_token,
+        crate::agent_channel::enroll,
     ),
     modifiers(&Security),
     tags(
@@ -25,6 +29,8 @@ use crate::routes;
         (name = "users", description = "User administration"),
         (name = "roles", description = "Roles and permissions"),
         (name = "audit", description = "Audit trail"),
+        (name = "hosts", description = "Hosts, package inventory and enrollment tokens"),
+        (name = "agents", description = "Agent enrollment (token-authenticated)"),
         (name = "health", description = "Probes"),
     )
 )]

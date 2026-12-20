@@ -16,25 +16,33 @@ name = "invoker_api"
 path = "src/lib.rs"
 
 [dependencies]
+invoker-agent-protocol.workspace = true
 invoker-audit.workspace = true
 invoker-auth.workspace = true
 invoker-config.workspace = true
 invoker-database.workspace = true
 invoker-observability.workspace = true
+invoker-package-inventory.workspace = true
+invoker-pki.workspace = true
 invoker-rbac.workspace = true
 
 anyhow.workspace = true
 axum.workspace = true
 axum-extra.workspace = true
 clap.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
@@ -43,6 +51,8 @@ uuid.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+reqwest.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
