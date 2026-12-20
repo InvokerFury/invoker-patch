@@ -207,6 +207,7 @@ mod tests {
     #[test]
     fn env_overrides_file_and_defaults() {
         Jail::expect_with(|jail| {
+            jail.clear_env();
             jail.create_file(
                 "c.toml",
                 r#"
@@ -229,7 +230,9 @@ mod tests {
 
     #[test]
     fn missing_database_url_is_rejected() {
-        Jail::expect_with(|_| {
+        Jail::expect_with(|jail| {
+            // CI exports INVOKER_DATABASE__URL; isolate from the outer environment.
+            jail.clear_env();
             let err = AppConfig::load(None).expect_err("must fail");
             assert!(err.to_string().contains("database.url"));
             Ok(())
@@ -255,6 +258,7 @@ mod tests {
     #[test]
     fn unknown_keys_are_rejected() {
         Jail::expect_with(|jail| {
+            jail.clear_env();
             jail.create_file("c.toml", "[database]\nurl='postgres://a/b'\nbogus=1\n")?;
             assert!(AppConfig::load(Some(Path::new("c.toml"))).is_err());
             Ok(())
