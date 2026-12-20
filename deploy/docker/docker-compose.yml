@@ -1,0 +1,50 @@
+# Invoker Patch: API + PostgreSQL.
+# Usage:
+#   cp deploy/docker/.env.example deploy/docker/.env   # then set strong secrets
+#   docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env up -d
+#   docker compose -f deploy/docker/docker-compose.yml exec -T api invoker-api create-admin --username admin < admin-password.txt
+# Put a TLS-terminating reverse proxy in front of port 8080 in production.
+name: invoker-patch
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: invoker
+      POSTGRES_USER: invoker
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U invoker -d invoker"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [backend]
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: invoker-patch/api:${INVOKER_VERSION:-dev}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      INVOKER_DATABASE__URL: postgres://invoker:${POSTGRES_PASSWORD}@db:5432/invoker
+      INVOKER_AUTH__COOKIE_SECURE: ${INVOKER_COOKIE_SECURE:-true}
+      INVOKER_SERVER__TRUSTED_PROXY_HOPS: ${INVOKER_TRUSTED_PROXY_HOPS:-0}
+    ports:
+      - "${INVOKER_HTTP_BIND:-127.0.0.1:8080}:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
+
+volumes:
+  pgdata:
+
+networks:
+  backend:

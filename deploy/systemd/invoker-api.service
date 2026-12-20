@@ -1,0 +1,37 @@
+[Unit]
+Description=Invoker Patch API server
+Documentation=https://github.com/InvokerFury/invoker-patch
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=invoker
+Group=invoker
+# Secrets (INVOKER_DATABASE__URL, ...) live in a root-owned 0600 file.
+EnvironmentFile=/etc/invoker/invoker.env
+ExecStart=/usr/local/bin/invoker-api --config /etc/invoker/config.toml serve
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadOnlyPaths=/usr/share/invoker
+
+[Install]
+WantedBy=multi-user.target
