@@ -395,6 +395,26 @@ async fn enrollment_heartbeat_inventory_and_revocation(pool: PgPool) {
             .contains("BEGIN CERTIFICATE")
     );
 
+    // The old certificate keeps working until the renewed one is used; the
+    // first heartbeat with the new certificate revokes the old one.
+    let mut renewed_enrollment = enrolled.clone();
+    renewed_enrollment.certificate_pem =
+        renewed["certificate_pem"].as_str().expect("pem").to_owned();
+    let c_new = client(&renewed_enrollment, &key_pem);
+    let resp = agent_post(&c, port, paths::HEARTBEAT, &heartbeat(), &nonce())
+        .await
+        .expect("old cert before switch");
+    assert_eq!(resp.status(), 200);
+    let resp = agent_post(&c_new, port, paths::HEARTBEAT, &heartbeat(), &nonce())
+        .await
+        .expect("new cert");
+    assert_eq!(resp.status(), 200);
+    let resp = agent_post(&c, port, paths::HEARTBEAT, &heartbeat(), &nonce())
+        .await
+        .expect("old cert after switch");
+    assert_eq!(resp.status(), 401);
+    let c = c_new;
+
     // Revocation cuts the agent off immediately.
     let (s, _) = h
         .admin("POST", &format!("/api/v1/hosts/{id}/revoke"), None)

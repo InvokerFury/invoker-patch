@@ -187,6 +187,27 @@ pub async fn revoke_certificates(
     .rows_affected())
 }
 
+/// Once an agent authenticates with a renewed certificate, revoke the
+/// certificates issued before it. Until then the old one stays valid, so an
+/// agent that failed to save its new certificate is never locked out.
+pub async fn supersede_older_certificates(
+    db: impl PgExecutor<'_>,
+    agent_id: Uuid,
+    current_serial: &str,
+) -> DbResult<u64> {
+    Ok(sqlx::query(
+        "UPDATE agent_certificates o SET revoked_at = now(), revocation_reason = 'superseded' \
+         FROM agent_certificates cur \
+         WHERE cur.serial = $2 AND cur.agent_id = $1 AND o.agent_id = $1 \
+           AND o.serial <> cur.serial AND o.revoked_at IS NULL AND o.created_at <= cur.created_at",
+    )
+    .bind(agent_id)
+    .bind(current_serial)
+    .execute(db)
+    .await?
+    .rows_affected())
+}
+
 /// True when the certificate is current, unrevoked and its agent is active.
 pub async fn certificate_is_valid(
     db: impl PgExecutor<'_>,

@@ -319,19 +319,41 @@ pub fn csr_for_key(key_pem: &str, hostname: &str) -> Result<String> {
     Ok(params.serialize_request(&key)?.pem()?)
 }
 
+/// SHA-256 fingerprint (hex) of a PEM certificate's DER encoding. Agents use
+/// this to pin the agent CA returned at enrollment.
+pub fn pem_fingerprint(cert_pem: &str) -> Result<String> {
+    let (_, pem) = x509_parser::pem::parse_x509_pem(cert_pem.as_bytes())
+        .map_err(|_| PkiError::BadClientCert("not PEM"))?;
+    Ok(sha256_hex(&pem.contents))
+}
+
 /// Parse `notAfter` of a PEM certificate (agent uses this to schedule renewal).
 pub fn not_after(cert_pem: &str) -> Result<OffsetDateTime> {
+    Ok(validity(cert_pem)?.1)
+}
+
+/// `(notBefore, notAfter)` of a PEM certificate.
+pub fn validity(cert_pem: &str) -> Result<(OffsetDateTime, OffsetDateTime)> {
     let (_, pem) = x509_parser::pem::parse_x509_pem(cert_pem.as_bytes())
         .map_err(|_| PkiError::BadClientCert("not PEM"))?;
     let cert = pem
         .parse_x509()
         .map_err(|_| PkiError::BadClientCert("unparseable"))?;
-    Ok(cert.validity().not_after.to_datetime())
+    let v = cert.validity();
+    Ok((v.not_before.to_datetime(), v.not_after.to_datetime()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pem_fingerprint_matches_ca_fingerprint() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let ca = AgentCa::load_or_create(dir.path()).expect("create");
+        assert_eq!(pem_fingerprint(ca.ca_pem()).expect("fp"), ca.fingerprint());
+        assert!(pem_fingerprint("garbage").is_err());
+    }
 
     #[test]
     fn ca_is_created_once_and_reloaded() {
