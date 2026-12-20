@@ -5,8 +5,8 @@ useDefault = true
 
 [[rules]]
 id = "invoker-api-token"
-description = "Invoker Patch API or session token"
-regex = '''\bip[stc]_[A-Za-z0-9_-]{43}\b'''
+description = "Invoker Patch API, session or enrollment token"
+regex = '''\bip[stce]_[A-Za-z0-9_-]{43}\b'''
 
 # Integration-test fixtures contain throwaway passwords for ephemeral test databases.
 [allowlist]

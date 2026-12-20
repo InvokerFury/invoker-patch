@@ -1,0 +1,286 @@
+use serde::Serialize;
+use sqlx::{FromRow, PgExecutor, PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{DbError, DbResult, Page, PageRequest, like_pattern};
+
+/// Host as shown in lists. `online` is derived from `last_seen_at`.
+#[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]
+pub struct Host {
+    pub id: Uuid,
+    pub hostname: String,
+    pub fqdn: Option<String>,
+    pub status: String,
+    pub online: bool,
+    pub agent_version: String,
+    pub os_distro: Option<String>,
+    pub os_version: Option<String>,
+    pub os_name: Option<String>,
+    pub kernel_version: Option<String>,
+    pub architecture: Option<String>,
+    pub package_manager: Option<String>,
+    pub reboot_required: bool,
+    pub package_count: i32,
+    #[serde(with = "time::serde::rfc3339")]
+    pub enrolled_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_seen_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub last_inventory_at: Option<OffsetDateTime>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]
+pub struct HostDetail {
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    pub host: Host,
+    pub machine_id: String,
+    #[schema(value_type = Object)]
+    pub facts: serde_json::Value,
+    #[schema(value_type = Object)]
+    pub health: serde_json::Value,
+}
+
+const HOST_SELECT: &str = "SELECT a.id, a.hostname, a.fqdn, a.status, \
+    (a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $1)) AS online, \
+    a.agent_version, os.distro_id AS os_distro, os.version_id AS os_version, os.name AS os_name, \
+    a.kernel_version, a.architecture, a.package_manager, a.reboot_required, a.package_count, \
+    a.enrolled_at, a.last_seen_at, a.last_inventory_at";
+
+#[derive(Clone, Debug, Default, serde::Deserialize, utoipa::IntoParams)]
+pub struct HostFilter {
+    /// Case-insensitive match on hostname or FQDN.
+    pub search: Option<String>,
+    /// `online`, `offline` or `revoked`.
+    pub state: Option<String>,
+    pub os_distro: Option<String>,
+    pub reboot_required: Option<bool>,
+}
+
+pub async fn list(
+    pool: &PgPool,
+    f: &HostFilter,
+    page: PageRequest,
+    offline_after_secs: i64,
+) -> DbResult<Page<Host>> {
+    let page = page.clamped();
+    let pattern = f
+        .search
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| like_pattern(s.trim()));
+    let secs = offline_after_secs as f64;
+    const WHERE: &str = " FROM agents a LEFT JOIN operating_systems os ON os.id = a.operating_system_id \
+        WHERE ($2::text IS NULL OR a.hostname ILIKE $2 OR a.fqdn ILIKE $2) \
+        AND ($3::text IS NULL \
+             OR ($3 = 'revoked' AND a.status = 'revoked') \
+             OR ($3 = 'online' AND a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $1)) \
+             OR ($3 = 'offline' AND a.status = 'active' AND (a.last_seen_at IS NULL OR a.last_seen_at <= now() - make_interval(secs => $1)))) \
+        AND ($4::text IS NULL OR os.distro_id = $4) \
+        AND ($5::bool IS NULL OR a.reboot_required = $5)";
+    let items = sqlx::query_as::<_, Host>(sqlx::AssertSqlSafe(format!(
+        "{HOST_SELECT}{WHERE} ORDER BY lower(a.hostname), a.id LIMIT $6 OFFSET $7"
+    )))
+    .bind(secs)
+    .bind(&pattern)
+    .bind(f.state.as_deref())
+    .bind(f.os_distro.as_deref())
+    .bind(f.reboot_required)
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await?;
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*){WHERE}")))
+        .bind(secs)
+        .bind(&pattern)
+        .bind(f.state.as_deref())
+        .bind(f.os_distro.as_deref())
+        .bind(f.reboot_required)
+        .fetch_one(pool)
+        .await?;
+    Ok(Page {
+        items,
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    })
+}
+
+pub async fn get(pool: &PgPool, id: Uuid, offline_after_secs: i64) -> DbResult<HostDetail> {
+    sqlx::query_as::<_, HostDetail>(sqlx::AssertSqlSafe(format!(
+        "{HOST_SELECT}, a.machine_id, a.facts, a.health FROM agents a \
+         LEFT JOIN operating_systems os ON os.id = a.operating_system_id WHERE a.id = $2"
+    )))
+    .bind(offline_after_secs as f64)
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(DbError::NotFound)
+}
+
+/// Create or re-activate the agent for a machine id. Returns (id, re-enrolled).
+pub async fn upsert_enrolled(
+    tx: &mut Transaction<'_, Postgres>,
+    machine_id: &str,
+    hostname: &str,
+    agent_version: &str,
+    token_id: Uuid,
+) -> DbResult<(Uuid, bool)> {
+    sqlx::query_as(
+        "INSERT INTO agents (machine_id, hostname, agent_version, enrolled_with) VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (machine_id) DO UPDATE SET hostname = EXCLUDED.hostname, \
+           agent_version = EXCLUDED.agent_version, enrolled_with = EXCLUDED.enrolled_with, \
+           status = 'active', revoked_at = NULL, enrolled_at = now(), updated_at = now() \
+         RETURNING id, (xmax <> 0) AS reenrolled",
+    )
+    .bind(machine_id)
+    .bind(hostname)
+    .bind(agent_version)
+    .bind(token_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(DbError::classify)
+}
+
+pub struct NewCertificate<'a> {
+    pub serial_hex: &'a str,
+    pub fingerprint_sha256: &'a str,
+    pub not_before: OffsetDateTime,
+    pub not_after: OffsetDateTime,
+}
+
+pub async fn insert_certificate(
+    db: impl PgExecutor<'_>,
+    agent_id: Uuid,
+    c: &NewCertificate<'_>,
+) -> DbResult<()> {
+    sqlx::query(
+        "INSERT INTO agent_certificates (serial, agent_id, fingerprint_sha256, not_before, not_after) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(c.serial_hex.trim_start_matches("00"))
+    .bind(agent_id)
+    .bind(c.fingerprint_sha256)
+    .bind(c.not_before)
+    .bind(c.not_after)
+    .execute(db)
+    .await
+    .map_err(DbError::classify)?;
+    Ok(())
+}
+
+/// Revoke all live certificates of an agent.
+pub async fn revoke_certificates(
+    db: impl PgExecutor<'_>,
+    agent_id: Uuid,
+    reason: &str,
+) -> DbResult<u64> {
+    Ok(sqlx::query(
+        "UPDATE agent_certificates SET revoked_at = now(), revocation_reason = $2 \
+         WHERE agent_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(agent_id)
+    .bind(reason)
+    .execute(db)
+    .await?
+    .rows_affected())
+}
+
+/// True when the certificate is current, unrevoked and its agent is active.
+pub async fn certificate_is_valid(
+    db: impl PgExecutor<'_>,
+    agent_id: Uuid,
+    serial_hex: &str,
+) -> DbResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM agent_certificates c JOIN agents a ON a.id = c.agent_id \
+         WHERE c.serial = $2 AND c.agent_id = $1 AND c.revoked_at IS NULL \
+           AND c.not_after > now() AND a.status = 'active')",
+    )
+    .bind(agent_id)
+    .bind(serial_hex)
+    .fetch_one(db)
+    .await?)
+}
+
+pub async fn revoke_agent(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> DbResult<u64> {
+    let res = sqlx::query(
+        "UPDATE agents SET status = 'revoked', revoked_at = now(), updated_at = now() \
+         WHERE id = $1 AND status = 'active'",
+    )
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(DbError::NotFound);
+    }
+    revoke_certificates(&mut **tx, id, "agent revoked").await
+}
+
+pub async fn record_heartbeat(
+    db: impl PgExecutor<'_>,
+    id: Uuid,
+    agent_version: &str,
+    reboot_required: bool,
+    health: &serde_json::Value,
+) -> DbResult<bool> {
+    // Returns whether the server wants a fresh inventory (none received yet).
+    let row: Option<bool> = sqlx::query_scalar(
+        "UPDATE agents SET last_seen_at = now(), agent_version = $2, reboot_required = $3, health = $4 \
+         WHERE id = $1 AND status = 'active' RETURNING last_inventory_at IS NULL",
+    )
+    .bind(id)
+    .bind(agent_version)
+    .bind(reboot_required)
+    .bind(health)
+    .fetch_optional(db)
+    .await?;
+    row.ok_or(DbError::NotFound)
+}
+
+pub async fn upsert_os(
+    db: impl PgExecutor<'_>,
+    distro_id: &str,
+    version_id: &str,
+    name: &str,
+    family: &str,
+    codename: Option<&str>,
+) -> DbResult<i32> {
+    Ok(sqlx::query_scalar(
+        "INSERT INTO operating_systems (distro_id, version_id, name, family, codename) \
+         VALUES ($1, $2, $3, $4, $5) \
+         ON CONFLICT (distro_id, version_id) DO UPDATE SET name = EXCLUDED.name, codename = EXCLUDED.codename \
+         RETURNING id",
+    )
+    .bind(distro_id)
+    .bind(version_id)
+    .bind(name)
+    .bind(family)
+    .bind(codename)
+    .fetch_one(db)
+    .await?)
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]
+pub struct FleetSummary {
+    pub total: i64,
+    pub online: i64,
+    pub offline: i64,
+    pub revoked: i64,
+    pub reboot_required: i64,
+}
+
+pub async fn summary(pool: &PgPool, offline_after_secs: i64) -> DbResult<FleetSummary> {
+    Ok(sqlx::query_as::<_, FleetSummary>(
+        "SELECT count(*) AS total, \
+           count(*) FILTER (WHERE status = 'active' AND last_seen_at > now() - make_interval(secs => $1)) AS online, \
+           count(*) FILTER (WHERE status = 'active' AND (last_seen_at IS NULL OR last_seen_at <= now() - make_interval(secs => $1))) AS offline, \
+           count(*) FILTER (WHERE status = 'revoked') AS revoked, \
+           count(*) FILTER (WHERE status = 'active' AND reboot_required) AS reboot_required \
+         FROM agents",
+    )
+    .bind(offline_after_secs as f64)
+    .fetch_one(pool)
+    .await?)
+}

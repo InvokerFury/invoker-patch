@@ -13,6 +13,8 @@ pub enum TokenKind {
     Session,
     ApiToken,
     Csrf,
+    /// One-time agent enrollment token.
+    Enrollment,
 }
 
 impl TokenKind {
@@ -22,6 +24,7 @@ impl TokenKind {
             TokenKind::Session => "ips_",
             TokenKind::ApiToken => "ipt_",
             TokenKind::Csrf => "ipc_",
+            TokenKind::Enrollment => "ipe_",
         }
     }
 }
