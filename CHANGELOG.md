@@ -4,6 +4,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 4: distribution advisories)
+- OSV providers for Debian, Ubuntu (LTS), Red Hat (RHEL 8-10), Rocky Linux and AlmaLinux: archive full load streamed
+  to disk, incremental updates from `modified_id.csv`, strict id/package/version validation.
+- Migration: descriptive columns and CVE ids on `vendor_advisories`; `advisory_packages` with fixed versions per
+  release (lookup index by distro, release and package).
+- History for new vendor advisories and newly available fixes; CVE detail API lists advisories with fixed versions.
+
 ### Added (Sprint 4: NVD)
 - NVD CVE API 2.0 provider: resumable full load with per-page commits, incremental `lastModified` windows,
   optional API key with request pacing, preferred-score selection across CVSS 4.0/3.1/3.0/2.0 with provenance.

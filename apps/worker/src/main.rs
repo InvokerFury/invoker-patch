@@ -6,7 +6,7 @@ use clap::{Parser, Subcommand};
 use invoker_config::AppConfig;
 use invoker_cve_intelligence::Provider;
 use invoker_cve_intelligence::fetch::Fetcher;
-use invoker_worker::sync::NvdOptions;
+use invoker_worker::sync::{NvdOptions, OsvOptions};
 use invoker_worker::{Feed, Syncer, health, retention, sync};
 
 #[derive(Parser)]
@@ -27,7 +27,8 @@ struct Cli {
 enum Command {
     /// Run scheduled synchronisation (default).
     Run,
-    /// Synchronise one provider now and exit (`cisa_kev`, `first_epss`, `nvd`).
+    /// Synchronise one provider now and exit (`cisa_kev`, `first_epss`, `nvd`, `osv_debian`, `osv_ubuntu`,
+    /// `osv_redhat`, `osv_rocky`, `osv_almalinux`).
     Sync { provider: String },
     /// Validate configuration and exit.
     CheckConfig,
@@ -73,6 +74,11 @@ async fn main() -> anyhow::Result<()> {
             page_size: intel.nvd.page_size,
             request_interval: intel.nvd.request_interval(),
             max_pages_per_run: intel.nvd.max_pages_per_run,
+        },
+        osv: OsvOptions {
+            max_archive_bytes: intel.osv.max_archive_bytes,
+            max_incremental_records: intel.osv.max_incremental_records,
+            ..OsvOptions::default()
         },
     };
     let feeds = Feed::from_config(intel);

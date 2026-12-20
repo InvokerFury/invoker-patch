@@ -537,6 +537,218 @@ pub async fn apply_nvd(
     })
 }
 
+// ---------------------------------------------------------------- OSV
+
+pub struct OsvRecord<'a> {
+    pub id: &'a str,
+    pub summary: Option<&'a str>,
+    pub details: Option<&'a str>,
+    pub url: Option<&'a str>,
+    pub severity: Option<&'a str>,
+    pub published: Option<OffsetDateTime>,
+    pub modified: OffsetDateTime,
+    pub withdrawn: Option<OffsetDateTime>,
+    pub cve_ids: &'a [String],
+    pub packages: Vec<OsvPackage<'a>>,
+}
+
+pub struct OsvPackage<'a> {
+    pub distro: &'a str,
+    pub distro_version: &'a str,
+    pub package: &'a str,
+    pub fixed_version: Option<&'a str>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct OsvOutcome {
+    /// Advisories whose content changed (or appeared).
+    pub changed: u64,
+    pub new_advisories: u64,
+    pub withdrawn: u64,
+    /// Affected-package rows written.
+    pub packages: u64,
+    /// Packages that went from "affected, no fix" to fixed.
+    pub new_fixes: u64,
+}
+
+/// Apply a batch of distribution advisories from `provider`. Advisories whose
+/// `modified` time is unchanged are skipped. With `record_changes`, new
+/// advisories and newly available fixes are written to the history of the
+/// CVEs they reference.
+pub async fn apply_osv(
+    tx: &mut Transaction<'_, Postgres>,
+    provider: &str,
+    records: &[OsvRecord<'_>],
+    record_changes: bool,
+) -> DbResult<OsvOutcome> {
+    sqlx::query(
+        "CREATE TEMP TABLE osv_in (id text PRIMARY KEY, summary text, details text, url text, severity text, \
+           published timestamptz, modified timestamptz NOT NULL, withdrawn timestamptz, cve_ids text[]) ON COMMIT DROP",
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "CREATE TEMP TABLE osv_pkg_in (advisory_id text, distro text, distro_version text, package text, \
+           fixed_version text, PRIMARY KEY (advisory_id, distro, distro_version, package)) ON COMMIT DROP",
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO osv_in SELECT i, s, d, u, sev, p, m, w, ARRAY(SELECT jsonb_array_elements_text(c::jsonb)) \
+         FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[], \
+           $7::timestamptz[], $8::timestamptz[], $9::text[]) AS t(i, s, d, u, sev, p, m, w, c) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(records.iter().map(|r| r.id).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.summary).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.details).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.url).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.severity).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.published).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.modified).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.withdrawn).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| json_list(r.cve_ids)).collect::<Vec<_>>())
+    .execute(&mut **tx)
+    .await?;
+    let pkgs: Vec<(&str, &OsvPackage<'_>)> = records
+        .iter()
+        .filter(|r| r.withdrawn.is_none())
+        .flat_map(|r| r.packages.iter().map(move |p| (r.id, p)))
+        .collect();
+    for chunk in pkgs.chunks(20_000) {
+        sqlx::query(
+            "INSERT INTO osv_pkg_in SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(chunk.iter().map(|(a, _)| *a).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|(_, p)| p.distro).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|(_, p)| p.distro_version).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|(_, p)| p.package).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|(_, p)| p.fixed_version).collect::<Vec<_>>())
+        .execute(&mut **tx)
+        .await?;
+    }
+    let changed = sqlx::query(
+        "CREATE TEMP TABLE osv_changed ON COMMIT DROP AS \
+         SELECT i.id, (va.id IS NULL OR va.modified_at IS NULL) AS is_new FROM osv_in i \
+         LEFT JOIN vendor_advisories va ON va.id = i.id \
+         WHERE va.id IS NULL OR va.modified_at IS DISTINCT FROM i.modified \
+            OR va.withdrawn_at IS DISTINCT FROM i.withdrawn",
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    let new_advisories: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM osv_changed x JOIN osv_in i ON i.id = x.id WHERE x.is_new AND i.withdrawn IS NULL",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    let withdrawn: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM osv_changed x JOIN osv_in i ON i.id = x.id WHERE i.withdrawn IS NOT NULL",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+
+    let mut new_fixes = 0;
+    if record_changes {
+        new_fixes = sqlx::query(
+            "INSERT INTO cve_history (cve_id, source, field, old_value, new_value) \
+             SELECT c.id, $1, 'fix_available', NULL, \
+               p.distro || ' ' || p.distro_version || ' ' || p.package || ' ' || p.fixed_version || ' (' || p.advisory_id || ')' \
+             FROM osv_pkg_in p JOIN osv_changed x ON x.id = p.advisory_id AND NOT x.is_new \
+             JOIN advisory_packages old ON old.advisory_id = p.advisory_id AND old.distro = p.distro \
+               AND old.distro_version = p.distro_version AND old.package = p.package \
+             JOIN osv_in i ON i.id = p.advisory_id JOIN cves c ON c.id = ANY(i.cve_ids) \
+             WHERE old.fixed_version IS NULL AND p.fixed_version IS NOT NULL",
+        )
+        .bind(provider)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected();
+        sqlx::query(
+            "INSERT INTO cve_history (cve_id, source, field, old_value, new_value) \
+             SELECT c.id, $1, 'vendor_advisory', NULL, i.id \
+             FROM osv_changed x JOIN osv_in i ON i.id = x.id JOIN cves c ON c.id = ANY(i.cve_ids) \
+             WHERE x.is_new AND i.withdrawn IS NULL",
+        )
+        .bind(provider)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    sqlx::query(
+        "INSERT INTO vendor_advisories (id, kind, severity, source, summary, details, url, published_at, \
+           modified_at, withdrawn_at, cve_ids) \
+         SELECT i.id, 'security', i.severity, $1, i.summary, i.details, i.url, i.published, i.modified, \
+           i.withdrawn, i.cve_ids FROM osv_in i JOIN osv_changed x ON x.id = i.id \
+         ON CONFLICT (id) DO UPDATE SET \
+           kind = CASE WHEN vendor_advisories.kind = 'unknown' THEN 'security' ELSE vendor_advisories.kind END, \
+           severity = COALESCE(EXCLUDED.severity, vendor_advisories.severity), source = EXCLUDED.source, \
+           summary = EXCLUDED.summary, details = EXCLUDED.details, url = EXCLUDED.url, \
+           published_at = EXCLUDED.published_at, modified_at = EXCLUDED.modified_at, \
+           withdrawn_at = EXCLUDED.withdrawn_at, cve_ids = EXCLUDED.cve_ids, last_seen_at = now()",
+    )
+    .bind(provider)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("DELETE FROM advisory_packages p USING osv_changed x WHERE p.advisory_id = x.id")
+        .execute(&mut **tx)
+        .await?;
+    let packages = sqlx::query(
+        "INSERT INTO advisory_packages (advisory_id, distro, distro_version, package, fixed_version) \
+         SELECT p.* FROM osv_pkg_in p JOIN osv_changed x ON x.id = p.advisory_id",
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    Ok(OsvOutcome {
+        changed,
+        new_advisories: new_advisories as u64,
+        withdrawn: withdrawn as u64,
+        packages,
+        new_fixes,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct CveAdvisory {
+    pub id: String,
+    pub source: String,
+    pub summary: Option<String>,
+    pub severity: Option<String>,
+    pub url: Option<String>,
+    pub published_at: Option<OffsetDateTime>,
+    pub withdrawn_at: Option<OffsetDateTime>,
+    /// Releases and fixed versions, e.g. `{"distro":"rhel","distro_version":"9","package":"openssl","fixed_version":"1:3.0.7-28.el9_4"}`.
+    #[schema(value_type = Vec<Object>)]
+    pub packages: sqlx::types::Json<serde_json::Value>,
+}
+
+/// Vendor advisories that reference a CVE, with affected packages.
+pub async fn advisories_for_cve(pool: &PgPool, cve_id: &str) -> DbResult<Vec<CveAdvisory>> {
+    Ok(sqlx::query_as::<_, CveAdvisory>(
+        "SELECT va.id, va.source, va.summary, va.severity, va.url, va.published_at, va.withdrawn_at, \
+           COALESCE((SELECT jsonb_agg(jsonb_build_object('distro', p.distro, 'distro_version', p.distro_version, \
+             'package', p.package, 'fixed_version', p.fixed_version) ORDER BY p.distro, p.distro_version, p.package) \
+             FROM advisory_packages p WHERE p.advisory_id = va.id), '[]'::jsonb) AS packages \
+         FROM vendor_advisories va WHERE va.cve_ids @> ARRAY[$1]::text[] \
+         ORDER BY va.withdrawn_at IS NOT NULL, va.published_at DESC NULLS LAST, va.id LIMIT 200",
+    )
+    .bind(cve_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Number of feed-sourced advisories from `provider`.
+pub async fn advisory_count(pool: &PgPool, provider: &str) -> DbResult<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT count(*) FROM vendor_advisories WHERE source = $1")
+            .bind(provider)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
 // ---------------------------------------------------------------- queries
 
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
@@ -611,6 +823,9 @@ pub struct CveDetail {
     pub cve: Cve,
     /// Vendor advisories, patches and exploit references (from NVD).
     pub references: Vec<CveReference>,
+    /// Distribution advisories (Debian, Ubuntu, Red Hat, Rocky, Alma) with
+    /// fixed package versions per release.
+    pub advisories: Vec<CveAdvisory>,
     /// Most recent material changes, newest first.
     pub history: Vec<CveChange>,
 }
@@ -712,9 +927,11 @@ pub async fn get(pool: &PgPool, id: &str) -> DbResult<CveDetail> {
     .bind(id)
     .fetch_all(pool)
     .await?;
+    let advisories = advisories_for_cve(pool, id).await?;
     Ok(CveDetail {
         cve,
         references,
+        advisories,
         history,
     })
 }
