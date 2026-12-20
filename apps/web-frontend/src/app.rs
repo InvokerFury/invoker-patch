@@ -4,7 +4,7 @@ use leptos_router::components::{A, Route, Router, Routes};
 use leptos_router::path;
 
 use crate::api;
-use crate::pages::{account, audit, login, overview, roles, users};
+use crate::pages::{account, audit, enrollment, hosts, login, overview, roles, users};
 use crate::theme;
 use crate::types::Me;
 
@@ -88,6 +88,8 @@ fn Shell() -> impl IntoView {
                 <nav class="sidebar" aria-label="Main">
                     <div class="brand">"Invoker Patch"</div>
                     <A href="/">"Overview"</A>
+                    <Show when=move || session.can("hosts.read")><A href="/hosts">"Hosts"</A></Show>
+                    <Show when=move || session.can("agents.enroll")><A href="/enroll">"Enroll hosts"</A></Show>
                     <Show when=move || session.can("users.read")><A href="/users">"Users"</A></Show>
                     <Show when=move || session.can("roles.read")><A href="/roles">"Roles"</A></Show>
                     <Show when=move || session.can("audit.read")><A href="/audit">"Audit log"</A></Show>
@@ -104,6 +106,9 @@ fn Shell() -> impl IntoView {
                     <main>
                         <Routes fallback=|| view! { <p>"Page not found."</p> }>
                             <Route path=path!("/") view=overview::OverviewPage/>
+                            <Route path=path!("/hosts") view=hosts::HostsPage/>
+                            <Route path=path!("/hosts/:id") view=hosts::HostDetailPage/>
+                            <Route path=path!("/enroll") view=enrollment::EnrollmentPage/>
                             <Route path=path!("/users") view=users::UsersPage/>
                             <Route path=path!("/roles") view=roles::RolesPage/>
                             <Route path=path!("/audit") view=audit::AuditPage/>
