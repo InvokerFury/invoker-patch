@@ -140,8 +140,19 @@ fn filter(kind: &str, q: &ReportQuery) -> ApiResult<ReportFilter> {
     })
 }
 
-fn ts(t: Option<OffsetDateTime>) -> String {
-    t.and_then(|t| t.format(&Rfc3339).ok()).unwrap_or_default()
+/// Timestamps: RFC 3339 in CSV (machine-readable), minutes in PDF.
+fn stamp(pdf: bool) -> impl Fn(Option<OffsetDateTime>) -> String {
+    move |t| {
+        t.and_then(|t| {
+            if pdf {
+                t.format(format_description!("[year]-[month]-[day] [hour]:[minute]"))
+                    .ok()
+            } else {
+                t.format(&Rfc3339).ok()
+            }
+        })
+        .unwrap_or_default()
+    }
 }
 
 fn short(t: OffsetDateTime) -> String {
@@ -231,7 +242,9 @@ async fn freshness_line(state: &AppState) -> ApiResult<String> {
     })
 }
 
-async fn build(state: &AppState, kind: &str, f: &ReportFilter, limit: i64) -> ApiResult<Report> {
+async fn build(state: &AppState, kind: &str, f: &ReportFilter, pdf: bool) -> ApiResult<Report> {
+    let limit = if pdf { PDF_LIMIT } else { CSV_LIMIT };
+    let ts = stamp(pdf);
     let now = OffsetDateTime::now_utc();
     let mut context = vec![
         format!("Generated {}", short(now)),
@@ -382,14 +395,14 @@ async fn build(state: &AppState, kind: &str, f: &ReportFilter, limit: i64) -> Ap
                     Column::new("OS", 1.5),
                     Column::new("Criticality", 0.8),
                     Column::new("Compliant", 0.8),
-                    Column::new("Open findings", 0.8),
+                    Column::new("Open findings", 1.0),
                     Column::new("Past SLA", 0.7),
-                    Column::new("Critical risk", 0.8),
+                    Column::new("Critical risk", 0.9),
                     Column::new("High risk", 0.7),
                     Column::new("KEV", 0.5),
-                    Column::new("Oldest SLA missed", 1.6),
-                    Column::new("Reboot pending", 0.8),
-                    Column::new("Last assessed", 1.6),
+                    Column::new("Oldest SLA missed", 1.3),
+                    Column::new("Reboot pending", 1.0),
+                    Column::new("Last assessed", 1.3),
                 ],
                 rows: rows
                     .iter()
@@ -511,7 +524,7 @@ pub async fn export(
         Some(_) => return Err(ApiError::validation("format must be csv or pdf")),
     };
     let f = filter(&kind, &q)?;
-    let report = build(&state, &kind, &f, if pdf { PDF_LIMIT } else { CSV_LIMIT }).await?;
+    let report = build(&state, &kind, &f, pdf).await?;
     let now = OffsetDateTime::now_utc();
 
     invoker_audit::record(
