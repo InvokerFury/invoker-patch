@@ -5,7 +5,7 @@ use leptos_router::path;
 
 use crate::api;
 use crate::pages::{
-    account, audit, enrollment, hosts, intel, login, overview, roles, users, vulns,
+    account, audit, enrollment, hosts, intel, login, overview, patching, roles, users, vulns,
 };
 use crate::theme;
 use crate::types::Me;
@@ -93,6 +93,7 @@ fn Shell() -> impl IntoView {
                     <Show when=move || session.can("hosts.read")><A href="/hosts">"Hosts"</A></Show>
                     <Show when=move || session.can("vulnerabilities.read")><A href="/vulnerabilities">"Vulnerabilities"</A></Show>
                     <Show when=move || session.can("cves.read")><A href="/intel">"CVE intelligence"</A></Show>
+                    <Show when=move || session.can("patches.read")><A href="/patching">"Patch jobs"</A></Show>
                     <Show when=move || session.can("agents.enroll")><A href="/enroll">"Enroll hosts"</A></Show>
                     <Show when=move || session.can("users.read")><A href="/users">"Users"</A></Show>
                     <Show when=move || session.can("roles.read")><A href="/roles">"Roles"</A></Show>
@@ -115,6 +116,9 @@ fn Shell() -> impl IntoView {
                             <Route path=path!("/vulnerabilities") view=vulns::VulnerabilitiesPage/>
                             <Route path=path!("/intel") view=intel::IntelPage/>
                             <Route path=path!("/cves/:id") view=intel::CveDetailPage/>
+                            <Route path=path!("/patching") view=patching::PatchJobsPage/>
+                            <Route path=path!("/patching/:id") view=patching::PatchJobPage/>
+                            <Route path=path!("/maintenance-windows") view=patching::WindowsPage/>
                             <Route path=path!("/enroll") view=enrollment::EnrollmentPage/>
                             <Route path=path!("/users") view=users::UsersPage/>
                             <Route path=path!("/roles") view=roles::RolesPage/>

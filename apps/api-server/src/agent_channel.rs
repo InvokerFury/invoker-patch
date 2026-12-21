@@ -194,7 +194,7 @@ impl FromRequestParts<AppState> for AgentPrincipal {
             ));
         }
         let now = OffsetDateTime::now_utc().unix_timestamp();
-        let replay_err = |e: ReplayError| ApiError::Forbidden(format!("replay protection: {e}"));
+        let replay_err = |e: ReplayError| ApiError::Denied(format!("replay protection: {e}"));
         replay::check_timestamp(header(headers::TIMESTAMP), now).map_err(replay_err)?;
         let nonce = replay::check_nonce_format(header(headers::NONCE)).map_err(replay_err)?;
         if !agents::certificate_is_valid(&state.pool, ident.agent_id, &ident.serial_hex).await? {

@@ -646,6 +646,8 @@ pub struct PatchTarget {
     pub agent_id: Uuid,
     pub hostname: String,
     pub os_name: Option<String>,
+    /// `rpm` or `deb`.
+    pub os_family: Option<String>,
     pub criticality: String,
     pub status: String,
     pub batch: Option<i32>,
@@ -672,7 +674,7 @@ pub struct PatchTarget {
     pub verified_at: Option<OffsetDateTime>,
 }
 
-const TARGET_COLS: &str = "t.id, t.agent_id, a.hostname, os.name AS os_name, a.criticality, t.status, t.batch, \
+const TARGET_COLS: &str = "t.id, t.agent_id, a.hostname, os.name AS os_name, os.family AS os_family, a.criticality, t.status, t.batch, \
     t.plan_digest, t.plan_changes, t.plan_removals, t.planned_at, t.dispatched_at, t.started_at, \
     t.finished_at, t.exit_code, t.reboot_required, t.error, t.verified_at \
     FROM patch_job_targets t JOIN agents a ON a.id = t.agent_id \
@@ -770,6 +772,18 @@ pub async fn approvals(pool: &PgPool, job_id: Uuid) -> DbResult<Vec<Approval>> {
     )
     .bind(job_id)
     .fetch_all(pool)
+    .await?)
+}
+
+/// Whether any host's plan installs, upgrades or removes a kernel.
+pub async fn plans_touch_kernel(pool: &PgPool, job_id: Uuid) -> DbResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM patch_job_targets t, jsonb_array_elements(t.plan->'changes') c \
+           WHERE t.job_id = $1 AND (c->>'name' ~ '^kernel(-core|-modules)?$' \
+             OR c->>'name' ~ '^linux-image-'))",
+    )
+    .bind(job_id)
+    .fetch_one(pool)
     .await?)
 }
 

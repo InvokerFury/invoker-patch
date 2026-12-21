@@ -5,6 +5,7 @@ pub mod hosts;
 pub mod intel;
 pub mod login;
 pub mod overview;
+pub mod patching;
 pub mod roles;
 pub mod users;
 pub mod vulns;
