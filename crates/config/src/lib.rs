@@ -354,6 +354,8 @@ pub struct RetentionConfig {
     pub cve_history_days: u32,
     /// Resolved alerts and their delivery history. 0 keeps them forever.
     pub alerts_days: u32,
+    /// Daily per-host compliance history. 0 keeps it forever.
+    pub compliance_days: u32,
     /// Seconds between retention passes.
     pub interval_secs: u32,
 }
@@ -365,6 +367,7 @@ impl Default for RetentionConfig {
             inventory_history_days: 365,
             cve_history_days: 730,
             alerts_days: 180,
+            compliance_days: 730,
             interval_secs: 6 * 3600,
         }
     }

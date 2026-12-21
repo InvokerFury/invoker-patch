@@ -2,6 +2,7 @@ pub mod agents;
 pub mod alerts;
 pub mod api_tokens;
 pub mod channels;
+pub mod compliance;
 pub mod cves;
 pub mod enrollment_tokens;
 pub mod groups;

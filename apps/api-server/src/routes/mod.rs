@@ -7,6 +7,7 @@ use crate::state::AppState;
 pub mod alerts;
 pub mod audit;
 pub mod auth;
+pub mod compliance;
 pub mod groups;
 pub mod health;
 pub mod hosts;
@@ -61,6 +62,9 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/host-groups/{id}/members", put(groups::set_members))
         .route("/host-environments", get(groups::environments))
+        .route("/compliance/summary", get(compliance::summary))
+        .route("/compliance/hosts", get(compliance::hosts))
+        .route("/compliance/history", get(compliance::history))
         .route("/hosts", get(hosts::list))
         .route("/hosts/summary", get(hosts::summary))
         .route("/hosts/{id}", get(hosts::get))
