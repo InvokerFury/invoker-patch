@@ -103,6 +103,24 @@ async fn real_reports_are_assessed() {
         let missing: Vec<&String> = expected.difference(&flagged).take(10).collect();
         if !missing.is_empty() {
             println!("  pending security updates without a finding (first 10): {missing:?}");
+            // Show what was compared, so a miss can be diagnosed from the log.
+            for name in missing.iter().take(5) {
+                let installed = report
+                    .updates
+                    .iter()
+                    .find(|u| &&u.name == name)
+                    .map(|u| format!("{:?} -> {}", u.installed, u.version))
+                    .unwrap_or_default();
+                let fixes: Vec<(String, Option<String>)> = sqlx::query_as(
+                    "SELECT advisory_id, fixed_version FROM advisory_packages \
+                     WHERE package = $1 ORDER BY advisory_id DESC LIMIT 3",
+                )
+                .bind(name.as_str())
+                .fetch_all(&pool)
+                .await
+                .unwrap_or_default();
+                println!("    {name}: update {installed}; latest advisories {fixes:?}");
+            }
         }
         if !extra.is_empty() {
             println!(
