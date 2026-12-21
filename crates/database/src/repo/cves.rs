@@ -104,6 +104,8 @@ pub struct SyncSuccess<'a> {
     /// `None` keeps the previous data version (e.g. feed not modified).
     pub data_version: Option<&'a str>,
     pub cursor: &'a serde_json::Value,
+    /// Run again sooner than the interval (a long initial sync continues).
+    pub next_run_in_secs: Option<i64>,
 }
 
 pub async fn finish_success(pool: &PgPool, provider: &str, s: &SyncSuccess<'_>) -> DbResult<()> {
@@ -111,7 +113,7 @@ pub async fn finish_success(pool: &PgPool, provider: &str, s: &SyncSuccess<'_>) 
         "UPDATE cve_sources SET status = 'ok', last_success_at = now(), last_duration_ms = $2, \
            last_records = COALESCE($3, last_records), consecutive_failures = 0, last_error = NULL, \
            data_version = COALESCE($4, data_version), cursor = $5, \
-           next_run_at = now() + make_interval(secs => interval_secs) \
+           next_run_at = now() + make_interval(secs => COALESCE($6, interval_secs)::float8) \
          WHERE provider = $1",
     )
     .bind(provider)
@@ -119,6 +121,7 @@ pub async fn finish_success(pool: &PgPool, provider: &str, s: &SyncSuccess<'_>) 
     .bind(s.records)
     .bind(s.data_version)
     .bind(s.cursor)
+    .bind(s.next_run_in_secs)
     .execute(pool)
     .await?;
     Ok(())
@@ -145,6 +148,21 @@ pub async fn finish_failure(
     .bind(error)
     .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// Persist incremental progress inside a long run, so a crash or restart
+/// resumes where it stopped instead of starting over.
+pub async fn save_progress(
+    pool: &PgPool,
+    provider: &str,
+    cursor: &serde_json::Value,
+) -> DbResult<()> {
+    sqlx::query("UPDATE cve_sources SET cursor = $2 WHERE provider = $1 AND status = 'running'")
+        .bind(provider)
+        .bind(cursor)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -369,6 +387,175 @@ pub async fn epss_count(pool: &PgPool) -> DbResult<i64> {
     )
 }
 
+// ---------------------------------------------------------------- NVD
+
+pub struct NvdRecord<'a> {
+    pub cve_id: &'a str,
+    pub description: Option<&'a str>,
+    pub published: Option<OffsetDateTime>,
+    pub modified: Option<OffsetDateTime>,
+    pub status: Option<&'a str>,
+    pub cvss_version: Option<&'a str>,
+    pub cvss_score: Option<f64>,
+    pub cvss_vector: Option<&'a str>,
+    pub severity: Option<&'a str>,
+    pub cvss_source: Option<&'a str>,
+    /// JSON array of every score.
+    pub cvss_metrics: &'a serde_json::Value,
+    pub cwes: &'a [String],
+    pub cpes: &'a [String],
+    pub references: Vec<NvdReference<'a>>,
+}
+
+pub struct NvdReference<'a> {
+    pub url: &'a str,
+    pub source: Option<&'a str>,
+    pub tags: &'a [String],
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct NvdOutcome {
+    /// CVE rows created by this page.
+    pub new_cves: u64,
+    /// CVEs whose NVD record changed (or was seen for the first time).
+    pub updated: u64,
+    /// CVEs that gained a publication date (recorded only when `record_new`).
+    pub newly_published: u64,
+    pub severity_changes: u64,
+    pub cvss_changes: u64,
+}
+
+fn json_list(items: &[String]) -> String {
+    serde_json::to_string(items).unwrap_or_else(|_| "[]".into())
+}
+
+/// Apply one NVD page. CVEs whose `lastModified` is unchanged are skipped.
+/// `record_new` is false during the initial full sync, so loading the whole
+/// catalogue does not flood history with "new CVE" entries.
+pub async fn apply_nvd(
+    tx: &mut Transaction<'_, Postgres>,
+    records: &[NvdRecord<'_>],
+    record_new: bool,
+) -> DbResult<NvdOutcome> {
+    sqlx::query(
+        "CREATE TEMP TABLE nvd_in (cve text PRIMARY KEY, description text, published timestamptz, \
+           modified timestamptz, status text, cvss_version text, cvss_score numeric(3,1), cvss_vector text, \
+           severity text, cvss_source text, cvss_metrics jsonb, cwes text[], cpes text[]) ON COMMIT DROP",
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO nvd_in SELECT c, d, p, m, s, v, sc::numeric(3,1), vec, sev, src, met::jsonb, \
+           ARRAY(SELECT jsonb_array_elements_text(cw::jsonb)), ARRAY(SELECT jsonb_array_elements_text(cp::jsonb)) \
+         FROM UNNEST($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[], $6::text[], \
+           $7::float8[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[]) \
+           AS t(c, d, p, m, s, v, sc, vec, sev, src, met, cw, cp) \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(records.iter().map(|r| r.cve_id).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.description).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.published).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.modified).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.status).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.cvss_version).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.cvss_score).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.cvss_vector).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.severity).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.cvss_source).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| r.cvss_metrics.to_string()).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| json_list(r.cwes)).collect::<Vec<_>>())
+    .bind(records.iter().map(|r| json_list(r.cpes)).collect::<Vec<_>>())
+    .execute(&mut **tx)
+    .await?;
+    let new_cves =
+        sqlx::query("INSERT INTO cves (id) SELECT cve FROM nvd_in ON CONFLICT (id) DO NOTHING")
+            .execute(&mut **tx)
+            .await?
+            .rows_affected();
+    let updated = sqlx::query(
+        "CREATE TEMP TABLE nvd_changed ON COMMIT DROP AS SELECT n.cve FROM nvd_in n JOIN cves c ON c.id = n.cve \
+         WHERE c.modified_at IS DISTINCT FROM n.modified OR NOT ('nvd' = ANY(c.sources))",
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    let newly_published = if record_new {
+        sqlx::query(
+            "INSERT INTO cve_history (cve_id, source, field, old_value, new_value) \
+             SELECT c.id, 'nvd', 'published', NULL, to_char(n.published AT TIME ZONE 'UTC', 'YYYY-MM-DD') \
+             FROM nvd_changed x JOIN cves c ON c.id = x.cve JOIN nvd_in n ON n.cve = x.cve \
+             WHERE c.published_at IS NULL AND n.published IS NOT NULL",
+        )
+        .execute(&mut **tx)
+        .await?
+        .rows_affected()
+    } else {
+        0
+    };
+    let severity_changes = sqlx::query(
+        "INSERT INTO cve_history (cve_id, source, field, old_value, new_value) \
+         SELECT c.id, 'nvd', 'severity', c.severity, n.severity \
+         FROM nvd_changed x JOIN cves c ON c.id = x.cve JOIN nvd_in n ON n.cve = x.cve \
+         WHERE c.severity IS NOT NULL AND n.severity IS DISTINCT FROM c.severity",
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    let cvss_changes = sqlx::query(
+        "INSERT INTO cve_history (cve_id, source, field, old_value, new_value) \
+         SELECT c.id, 'nvd', 'cvss_score', c.cvss_score::text, n.cvss_score::text \
+         FROM nvd_changed x JOIN cves c ON c.id = x.cve JOIN nvd_in n ON n.cve = x.cve \
+         WHERE c.cvss_score IS NOT NULL AND n.cvss_score IS DISTINCT FROM c.cvss_score",
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    sqlx::query(
+        "UPDATE cves c SET description = COALESCE(n.description, c.description), published_at = n.published, \
+           modified_at = n.modified, nvd_status = n.status, cvss_version = n.cvss_version, \
+           cvss_score = n.cvss_score, cvss_vector = n.cvss_vector, severity = n.severity, \
+           cvss_source = n.cvss_source, cvss_metrics = n.cvss_metrics, cwes = n.cwes, cpes = n.cpes, \
+           sources = CASE WHEN 'nvd' = ANY(c.sources) THEN c.sources ELSE array_append(c.sources, 'nvd') END, \
+           updated_at = now() \
+         FROM nvd_in n JOIN nvd_changed x ON x.cve = n.cve WHERE c.id = n.cve",
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("DELETE FROM cve_references r USING nvd_changed x WHERE r.cve_id = x.cve")
+        .execute(&mut **tx)
+        .await?;
+    let refs: Vec<(&str, &NvdReference<'_>)> = records
+        .iter()
+        .flat_map(|r| r.references.iter().map(move |x| (r.cve_id, x)))
+        .collect();
+    for chunk in refs.chunks(10_000) {
+        sqlx::query(
+            "INSERT INTO cve_references (cve_id, url, source, tags) \
+             SELECT c, u, s, ARRAY(SELECT jsonb_array_elements_text(t::jsonb)) \
+             FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[]) AS i(c, u, s, t) \
+             WHERE c IN (SELECT cve FROM nvd_changed) ON CONFLICT DO NOTHING",
+        )
+        .bind(chunk.iter().map(|(c, _)| *c).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|(_, r)| r.url).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|(_, r)| r.source).collect::<Vec<_>>())
+        .bind(
+            chunk
+                .iter()
+                .map(|(_, r)| json_list(r.tags))
+                .collect::<Vec<_>>(),
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(NvdOutcome {
+        new_cves,
+        updated,
+        newly_published,
+        severity_changes,
+        cvss_changes,
+    })
+}
+
 // ---------------------------------------------------------------- queries
 
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
@@ -425,12 +612,27 @@ pub struct Cve {
     pub kev_name: Option<String>,
     pub kev_required_action: Option<String>,
     pub sources: Vec<String>,
+    pub nvd_status: Option<String>,
+    pub cvss_source: Option<String>,
+    /// Every published score: version, score, vector, severity, source, type.
+    #[schema(value_type = Object)]
+    pub cvss_metrics: sqlx::types::Json<serde_json::Value>,
+    pub cwes: Vec<String>,
+    /// CPE 2.3 criteria NVD lists as vulnerable.
+    pub cpes: Vec<String>,
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String)]
     pub created_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String)]
     pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct CveReference {
+    pub url: String,
+    pub source: Option<String>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
@@ -448,6 +650,8 @@ pub struct CveChange {
 pub struct CveDetail {
     #[serde(flatten)]
     pub cve: Cve,
+    /// Vendor advisories, patches and exploit references (from NVD).
+    pub references: Vec<CveReference>,
     /// Most recent material changes, newest first.
     pub history: Vec<CveChange>,
 }
@@ -528,7 +732,8 @@ pub async fn get(pool: &PgPool, id: &str) -> DbResult<CveDetail> {
         "SELECT id, description, published_at, modified_at, cvss_version, cvss_score::float8 AS cvss_score, \
            cvss_vector, severity, epss_score, epss_percentile, epss_date, kev, kev_date_added, \
            kev_due_date, kev_ransomware, kev_vendor, kev_product, kev_name, kev_required_action, \
-           sources, created_at, updated_at FROM cves WHERE id = $1",
+           sources, nvd_status, cvss_source, cvss_metrics, cwes, cpes, created_at, updated_at \
+         FROM cves WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -541,7 +746,18 @@ pub async fn get(pool: &PgPool, id: &str) -> DbResult<CveDetail> {
     .bind(id)
     .fetch_all(pool)
     .await?;
-    Ok(CveDetail { cve, history })
+    let references = sqlx::query_as::<_, CveReference>(
+        "SELECT url, source, tags FROM cve_references WHERE cve_id = $1 \
+         ORDER BY ('Exploit' = ANY(tags)) DESC, ('Vendor Advisory' = ANY(tags)) DESC, url",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    Ok(CveDetail {
+        cve,
+        references,
+        history,
+    })
 }
 
 #[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -554,6 +770,10 @@ pub struct IntelSummary {
     pub with_epss: i64,
     /// EPSS probability of at least 10%.
     pub epss_high: i64,
+    /// CVEs with NVD data.
+    pub with_nvd: i64,
+    /// Published in the last 7 days.
+    pub published_recent: i64,
     pub critical: i64,
     pub high: i64,
     pub medium: i64,
@@ -566,6 +786,8 @@ pub async fn summary(pool: &PgPool) -> DbResult<IntelSummary> {
            count(*) FILTER (WHERE kev AND kev_date_added >= current_date - 30) AS kev_recent, \
            count(*) FILTER (WHERE kev AND kev_ransomware) AS kev_ransomware, \
            count(epss_score) AS with_epss, count(*) FILTER (WHERE epss_score >= 0.1) AS epss_high, \
+           count(*) FILTER (WHERE 'nvd' = ANY(sources)) AS with_nvd, \
+           count(*) FILTER (WHERE published_at >= now() - interval '7 days') AS published_recent, \
            count(*) FILTER (WHERE severity = 'critical') AS critical, \
            count(*) FILTER (WHERE severity = 'high') AS high, \
            count(*) FILTER (WHERE severity = 'medium') AS medium, \

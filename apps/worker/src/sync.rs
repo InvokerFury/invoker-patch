@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use invoker_config::IntelConfig;
 use invoker_cve_intelligence::fetch::{Fetched, Fetcher, Validators, decompress_limited};
-use invoker_cve_intelligence::{Provider, epss, kev};
+use invoker_cve_intelligence::{Provider, epss, kev, nvd};
 use invoker_database::repo::cves;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -18,6 +18,27 @@ pub struct Feed {
     pub url: String,
     pub enabled: bool,
     pub interval_secs: u32,
+}
+
+/// NVD paging and rate-limit settings.
+#[derive(Clone)]
+pub struct NvdOptions {
+    /// Sent as the `apiKey` header; never logged.
+    pub api_key: Option<String>,
+    pub page_size: u32,
+    pub request_interval: Duration,
+    pub max_pages_per_run: u32,
+}
+
+impl Default for NvdOptions {
+    fn default() -> Self {
+        Self {
+            api_key: None,
+            page_size: 2000,
+            request_interval: Duration::from_secs(6),
+            max_pages_per_run: 100,
+        }
+    }
 }
 
 impl Feed {
@@ -35,6 +56,12 @@ impl Feed {
                 enabled: cfg.enabled && cfg.epss.enabled,
                 interval_secs: cfg.epss.interval_secs,
             },
+            Feed {
+                provider: Provider::Nvd,
+                url: cfg.nvd.url.clone(),
+                enabled: cfg.enabled && cfg.nvd.enabled,
+                interval_secs: cfg.nvd.interval_secs,
+            },
         ]
     }
 }
@@ -48,6 +75,8 @@ pub struct RunOutcome {
     pub cursor: Value,
     /// Provider-specific change counts, logged and returned to callers.
     pub detail: Value,
+    /// Run again after this many seconds instead of the interval.
+    pub next_run_in_secs: Option<i64>,
 }
 
 /// Minimum relative size of a new full catalog compared to the stored one.
@@ -63,6 +92,7 @@ pub struct Syncer {
     pub max_bytes: u64,
     /// Seconds after which a `running` claim is considered abandoned.
     pub lease_secs: i64,
+    pub nvd: NvdOptions,
 }
 
 impl Syncer {
@@ -115,6 +145,7 @@ impl Syncer {
                         records: outcome.records,
                         data_version: outcome.data_version.as_deref(),
                         cursor: &outcome.cursor,
+                        next_run_in_secs: outcome.next_run_in_secs,
                     },
                 )
                 .await?;
@@ -143,6 +174,9 @@ impl Syncer {
     }
 
     async fn run(&self, feed: &Feed, cursor: Value) -> anyhow::Result<RunOutcome> {
+        if feed.provider == Provider::Nvd {
+            return self.run_nvd(feed, cursor).await;
+        }
         let validators: Validators =
             serde_json::from_value(cursor.get("http").cloned().unwrap_or(Value::Null))
                 .unwrap_or_default();
@@ -158,6 +192,7 @@ impl Syncer {
                     data_version: None,
                     cursor,
                     detail: json!({ "not_modified": true }),
+                    next_run_in_secs: None,
                 });
             }
             Fetched::Body { bytes, validators } => (bytes, validators),
@@ -170,6 +205,7 @@ impl Syncer {
         match feed.provider {
             Provider::Kev => self.apply_kev(&bytes, prev_version, validators).await,
             Provider::Epss => self.apply_epss(&bytes, prev_version, validators).await,
+            Provider::Nvd => unreachable!("handled above"),
         }
     }
 
@@ -188,6 +224,7 @@ impl Syncer {
                 data_version: Some(catalog.version),
                 cursor,
                 detail: json!({ "unchanged_version": true }),
+                next_run_in_secs: None,
             });
         }
         let prev = cves::kev_count(&self.pool).await?;
@@ -221,6 +258,7 @@ impl Syncer {
             cursor,
             detail: json!({ "added": outcome.added, "removed": outcome.removed,
                 "updated": outcome.updated, "rejected": catalog.rejected }),
+            next_run_in_secs: None,
         })
     }
 
@@ -242,6 +280,7 @@ impl Syncer {
                     data_version: Some(version),
                     cursor,
                     detail: json!({ "unchanged_version": true }),
+                    next_run_in_secs: None,
                 });
             }
             if version.as_str() < prev {
@@ -276,6 +315,118 @@ impl Syncer {
             detail: json!({ "new_cves": outcome.new_cves, "updated": outcome.updated,
                 "material_changes": outcome.material_changes, "rejected": snap.rejected,
                 "model_version": snap.model_version }),
+            next_run_in_secs: None,
+        })
+    }
+
+    /// NVD: resumable paging. The cursor is either
+    /// `{"mode":"full","start_index":N,"started_at":T}` (initial load of the
+    /// whole catalogue) or `{"mode":"incremental","last_modified":T}`
+    /// (windows of at most 120 days up to now). Progress is saved after every
+    /// page, and each page is applied in its own transaction.
+    async fn run_nvd(&self, feed: &Feed, cursor: Value) -> anyhow::Result<RunOutcome> {
+        let code = feed.provider.code();
+        let opts = &self.nvd;
+        let now = time::OffsetDateTime::now_utc();
+        let ts = |v: &Value, k: &str| {
+            v.get(k)
+                .and_then(Value::as_i64)
+                .and_then(|t| time::OffsetDateTime::from_unix_timestamp(t).ok())
+        };
+        let mut state = cursor.clone();
+        if state.get("mode").and_then(Value::as_str).is_none() {
+            state = json!({ "mode": "full", "start_index": 0, "started_at": now.unix_timestamp() });
+        }
+        let headers: Vec<(&'static str, &str)> = opts
+            .api_key
+            .as_deref()
+            .map(|k| ("apiKey", k))
+            .into_iter()
+            .collect();
+        let mut totals = cves::NvdOutcome::default();
+        let mut records = 0i64;
+        let mut pages = 0u32;
+        let mut latest: Option<time::OffsetDateTime> = None;
+        let mut more = false;
+
+        loop {
+            if pages == opts.max_pages_per_run {
+                more = true;
+                break;
+            }
+            let incremental = state["mode"] == "incremental";
+            let start_index = state
+                .get("start_index")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let window = if incremental {
+                let from = ts(&state, "last_modified").context("cursor lacks last_modified")?;
+                if from >= now - time::Duration::minutes(1) {
+                    break; // already up to date
+                }
+                let to = (from + time::Duration::days(nvd::MAX_WINDOW_DAYS)).min(now);
+                Some((from, to))
+            } else {
+                None
+            };
+            if pages > 0 {
+                tokio::time::sleep(opts.request_interval).await;
+            }
+            let url = nvd::page_url(&feed.url, start_index, opts.page_size, window);
+            let bytes = match self
+                .fetcher
+                .get_with_headers(&url, &Validators::default(), &headers)
+                .await
+                .with_context(|| format!("downloading NVD page at index {start_index}"))?
+            {
+                Fetched::Body { bytes, .. } => bytes,
+                Fetched::NotModified => bail!("unexpected 304 from NVD"),
+            };
+            let page = nvd::parse_page(&bytes)
+                .with_context(|| format!("parsing NVD page at index {start_index}"))?;
+            pages += 1;
+            let rows: Vec<cves::NvdRecord<'_>> = page.items.iter().map(nvd_record).collect();
+            let mut tx = self.pool.begin().await?;
+            let o = cves::apply_nvd(&mut tx, &rows, incremental).await?;
+            tx.commit().await?;
+            records += page.items.len() as i64;
+            totals.new_cves += o.new_cves;
+            totals.updated += o.updated;
+            totals.newly_published += o.newly_published;
+            totals.severity_changes += o.severity_changes;
+            totals.cvss_changes += o.cvss_changes;
+            latest = latest.max(page.timestamp);
+
+            let next = start_index + page.items.len() as u64 + page.rejected as u64;
+            if next < page.total_results && !page.items.is_empty() {
+                state["start_index"] = json!(next);
+            } else if incremental {
+                let (_, to) = window.context("window")?;
+                state = json!({ "mode": "incremental", "last_modified": to.unix_timestamp() });
+                if to >= now {
+                    cves::save_progress(&self.pool, code, &state).await?;
+                    break;
+                }
+            } else {
+                // Full load done: continue incrementally from when it started,
+                // with an hour of overlap for records modified meanwhile.
+                let started = ts(&state, "started_at").unwrap_or(now) - time::Duration::hours(1);
+                state = json!({ "mode": "incremental", "last_modified": started.unix_timestamp() });
+            }
+            cves::save_progress(&self.pool, code, &state).await?;
+        }
+        Ok(RunOutcome {
+            records: Some(records),
+            data_version: latest.map(|t| {
+                t.format(&time::format_description::well_known::Rfc3339)
+                    .unwrap_or_default()
+            }),
+            cursor: state,
+            detail: json!({ "pages": pages, "new_cves": totals.new_cves, "updated": totals.updated,
+                "newly_published": totals.newly_published, "severity_changes": totals.severity_changes,
+                "cvss_changes": totals.cvss_changes, "more_pending": more }),
+            // Continue a long initial load soon instead of waiting the interval.
+            next_run_in_secs: more.then_some(60),
         })
     }
 
@@ -331,5 +482,32 @@ pub async fn run_scheduler(syncer: Syncer, feeds: Vec<Feed>, stop: watch::Receiv
     }
     for t in tasks {
         let _ = t.await;
+    }
+}
+
+fn nvd_record(c: &nvd::NvdCve) -> cves::NvdRecord<'_> {
+    cves::NvdRecord {
+        cve_id: &c.id,
+        description: c.description.as_deref(),
+        published: c.published,
+        modified: c.last_modified,
+        status: c.status.as_deref(),
+        cvss_version: c.cvss.as_ref().map(|x| x.version.as_str()),
+        cvss_score: c.cvss.as_ref().map(|x| x.score),
+        cvss_vector: c.cvss.as_ref().and_then(|x| x.vector.as_deref()),
+        severity: c.cvss.as_ref().and_then(|x| x.severity.as_deref()),
+        cvss_source: c.cvss.as_ref().and_then(|x| x.source.as_deref()),
+        cvss_metrics: &c.all_scores,
+        cwes: &c.cwes,
+        cpes: &c.cpes,
+        references: c
+            .references
+            .iter()
+            .map(|r| cves::NvdReference {
+                url: &r.url,
+                source: r.source.as_deref(),
+                tags: &r.tags,
+            })
+            .collect(),
     }
 }

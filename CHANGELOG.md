@@ -4,6 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 4: NVD)
+- NVD CVE API 2.0 provider: resumable full load with per-page commits, incremental `lastModified` windows,
+  optional API key with request pacing, preferred-score selection across CVSS 4.0/3.1/3.0/2.0 with provenance.
+- Migration: `cves.nvd_status`, `cvss_source`, `cvss_metrics`, `cwes`, `cpes`; `cve_references` table.
+- History for severity and CVSS changes and newly published CVEs; CVE detail API returns references.
+
 ### Added (Sprint 4: CVE intelligence core)
 - `invoker-worker` service: scheduled, multi-replica-safe feed synchronisation, health and Prometheus endpoints,
   graceful shutdown, `sync <provider>` one-shot command; hardened systemd unit and Compose service.

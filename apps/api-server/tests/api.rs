@@ -537,6 +537,7 @@ async fn cve_intelligence_endpoints(pool: PgPool) {
                 records: Some(1),
                 data_version: Some("v1"),
                 cursor: &json!({}),
+                next_run_in_secs: None,
             },
         )
         .await

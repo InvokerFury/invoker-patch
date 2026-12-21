@@ -5,7 +5,7 @@
 | Sessions | Deleted 7 days after expiry or revocation | API maintenance task every 5 minutes |
 | Audit log | `retention.audit_days` (default 400, minimum 90, 0 = keep) | Worker retention pass every `retention.interval_secs` (6 h); BRIN index on `occurred_at` |
 | Package inventory history | `retention.inventory_history_days` (default 365, 0 = keep) | Worker retention pass; BRIN index on `observed_at`; first inventory of a host is a baseline and writes no history |
-| CVE history | `retention.cve_history_days` (default 730, 0 = keep) | Worker retention pass; only material changes are written (KEV added/removed, EPSS moves of at least 0.1) |
+| CVE history | `retention.cve_history_days` (default 730, 0 = keep) | Worker retention pass; only material changes are written (KEV added/removed, EPSS moves of at least 0.1, NVD severity/CVSS changes and newly published CVEs) |
 | CVE records (`cves`) | Kept | One row per CVE (about 320k with EPSS); updated in place, never deleted when a feed fails |
 | Package inventory (current) | Replaced in place on each changed inventory | Rows only for currently installed packages |
 | Heartbeats | Not stored as rows | Only `agents.last_seen_at` and `health` are updated |
@@ -29,3 +29,5 @@ history) must document retention here before they merge.
 - `cve_history` grows only with material changes, so its volume is small
   (KEV adds a few entries a week; large EPSS moves are rare).
 - `cve_sources` has one row per provider.
+- `cve_references` holds at most 100 rows per CVE and is replaced when NVD
+  modifies the CVE (roughly 1 to 2 million rows in total).

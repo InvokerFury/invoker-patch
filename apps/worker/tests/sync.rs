@@ -71,6 +71,11 @@ async fn setup(pool: &PgPool, provider: Provider, first: Reply) -> (Syncer, Feed
         fetcher: Fetcher::for_tests(16 * 1024 * 1024, 2),
         max_bytes: 64 * 1024 * 1024,
         lease_secs: 600,
+        nvd: invoker_worker::sync::NvdOptions {
+            page_size: 2,
+            request_interval: std::time::Duration::from_millis(1),
+            ..Default::default()
+        },
     };
     let feed = Feed {
         provider,
@@ -347,5 +352,230 @@ async fn retention_purges_only_expired_history(pool: PgPool) {
             .expect("keep")
             .cve_history,
         0
+    );
+}
+
+// ------------------------------------------------------------------ NVD
+
+#[derive(Default)]
+struct NvdServer {
+    full: Vec<Value>,
+    incremental: Vec<Value>,
+    /// Fail requests with this startIndex (full mode).
+    fail_at: Option<u64>,
+    seen: Vec<String>,
+    api_keys: Vec<String>,
+}
+
+type NvdShared = Arc<Mutex<NvdServer>>;
+
+async fn serve_nvd(state: NvdShared) -> String {
+    use axum::extract::{Query, State};
+    use std::collections::HashMap;
+    let app = Router::new()
+        .route(
+            "/cves/2.0",
+            get(|State(s): State<NvdShared>, Query(q): Query<HashMap<String, String>>, h: HeaderMap| async move {
+                let mut s = s.lock().expect("lock");
+                let start: u64 = q.get("startIndex").and_then(|v| v.parse().ok()).unwrap_or(0);
+                let per: u64 = q.get("resultsPerPage").and_then(|v| v.parse().ok()).unwrap_or(2000);
+                let incremental = q.contains_key("lastModStartDate");
+                s.seen.push(format!("{}:{start}", if incremental { "inc" } else { "full" }));
+                if let Some(k) = h.get("apiKey").and_then(|v| v.to_str().ok()) {
+                    s.api_keys.push(k.to_owned());
+                }
+                if !incremental && s.fail_at == Some(start) {
+                    return (StatusCode::SERVICE_UNAVAILABLE, "busy").into_response();
+                }
+                let all = if incremental { &s.incremental } else { &s.full };
+                let items: Vec<Value> = all.iter().skip(start as usize).take(per as usize).cloned().collect();
+                axum::Json(json!({ "resultsPerPage": per, "startIndex": start, "totalResults": all.len(),
+                    "format": "NVD_CVE", "version": "2.0", "timestamp": "2026-12-20T18:00:00.000",
+                    "vulnerabilities": items })).into_response()
+            }),
+        )
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    format!("http://{addr}/cves/2.0")
+}
+
+fn fixture_items() -> Vec<Value> {
+    let page: Value = serde_json::from_slice(include_bytes!(
+        "../../../crates/cve-intelligence/tests/fixtures/nvd-page.json"
+    ))
+    .expect("fixture");
+    page["vulnerabilities"].as_array().expect("items").clone()
+}
+
+async fn nvd_setup(pool: &PgPool, server: NvdServer) -> (Syncer, Feed, NvdShared) {
+    let shared = Arc::new(Mutex::new(server));
+    let url = serve_nvd(shared.clone()).await;
+    let syncer = Syncer {
+        pool: pool.clone(),
+        fetcher: Fetcher::for_tests(16 * 1024 * 1024, 1),
+        max_bytes: 64 * 1024 * 1024,
+        lease_secs: 600,
+        nvd: invoker_worker::sync::NvdOptions {
+            api_key: Some("test-key".into()),
+            page_size: 2,
+            request_interval: std::time::Duration::from_millis(1),
+            max_pages_per_run: 10,
+        },
+    };
+    let feed = Feed {
+        provider: Provider::Nvd,
+        url,
+        enabled: true,
+        interval_secs: 3600,
+    };
+    syncer
+        .register(std::slice::from_ref(&feed))
+        .await
+        .expect("register");
+    (syncer, feed, shared)
+}
+
+async fn rewind_nvd(pool: &PgPool) {
+    sqlx::query(
+        "UPDATE cve_sources SET cursor = jsonb_set(cursor, '{last_modified}', \
+        to_jsonb(extract(epoch from now() - interval '1 day')::bigint)) WHERE provider = 'nvd'",
+    )
+    .execute(pool)
+    .await
+    .expect("rewind");
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn nvd_full_then_incremental_sync(pool: PgPool) {
+    let (syncer, feed, shared) = nvd_setup(
+        &pool,
+        NvdServer {
+            full: fixture_items(),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    let out = syncer.run_now(&feed).await.expect("full sync");
+    assert_eq!(out.records, Some(3));
+    // Two full pages, then the catch-up window covering the load itself.
+    assert_eq!(out.detail["pages"], 3);
+    assert_eq!(
+        out.detail["newly_published"], 0,
+        "initial load is not 'new'"
+    );
+    assert_eq!(out.cursor["mode"], "incremental");
+    let cve = cves::get(&pool, "CVE-2024-3094").await.expect("cve");
+    assert_eq!(cve.cve.cvss_score, Some(10.0));
+    assert_eq!(cve.cve.severity.as_deref(), Some("critical"));
+    assert_eq!(cve.cve.cwes, vec!["CWE-506".to_owned()]);
+    assert_eq!(cve.references.len(), 2);
+    assert_eq!(
+        cve.references[0].tags,
+        vec!["Mailing List".to_owned(), "Exploit".to_owned()],
+        "exploit refs first"
+    );
+    assert!(cve.history.is_empty());
+    {
+        let s = shared.lock().expect("lock");
+        assert_eq!(s.seen, vec!["full:0", "full:2", "inc:0"]);
+        assert!(s.api_keys.iter().all(|k| k == "test-key") && s.api_keys.len() == 3);
+    }
+
+    // Incremental window: log4j rescored, one brand-new CVE.
+    let mut log4j = fixture_items()[1].clone();
+    log4j["cve"]["lastModified"] = json!("2026-12-20T10:00:00.000");
+    log4j["cve"]["metrics"]["cvssMetricV31"][0]["cvssData"]["baseScore"] = json!(8.1);
+    log4j["cve"]["metrics"]["cvssMetricV31"][0]["cvssData"]["baseSeverity"] = json!("HIGH");
+    let fresh = json!({ "cve": { "id": "CVE-2026-0001", "published": "2026-12-20T09:00:00.000",
+        "lastModified": "2026-12-20T09:00:00.000", "vulnStatus": "Received",
+        "descriptions": [{ "lang": "en", "value": "New flaw" }], "references": [] } });
+    shared.lock().expect("lock").incremental = vec![log4j, fresh];
+    rewind_nvd(&pool).await; // pretend a day has passed since the last run
+    let out = syncer.run_now(&feed).await.expect("incremental");
+    assert_eq!(out.detail["newly_published"], 1, "{}", out.detail);
+    assert_eq!(out.detail["severity_changes"], 1);
+    assert_eq!(out.detail["cvss_changes"], 1);
+    let h = cves::get(&pool, "CVE-2021-44228")
+        .await
+        .expect("log4j")
+        .history;
+    let fields: Vec<(&str, Option<&str>, Option<&str>)> = h
+        .iter()
+        .map(|c| {
+            (
+                c.field.as_str(),
+                c.old_value.as_deref(),
+                c.new_value.as_deref(),
+            )
+        })
+        .collect();
+    assert!(
+        fields.contains(&("severity", Some("critical"), Some("high"))),
+        "{fields:?}"
+    );
+    assert!(
+        fields.contains(&("cvss_score", Some("10.0"), Some("8.1"))),
+        "{fields:?}"
+    );
+    let new = cves::get(&pool, "CVE-2026-0001").await.expect("new");
+    assert_eq!(new.history[0].field, "published");
+
+    // Re-running the same window changes nothing.
+    rewind_nvd(&pool).await;
+    let out = syncer.run_now(&feed).await.expect("repeat");
+    assert_eq!(
+        out.detail["updated"], 0,
+        "unchanged lastModified is skipped"
+    );
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn nvd_resumes_after_failed_page(pool: PgPool) {
+    let server = NvdServer {
+        full: fixture_items(),
+        fail_at: Some(2),
+        ..Default::default()
+    };
+    let (syncer, feed, shared) = nvd_setup(&pool, server).await;
+    let err = syncer.run_now(&feed).await.expect_err("page 2 fails");
+    assert!(format!("{err:#}").contains("index 2"), "{err:#}");
+    // Page 1 is kept, and the cursor points at page 2.
+    assert!(cves::get(&pool, "CVE-2024-3094").await.is_ok());
+    let s = source(&pool, Provider::Nvd).await;
+    assert_eq!(s.status, "failed");
+    let cursor: Value = sqlx::query_scalar("SELECT cursor FROM cve_sources WHERE provider = 'nvd'")
+        .fetch_one(&pool)
+        .await
+        .expect("cursor");
+    assert_eq!(
+        (cursor["mode"].as_str(), cursor["start_index"].as_u64()),
+        (Some("full"), Some(2))
+    );
+
+    {
+        let mut s = shared.lock().expect("lock");
+        s.fail_at = None;
+        s.seen.clear();
+    }
+    let out = syncer.run_now(&feed).await.expect("resume");
+    assert_eq!(out.records, Some(1));
+    assert_eq!(
+        shared.lock().expect("lock").seen,
+        vec!["full:2", "inc:0"],
+        "resumed, not restarted"
+    );
+    assert_eq!(
+        cves::get(&pool, "CVE-1999-0001")
+            .await
+            .expect("cve")
+            .cve
+            .cvss_version
+            .as_deref(),
+        Some("2.0")
     );
 }
