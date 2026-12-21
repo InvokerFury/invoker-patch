@@ -1916,6 +1916,7 @@ dependencies = [
  "axum",
  "lettre",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
