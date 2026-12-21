@@ -40,6 +40,10 @@ services:
       INVOKER_AGENT__PUBLIC_ENDPOINT: ${INVOKER_AGENT_ENDPOINT:?set INVOKER_AGENT_ENDPOINT in .env}
       INVOKER_AGENT__SERVER_NAMES: ${INVOKER_AGENT_SERVER_NAMES:-[localhost]}
       INVOKER_AGENT__PKI_DIR: /var/lib/invoker/pki
+      # Encrypts notification credentials; the worker needs the same key.
+      INVOKER_SECRETS__MASTER_KEY: ${INVOKER_SECRETS_MASTER_KEY:?set INVOKER_SECRETS_MASTER_KEY in .env}
+      INVOKER_SECRETS__PREVIOUS_KEYS: ${INVOKER_SECRETS_PREVIOUS_KEYS:-[]}
+      INVOKER_NOTIFICATIONS__PUBLIC_URL: ${INVOKER_PUBLIC_URL:-}
     ports:
       - "${INVOKER_HTTP_BIND:-127.0.0.1:8080}:8080"
       # mTLS agent channel: expose directly (TCP), never through a TLS-terminating proxy.
@@ -66,6 +70,9 @@ services:
       # The API applies migrations; the worker waits for them.
       INVOKER_DATABASE__RUN_MIGRATIONS: "false"
       INVOKER_INTEL__WORKER_BIND: 0.0.0.0:9091
+      INVOKER_SECRETS__MASTER_KEY: ${INVOKER_SECRETS_MASTER_KEY:?set INVOKER_SECRETS_MASTER_KEY in .env}
+      INVOKER_SECRETS__PREVIOUS_KEYS: ${INVOKER_SECRETS_PREVIOUS_KEYS:-[]}
+      INVOKER_NOTIFICATIONS__PUBLIC_URL: ${INVOKER_PUBLIC_URL:-}
       # Optional internal mirrors for restricted networks:
       # INVOKER_INTEL__KEV__URL: https://mirror.example/kev.json
       # INVOKER_INTEL__EPSS__URL: https://mirror.example/epss_scores-current.csv.gz

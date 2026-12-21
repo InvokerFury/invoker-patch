@@ -33,6 +33,11 @@ enum Command {
     },
     /// Print the OpenAPI document as JSON.
     Openapi,
+    /// Print a new random secrets master key (for INVOKER_SECRETS__MASTER_KEY).
+    GenerateKey,
+    /// Re-encrypt stored credentials with the current master key. Run after
+    /// moving the old key to INVOKER_SECRETS__PREVIOUS_KEYS.
+    RotateSecrets,
 }
 
 #[tokio::main]
@@ -41,6 +46,13 @@ async fn main() -> anyhow::Result<()> {
     let command = cli.command.unwrap_or(Command::Serve);
     if let Command::Openapi = command {
         println!("{}", invoker_api::openapi::document_json()?);
+        return Ok(());
+    }
+    if let Command::GenerateKey = command {
+        println!(
+            "{}",
+            invoker_secrets::SecretBox::generate_key().map_err(anyhow::Error::msg)?
+        );
         return Ok(());
     }
     let cfg = AppConfig::load(cli.config.as_deref()).context("loading configuration")?;
@@ -72,8 +84,22 @@ async fn main() -> anyhow::Result<()> {
             println!("created administrator {username} ({id})");
             Ok(())
         }
+        Command::RotateSecrets => {
+            let secrets = invoker_secrets::SecretBox::new(
+                cfg.secrets.master_key.as_deref(),
+                &cfg.secrets.previous_keys,
+            )
+            .context("loading the secrets master key")?;
+            let Some(key_id) = secrets.key_id().map(str::to_owned) else {
+                bail!("no secrets master key is configured");
+            };
+            let pool = invoker_database::connect(&cfg.database).await?;
+            let rotated = invoker_api::bootstrap::rotate_secrets(&pool, &secrets, &key_id).await?;
+            println!("re-encrypted {rotated} credential(s) with key {key_id}");
+            Ok(())
+        }
         Command::Serve => serve(cfg).await,
-        Command::Openapi => unreachable!(),
+        Command::Openapi | Command::GenerateKey => unreachable!(),
     }
 }
 
@@ -100,7 +126,18 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
     }
     let bind = cfg.server.bind;
     let agent_cfg = cfg.agent.clone();
-    let mut state = invoker_api::AppState::new(pool.clone(), cfg, Some(metrics));
+    let secrets = invoker_secrets::SecretBox::new(
+        cfg.secrets.master_key.as_deref(),
+        &cfg.secrets.previous_keys,
+    )
+    .context("loading the secrets master key")?;
+    if !secrets.is_enabled() {
+        tracing::warn!(
+            "no secrets master key is configured: notification credentials cannot be saved"
+        );
+    }
+    let mut state =
+        invoker_api::AppState::new(pool.clone(), cfg, Some(metrics)).with_secrets(secrets);
     if agent_cfg.enabled {
         let ca =
             invoker_pki::AgentCa::load_or_create(&agent_cfg.pki_dir).context("loading agent CA")?;

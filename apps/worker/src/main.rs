@@ -7,7 +7,7 @@ use invoker_config::AppConfig;
 use invoker_cve_intelligence::Provider;
 use invoker_cve_intelligence::fetch::Fetcher;
 use invoker_worker::sync::{NvdOptions, OsvOptions};
-use invoker_worker::{Feed, Syncer, assess, health, patching, retention, sync};
+use invoker_worker::{Feed, Syncer, assess, health, notify, patching, retention, sync};
 
 #[derive(Parser)]
 #[command(
@@ -140,6 +140,21 @@ async fn main() -> anyhow::Result<()> {
                 stop_rx.clone(),
             ));
             let rollout = tokio::spawn(patching::run_loop(pool.clone(), stop_rx.clone()));
+            let notifier = if cfg.notifications.enabled {
+                let secrets = invoker_secrets::SecretBox::new(
+                    cfg.secrets.master_key.as_deref(),
+                    &cfg.secrets.previous_keys,
+                )
+                .context("loading the secrets master key")?;
+                let n = notify::Notifier::new(
+                    pool.clone(),
+                    cfg.notifications.clone(),
+                    std::sync::Arc::new(secrets),
+                )?;
+                Some(tokio::spawn(notify::run_loop(n, stop_rx.clone())))
+            } else {
+                None
+            };
             let retention = tokio::spawn(retention::run_loop(
                 pool.clone(),
                 cfg.retention.clone(),
@@ -150,6 +165,9 @@ async fn main() -> anyhow::Result<()> {
             let _ = scheduler.await;
             let _ = assessor.await;
             let _ = rollout.await;
+            if let Some(n) = notifier {
+                let _ = n.await;
+            }
             let _ = retention.await;
             health.await??;
             pool.close().await;

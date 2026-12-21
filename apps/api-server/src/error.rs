@@ -135,6 +135,10 @@ fn conflict_message(constraint: &str) -> String {
         "users_username_lower_uq" => "username already exists".into(),
         "users_email_lower_uq" => "email already in use".into(),
         "roles_name_uq" => "role name already exists".into(),
+        "notification_channels_name_key" => "a channel with this name already exists".into(),
+        "alert_rules_name_key" => "an alert rule with this name already exists".into(),
+        // Repository code may raise a conflict with a full sentence.
+        c if c.contains(' ') => c.to_owned(),
         _ => "resource already exists".into(),
     }
 }

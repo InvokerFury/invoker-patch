@@ -21,6 +21,9 @@ pub struct AppState {
     pub ip_limiter: Arc<RateLimiter>,
     /// Present when the agent channel is enabled.
     pub agents: Option<Arc<AgentRuntime>>,
+    /// Encrypts stored credentials (notification channels). Disabled when
+    /// no master key is configured; credentials can then not be saved.
+    pub secrets: Arc<invoker_secrets::SecretBox>,
 }
 
 /// Agent-channel state: CA, replay cache and enrollment rate limiter.
@@ -52,7 +55,13 @@ impl AppState {
             login_limiter: Arc::new(limiter),
             ip_limiter: Arc::new(ip_limiter),
             agents: None,
+            secrets: Arc::new(invoker_secrets::SecretBox::disabled()),
         }
+    }
+
+    pub fn with_secrets(mut self, secrets: invoker_secrets::SecretBox) -> Self {
+        self.secrets = Arc::new(secrets);
+        self
     }
 
     pub fn with_agents(mut self, runtime: AgentRuntime) -> Self {

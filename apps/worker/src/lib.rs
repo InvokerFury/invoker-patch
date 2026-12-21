@@ -11,6 +11,7 @@
 
 pub mod assess;
 pub mod health;
+pub mod notify;
 pub mod patching;
 pub mod retention;
 pub mod sync;

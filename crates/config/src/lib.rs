@@ -416,6 +416,64 @@ impl Default for PatchingConfig {
     }
 }
 
+/// Keys for secrets stored in the database (notification credentials).
+/// Set them through the environment only, never in a file under version
+/// control: `INVOKER_SECRETS__MASTER_KEY` (32 random bytes, base64; generate
+/// with `invoker-api generate-key`) and, while rotating,
+/// `INVOKER_SECRETS__PREVIOUS_KEYS='[old-key]'`.
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecretsConfig {
+    pub master_key: Option<String>,
+    pub previous_keys: Vec<String>,
+}
+
+impl fmt::Debug for SecretsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretsConfig")
+            .field(
+                "master_key",
+                &self.master_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("previous_keys", &self.previous_keys.len())
+            .finish()
+    }
+}
+
+/// Notification delivery.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotificationConfig {
+    /// Deliver notifications from this worker.
+    pub enabled: bool,
+    /// Attempts per delivery before it is dead-lettered.
+    pub max_attempts: u32,
+    /// First retry delay; doubles per attempt up to `max_backoff_secs`.
+    pub base_backoff_secs: u64,
+    pub max_backoff_secs: u64,
+    /// Dashboard address used for links in messages, e.g.
+    /// `https://patch.example.com`. Links are left out when empty.
+    pub public_url: String,
+    /// Telegram Bot API base URL (change only for a proxy or tests).
+    pub telegram_api_url: String,
+    /// Timeout for one send.
+    pub send_timeout_secs: u64,
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_attempts: 8,
+            base_backoff_secs: 30,
+            max_backoff_secs: 3600,
+            public_url: String::new(),
+            telegram_api_url: "https://api.telegram.org".into(),
+            send_timeout_secs: 30,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
@@ -428,6 +486,8 @@ pub struct AppConfig {
     pub retention: RetentionConfig,
     pub risk: RiskConfig,
     pub patching: PatchingConfig,
+    pub secrets: SecretsConfig,
+    pub notifications: NotificationConfig,
 }
 
 impl AppConfig {
@@ -462,6 +522,29 @@ impl AppConfig {
             return invalid(
                 "risk.sla: days must be at least 1, at most 3650 and not decrease from critical to low",
             );
+        }
+        let n = &self.notifications;
+        if !(1..=50).contains(&n.max_attempts) {
+            return invalid("notifications.max_attempts must be between 1 and 50");
+        }
+        if n.base_backoff_secs == 0 || n.max_backoff_secs < n.base_backoff_secs {
+            return invalid(
+                "notifications.max_backoff_secs must be at least base_backoff_secs (> 0)",
+            );
+        }
+        if !(1..=300).contains(&n.send_timeout_secs) {
+            return invalid("notifications.send_timeout_secs must be between 1 and 300");
+        }
+        if !n.telegram_api_url.starts_with("https://")
+            && !n.telegram_api_url.starts_with("http://127.0.0.1")
+        {
+            return invalid("notifications.telegram_api_url must use https");
+        }
+        if !n.public_url.is_empty()
+            && !n.public_url.starts_with("https://")
+            && !n.public_url.starts_with("http://")
+        {
+            return invalid("notifications.public_url must be an http(s) URL");
         }
         if !(5..=1440).contains(&self.patching.dry_run_deadline_minutes) {
             return invalid("patching.dry_run_deadline_minutes must be between 5 and 1440");
@@ -646,8 +729,17 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.database.url = "postgres://user:secret@host/db".into();
         cfg.intel.nvd.api_key = Some("nvd-key-secret".into());
+        cfg.secrets.master_key = Some("master-secret".into());
+        cfg.secrets.previous_keys = vec!["old-secret".into()];
         let out = format!("{cfg:?}");
-        assert!(!out.contains("secret"));
+        for value in [
+            "user:secret",
+            "nvd-key-secret",
+            "master-secret",
+            "old-secret",
+        ] {
+            assert!(!out.contains(value), "{value} leaked");
+        }
         assert_eq!(cfg.intel.nvd.request_interval().as_millis(), 600);
     }
 
