@@ -61,10 +61,53 @@ Enrollment: 5,000 agents enrolled with 16 in parallel, p50 45 ms, p99 300 ms,
   packages inserted). Plan enrollment of large fleets in batches, or accept that
   some hosts show their first inventory a few minutes later.
 
+## Vulnerability assessment with the full catalogue (measured 2026-12-22)
+
+Same machine. The load database received a copy of a real CVE catalogue
+(84,293 CVEs, 179,216 vendor advisories, 4.0 million advisory package rows
+from OSV for Debian, Ubuntu, Red Hat, Rocky and AlmaLinux) and every simulated
+host reported the real package list of an Ubuntu 24.04 server (849 packages).
+One worker process assessed the queue.
+
+| | 200 hosts | 1,000 hosts |
+|---|---|---|
+| Findings per host | 7,788 (1,551 CVEs) | 7,788 |
+| First assessment, whole fleet | about 1 s per host | 1,000 hosts in 16 min (about 1 s per host), worker 114 CPU-s |
+| Re-assessment of an unchanged host, before the fix below | 0.9 s, rewrote all 7,788 findings and 10,600 evidence rows | |
+| Re-assessment of an unchanged host, after the fix | 0.5 s, 0 rows written | |
+| Database size | 2.7 GB | 8.6 GB (findings 5.5 GB, evidence 1.7 GB) |
+| Agent channel during the run | 0 errors | 0 errors; all first reports stored within 60 s, heartbeat p99 56 ms |
+
+What these numbers say:
+
+- **Storage is the first limit, not CPU.** A real Ubuntu server has thousands
+  of (CVE, package) findings, many of them without a fix yet. At about 7 MB of
+  findings and evidence per host, 5,000 such hosts need roughly 35-40 GB for
+  findings alone. Plan PostgreSQL storage for that; resolved
+  findings are purged after `retention.inventory_history_days`. Other distributions were not measured;
+  the count depends on how many unfixed problems their advisories list.
+- **Assessment time scales with hosts, about 0.5-1 s per host per worker.** A
+  full re-assessment (it runs after a vendor advisory sync that changed data) of 5,000 hosts takes
+  about 40 minutes with one worker. Several workers share the queue safely
+  (leases with `SKIP LOCKED`), so add worker processes to shorten it.
+- The 5,000-host assessment run was not done here because the test machine's
+  disk holds only about 2,000 such hosts. The per-host time did not grow from
+  200 to 1,000 hosts after the fixes below.
+
+Bottlenecks found and fixed in this run:
+
+1. Every re-assessment rewrote every finding (to move "last detected") and
+   deleted and re-inserted all evidence, even when nothing had changed: 1.6
+   million updates and 4.2 million evidence row writes for 200 unchanged hosts.
+   Unchanged findings and evidence are now left alone; "last detected" of an open
+   finding is the host's last successful assessment.
+2. Removing stale evidence was planned as a scan of the whole fleet's evidence
+   table for every host (470 ms per host at 200 hosts, growing with the fleet).
+   It now goes through the primary key (30 ms).
+
 ## Not measured yet
 
-- Vulnerability assessment with a full CVE catalogue (73,000 CVEs) for 5,000
-  hosts.
+- Assessment of 5,000 hosts in one run (disk, see above).
 - API and PostgreSQL on separate machines, and more than one API replica.
 - Patch rollout of many hosts at once.
 - Dashboard queries while the fleet is under load.
@@ -79,6 +122,12 @@ cargo build --release -p invoker-api-server -p invoker-worker -p invoker-loadgen
 # agent channel enabled on 127.0.0.1:28443, see the variables in the script
 LOAD_ENV=/tmp/load/env.sh BIN=target/release \
   deploy/scripts/load-test.sh burst 5000 600 60 3600
+
+# With a real catalogue and real packages: copy the CVE data from another test
+# database and report a package list exported from a real host.
+LOAD_INTEL_FROM=invoker_test ASSESS_WAIT_SECS=3600 \
+  LOADGEN_ARGS="--packages-from ubuntu-24.04-packages.json --os ubuntu:24.04" \
+  deploy/scripts/load-test.sh assess 1000 120 60 3600
 ```
 
 The script drops and recreates the database named in `LOAD_DB` (it refuses a

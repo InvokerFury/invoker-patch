@@ -405,3 +405,111 @@ async fn findings_are_risk_scored_with_explanations(pool: PgPool) {
     .expect("agent");
     assert_eq!((max, crit, high), (74, 0, 1));
 }
+
+/// Re-assessing a host whose packages and advisories did not change must not
+/// rewrite its findings or evidence (at thousands of findings per host this
+/// was the main database cost), while "last detected" still moves forward.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn unchanged_reassessment_writes_nothing(pool: PgPool) {
+    advisory(
+        &pool,
+        "RLSA-9",
+        "rocky",
+        "9",
+        "openssl-libs",
+        Some("1:3.0.7-28.el9_4"),
+        &["CVE-2024-0101", "CVE-2024-0102"],
+    )
+    .await;
+    advisory(
+        &pool,
+        "RLSA-10",
+        "rocky",
+        "9",
+        "glibc",
+        None,
+        &["CVE-2024-0103"],
+    )
+    .await;
+    let h = host(&pool, "rocky", "9.4", "rpm", "5.14.0-427.el9.x86_64").await;
+    install(&pool, h, "openssl-libs", 1, "3.0.7", "27.el9").await;
+    install(&pool, h, "glibc", 0, "2.34", "100.el9").await;
+    assert_eq!(
+        assess::drain(&pool, &Sla::default()).await.expect("drain"),
+        1
+    );
+    assert_eq!(open_findings(&pool, h).await.len(), 3);
+
+    // Row versions (xmin) change on every write; capture them.
+    let snapshot = |pool: PgPool| async move {
+        let f: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, xmin::text FROM vulnerability_assessments WHERE agent_id = $1 ORDER BY id",
+        )
+        .bind(h)
+        .fetch_all(&pool)
+        .await
+        .expect("findings");
+        let e: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT e.assessment_id, e.advisory_id, e.xmin::text FROM vulnerability_evidence e \
+             JOIN vulnerability_assessments v ON v.id = e.assessment_id WHERE v.agent_id = $1 \
+             ORDER BY 1, 2",
+        )
+        .bind(h)
+        .fetch_all(&pool)
+        .await
+        .expect("evidence");
+        (f, e)
+    };
+    let before = snapshot(pool.clone()).await;
+    assert!(!before.1.is_empty(), "evidence recorded");
+    let assessed_before: Option<time::OffsetDateTime> =
+        sqlx::query_scalar("SELECT assessed_at FROM agents WHERE id = $1")
+            .bind(h)
+            .fetch_one(&pool)
+            .await
+            .expect("at");
+
+    vulns::request(&pool, h).await.expect("request");
+    assert_eq!(
+        assess::drain(&pool, &Sla::default()).await.expect("drain"),
+        1
+    );
+    assert_eq!(
+        snapshot(pool.clone()).await,
+        before,
+        "unchanged host rewrote rows"
+    );
+
+    // "Last detected" of open findings follows the latest successful assessment.
+    let (last, assessed): (time::OffsetDateTime, time::OffsetDateTime) = sqlx::query_as(
+        "SELECT max(GREATEST(v.last_detected_at, a.assessed_at)), a.assessed_at FROM vulnerability_assessments v \
+         JOIN agents a ON a.id = v.agent_id WHERE v.agent_id = $1 GROUP BY a.assessed_at",
+    )
+    .bind(h)
+    .fetch_one(&pool)
+    .await
+    .expect("last");
+    assert!(Some(assessed) > assessed_before);
+    assert_eq!(last, assessed);
+
+    // A real change still updates the affected finding and its evidence.
+    sqlx::query(
+        "UPDATE advisory_packages SET fixed_version = '2.34-101.el9' WHERE advisory_id = 'RLSA-10'",
+    )
+    .execute(&pool)
+    .await
+    .expect("fix published");
+    vulns::request(&pool, h).await.expect("request");
+    assess::drain(&pool, &Sla::default()).await.expect("drain");
+    let after = snapshot(pool.clone()).await;
+    assert_ne!(after, before, "changed advisory was not applied");
+    let glibc: (bool, Option<String>) = sqlx::query_as(
+        "SELECT fix_available, fixed_version FROM vulnerability_assessments WHERE agent_id = $1 AND package = 'glibc'",
+    )
+    .bind(h)
+    .fetch_one(&pool)
+    .await
+    .expect("glibc");
+    assert!(glibc.0);
+    assert_eq!(glibc.1.as_deref(), Some("2.34-101.el9"));
+}

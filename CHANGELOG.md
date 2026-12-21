@@ -4,6 +4,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Fixed (assessment at scale)
+- Re-assessing a host no longer rewrites unchanged findings and evidence (was every row, every time); "last
+  detected" of open findings now follows the host's last successful assessment.
+- Stale-evidence cleanup used a scan of the whole evidence table per host; it now uses the primary key.
+- Measured assessment with a full CVE catalogue for 200 and 1,000 real Ubuntu package lists
+  (`docs/operations/capacity.md`). `invoker-loadgen --packages-from/--os` and `load-test.sh LOAD_INTEL_FROM`.
+
 ### Added (Sprint 10: release automation and disaster recovery)
 - `.github/workflows/release.yml`: on a `vX.Y.Z` tag, builds server, static agent, dashboard and deploy
   bundles, SBOM, checksums; keyless Sigstore signatures and SLSA provenance; signed container image on GHCR;
