@@ -353,6 +353,11 @@ async fn store_findings(
          ON CONFLICT (agent_id, cve_id, package, arch) DO UPDATE SET \
            installed_version = EXCLUDED.installed_version, fixed_version = EXCLUDED.fixed_version, \
            fix_available = EXCLUDED.fix_available, \
+           fix_available_at = CASE \
+             WHEN NOT EXCLUDED.fix_available THEN NULL \
+             WHEN vulnerability_assessments.resolved_at IS NULL \
+               AND NOT vulnerability_assessments.fix_available THEN now() \
+             ELSE vulnerability_assessments.fix_available_at END, \
            fix_requires_subscription = EXCLUDED.fix_requires_subscription, state = EXCLUDED.state, \
            confidence = EXCLUDED.confidence, distro = EXCLUDED.distro, \
            distro_version = EXCLUDED.distro_version, notes = EXCLUDED.notes, \

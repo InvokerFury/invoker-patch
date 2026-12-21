@@ -295,6 +295,31 @@ async fn canary_then_batch_verified_and_rebooted(pool: PgPool) {
     tick(&pool, now).await.expect("tick");
     let (status, detail) = job_status(&pool, s.job).await;
     assert_eq!(status, "completed_with_failures", "{detail:?}");
+
+    // Alerts were recorded with the changes: the failed verification is an
+    // open problem for the host, the outcome a one-off fact.
+    let events: Vec<(String, String, String, Option<Uuid>)> =
+        sqlx::query_as("SELECT kind, severity, state, agent_id FROM alert_events ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("events");
+    assert_eq!(
+        events,
+        vec![
+            (
+                "patch.verification_failed".into(),
+                "high".into(),
+                "open".into(),
+                Some(web)
+            ),
+            (
+                "patch.failed".into(),
+                "high".into(),
+                "resolved".into(),
+                None
+            ),
+        ]
+    );
 }
 
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]

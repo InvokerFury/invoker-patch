@@ -14,6 +14,56 @@ use crate::{DbError, DbResult, Page, PageRequest};
 
 pub const SEVERITIES: &[&str] = &["info", "low", "medium", "high", "critical"];
 
+/// Event kinds raised by the platform, with what they mean.
+pub const KINDS: &[(&str, &str)] = &[
+    (
+        "vulnerability.kev",
+        "A host has CVEs in the CISA Known Exploited Vulnerabilities catalogue (new ones re-notify)",
+    ),
+    (
+        "vulnerability.critical",
+        "A host has critical-risk findings (new ones re-notify)",
+    ),
+    (
+        "vulnerability.epss",
+        "A host has CVEs with a high EPSS exploitation probability",
+    ),
+    (
+        "vulnerability.sla_overdue",
+        "A host has findings past their remediation target",
+    ),
+    (
+        "vulnerability.new",
+        "New vulnerabilities were detected on a host",
+    ),
+    (
+        "vulnerability.fix_available",
+        "A fix became available for open findings on a host",
+    ),
+    (
+        "vulnerability.remediated",
+        "Findings were confirmed fixed by a new assessment",
+    ),
+    (
+        "host.reboot_required",
+        "A host needs a reboot to finish applying updates",
+    ),
+    ("patch.started", "A patch job started"),
+    (
+        "patch.completed",
+        "A patch job completed and every host was verified",
+    ),
+    (
+        "patch.failed",
+        "A patch job failed or completed with failures",
+    ),
+    ("patch.cancelled", "A patch job was cancelled"),
+    (
+        "patch.verification_failed",
+        "A host did not match its approved plan after patching",
+    ),
+];
+
 /// Order of a severity, for comparisons (unknown = info).
 pub fn severity_rank(s: &str) -> usize {
     SEVERITIES.iter().position(|x| *x == s).unwrap_or(0)
@@ -44,6 +94,10 @@ pub struct NewEvent {
     pub kev: bool,
     /// Host criticality; looked up from `agent_id` when `None`.
     pub criticality: Option<String>,
+    /// A fact rather than an ongoing problem (a patch job finished, fixes
+    /// became available): stored already resolved, so it is sent once,
+    /// never deduplicated, escalated or followed by a recovery.
+    pub informational: bool,
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -85,9 +139,10 @@ pub async fn emit(conn: &mut PgConnection, e: &NewEvent) -> DbResult<Emitted> {
     }
     let row: (i64, bool) = sqlx::query_as(
         "INSERT INTO alert_events (kind, severity, dedup_key, title, summary, details, agent_id, cve_id, \
-           patch_job_id, kev, criticality) \
+           patch_job_id, kev, criticality, state, resolved_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
-           COALESCE($11, (SELECT criticality FROM agents WHERE id = $7))) \
+           COALESCE($11, (SELECT criticality FROM agents WHERE id = $7)), \
+           CASE WHEN $12 THEN 'resolved' ELSE 'open' END, CASE WHEN $12 THEN now() END) \
          ON CONFLICT (dedup_key) WHERE state <> 'resolved' AND recovery_of IS NULL \
          DO UPDATE SET occurrences = alert_events.occurrences + 1, last_seen_at = now() \
          RETURNING id, (xmax = 0)",
@@ -103,6 +158,7 @@ pub async fn emit(conn: &mut PgConnection, e: &NewEvent) -> DbResult<Emitted> {
     .bind(e.patch_job_id)
     .bind(e.kev)
     .bind(&e.criticality)
+    .bind(e.informational)
     .fetch_one(conn)
     .await
     .map_err(DbError::classify)?;
@@ -511,4 +567,106 @@ pub async fn purge_older_than(pool: &PgPool, days: i64) -> DbResult<u64> {
     .execute(pool)
     .await?
     .rows_affected())
+}
+
+// ---------------------------------------------------------------- scanners
+
+/// An unresolved problem event, for reconciliation by a scanner.
+#[derive(Debug, Clone, FromRow)]
+pub struct OpenProblem {
+    pub id: i64,
+    pub agent_id: Option<Uuid>,
+    pub dedup_key: String,
+    pub details: Json<serde_json::Value>,
+}
+
+/// Unresolved problem events of one kind.
+pub async fn open_problems(conn: &mut PgConnection, kind: &str) -> DbResult<Vec<OpenProblem>> {
+    Ok(sqlx::query_as(
+        "SELECT id, agent_id, dedup_key, details FROM alert_events \
+         WHERE kind = $1 AND state <> 'resolved' AND recovery_of IS NULL ORDER BY id",
+    )
+    .bind(kind)
+    .fetch_all(conn)
+    .await?)
+}
+
+/// Close a problem event that a newer event replaces (the problem grew).
+/// No recovery is sent: the problem is not over.
+pub async fn supersede(conn: &mut PgConnection, id: i64, by: i64) -> DbResult<()> {
+    sqlx::query(
+        "UPDATE alert_events SET state = 'resolved', resolved_at = now(), \
+           details = details || jsonb_build_object('superseded_by', $2::bigint) \
+         WHERE id = $1 AND state <> 'resolved'",
+    )
+    .bind(id)
+    .bind(by)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Update an open problem in place (it shrank): nothing is sent.
+pub async fn refresh(
+    conn: &mut PgConnection,
+    id: i64,
+    severity: &str,
+    title: &str,
+    summary: &str,
+    details: &serde_json::Value,
+) -> DbResult<()> {
+    sqlx::query(
+        "UPDATE alert_events SET severity = $2, title = $3, summary = $4, details = $5, last_seen_at = now() \
+         WHERE id = $1 AND state <> 'resolved'",
+    )
+    .bind(id)
+    .bind(severity)
+    .bind(clip(title, 300))
+    .bind(clip(summary, 4000))
+    .bind(Json(details))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Read and advance a scanner watermark under a row lock, so only one
+/// worker scans a window. Returns `(from, to)`, or `None` when another
+/// worker holds it.
+pub async fn scan_window(
+    conn: &mut PgConnection,
+    name: &str,
+    lag_secs: i64,
+) -> DbResult<Option<(OffsetDateTime, OffsetDateTime)>> {
+    let row: Option<(OffsetDateTime, OffsetDateTime)> = sqlx::query_as(
+        "SELECT scanned_until, GREATEST(scanned_until, now() - make_interval(secs => $2)) \
+         FROM alert_scan_state WHERE name = $1 FOR UPDATE SKIP LOCKED",
+    )
+    .bind(name)
+    .bind(lag_secs as f64)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row)
+}
+
+pub async fn advance_window(
+    conn: &mut PgConnection,
+    name: &str,
+    to: OffsetDateTime,
+) -> DbResult<()> {
+    sqlx::query("UPDATE alert_scan_state SET scanned_until = $2 WHERE name = $1")
+        .bind(name)
+        .bind(to)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Open events by severity, for the dashboard badge.
+pub async fn open_counts(pool: &PgPool) -> DbResult<Vec<(String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT severity, count(*) FROM alert_events \
+         WHERE state = 'open' AND recovery_of IS NULL GROUP BY severity",
+    )
+    .fetch_all(pool)
+    .await?)
 }

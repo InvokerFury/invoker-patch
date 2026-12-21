@@ -85,6 +85,8 @@ max_incremental_records = 3000
 audit_days = 400
 inventory_history_days = 365
 cve_history_days = 730
+# Resolved alerts and their delivery history.
+alerts_days = 180
 interval_secs = 21600
 
 [log]
@@ -114,6 +116,8 @@ public_url = ""
 max_attempts = 8
 base_backoff_secs = 30
 max_backoff_secs = 3600
+# Alert when an open finding's CVE has an EPSS probability at or above this.
+epss_alert_threshold = 0.5
 
 # Channel credentials (Telegram bot tokens, SMTP passwords) are encrypted in
 # the database with a master key that must come from the environment:

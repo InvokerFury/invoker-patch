@@ -152,7 +152,8 @@ async fn advance(
         return Ok(()); // another worker has it
     };
     if job.status == "cancelled" {
-        if patch_runs::finish(&mut tx, &job).await?.is_some() {
+        if let Some(status) = patch_runs::finish(&mut tx, &job).await? {
+            crate::alerting::patch_finished(&mut tx, job.id, &status).await?;
             stats.finished += 1;
         }
         tx.commit().await?;
@@ -220,6 +221,7 @@ async fn advance(
                 patch_runs::halt(&mut tx, job.id, &reason).await?;
             }
             if let Some(status) = patch_runs::finish(&mut tx, &job).await? {
+                crate::alerting::patch_finished(&mut tx, job.id, &status).await?;
                 invoker_audit::record(
                     &mut *tx,
                     &Actor::system(),
@@ -350,7 +352,19 @@ async fn verify_hosts(
             })),
         )
         .await?;
+        if !verified {
+            crate::alerting::verification_failed(
+                &mut tx,
+                t.job_id,
+                t.target_id,
+                t.agent_id,
+                verification.mismatches.len(),
+                error.as_deref(),
+            )
+            .await?;
+        }
         if let Some(status) = patch_runs::reclose(&mut tx, t.job_id).await? {
+            crate::alerting::patch_finished(&mut tx, t.job_id, &status).await?;
             tracing::info!(job = %t.job_id, %status, "job status updated after a late result");
         }
         tx.commit().await?;
