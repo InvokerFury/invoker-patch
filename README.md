@@ -16,8 +16,9 @@ No PatchMon source code is used (see [Sprint 0 assessment](docs/architecture/spr
 | Sprint 0: assessment, architecture decisions | COMPLETE |
 | Sprint 1: workspace, config, logging, PostgreSQL, Axum API, auth, RBAC, audit, Leptos shell, deployment foundation | TESTED |
 | Sprint 2: Linux agent (enrolment, mTLS, inventory) | TESTED (merged) |
-| Sprint 3: update detection (DNF/YUM/APT, vendor advisories) | IMPLEMENTED (in review) |
-| Sprint 4–10: CVE intelligence, assessment, patching, notifications, dashboard, integrations, hardening | TODO |
+| Sprint 3: update detection (DNF/YUM/APT, vendor advisories) | TESTED (merged) |
+| Sprint 4: CVE intelligence (worker, CISA KEV, FIRST EPSS; NVD and vendor advisories next) | IN PROGRESS |
+| Sprint 5–10: assessment, patching, notifications, dashboard, integrations, hardening | TODO |
 
 See [CHANGELOG.md](CHANGELOG.md) for what each release contains.
 
@@ -29,6 +30,7 @@ Modular monolith ([ADR-0001](docs/architecture/adr/0001-modular-monolith.md)):
 |---|---|
 | `apps/api-server` | Axum HTTP API (`/api/v1`), serves the dashboard, `invoker-api` CLI |
 | `apps/web-frontend` | Leptos (Rust → WASM) dashboard |
+| `apps/worker` | `invoker-worker`: CVE intelligence synchronisation and data retention ([docs](docs/operations/cve-intelligence.md)) |
 | `apps/linux-agent` | `invoker-agent`, the Linux agent ([docs](docs/deployment/agent.md)) |
 | `crates/config` | Layered TOML + `INVOKER_*` environment configuration |
 | `crates/observability` | Structured logging (JSON), Prometheus metrics |
@@ -38,6 +40,7 @@ Modular monolith ([ADR-0001](docs/architecture/adr/0001-modular-monolith.md)):
 | `crates/audit` | Append-only audit trail |
 | `crates/package-inventory` | Package model, RPM and dpkg version comparison, inventory diff |
 | `crates/agent-protocol` | Agent wire protocol, typed signed jobs, replay protection |
+| `crates/cve-intelligence` | Feed adapters (CISA KEV, FIRST EPSS), bounded HTTPS fetching, untrusted-text cleaning |
 | `crates/pki` | Internal agent CA and job-signing key |
 | `migrations/` | SQLx migrations (applied automatically on start) |
 | `deploy/` | Dockerfile, Compose, systemd unit, backup/restore scripts |
@@ -58,6 +61,7 @@ export INVOKER_SERVER__FRONTEND_DIR=$PWD/dist/web
 
 cargo run -p invoker-api-server -- create-admin --username admin   # password on stdin
 cargo run -p invoker-api-server                                    # http://127.0.0.1:8080
+cargo run -p invoker-worker                                        # feed sync + retention
 ```
 
 API reference: `GET /api/v1/openapi.json` or `invoker-api openapi`.

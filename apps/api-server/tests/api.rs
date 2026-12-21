@@ -471,3 +471,165 @@ async fn audit_log_records_actions(pool: PgPool) {
         .await;
     assert!(res.is_err());
 }
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn cve_intelligence_endpoints(pool: PgPool) {
+    use invoker_database::repo::cves;
+    let mut c = Client::new(&pool).await;
+    c.login("admin", ADMIN_PW).await;
+
+    // Before any sync the intelligence must not be presented as current.
+    let (s, body) = c.get("/api/v1/intel/sources").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body["current"], false);
+
+    cves::ensure_source(&pool, "cisa_kev", "CISA KEV", true, 3600)
+        .await
+        .expect("source");
+    cves::ensure_source(&pool, "first_epss", "FIRST EPSS", true, 3600)
+        .await
+        .expect("source");
+    let mut tx = pool.begin().await.expect("tx");
+    let date = time::macros::date!(2026 - 12 - 01);
+    cves::apply_kev(
+        &mut tx,
+        &[cves::KevRecord {
+            cve_id: "CVE-2024-3094",
+            vendor: Some("XZ"),
+            product: Some("xz-utils"),
+            name: Some("<script>alert(1)</script>"),
+            date_added: date,
+            description: Some("backdoor"),
+            required_action: None,
+            due_date: None,
+            ransomware: Some(false),
+        }],
+    )
+    .await
+    .expect("kev");
+    cves::apply_epss(
+        &mut tx,
+        date,
+        &[
+            cves::EpssRecord {
+                cve_id: "CVE-2024-3094",
+                epss: 0.84,
+                percentile: 0.99,
+            },
+            cves::EpssRecord {
+                cve_id: "CVE-2023-0001",
+                epss: 0.01,
+                percentile: 0.2,
+            },
+        ],
+        0.1,
+    )
+    .await
+    .expect("epss");
+    tx.commit().await.expect("commit");
+    for p in ["cisa_kev", "first_epss"] {
+        cves::claim_due(&pool, p, 60).await.expect("claim");
+        cves::finish_success(
+            &pool,
+            p,
+            &cves::SyncSuccess {
+                duration_ms: 5,
+                records: Some(1),
+                data_version: Some("v1"),
+                cursor: &json!({}),
+            },
+        )
+        .await
+        .expect("finish");
+    }
+    let (_, body) = c.get("/api/v1/intel/sources").await;
+    assert_eq!(body["current"], true, "{body}");
+    assert!(body["sources"][0]["last_success_at"].is_string(), "{body}");
+    assert!(body["sources"][0]["next_run_at"].is_string());
+    assert_eq!(body["sources"].as_array().map(Vec::len), Some(2));
+
+    let (s, page) = c.get("/api/v1/cves?kev=true").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["id"], "CVE-2024-3094");
+    // Dates and timestamps are ISO strings, not serde tuples.
+    assert_eq!(page["items"][0]["kev_date_added"], "2026-12-01");
+    assert!(page["items"][0]["updated_at"].is_string());
+    let (_, page) = c.get("/api/v1/cves?search=cve-2023").await;
+    assert_eq!(page["total"], 1);
+    let (_, page) = c.get("/api/v1/cves?search=%25").await;
+    assert_eq!(page["total"], 0, "LIKE wildcards are escaped");
+    assert_eq!(
+        c.get("/api/v1/cves?sort=id;drop").await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        c.get("/api/v1/cves?min_epss=2").await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let (s, cve) = c.get("/api/v1/cves/cve-2024-3094").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(cve["kev"], true);
+    assert_eq!(
+        cve["kev_name"], "<script>alert(1)</script>",
+        "stored as data"
+    );
+    assert_eq!(cve["history"][0]["field"], "kev");
+    assert!(cve["history"][0]["changed_at"].is_string());
+    assert_eq!(cve["epss_date"], "2026-12-01");
+    assert_eq!(
+        c.get("/api/v1/cves/not-a-cve").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        c.get("/api/v1/cves/CVE-2099-0001").await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    let (_, summary) = c.get("/api/v1/cves/summary").await;
+    assert_eq!(
+        (
+            summary["total"].as_i64(),
+            summary["kev"].as_i64(),
+            summary["epss_high"].as_i64()
+        ),
+        (Some(2), Some(1), Some(1))
+    );
+
+    assert_eq!(
+        c.post("/api/v1/intel/sources/cisa_kev/sync", json!({}))
+            .await
+            .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        c.post("/api/v1/intel/sources/bogus/sync", json!({}))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, logs) = c.get("/api/v1/audit-logs?action=intel.sync_request").await;
+    assert_eq!(logs["total"], 1, "{logs}");
+
+    // A patch operator can read intelligence but cannot trigger syncs.
+    let op = c.role_id("patch_operator").await;
+    let (s, body) = c
+        .post(
+            "/api/v1/users",
+            json!({"username": "operator", "password": "Patch-Window-Key-81", "role_ids": [op]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    let mut o = c.anon();
+    o.login("operator", "Patch-Window-Key-81").await;
+    let (s, _) = o.post("/api/v1/auth/password", json!({"current_password": "Patch-Window-Key-81", "new_password": "Patch-Window-Key-82"})).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(o.get("/api/v1/cves").await.0, StatusCode::OK);
+    assert_eq!(
+        o.post("/api/v1/intel/sources/cisa_kev/sync", json!({}))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+}

@@ -1,0 +1,139 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use clap::{Parser, Subcommand};
+use invoker_config::AppConfig;
+use invoker_cve_intelligence::Provider;
+use invoker_cve_intelligence::fetch::Fetcher;
+use invoker_worker::{Feed, Syncer, health, retention, sync};
+
+#[derive(Parser)]
+#[command(
+    name = "invoker-worker",
+    version,
+    about = "Invoker Patch background worker"
+)]
+struct Cli {
+    /// Optional TOML configuration file. Environment variables (INVOKER_*) override it.
+    #[arg(long, short, env = "INVOKER_CONFIG")]
+    config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run scheduled synchronisation (default).
+    Run,
+    /// Synchronise one provider now and exit (`cisa_kev`, `first_epss`).
+    Sync { provider: String },
+    /// Validate configuration and exit.
+    CheckConfig,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let cfg = AppConfig::load(cli.config.as_deref()).context("loading configuration")?;
+    invoker_observability::init_tracing(&cfg.log)?;
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let command = cli.command.unwrap_or(Command::Run);
+    if let Command::CheckConfig = command {
+        println!("configuration OK");
+        return Ok(());
+    }
+    let metrics = invoker_observability::init_metrics()?;
+    let pool = invoker_database::connect(&cfg.database)
+        .await
+        .context("connecting to database")?;
+    if cfg.database.run_migrations {
+        invoker_database::migrate(&pool)
+            .await
+            .context("running migrations")?;
+    }
+    let intel = &cfg.intel;
+    let fetcher = Fetcher::new(
+        Duration::from_secs(intel.http_timeout_secs),
+        intel.max_download_bytes,
+        intel.max_attempts,
+    )?;
+    let syncer = Syncer {
+        pool: pool.clone(),
+        fetcher,
+        max_bytes: intel.max_download_bytes,
+        lease_secs: i64::try_from(intel.http_timeout_secs * u64::from(intel.max_attempts))
+            .unwrap_or(i64::MAX / 2)
+            + 1800,
+    };
+    let feeds = Feed::from_config(intel);
+    syncer.register(&feeds).await?;
+
+    match command {
+        Command::Sync { provider } => {
+            let provider: Provider = provider.parse().map_err(anyhow::Error::msg)?;
+            let Some(feed) = feeds.iter().find(|f| f.provider == provider) else {
+                bail!("provider {provider} is not configured");
+            };
+            let outcome = syncer.run_now(feed).await?;
+            println!(
+                "{provider}: {} records, version {}, {}",
+                outcome
+                    .records
+                    .map_or_else(|| "unchanged".to_owned(), |n| n.to_string()),
+                outcome.data_version.as_deref().unwrap_or("unchanged"),
+                outcome.detail
+            );
+            Ok(())
+        }
+        Command::Run => {
+            let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+            let listener = tokio::net::TcpListener::bind(intel.worker_bind)
+                .await
+                .with_context(|| format!("binding {}", intel.worker_bind))?;
+            tracing::info!(bind = %intel.worker_bind, version = env!("CARGO_PKG_VERSION"), "invoker-worker started");
+            let mut health_stop = stop_rx.clone();
+            let health = tokio::spawn(
+                axum::serve(listener, health::router(pool.clone(), Some(metrics)))
+                    .with_graceful_shutdown(async move {
+                        let _ = health_stop.changed().await;
+                    })
+                    .into_future(),
+            );
+            let scheduler = tokio::spawn(sync::run_scheduler(syncer, feeds, stop_rx.clone()));
+            let retention = tokio::spawn(retention::run_loop(
+                pool.clone(),
+                cfg.retention.clone(),
+                stop_rx,
+            ));
+            shutdown_signal().await;
+            let _ = stop_tx.send(true);
+            let _ = scheduler.await;
+            let _ = retention.await;
+            health.await??;
+            pool.close().await;
+            tracing::info!("shutdown complete");
+            Ok(())
+        }
+        Command::CheckConfig => unreachable!(),
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            s.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! { _ = ctrl_c => {}, _ = term => {} }
+    tracing::info!("shutdown signal received");
+}

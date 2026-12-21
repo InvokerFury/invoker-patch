@@ -18,7 +18,7 @@ invoker-pki.workspace = true
 
 anyhow.workspace = true
 clap.workspace = true
-flate2 = "1"
+flate2.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 if-addrs = "0.16"

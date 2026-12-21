@@ -180,6 +180,97 @@ impl Default for AgentChannelConfig {
     }
 }
 
+/// One external intelligence feed.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FeedConfig {
+    pub enabled: bool,
+    /// HTTPS URL of the feed. Point it at an internal mirror for air-gapped sites.
+    pub url: String,
+    /// Seconds between successful synchronisations.
+    pub interval_secs: u32,
+}
+
+impl Default for FeedConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: String::new(),
+            interval_secs: 86_400,
+        }
+    }
+}
+
+/// CVE intelligence worker settings.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IntelConfig {
+    /// Run feed synchronisation in the worker.
+    pub enabled: bool,
+    /// Health and Prometheus metrics listener of the worker.
+    pub worker_bind: SocketAddr,
+    /// Timeout for one complete feed download.
+    pub http_timeout_secs: u64,
+    /// Upper bound on any downloaded (decompressed) feed.
+    pub max_download_bytes: u64,
+    /// Attempts per run before the run is recorded as failed.
+    pub max_attempts: u32,
+    /// Sources older than this many multiples of their interval are flagged stale.
+    pub stale_after_intervals: u32,
+    /// CISA Known Exploited Vulnerabilities catalog (JSON).
+    pub kev: FeedConfig,
+    /// FIRST EPSS daily scores (gzip CSV).
+    pub epss: FeedConfig,
+}
+
+impl Default for IntelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            worker_bind: SocketAddr::from(([127, 0, 0, 1], 9091)),
+            http_timeout_secs: 300,
+            max_download_bytes: 512 * 1024 * 1024,
+            max_attempts: 4,
+            stale_after_intervals: 3,
+            kev: FeedConfig {
+                url: "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json".into(),
+                interval_secs: 6 * 3600,
+                ..FeedConfig::default()
+            },
+            epss: FeedConfig {
+                url: "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz".into(),
+                interval_secs: 24 * 3600,
+                ..FeedConfig::default()
+            },
+        }
+    }
+}
+
+/// How long historical records are kept. Applied by the worker.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetentionConfig {
+    /// Audit log entries. 0 keeps them forever.
+    pub audit_days: u32,
+    /// Package inventory change history. 0 keeps it forever.
+    pub inventory_history_days: u32,
+    /// Material CVE changes (KEV, EPSS, severity). 0 keeps them forever.
+    pub cve_history_days: u32,
+    /// Seconds between retention passes.
+    pub interval_secs: u32,
+}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        Self {
+            audit_days: 400,
+            inventory_history_days: 365,
+            cve_history_days: 730,
+            interval_secs: 6 * 3600,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
@@ -188,6 +279,8 @@ pub struct AppConfig {
     pub auth: AuthConfig,
     pub log: LogConfig,
     pub agent: AgentChannelConfig,
+    pub intel: IntelConfig,
+    pub retention: RetentionConfig,
 }
 
 impl AppConfig {
@@ -253,6 +346,30 @@ impl AppConfig {
                 return invalid("agent.max_connections must be positive");
             }
         }
+        for (name, feed) in [("kev", &self.intel.kev), ("epss", &self.intel.epss)] {
+            if feed.enabled && !feed.url.starts_with("https://") {
+                return Err(ConfigError::Invalid(format!(
+                    "intel.{name}.url must be an https:// URL"
+                )));
+            }
+            if feed.interval_secs < 300 {
+                return Err(ConfigError::Invalid(format!(
+                    "intel.{name}.interval_secs must be at least 300"
+                )));
+            }
+        }
+        if self.intel.max_attempts == 0 || self.intel.stale_after_intervals == 0 {
+            return invalid("intel.max_attempts and intel.stale_after_intervals must be positive");
+        }
+        if self.retention.interval_secs < 300 {
+            return invalid("retention.interval_secs must be at least 300");
+        }
+        if (1..90).contains(&self.retention.audit_days) {
+            return invalid("retention.audit_days must be 0 (keep) or at least 90");
+        }
+        if self.intel.max_download_bytes < 1024 * 1024 {
+            return invalid("intel.max_download_bytes must be at least 1 MiB");
+        }
         Ok(())
     }
 }
@@ -314,6 +431,17 @@ mod tests {
         cfg.agent.enabled = true;
         assert!(cfg.validate().is_err());
         cfg.agent.public_endpoint = "https://patch.example.com:8443".into();
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn intel_feeds_require_https() {
+        let mut cfg = AppConfig::default();
+        cfg.database.url = "postgres://x/y".into();
+        assert!(cfg.validate().is_ok());
+        cfg.intel.kev.url = "http://mirror.local/kev.json".into();
+        assert!(cfg.validate().is_err());
+        cfg.intel.kev.enabled = false;
         assert!(cfg.validate().is_ok());
     }
 

@@ -1,0 +1,586 @@
+//! CVE intelligence storage: per-provider sync state, KEV and EPSS ingest,
+//! and the CVE read model.
+//!
+//! Ingest is transactional: a failed or interrupted run leaves the previous
+//! data untouched (last-known-good). Only material changes are written to
+//! `cve_history`.
+
+use serde::Serialize;
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use time::{Date, OffsetDateTime};
+
+use crate::{DbResult, Page, PageRequest, like_pattern};
+
+/// `Option<Date>` as `"YYYY-MM-DD"` (or null) in JSON.
+mod iso_date_opt {
+    use serde::Serializer;
+    use time::Date;
+
+    pub fn serialize<S: Serializer>(d: &Option<Date>, s: S) -> Result<S::Ok, S::Error> {
+        match d {
+            Some(d) => s.serialize_str(&d.to_string()),
+            None => s.serialize_none(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- sources
+
+/// Synchronisation state and freshness of one intelligence provider.
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct SourceStatus {
+    pub provider: String,
+    pub display_name: String,
+    pub enabled: bool,
+    pub interval_secs: i32,
+    /// `never`, `running`, `ok` or `failed`.
+    pub status: String,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub last_attempt_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub last_success_at: Option<OffsetDateTime>,
+    pub last_duration_ms: Option<i64>,
+    /// Records received in the last successful run.
+    pub last_records: Option<i64>,
+    pub consecutive_failures: i32,
+    pub last_error: Option<String>,
+    /// Version of the data last applied (KEV catalogVersion, EPSS score date).
+    pub data_version: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub next_run_at: OffsetDateTime,
+    /// No successful sync within `stale_after_intervals` x interval.
+    pub stale: bool,
+}
+
+/// Register a provider or refresh its configuration; sync state is kept.
+pub async fn ensure_source(
+    pool: &PgPool,
+    provider: &str,
+    display_name: &str,
+    enabled: bool,
+    interval_secs: u32,
+) -> DbResult<()> {
+    sqlx::query(
+        "INSERT INTO cve_sources (provider, display_name, enabled, interval_secs) VALUES ($1, $2, $3, $4) \
+         ON CONFLICT (provider) DO UPDATE SET display_name = EXCLUDED.display_name, \
+           enabled = EXCLUDED.enabled, interval_secs = EXCLUDED.interval_secs",
+    )
+    .bind(provider)
+    .bind(display_name)
+    .bind(enabled)
+    .bind(i32::try_from(interval_secs).unwrap_or(i32::MAX))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Atomically claim a due run. Returns the stored cursor when this caller
+/// owns the run. A `running` claim older than `lease_secs` (crashed worker)
+/// can be taken over.
+pub async fn claim_due(
+    pool: &PgPool,
+    provider: &str,
+    lease_secs: i64,
+) -> DbResult<Option<serde_json::Value>> {
+    Ok(sqlx::query_scalar(
+        "UPDATE cve_sources SET status = 'running', last_attempt_at = now() \
+         WHERE provider = $1 AND enabled AND next_run_at <= now() \
+           AND (status <> 'running' OR last_attempt_at < now() - make_interval(secs => $2)) \
+         RETURNING cursor",
+    )
+    .bind(provider)
+    .bind(lease_secs as f64)
+    .fetch_optional(pool)
+    .await?)
+}
+
+pub struct SyncSuccess<'a> {
+    pub duration_ms: i64,
+    /// `None` keeps the previous count (feed not modified).
+    pub records: Option<i64>,
+    /// `None` keeps the previous data version (e.g. feed not modified).
+    pub data_version: Option<&'a str>,
+    pub cursor: &'a serde_json::Value,
+}
+
+pub async fn finish_success(pool: &PgPool, provider: &str, s: &SyncSuccess<'_>) -> DbResult<()> {
+    sqlx::query(
+        "UPDATE cve_sources SET status = 'ok', last_success_at = now(), last_duration_ms = $2, \
+           last_records = COALESCE($3, last_records), consecutive_failures = 0, last_error = NULL, \
+           data_version = COALESCE($4, data_version), cursor = $5, \
+           next_run_at = now() + make_interval(secs => interval_secs) \
+         WHERE provider = $1",
+    )
+    .bind(provider)
+    .bind(s.duration_ms)
+    .bind(s.records)
+    .bind(s.data_version)
+    .bind(s.cursor)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Record a failed run. Data is not touched; the retry backs off
+/// exponentially from 5 minutes up to the regular interval.
+pub async fn finish_failure(
+    pool: &PgPool,
+    provider: &str,
+    duration_ms: i64,
+    error: &str,
+) -> DbResult<()> {
+    let error: String = error.chars().take(1000).collect();
+    sqlx::query(
+        "UPDATE cve_sources SET status = 'failed', last_duration_ms = $2, last_error = $3, \
+           consecutive_failures = consecutive_failures + 1, \
+           next_run_at = now() + make_interval(secs => LEAST(interval_secs::float8, \
+               300 * power(2, LEAST(consecutive_failures, 6)))) \
+         WHERE provider = $1",
+    )
+    .bind(provider)
+    .bind(duration_ms)
+    .bind(error)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Ask the worker to run a provider as soon as possible.
+pub async fn request_sync(db: impl sqlx::PgExecutor<'_>, provider: &str) -> DbResult<bool> {
+    let r =
+        sqlx::query("UPDATE cve_sources SET next_run_at = now() WHERE provider = $1 AND enabled")
+            .bind(provider)
+            .execute(db)
+            .await?;
+    Ok(r.rows_affected() == 1)
+}
+
+pub async fn list_sources(
+    pool: &PgPool,
+    stale_after_intervals: u32,
+) -> DbResult<Vec<SourceStatus>> {
+    Ok(sqlx::query_as::<_, SourceStatus>(
+        "SELECT provider, display_name, enabled, interval_secs, status, last_attempt_at, \
+           last_success_at, last_duration_ms, last_records, consecutive_failures, last_error, \
+           data_version, next_run_at, \
+           (enabled AND (last_success_at IS NULL \
+             OR last_success_at < now() - make_interval(secs => interval_secs::float8 * $1))) AS stale \
+         FROM cve_sources ORDER BY provider",
+    )
+    .bind(f64::from(stale_after_intervals))
+    .fetch_all(pool)
+    .await?)
+}
+
+// ---------------------------------------------------------------- KEV
+
+/// One KEV catalog entry, already validated by the feed adapter.
+pub struct KevRecord<'a> {
+    pub cve_id: &'a str,
+    pub vendor: Option<&'a str>,
+    pub product: Option<&'a str>,
+    pub name: Option<&'a str>,
+    pub date_added: Date,
+    pub description: Option<&'a str>,
+    pub required_action: Option<&'a str>,
+    pub due_date: Option<Date>,
+    pub ransomware: Option<bool>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct KevOutcome {
+    pub added: u64,
+    pub removed: u64,
+    pub updated: u64,
+}
+
+/// Number of CVEs currently flagged as known exploited.
+pub async fn kev_count(pool: &PgPool) -> DbResult<i64> {
+    Ok(sqlx::query_scalar("SELECT count(*) FROM cves WHERE kev")
+        .fetch_one(pool)
+        .await?)
+}
+
+/// Replace the KEV flag set with a complete catalog.
+pub async fn apply_kev(
+    tx: &mut Transaction<'_, Postgres>,
+    records: &[KevRecord<'_>],
+) -> DbResult<KevOutcome> {
+    sqlx::query(
+        "CREATE TEMP TABLE kev_in (cve text PRIMARY KEY, vendor text, product text, name text, \
+           date_added date NOT NULL, description text, required_action text, due_date date, \
+           ransomware bool) ON COMMIT DROP",
+    )
+    .execute(&mut **tx)
+    .await?;
+    for chunk in records.chunks(5_000) {
+        sqlx::query(
+            "INSERT INTO kev_in SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], \
+               $5::date[], $6::text[], $7::text[], $8::date[], $9::bool[]) ON CONFLICT DO NOTHING",
+        )
+        .bind(chunk.iter().map(|r| r.cve_id).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|r| r.vendor).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|r| r.product).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|r| r.name).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|r| r.date_added).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|r| r.description).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|r| r.required_action).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|r| r.due_date).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|r| r.ransomware).collect::<Vec<_>>())
+        .execute(&mut **tx)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT INTO cves (id, description) SELECT cve, description FROM kev_in \
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .execute(&mut **tx)
+    .await?;
+    let added = sqlx::query(
+        "INSERT INTO cve_history (cve_id, source, field, old_value, new_value) \
+         SELECT c.id, 'cisa_kev', 'kev', 'false', 'true' FROM cves c JOIN kev_in k ON k.cve = c.id \
+         WHERE NOT c.kev",
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    let removed = sqlx::query(
+        "INSERT INTO cve_history (cve_id, source, field, old_value, new_value) \
+         SELECT c.id, 'cisa_kev', 'kev', 'true', 'false' FROM cves c \
+         WHERE c.kev AND NOT EXISTS (SELECT 1 FROM kev_in k WHERE k.cve = c.id)",
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    sqlx::query(
+        "UPDATE cves c SET kev = false, sources = array_remove(sources, 'cisa_kev'), updated_at = now() \
+         WHERE c.kev AND NOT EXISTS (SELECT 1 FROM kev_in k WHERE k.cve = c.id)",
+    )
+    .execute(&mut **tx)
+    .await?;
+    let changed = sqlx::query(
+        "UPDATE cves c SET kev = true, kev_date_added = k.date_added, kev_due_date = k.due_date, \
+           kev_ransomware = k.ransomware, kev_vendor = k.vendor, kev_product = k.product, \
+           kev_name = k.name, kev_required_action = k.required_action, \
+           description = COALESCE(c.description, k.description), \
+           sources = CASE WHEN 'cisa_kev' = ANY(c.sources) THEN c.sources ELSE array_append(c.sources, 'cisa_kev') END, \
+           updated_at = now() \
+         FROM kev_in k WHERE c.id = k.cve AND (NOT c.kev OR NOT ('cisa_kev' = ANY(c.sources)) \
+           OR (c.kev_date_added, c.kev_due_date, c.kev_ransomware, c.kev_vendor, c.kev_product, \
+               c.kev_name, c.kev_required_action) \
+              IS DISTINCT FROM (k.date_added, k.due_date, k.ransomware, k.vendor, k.product, \
+               k.name, k.required_action))",
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    Ok(KevOutcome {
+        added,
+        removed,
+        updated: changed.saturating_sub(added),
+    })
+}
+
+// ---------------------------------------------------------------- EPSS
+
+pub struct EpssRecord<'a> {
+    pub cve_id: &'a str,
+    pub epss: f32,
+    pub percentile: f32,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct EpssOutcome {
+    /// CVE rows created because EPSS knew them first.
+    pub new_cves: u64,
+    pub updated: u64,
+    /// Material moves recorded in history.
+    pub material_changes: u64,
+}
+
+/// Apply a full daily EPSS snapshot. Score moves of at least
+/// `material_delta` are recorded in `cve_history`.
+pub async fn apply_epss(
+    tx: &mut Transaction<'_, Postgres>,
+    score_date: Date,
+    records: &[EpssRecord<'_>],
+    material_delta: f32,
+) -> DbResult<EpssOutcome> {
+    sqlx::query(
+        "CREATE TEMP TABLE epss_in (cve text PRIMARY KEY, epss real NOT NULL, pct real NOT NULL) \
+         ON COMMIT DROP",
+    )
+    .execute(&mut **tx)
+    .await?;
+    for chunk in records.chunks(20_000) {
+        sqlx::query(
+            "INSERT INTO epss_in SELECT * FROM UNNEST($1::text[], $2::real[], $3::real[]) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(chunk.iter().map(|r| r.cve_id).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|r| r.epss).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|r| r.percentile).collect::<Vec<_>>())
+        .execute(&mut **tx)
+        .await?;
+    }
+    let new_cves =
+        sqlx::query("INSERT INTO cves (id) SELECT cve FROM epss_in ON CONFLICT (id) DO NOTHING")
+            .execute(&mut **tx)
+            .await?
+            .rows_affected();
+    let material_changes = sqlx::query(
+        "INSERT INTO cve_history (cve_id, source, field, old_value, new_value) \
+         SELECT c.id, 'first_epss', 'epss', round(c.epss_score::numeric, 5)::text, round(e.epss::numeric, 5)::text \
+         FROM cves c JOIN epss_in e ON e.cve = c.id \
+         WHERE c.epss_score IS NOT NULL AND abs(c.epss_score - e.epss) >= $1",
+    )
+    .bind(material_delta)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    let updated = sqlx::query(
+        "UPDATE cves c SET epss_score = e.epss, epss_percentile = e.pct, epss_date = $1, \
+           sources = CASE WHEN 'first_epss' = ANY(c.sources) THEN c.sources ELSE array_append(c.sources, 'first_epss') END, \
+           updated_at = now() \
+         FROM epss_in e WHERE c.id = e.cve \
+           AND (c.epss_score IS DISTINCT FROM e.epss OR c.epss_percentile IS DISTINCT FROM e.pct \
+                OR c.epss_date IS DISTINCT FROM $1)",
+    )
+    .bind(score_date)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    Ok(EpssOutcome {
+        new_cves,
+        updated,
+        material_changes,
+    })
+}
+
+/// Number of CVEs with an EPSS score.
+pub async fn epss_count(pool: &PgPool) -> DbResult<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT count(*) FROM cves WHERE epss_score IS NOT NULL")
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+// ---------------------------------------------------------------- queries
+
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct CveSummaryRow {
+    pub id: String,
+    pub description: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub published_at: Option<OffsetDateTime>,
+    pub cvss_score: Option<f64>,
+    pub severity: Option<String>,
+    pub epss_score: Option<f32>,
+    pub epss_percentile: Option<f32>,
+    pub kev: bool,
+    #[serde(with = "iso_date_opt")]
+    #[schema(value_type = Option<String>)]
+    pub kev_date_added: Option<Date>,
+    pub kev_ransomware: Option<bool>,
+    pub sources: Vec<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct Cve {
+    pub id: String,
+    pub description: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub published_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub modified_at: Option<OffsetDateTime>,
+    pub cvss_version: Option<String>,
+    pub cvss_score: Option<f64>,
+    pub cvss_vector: Option<String>,
+    pub severity: Option<String>,
+    pub epss_score: Option<f32>,
+    pub epss_percentile: Option<f32>,
+    #[serde(with = "iso_date_opt")]
+    #[schema(value_type = Option<String>)]
+    pub epss_date: Option<Date>,
+    pub kev: bool,
+    #[serde(with = "iso_date_opt")]
+    #[schema(value_type = Option<String>)]
+    pub kev_date_added: Option<Date>,
+    #[serde(with = "iso_date_opt")]
+    #[schema(value_type = Option<String>)]
+    pub kev_due_date: Option<Date>,
+    pub kev_ransomware: Option<bool>,
+    pub kev_vendor: Option<String>,
+    pub kev_product: Option<String>,
+    pub kev_name: Option<String>,
+    pub kev_required_action: Option<String>,
+    pub sources: Vec<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct CveChange {
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub changed_at: OffsetDateTime,
+    pub source: String,
+    pub field: String,
+    pub old_value: Option<String>,
+    pub new_value: Option<String>,
+}
+
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CveDetail {
+    #[serde(flatten)]
+    pub cve: Cve,
+    /// Most recent material changes, newest first.
+    pub history: Vec<CveChange>,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize, utoipa::IntoParams)]
+pub struct CveFilter {
+    /// CVE id prefix or case-insensitive description match.
+    pub search: Option<String>,
+    /// Only CVEs in the CISA KEV catalog.
+    pub kev: Option<bool>,
+    /// `critical`, `high`, `medium`, `low` or `none`.
+    pub severity: Option<String>,
+    /// Minimum EPSS probability (0-1).
+    pub min_epss: Option<f32>,
+    /// `epss` (default), `kev_added`, `published`, `cvss` or `id`.
+    pub sort: Option<String>,
+}
+
+pub const CVE_SORTS: &[&str] = &["epss", "kev_added", "published", "cvss", "id"];
+
+const CVE_SUMMARY_COLS: &str = "id, description, published_at, cvss_score::float8 AS cvss_score, severity, \
+    epss_score, epss_percentile, kev, kev_date_added, kev_ransomware, sources, updated_at";
+
+pub async fn list(
+    pool: &PgPool,
+    f: &CveFilter,
+    page: PageRequest,
+) -> DbResult<Page<CveSummaryRow>> {
+    let page = page.clamped();
+    let search = f.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    // `like_pattern` wraps the escaped term in `%...%`; keep only the trailing one.
+    let id_prefix = search.map(|s| {
+        let p = like_pattern(&s.to_ascii_uppercase());
+        format!("{}%", &p[1..p.len() - 1])
+    });
+    let pattern = search.map(like_pattern);
+    // ORDER BY comes from a fixed allow-list, never from input text.
+    let order = match f.sort.as_deref().unwrap_or("epss") {
+        "kev_added" => "kev_date_added DESC NULLS LAST, id DESC",
+        "published" => "published_at DESC NULLS LAST, id DESC",
+        "cvss" => "cvss_score DESC NULLS LAST, id DESC",
+        "id" => "id DESC",
+        _ => "epss_score DESC NULLS LAST, id DESC",
+    };
+    const WHERE: &str = " FROM cves WHERE ($1::text IS NULL OR id LIKE $1 OR description ILIKE $2) \
+        AND ($3::bool IS NULL OR kev = $3) AND ($4::text IS NULL OR severity = $4) \
+        AND ($5::real IS NULL OR epss_score >= $5)";
+    let items = sqlx::query_as::<_, CveSummaryRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {CVE_SUMMARY_COLS}{WHERE} ORDER BY {order} LIMIT $6 OFFSET $7"
+    )))
+    .bind(&id_prefix)
+    .bind(&pattern)
+    .bind(f.kev)
+    .bind(f.severity.as_deref())
+    .bind(f.min_epss)
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await?;
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*){WHERE}")))
+        .bind(&id_prefix)
+        .bind(&pattern)
+        .bind(f.kev)
+        .bind(f.severity.as_deref())
+        .bind(f.min_epss)
+        .fetch_one(pool)
+        .await?;
+    Ok(Page {
+        items,
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    })
+}
+
+pub async fn get(pool: &PgPool, id: &str) -> DbResult<CveDetail> {
+    let cve = sqlx::query_as::<_, Cve>(
+        "SELECT id, description, published_at, modified_at, cvss_version, cvss_score::float8 AS cvss_score, \
+           cvss_vector, severity, epss_score, epss_percentile, epss_date, kev, kev_date_added, \
+           kev_due_date, kev_ransomware, kev_vendor, kev_product, kev_name, kev_required_action, \
+           sources, created_at, updated_at FROM cves WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(crate::DbError::NotFound)?;
+    let history = sqlx::query_as::<_, CveChange>(
+        "SELECT changed_at, source, field, old_value, new_value FROM cve_history \
+         WHERE cve_id = $1 ORDER BY changed_at DESC, id DESC LIMIT 100",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?;
+    Ok(CveDetail { cve, history })
+}
+
+#[derive(Debug, Serialize, FromRow, utoipa::ToSchema)]
+pub struct IntelSummary {
+    pub total: i64,
+    pub kev: i64,
+    /// KEV entries added in the last 30 days.
+    pub kev_recent: i64,
+    pub kev_ransomware: i64,
+    pub with_epss: i64,
+    /// EPSS probability of at least 10%.
+    pub epss_high: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub medium: i64,
+    pub low: i64,
+}
+
+pub async fn summary(pool: &PgPool) -> DbResult<IntelSummary> {
+    Ok(sqlx::query_as::<_, IntelSummary>(
+        "SELECT count(*) AS total, count(*) FILTER (WHERE kev) AS kev, \
+           count(*) FILTER (WHERE kev AND kev_date_added >= current_date - 30) AS kev_recent, \
+           count(*) FILTER (WHERE kev AND kev_ransomware) AS kev_ransomware, \
+           count(epss_score) AS with_epss, count(*) FILTER (WHERE epss_score >= 0.1) AS epss_high, \
+           count(*) FILTER (WHERE severity = 'critical') AS critical, \
+           count(*) FILTER (WHERE severity = 'high') AS high, \
+           count(*) FILTER (WHERE severity = 'medium') AS medium, \
+           count(*) FILTER (WHERE severity = 'low') AS low FROM cves",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Delete CVE history older than `days` (retention job).
+pub async fn purge_history_older_than(pool: &PgPool, days: i64) -> DbResult<u64> {
+    let cutoff = OffsetDateTime::now_utc() - time::Duration::days(days);
+    Ok(sqlx::query("DELETE FROM cve_history WHERE changed_at < $1")
+        .bind(cutoff)
+        .execute(pool)
+        .await?
+        .rows_affected())
+}

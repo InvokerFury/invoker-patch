@@ -1724,6 +1724,7 @@ dependencies = [
  "invoker-audit",
  "invoker-auth",
  "invoker-config",
+ "invoker-cve-intelligence",
  "invoker-database",
  "invoker-observability",
  "invoker-package-inventory",
@@ -1783,6 +1784,21 @@ dependencies = [
  "figment",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "invoker-cve-intelligence"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1867,6 +1883,29 @@ dependencies = [
  "urlencoding",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "invoker-worker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "flate2",
+ "invoker-audit",
+ "invoker-config",
+ "invoker-cve-intelligence",
+ "invoker-database",
+ "invoker-observability",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "rustls",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
