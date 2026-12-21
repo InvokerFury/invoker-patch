@@ -7,6 +7,7 @@
 use std::collections::BTreeSet;
 
 use invoker_package_inventory::Package;
+use invoker_vulnerability_engine::risk::{self, Criticality, RiskInput, Sla};
 use invoker_vulnerability_engine::{AdvisoryEntry, Finding};
 use serde::Serialize;
 use sqlx::{FromRow, PgExecutor, PgPool};
@@ -427,6 +428,185 @@ pub async fn purge_resolved_older_than(pool: &PgPool, days: i64) -> DbResult<u64
     .rows_affected())
 }
 
+// ------------------------------------------------------------ risk
+
+#[derive(FromRow)]
+struct RiskRow {
+    id: i64,
+    cvss_score: Option<f64>,
+    vendor_severity: Option<String>,
+    epss_score: Option<f32>,
+    kev: bool,
+    kev_ransomware: Option<bool>,
+    criticality: String,
+    internet_exposed: Option<bool>,
+    fix_available: bool,
+    fix_requires_subscription: bool,
+    state: String,
+    first_detected_at: OffsetDateTime,
+    risk_score: Option<i16>,
+    risk_level: Option<String>,
+    risk_factors: sqlx::types::Json<serde_json::Value>,
+    sla_due_at: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct RescoreStats {
+    pub scored: u64,
+    pub changed: u64,
+}
+
+/// Recompute the platform risk of a host's open findings from current
+/// source data and host context. Only changed rows are written.
+pub async fn rescore_host(pool: &PgPool, agent_id: Uuid, sla: &Sla) -> DbResult<RescoreStats> {
+    let rows = sqlx::query_as::<_, RiskRow>(
+        // Highest vendor severity per finding, aggregated once per host
+        // (a correlated subquery per row was ~50x slower on real data).
+        "SELECT v.id, c.cvss_score::float8 AS cvss_score, \
+           (ARRAY['critical', 'important', 'moderate', 'low'])[vs.rank + 1] AS vendor_severity, \
+           c.epss_score, c.kev, c.kev_ransomware, a.criticality, a.internet_exposed, v.fix_available, \
+           v.fix_requires_subscription, v.state, v.first_detected_at, v.risk_score, v.risk_level, \
+           v.risk_factors, v.sla_due_at \
+         FROM vulnerability_assessments v JOIN cves c ON c.id = v.cve_id JOIN agents a ON a.id = v.agent_id \
+         LEFT JOIN (SELECT e.assessment_id, min(CASE va.severity WHEN 'critical' THEN 0 WHEN 'important' THEN 1 \
+                      WHEN 'moderate' THEN 2 ELSE 3 END) AS rank \
+                    FROM vulnerability_evidence e \
+                    JOIN vulnerability_assessments v2 ON v2.id = e.assessment_id \
+                      AND v2.agent_id = $1 AND v2.resolved_at IS NULL \
+                    JOIN vendor_advisories va ON va.id = e.advisory_id \
+                    WHERE va.severity IS NOT NULL GROUP BY e.assessment_id) vs ON vs.assessment_id = v.id \
+         WHERE v.agent_id = $1 AND v.resolved_at IS NULL",
+    )
+    .bind(agent_id)
+    .fetch_all(pool)
+    .await?;
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let mut ids = Vec::new();
+    let mut scores = Vec::new();
+    let mut levels = Vec::new();
+    let mut factors = Vec::new();
+    let mut dues = Vec::new();
+    for r in &rows {
+        let risk = risk::score(
+            &RiskInput {
+                cvss: r.cvss_score,
+                vendor_severity: r.vendor_severity.as_deref(),
+                epss: r.epss_score,
+                kev: r.kev,
+                kev_ransomware: r.kev_ransomware,
+                criticality: Criticality::parse(&r.criticality).unwrap_or(Criticality::Medium),
+                internet_exposed: r.internet_exposed,
+                fix_available: r.fix_available,
+                fix_requires_subscription: r.fix_requires_subscription,
+                state: &r.state,
+                first_detected_at: r.first_detected_at.unix_timestamp(),
+                now,
+            },
+            sla,
+        );
+        let f =
+            serde_json::to_value(&risk.factors).map_err(|e| DbError::Constraint(e.to_string()))?;
+        let due = OffsetDateTime::from_unix_timestamp(risk.sla_due_at).ok();
+        let unchanged = r.risk_score == Some(i16::from(risk.score))
+            && r.risk_level.as_deref() == Some(risk.level.as_str())
+            && r.sla_due_at == due
+            && r.risk_factors.0 == f;
+        if unchanged {
+            continue;
+        }
+        ids.push(r.id);
+        scores.push(i16::from(risk.score));
+        levels.push(risk.level.as_str());
+        factors.push(f);
+        dues.push(due);
+    }
+    let mut tx = pool.begin().await?;
+    for i in (0..ids.len()).step_by(2000) {
+        let j = (i + 2000).min(ids.len());
+        sqlx::query(
+            "UPDATE vulnerability_assessments v SET risk_score = u.s, risk_level = u.l, \
+               risk_factors = u.f, sla_due_at = u.d \
+             FROM unnest($1::bigint[], $2::int2[], $3::text[], $4::jsonb[], $5::timestamptz[]) AS u(id, s, l, f, d) \
+             WHERE v.id = u.id",
+        )
+        .bind(&ids[i..j])
+        .bind(&scores[i..j])
+        .bind(&levels[i..j])
+        .bind(&factors[i..j])
+        .bind(&dues[i..j])
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE agents a SET \
+           max_risk_score = COALESCE(s.max_score, 0), risk_critical_count = COALESCE(s.crit, 0), \
+           risk_high_count = COALESCE(s.high, 0), sla_overdue_count = COALESCE(s.overdue, 0) \
+         FROM (SELECT max(risk_score) AS max_score, \
+                 count(*) FILTER (WHERE risk_level = 'critical') AS crit, \
+                 count(*) FILTER (WHERE risk_level = 'high') AS high, \
+                 count(*) FILTER (WHERE sla_due_at < now()) AS overdue \
+               FROM vulnerability_assessments WHERE agent_id = $1 AND resolved_at IS NULL) s \
+         WHERE a.id = $1",
+    )
+    .bind(agent_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(RescoreStats {
+        scored: rows.len() as u64,
+        changed: ids.len() as u64,
+    })
+}
+
+/// The SLA policy from configuration.
+pub fn sla_from(cfg: &invoker_config::SlaConfig) -> Sla {
+    Sla {
+        critical_days: cfg.critical_days,
+        high_days: cfg.high_days,
+        medium_days: cfg.medium_days,
+        low_days: cfg.low_days,
+    }
+}
+
+/// Rescore every active host (after KEV, EPSS or NVD changes, and daily so
+/// SLA deadlines are reflected).
+pub async fn rescore_all(pool: &PgPool, sla: &Sla) -> DbResult<RescoreStats> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM agents WHERE status = 'active' AND vulnerability_count > 0 ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut total = RescoreStats::default();
+    for id in ids {
+        let s = rescore_host(pool, id, sla).await?;
+        total.scored += s.scored;
+        total.changed += s.changed;
+    }
+    Ok(total)
+}
+
+/// Set a host's business context. Returns false when the host does not exist.
+pub async fn set_host_context<'e>(
+    db: impl PgExecutor<'e>,
+    agent_id: Uuid,
+    criticality: Option<&str>,
+    internet_exposed: Option<Option<bool>>,
+) -> DbResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE agents SET criticality = COALESCE($2, criticality), \
+           internet_exposed = CASE WHEN $3 THEN $4 ELSE internet_exposed END, updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(agent_id)
+    .bind(criticality)
+    .bind(internet_exposed.is_some())
+    .bind(internet_exposed.flatten())
+    .execute(db)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
 // ------------------------------------------------------------ read model
 
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
@@ -446,6 +626,16 @@ pub struct HostVulnerability {
     pub distro: String,
     pub distro_version: String,
     pub notes: Vec<String>,
+    /// Platform risk (0-100) and level; null until first scored.
+    pub risk_score: Option<i16>,
+    pub risk_level: Option<String>,
+    /// Itemised explanation of the risk score.
+    #[schema(value_type = Vec<Object>)]
+    pub risk_factors: sqlx::types::Json<serde_json::Value>,
+    /// Remediation target under the configured SLA for the risk level.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub sla_due_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String)]
     pub first_detected_at: OffsetDateTime,
@@ -477,24 +667,35 @@ pub struct VulnFilter {
     pub severity: Option<String>,
     pub kev: Option<bool>,
     pub fix_available: Option<bool>,
-    /// `severity` (default), `epss`, `detected`, `cve`, `package`.
+    /// Platform risk level.
+    pub risk_level: Option<String>,
+    /// Only findings past (true) or within (false) their SLA target.
+    pub overdue: Option<bool>,
+    /// `risk` (default), `severity`, `epss`, `detected`, `due`, `cve`, `package`.
     pub sort: Option<String>,
 }
 
-pub const VULN_SORTS: &[&str] = &["severity", "epss", "detected", "cve", "package"];
+pub const VULN_SORTS: &[&str] = &[
+    "risk", "severity", "epss", "detected", "due", "cve", "package",
+];
 
 fn order_for(sort: Option<&str>) -> &'static str {
-    match sort.unwrap_or("severity") {
+    match sort.unwrap_or("risk") {
+        "severity" => {
+            "c.kev DESC, c.cvss_score DESC NULLS LAST, c.epss_score DESC NULLS LAST, v.id"
+        }
+        "due" => "v.sla_due_at NULLS LAST, v.risk_score DESC NULLS LAST, v.id",
         "epss" => "c.epss_score DESC NULLS LAST, v.id",
         "detected" => "v.first_detected_at DESC, v.id",
         "cve" => "substr(v.cve_id, 5, 4) DESC, length(v.cve_id) DESC, v.cve_id DESC, v.id",
         "package" => "v.package, v.cve_id, v.id",
-        _ => "c.kev DESC, c.cvss_score DESC NULLS LAST, c.epss_score DESC NULLS LAST, v.id",
+        _ => "v.risk_score DESC NULLS LAST, c.kev DESC, c.epss_score DESC NULLS LAST, v.id",
     }
 }
 
 const VULN_COLS: &str = "v.id, v.cve_id, v.package, v.arch, v.installed_version, v.fixed_version, \
-    v.fix_available, v.fix_requires_subscription, v.state, v.confidence, v.distro, v.distro_version, v.notes, v.first_detected_at, \
+    v.fix_available, v.fix_requires_subscription, v.state, v.confidence, v.distro, v.distro_version, v.notes, \
+    v.risk_score, v.risk_level, v.risk_factors, v.sla_due_at, v.first_detected_at, \
     v.last_detected_at, v.resolved_at, v.resolution, left(c.description, 300) AS description, \
     c.cvss_score::float8 AS cvss_score, c.severity, c.epss_score, c.kev, \
     COALESCE((SELECT jsonb_agg(jsonb_build_object('advisory_id', e.advisory_id, 'source', e.source, \
@@ -516,7 +717,9 @@ pub async fn list_for_host(
         AND ($2 = 'all' OR ($2 = 'open' AND v.resolved_at IS NULL) OR ($2 = 'resolved' AND v.resolved_at IS NOT NULL)) \
         AND ($3::text IS NULL OR v.cve_id ILIKE $3 OR v.package ILIKE $3 OR c.description ILIKE $3) \
         AND ($4::text IS NULL OR c.severity = $4) AND ($5::bool IS NULL OR c.kev = $5) \
-        AND ($6::bool IS NULL OR v.fix_available = $6)";
+        AND ($6::bool IS NULL OR v.fix_available = $6) \
+        AND ($9::text IS NULL OR v.risk_level = $9) \
+        AND ($10::bool IS NULL OR (v.resolved_at IS NULL AND v.sla_due_at < now()) = $10)";
     let order = order_for(f.sort.as_deref());
     let items = sqlx::query_as::<_, HostVulnerability>(sqlx::AssertSqlSafe(format!(
         "SELECT {VULN_COLS}{WHERE} ORDER BY {order} LIMIT $7 OFFSET $8"
@@ -529,17 +732,26 @@ pub async fn list_for_host(
     .bind(f.fix_available)
     .bind(page.limit)
     .bind(page.offset)
+    .bind(f.risk_level.as_deref())
+    .bind(f.overdue)
     .fetch_all(pool)
     .await?;
-    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*){WHERE}")))
-        .bind(agent_id)
-        .bind(status)
-        .bind(&pattern)
-        .bind(f.severity.as_deref())
-        .bind(f.kev)
-        .bind(f.fix_available)
-        .fetch_one(pool)
-        .await?;
+    // $7/$8 (limit/offset) are unused by the count but keep the numbering.
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*){WHERE} AND $7::bigint IS NOT NULL AND $8::bigint IS NOT NULL"
+    )))
+    .bind(agent_id)
+    .bind(status)
+    .bind(&pattern)
+    .bind(f.severity.as_deref())
+    .bind(f.kev)
+    .bind(f.fix_available)
+    .bind(page.limit)
+    .bind(page.offset)
+    .bind(f.risk_level.as_deref())
+    .bind(f.overdue)
+    .fetch_one(pool)
+    .await?;
     Ok(Page {
         items,
         total,
@@ -562,6 +774,9 @@ pub struct AffectedHost {
     pub fix_requires_subscription: bool,
     pub state: String,
     pub confidence: String,
+    pub risk_score: Option<i16>,
+    pub risk_level: Option<String>,
+    pub criticality: String,
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String)]
     pub first_detected_at: OffsetDateTime,
@@ -579,8 +794,8 @@ pub async fn affected_hosts(
     let items = sqlx::query_as::<_, AffectedHost>(sqlx::AssertSqlSafe(format!(
         "SELECT v.agent_id, a.hostname, os.name AS os_name, v.package, v.arch, v.installed_version, \
            v.fixed_version, v.fix_available, v.fix_requires_subscription, v.state, v.confidence, \
-           v.first_detected_at{FROM} \
-         ORDER BY lower(a.hostname), v.package LIMIT $2 OFFSET $3"
+           v.risk_score, v.risk_level, a.criticality, v.first_detected_at{FROM} \
+         ORDER BY v.risk_score DESC NULLS LAST, lower(a.hostname), v.package LIMIT $2 OFFSET $3"
     )))
     .bind(cve_id)
     .bind(page.limit)
@@ -620,6 +835,12 @@ pub struct VulnSummary {
     pub affected_hosts: i64,
     pub resolved_30d: i64,
     pub hosts_assessed: i64,
+    /// Open findings by platform risk level, and past their SLA target.
+    pub risk_critical: i64,
+    pub risk_high: i64,
+    pub risk_medium: i64,
+    pub risk_low: i64,
+    pub overdue: i64,
     /// Active hosts whose assessment is unsupported, has no data or failed.
     pub hosts_unassessed: i64,
 }
@@ -645,6 +866,11 @@ pub async fn summary(pool: &PgPool) -> DbResult<VulnSummary> {
            (SELECT count(*) FROM vulnerability_assessments \
               WHERE resolved_at > now() - interval '30 days') AS resolved_30d, \
            (SELECT count(*) FROM agents WHERE status = 'active' AND assessment_state = 'ok') AS hosts_assessed, \
+           (SELECT count(*) FROM open WHERE risk_level = 'critical') AS risk_critical, \
+           (SELECT count(*) FROM open WHERE risk_level = 'high') AS risk_high, \
+           (SELECT count(*) FROM open WHERE risk_level = 'medium') AS risk_medium, \
+           (SELECT count(*) FROM open WHERE risk_level = 'low') AS risk_low, \
+           (SELECT count(*) FROM open WHERE sla_due_at < now()) AS overdue, \
            (SELECT count(*) FROM agents WHERE status = 'active' \
               AND (assessment_state IS NULL OR assessment_state <> 'ok')) AS hosts_unassessed \
          FROM per_cve p JOIN cves c ON c.id = p.cve_id",

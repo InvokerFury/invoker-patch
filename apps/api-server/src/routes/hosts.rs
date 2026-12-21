@@ -52,6 +52,11 @@ pub async fn list(
             "state must be online, offline or revoked",
         ));
     }
+    if let Some(s) = filter.sort.as_deref()
+        && !matches!(s, "hostname" | "risk")
+    {
+        return Err(ApiError::validation("sort must be hostname or risk"));
+    }
     Ok(Json(
         agents::list(&state.pool, &filter, page, offline_after(&state)).await?,
     ))

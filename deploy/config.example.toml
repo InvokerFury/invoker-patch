@@ -90,3 +90,12 @@ interval_secs = 21600
 [log]
 format = "json"
 filter = "info,sqlx=warn,tower_http=info"
+
+[risk.sla]
+# Remediation targets in days from first detection, per platform risk level.
+# These defaults are a starting point, not a compliance requirement: set them
+# to your own policy. Must not decrease from critical to low.
+critical_days = 1
+high_days = 7
+medium_days = 30
+low_days = 90

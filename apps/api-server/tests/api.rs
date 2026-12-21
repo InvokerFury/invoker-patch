@@ -749,10 +749,65 @@ async fn vulnerability_endpoints(pool: PgPool) {
         .0,
         StatusCode::NOT_FOUND
     );
+    // Host context feeds the risk score; changes are validated and audited.
+    let ctx = format!("/api/v1/hosts/{agent}/context");
+    assert_eq!(
+        c.patch(&ctx, json!({"criticality": "extreme"})).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        c.patch(&ctx, json!({})).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        c.patch(
+            &ctx,
+            json!({"criticality": "critical", "internet_exposed": true})
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, page) = c
+        .get(&format!("/api/v1/hosts/{agent}/vulnerabilities"))
+        .await;
+    let v = &page["items"][0];
+    // CVSS 7.5 (45) + KEV (25) + critical host (10) + internet-facing (10).
+    assert_eq!(v["risk_score"], 90, "{}", v["risk_factors"]);
+    assert_eq!(v["risk_level"], "critical");
+    assert_eq!(v["risk_factors"].as_array().map(Vec::len), Some(4));
+    assert!(v["sla_due_at"].is_string());
+    // Explicit null resets exposure to unknown; omitted fields are kept.
+    assert_eq!(
+        c.patch(&ctx, json!({"internet_exposed": null})).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (crit, exposed): (String, Option<bool>) =
+        sqlx::query_as("SELECT criticality, internet_exposed FROM agents WHERE id = $1")
+            .bind(agent)
+            .fetch_one(&pool)
+            .await
+            .expect("context");
+    assert_eq!((crit.as_str(), exposed), ("critical", None));
+    let audited: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM audit_logs WHERE action = 'host.context_update'")
+            .fetch_one(&pool)
+            .await
+            .expect("audit");
+    assert_eq!(audited, 2);
+    let (_, hosts) = c.get("/api/v1/hosts?sort=risk").await;
+    assert_eq!(
+        hosts["items"][0]["max_risk_score"], 80,
+        "rescored after exposure reset"
+    );
+    assert_eq!(
+        c.get("/api/v1/hosts?sort=cpu").await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    // A host that never checked in is listed as offline, not an error.
     let (s, hosts) = c.get("/api/v1/hosts?vulnerable=false").await;
     assert_eq!(s, StatusCode::OK, "{hosts}");
-    assert_eq!(
-        hosts["total"], 1,
-        "counts are maintained by the worker, not this test"
-    );
+    assert_eq!(hosts["total"], 1);
+    assert_eq!(hosts["items"][0]["online"], false);
 }

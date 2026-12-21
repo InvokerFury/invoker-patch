@@ -42,6 +42,10 @@ pub fn api_v1() -> Router<AppState> {
         .route("/vulnerabilities/summary", get(vulns::summary))
         .route("/hosts/{id}/vulnerabilities", get(vulns::host_findings))
         .route("/hosts/{id}/assess", post(vulns::request_assessment))
+        .route(
+            "/hosts/{id}/context",
+            axum::routing::patch(vulns::set_context),
+        )
         .route("/hosts", get(hosts::list))
         .route("/hosts/summary", get(hosts::summary))
         .route("/hosts/{id}", get(hosts::get))

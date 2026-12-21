@@ -26,6 +26,7 @@ invoker-observability.workspace = true
 invoker-package-inventory.workspace = true
 invoker-pki.workspace = true
 invoker-rbac.workspace = true
+invoker-vulnerability-engine.workspace = true
 
 anyhow.workspace = true
 axum.workspace = true
