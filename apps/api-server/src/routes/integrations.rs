@@ -331,7 +331,7 @@ pub async fn test(
 
 /// Poll as soon as the worker is free.
 #[utoipa::path(post, path = "/api/v1/integrations/{id}/sync", tag = "integrations",
-    responses((status = 202), (status = 404), (status = 409)))]
+    responses((status = 204), (status = 404), (status = 409)))]
 pub async fn sync(
     State(state): State<AppState>,
     principal: Principal,
@@ -343,7 +343,7 @@ pub async fn sync(
         return Err(ApiError::Conflict("the integration is disabled".into()));
     }
     repo::request_run(&state.pool, id).await?;
-    Ok(StatusCode::ACCEPTED)
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]

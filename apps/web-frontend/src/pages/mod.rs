@@ -3,6 +3,7 @@ pub mod audit;
 pub mod compliance;
 pub mod enrollment;
 pub mod hosts;
+pub mod integrations;
 pub mod intel;
 pub mod login;
 pub mod notifications;

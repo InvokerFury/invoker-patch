@@ -4,6 +4,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 9: integrations dashboard)
+- Integrations page (settings.read to view, integrations.write to change): create and edit Zabbix and Wazuh
+  connections, test, sync now, delete, and review external hosts with manual link, "not ours" and automatic.
+  Credentials are write-only: the page shows only the masked hint.
+- Host page tab "Monitoring & security": linked Zabbix/Wazuh hosts plus open problems and recent alerts.
+- `POST /api/v1/integrations/{id}/sync` now answers 204.
+
 ### Added (Sprint 9: Wazuh integration)
 - Wazuh 4.x: agents from the server API (JWT login, paged `GET /agents`) linked to hosts, and security alerts
   from the indexer (incremental search from a cursor, minimum rule level, MITRE ids). Alerts are stored as

@@ -921,3 +921,113 @@ pub struct HistoryPoint {
     pub risk_high: i64,
     pub kev_findings: i64,
 }
+
+// ------------------------------------------------------------ integrations
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Integration {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub enabled: bool,
+    pub settings: serde_json::Value,
+    pub has_secret: bool,
+    pub secret_hint: Option<String>,
+    pub status: String,
+    pub last_attempt_at: Option<String>,
+    pub last_success_at: Option<String>,
+    pub last_duration_ms: Option<i64>,
+    pub last_error: Option<String>,
+    pub consecutive_failures: i32,
+    pub next_run_at: String,
+    pub hosts: i64,
+    pub linked_hosts: i64,
+    pub open_events: i64,
+}
+
+impl Integration {
+    pub fn kind_label(&self) -> &'static str {
+        match self.kind.as_str() {
+            "zabbix" => "Zabbix",
+            "wazuh" => "Wazuh",
+            _ => "Other",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IntegrationHost {
+    pub external_id: String,
+    pub name: String,
+    pub display_name: Option<String>,
+    pub ips: Vec<String>,
+    pub availability: String,
+    pub external_status: Option<String>,
+    pub disabled: bool,
+    pub agent_id: Option<String>,
+    pub agent_hostname: Option<String>,
+    pub link_method: Option<String>,
+    pub open_events: i64,
+    pub last_seen_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IntegrationTest {
+    pub ok: bool,
+    pub version: Option<String>,
+    pub hosts: usize,
+    pub events: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostLink {
+    pub integration_id: String,
+    pub integration_name: String,
+    pub kind: String,
+    pub integration_status: String,
+    pub integration_last_success_at: Option<String>,
+    pub external_id: String,
+    pub name: String,
+    pub availability: String,
+    pub external_status: Option<String>,
+    pub disabled: bool,
+    pub link_method: String,
+    pub last_seen_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ExternalEvent {
+    pub id: i64,
+    pub integration_id: String,
+    pub integration_name: String,
+    pub kind: String,
+    pub severity: String,
+    pub title: String,
+    pub rule_id: Option<String>,
+    pub acknowledged: bool,
+    pub data: serde_json::Value,
+    pub occurred_at: String,
+    pub resolved_at: Option<String>,
+}
+
+impl ExternalEvent {
+    /// Wazuh alerts are point-in-time; Zabbix problems stay open until they clear.
+    pub fn is_alert(&self) -> bool {
+        self.data["kind"] == "alert"
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ExternalContext {
+    pub links: Vec<HostLink>,
+    pub events: Vec<ExternalEvent>,
+}
+
+pub fn availability_class(a: &str) -> &'static str {
+    match a {
+        "available" => "badge ok",
+        "unavailable" => "badge bad",
+        _ => "badge",
+    }
+}
