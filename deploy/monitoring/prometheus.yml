@@ -10,12 +10,18 @@ global:
 rule_files:
   - /etc/prometheus/alerts.yml
 
+# If server.metrics_token is set, uncomment the authorization blocks and put
+# the token (only the token, no newline) in the mounted file.
 scrape_configs:
   - job_name: invoker-api
     metrics_path: /metrics
+    # authorization:
+    #   credentials_file: /etc/prometheus/invoker-metrics-token
     static_configs:
       - targets: ["api:8080"]
   - job_name: invoker-worker
     metrics_path: /metrics
+    # authorization:
+    #   credentials_file: /etc/prometheus/invoker-metrics-token
     static_configs:
       - targets: ["worker:9091"]

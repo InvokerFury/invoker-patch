@@ -12,6 +12,7 @@ invoker-config.workspace = true
 anyhow.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
+subtle.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

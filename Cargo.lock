@@ -1953,6 +1953,7 @@ dependencies = [
  "invoker-config",
  "metrics",
  "metrics-exporter-prometheus",
+ "subtle",
  "tracing",
  "tracing-subscriber",
 ]

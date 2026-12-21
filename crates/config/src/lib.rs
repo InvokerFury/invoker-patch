@@ -28,7 +28,7 @@ pub enum LogFormat {
     Json,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerConfig {
     /// Socket address the HTTP server binds to.
@@ -42,6 +42,25 @@ pub struct ServerConfig {
     /// Number of reverse proxies in front of the server whose
     /// `X-Forwarded-For` entries are trusted for client IPs. 0 = none.
     pub trusted_proxy_hops: usize,
+    /// Bearer token required on `/metrics` of the API and worker. Unset means
+    /// the endpoint is open (keep it on an internal network). At least 32 chars.
+    pub metrics_token: Option<String>,
+}
+
+impl fmt::Debug for ServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("bind", &self.bind)
+            .field("frontend_dir", &self.frontend_dir)
+            .field("max_body_bytes", &self.max_body_bytes)
+            .field("request_timeout_secs", &self.request_timeout_secs)
+            .field("trusted_proxy_hops", &self.trusted_proxy_hops)
+            .field(
+                "metrics_token",
+                &self.metrics_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 impl Default for ServerConfig {
@@ -52,6 +71,7 @@ impl Default for ServerConfig {
             max_body_bytes: 2 * 1024 * 1024,
             request_timeout_secs: 30,
             trusted_proxy_hops: 0,
+            metrics_token: None,
         }
     }
 }
@@ -614,6 +634,11 @@ impl AppConfig {
 
     pub fn validate(&self) -> Result<(), ConfigError> {
         let invalid = |m: &str| Err(ConfigError::Invalid(m.to_owned()));
+        if let Some(t) = &self.server.metrics_token
+            && (t.len() < 32 || t.len() > 256 || !t.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return invalid("server.metrics_token must be 32-256 printable ASCII characters");
+        }
         let sla = self.risk.sla;
         if sla.critical_days == 0
             || !(sla.critical_days <= sla.high_days
