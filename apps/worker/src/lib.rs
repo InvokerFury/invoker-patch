@@ -13,6 +13,7 @@
 pub mod alerting;
 pub mod assess;
 pub mod compliance;
+pub mod fleet_metrics;
 pub mod health;
 pub mod notify;
 pub mod patching;

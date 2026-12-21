@@ -1059,3 +1059,21 @@ pub async fn target_hosts<'e>(
     .fetch_all(db)
     .await?)
 }
+
+/// Patch jobs per status (metrics). Statuses with no jobs are absent.
+pub async fn job_status_counts(pool: &PgPool) -> DbResult<Vec<(String, i64)>> {
+    Ok(
+        sqlx::query_as("SELECT status, count(*) FROM patch_jobs GROUP BY status")
+            .fetch_all(pool)
+            .await?,
+    )
+}
+
+/// Patch job targets per status (metrics). Statuses with no targets are absent.
+pub async fn target_status_counts(pool: &PgPool) -> DbResult<Vec<(String, i64)>> {
+    Ok(
+        sqlx::query_as("SELECT status, count(*) FROM patch_job_targets GROUP BY status")
+            .fetch_all(pool)
+            .await?,
+    )
+}
