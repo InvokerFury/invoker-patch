@@ -1,0 +1,275 @@
+//! Row sources for exported reports. Every query shares the host scope of
+//! [`compliance`](super::compliance) (`$1`..`$4`: group, environment,
+//! distribution, host) and returns at most `limit` rows plus the total
+//! number that matched, so exports are bounded.
+
+use serde::Deserialize;
+use sqlx::{FromRow, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::compliance::{HOSTS, SCOPE, Scope};
+use crate::DbResult;
+
+/// Filters shared by all reports. Dates are inclusive bounds.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ReportFilter {
+    pub scope: Scope,
+    pub from: Option<OffsetDateTime>,
+    pub to: Option<OffsetDateTime>,
+    /// CVE severity: critical, high, medium, low.
+    pub severity: Option<String>,
+    pub cve_id: Option<String>,
+    /// Vulnerabilities: `open` (default), `resolved`, `all`. Patch history:
+    /// a target status such as `verified` or `failed`.
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct VulnRow {
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub environment: Option<String>,
+    pub groups: String,
+    pub criticality: String,
+    pub cve_id: String,
+    pub severity: Option<String>,
+    pub cvss_score: Option<f64>,
+    pub epss_score: Option<f64>,
+    pub kev: bool,
+    pub package: String,
+    pub installed_version: String,
+    pub fixed_version: Option<String>,
+    pub fix_available: bool,
+    pub state: String,
+    pub risk_level: Option<String>,
+    pub risk_score: Option<i16>,
+    pub first_detected_at: OffsetDateTime,
+    pub last_detected_at: OffsetDateTime,
+    pub sla_due_at: Option<OffsetDateTime>,
+    pub resolved_at: Option<OffsetDateTime>,
+    pub resolution: Option<String>,
+}
+
+const GROUPS: &str = "COALESCE((SELECT string_agg(g.name, '; ' ORDER BY lower(g.name)) \
+    FROM host_group_members m JOIN host_groups g ON g.id = m.group_id WHERE m.agent_id = a.id), '') AS groups";
+
+/// Findings with host and CVE details, highest risk first.
+pub async fn vulnerabilities(
+    pool: &PgPool,
+    f: &ReportFilter,
+    limit: i64,
+) -> DbResult<(Vec<VulnRow>, i64)> {
+    // Revoked hosts are out of scope (as in compliance).
+    let filter = format!(
+        "FROM vulnerability_assessments v JOIN {HOSTS} ON a.id = v.agent_id \
+         LEFT JOIN cves c ON c.id = v.cve_id \
+         WHERE {SCOPE} \
+           AND ($5::timestamptz IS NULL OR v.first_detected_at >= $5) \
+           AND ($6::timestamptz IS NULL OR v.first_detected_at <= $6) \
+           AND ($7::text IS NULL OR c.severity = $7) \
+           AND ($8::text IS NULL OR v.cve_id = $8) \
+           AND (CASE COALESCE($9, 'open') WHEN 'open' THEN v.resolved_at IS NULL \
+                WHEN 'resolved' THEN v.resolved_at IS NOT NULL ELSE TRUE END)"
+    );
+    let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT a.hostname, os.name AS os_name, a.environment, {GROUPS}, a.criticality, v.cve_id, \
+           c.severity, c.cvss_score::float8 AS cvss_score, c.epss_score::float8 AS epss_score, \
+           COALESCE(c.kev, false) AS kev, v.package, v.installed_version, v.fixed_version, \
+           v.fix_available, v.state, v.risk_level, v.risk_score, v.first_detected_at, \
+           v.last_detected_at, v.sla_due_at, v.resolved_at, v.resolution \
+         {filter} \
+         ORDER BY v.risk_score DESC NULLS LAST, lower(a.hostname), v.cve_id, v.package \
+         LIMIT $10"
+    )))
+    .bind(f.scope.group_id)
+    .bind(f.scope.environment.as_deref())
+    .bind(f.scope.os_distro.as_deref())
+    .bind(f.scope.agent_id)
+    .bind(f.from)
+    .bind(f.to)
+    .bind(f.severity.as_deref())
+    .bind(f.cve_id.as_deref())
+    .bind(f.status.as_deref())
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {filter}")))
+        .bind(f.scope.group_id)
+        .bind(f.scope.environment.as_deref())
+        .bind(f.scope.os_distro.as_deref())
+        .bind(f.scope.agent_id)
+        .bind(f.from)
+        .bind(f.to)
+        .bind(f.severity.as_deref())
+        .bind(f.cve_id.as_deref())
+        .bind(f.status.as_deref())
+        .fetch_one(pool)
+        .await?;
+    Ok((rows, total))
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct PatchRow {
+    pub job_id: Uuid,
+    pub job_name: String,
+    pub job_status: String,
+    pub selection_kind: String,
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub environment: Option<String>,
+    pub target_status: String,
+    pub plan_changes: Option<i32>,
+    pub reboot_required: Option<bool>,
+    pub created_by: Option<String>,
+    pub approved_by: Option<String>,
+    pub created_at: OffsetDateTime,
+    pub started_at: Option<OffsetDateTime>,
+    pub finished_at: Option<OffsetDateTime>,
+    pub verified_at: Option<OffsetDateTime>,
+    pub error: Option<String>,
+}
+
+/// Patch job targets, newest first. Dates apply to when the target
+/// finished (or the job was created, for unfinished targets).
+pub async fn patch_history(
+    pool: &PgPool,
+    f: &ReportFilter,
+    limit: i64,
+) -> DbResult<(Vec<PatchRow>, i64)> {
+    let scope = SCOPE.replacen("a.status = 'active'", "TRUE", 1);
+    let filter = format!(
+        "FROM patch_job_targets t JOIN patch_jobs j ON j.id = t.job_id JOIN {HOSTS} ON a.id = t.agent_id \
+         WHERE {scope} \
+           AND ($5::timestamptz IS NULL OR COALESCE(t.finished_at, j.created_at) >= $5) \
+           AND ($6::timestamptz IS NULL OR COALESCE(t.finished_at, j.created_at) <= $6) \
+           AND ($7::text IS NULL OR t.status = $7) \
+           AND ($8::text IS NULL OR (j.selection->>'kind' = 'cves' AND j.selection->'ids' ? $8))"
+    );
+    let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT j.id AS job_id, j.name AS job_name, j.status AS job_status, \
+           COALESCE(j.selection->>'kind', '') AS selection_kind, a.hostname, os.name AS os_name, \
+           a.environment, t.status AS target_status, t.plan_changes, t.reboot_required, \
+           (SELECT username FROM users u WHERE u.id = j.created_by) AS created_by, \
+           (SELECT username FROM users u WHERE u.id = j.approved_by) AS approved_by, \
+           j.created_at, t.started_at, t.finished_at, t.verified_at, t.error \
+         {filter} \
+         ORDER BY COALESCE(t.finished_at, j.created_at) DESC, lower(a.hostname) \
+         LIMIT $9"
+    )))
+    .bind(f.scope.group_id)
+    .bind(f.scope.environment.as_deref())
+    .bind(f.scope.os_distro.as_deref())
+    .bind(f.scope.agent_id)
+    .bind(f.from)
+    .bind(f.to)
+    .bind(f.status.as_deref())
+    .bind(f.cve_id.as_deref())
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {filter}")))
+        .bind(f.scope.group_id)
+        .bind(f.scope.environment.as_deref())
+        .bind(f.scope.os_distro.as_deref())
+        .bind(f.scope.agent_id)
+        .bind(f.from)
+        .bind(f.to)
+        .bind(f.status.as_deref())
+        .bind(f.cve_id.as_deref())
+        .fetch_one(pool)
+        .await?;
+    Ok((rows, total))
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ComplianceRow {
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub environment: Option<String>,
+    pub groups: String,
+    pub criticality: String,
+    pub assessed: bool,
+    pub compliant: Option<bool>,
+    pub open_findings: i64,
+    pub overdue: i64,
+    pub risk_critical: i64,
+    pub risk_high: i64,
+    pub kev: i64,
+    pub oldest_overdue_since: Option<OffsetDateTime>,
+    pub reboot_required: bool,
+    pub assessed_at: Option<OffsetDateTime>,
+}
+
+/// Per-host compliance, least compliant first. Severity limits the counted
+/// findings to CVEs of that severity.
+pub async fn compliance(
+    pool: &PgPool,
+    f: &ReportFilter,
+    limit: i64,
+) -> DbResult<(Vec<ComplianceRow>, i64)> {
+    let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT a.hostname, os.name AS os_name, a.environment, {GROUPS}, a.criticality, \
+           COALESCE(a.assessment_state = 'ok', false) AS assessed, \
+           CASE WHEN COALESCE(a.assessment_state = 'ok', false) \
+                THEN count(v.id) FILTER (WHERE v.sla_due_at < now()) = 0 END AS compliant, \
+           count(v.id) AS open_findings, \
+           count(v.id) FILTER (WHERE v.sla_due_at < now()) AS overdue, \
+           count(v.id) FILTER (WHERE v.risk_level = 'critical') AS risk_critical, \
+           count(v.id) FILTER (WHERE v.risk_level = 'high') AS risk_high, \
+           count(v.id) FILTER (WHERE c.kev) AS kev, \
+           min(v.sla_due_at) FILTER (WHERE v.sla_due_at < now()) AS oldest_overdue_since, \
+           a.reboot_required, a.assessed_at \
+         FROM {HOSTS} \
+         LEFT JOIN vulnerability_assessments v ON v.agent_id = a.id AND v.resolved_at IS NULL \
+           AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM cves s WHERE s.id = v.cve_id AND s.severity = $5)) \
+         LEFT JOIN cves c ON c.id = v.cve_id \
+         WHERE {SCOPE} \
+         GROUP BY a.id, os.name \
+         ORDER BY overdue DESC, risk_critical DESC, risk_high DESC, lower(a.hostname) \
+         LIMIT $6"
+    )))
+    .bind(f.scope.group_id)
+    .bind(f.scope.environment.as_deref())
+    .bind(f.scope.os_distro.as_deref())
+    .bind(f.scope.agent_id)
+    .bind(f.severity.as_deref())
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {HOSTS} WHERE {SCOPE}"
+    )))
+    .bind(f.scope.group_id)
+    .bind(f.scope.environment.as_deref())
+    .bind(f.scope.os_distro.as_deref())
+    .bind(f.scope.agent_id)
+    .fetch_one(pool)
+    .await?;
+    Ok((rows, total))
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct SourceFreshness {
+    pub display_name: String,
+    pub status: String,
+    pub last_success_at: Option<OffsetDateTime>,
+    /// Past `stale_after_intervals` times its interval since last success.
+    pub stale: bool,
+}
+
+/// Freshness of the enabled intelligence sources, for report headers: a
+/// report must not look current when its data is not.
+pub async fn intel_freshness(
+    pool: &PgPool,
+    stale_after_intervals: i32,
+) -> DbResult<Vec<SourceFreshness>> {
+    Ok(sqlx::query_as(
+        "SELECT display_name, status, last_success_at, \
+           (last_success_at IS NULL OR last_success_at < now() - make_interval(secs => interval_secs * $1)) AS stale \
+         FROM cve_sources WHERE enabled ORDER BY display_name",
+    )
+    .bind(stale_after_intervals)
+    .fetch_all(pool)
+    .await?)
+}

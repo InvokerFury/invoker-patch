@@ -14,6 +14,7 @@ pub mod hosts;
 pub mod intel;
 pub mod notifications;
 pub mod patches;
+pub mod reports;
 pub mod roles;
 pub mod tokens;
 pub mod users;
@@ -65,6 +66,7 @@ pub fn api_v1() -> Router<AppState> {
         .route("/compliance/summary", get(compliance::summary))
         .route("/compliance/hosts", get(compliance::hosts))
         .route("/compliance/history", get(compliance::history))
+        .route("/reports/{kind}", get(reports::export))
         .route("/hosts", get(hosts::list))
         .route("/hosts/summary", get(hosts::summary))
         .route("/hosts/{id}", get(hosts::get))

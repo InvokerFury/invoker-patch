@@ -28,6 +28,7 @@ invoker-package-inventory.workspace = true
 invoker-patch-engine.workspace = true
 invoker-pki.workspace = true
 invoker-rbac.workspace = true
+invoker-reporting.workspace = true
 invoker-secrets.workspace = true
 invoker-vulnerability-engine.workspace = true
 

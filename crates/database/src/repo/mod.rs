@@ -9,6 +9,7 @@ pub mod groups;
 pub mod inventory;
 pub mod patch_runs;
 pub mod patches;
+pub mod reports;
 pub mod roles;
 pub mod rules;
 pub mod sessions;

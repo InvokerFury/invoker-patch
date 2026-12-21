@@ -16,6 +16,7 @@ members = [
     "crates/patch-engine",
     "crates/pki",
     "crates/rbac",
+    "crates/reporting",
     "crates/secrets",
     "crates/notification",
     "crates/vulnerability-engine",
@@ -35,6 +36,7 @@ default-members = [
     "crates/patch-engine",
     "crates/pki",
     "crates/rbac",
+    "crates/reporting",
     "crates/secrets",
     "crates/notification",
     "crates/vulnerability-engine",
@@ -53,6 +55,7 @@ invoker-agent-protocol = { path = "crates/agent-protocol" }
 invoker-audit = { path = "crates/audit" }
 invoker-auth = { path = "crates/auth" }
 invoker-config = { path = "crates/config" }
+invoker-reporting = { path = "crates/reporting" }
 invoker-cve-intelligence = { path = "crates/cve-intelligence" }
 invoker-database = { path = "crates/database" }
 invoker-notification = { path = "crates/notification" }
