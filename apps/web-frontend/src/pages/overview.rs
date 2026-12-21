@@ -4,6 +4,7 @@ use crate::api;
 use crate::app::use_session;
 use crate::pages::hosts::FleetTiles;
 use crate::pages::intel::IntelTiles;
+use crate::pages::vulns::VulnTiles;
 
 #[component]
 pub fn OverviewPage() -> impl IntoView {
@@ -16,6 +17,10 @@ pub fn OverviewPage() -> impl IntoView {
         <Show when=move || session.can("hosts.read")>
             <h2>"Fleet"</h2>
             <FleetTiles/>
+        </Show>
+        <Show when=move || session.can("vulnerabilities.read")>
+            <h2>"Vulnerabilities on the fleet"</h2>
+            <VulnTiles/>
         </Show>
         <Show when=move || session.can("cves.read")>
             <h2>"Vulnerability intelligence"</h2>
@@ -44,9 +49,9 @@ pub fn OverviewPage() -> impl IntoView {
             <h2>"Roadmap status"</h2>
             <p class="muted">
                 "This build provides authentication, role-based access control, the audit trail, agent "
-                "enrollment, package inventory, update detection and CVE intelligence (CISA KEV, EPSS, NVD "
-                "and distribution advisories). Vulnerability assessment of hosts and patch execution arrive "
-                "in later sprints."
+                "enrollment, package inventory, update detection, CVE intelligence (CISA KEV, EPSS, NVD "
+                "and distribution advisories) and distribution-aware vulnerability assessment with an "
+                "explainable risk score. Patch execution arrives in a later sprint."
             </p>
         </section>
     }

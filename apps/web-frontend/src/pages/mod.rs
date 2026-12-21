@@ -7,6 +7,7 @@ pub mod login;
 pub mod overview;
 pub mod roles;
 pub mod users;
+pub mod vulns;
 
 /// Format an RFC 3339 timestamp for tables: `2026-12-20 17:30`.
 pub fn short_time(ts: &str) -> String {

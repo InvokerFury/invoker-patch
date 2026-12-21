@@ -4,6 +4,14 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 5: vulnerability dashboard)
+- Vulnerabilities page: fleet risk tiles, CVEs by published severity, remediation counts and hosts ranked by risk.
+- Host "Vulnerabilities" tab: filters (status, risk level, KEV, fix released, past SLA), sort, per-finding
+  explanation of the advisory evidence and every risk factor, risk-context editor and "Reassess now".
+- Affected hosts on the CVE detail page; risk column, "Vulnerable" filter and risk sort on the host list.
+- `GET /api/v1/hosts/{id}/vulnerabilities/export`: CSV with the list filters (up to 20,000 rows),
+  RFC 4180 quoting and spreadsheet-formula guarding of external text.
+
 ### Added (Sprint 5: risk scoring)
 - Platform risk score (0–100) per open finding with level, itemised explanation and SLA due date; source scores
   (CVSS, EPSS, KEV, vendor severity) stay separate. Documented formula in `docs/operations/risk-scoring.md`.

@@ -4,7 +4,8 @@
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
 use invoker_audit::AuditEvent;
 use invoker_database::repo::vulns;
 use invoker_database::{Page, PageRequest};
@@ -38,29 +39,7 @@ pub async fn host_findings(
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<vulns::HostVulnerability>>> {
     principal.require(Permission::VulnerabilitiesRead)?;
-    if filter.search.as_deref().is_some_and(|s| s.len() > 200) {
-        return Err(ApiError::validation("search term too long"));
-    }
-    if let Some(s) = filter.status.as_deref()
-        && !matches!(s, "open" | "resolved" | "all")
-    {
-        return Err(ApiError::validation("status must be open, resolved or all"));
-    }
-    if let Some(s) = filter.severity.as_deref()
-        && !matches!(s, "critical" | "high" | "medium" | "low" | "none")
-    {
-        return Err(ApiError::validation("unknown severity"));
-    }
-    if let Some(s) = filter.sort.as_deref()
-        && !vulns::VULN_SORTS.contains(&s)
-    {
-        return Err(ApiError::validation("unknown sort"));
-    }
-    if let Some(s) = filter.risk_level.as_deref()
-        && !matches!(s, "critical" | "high" | "medium" | "low")
-    {
-        return Err(ApiError::validation("unknown risk level"));
-    }
+    validate(&filter)?;
     Ok(Json(
         vulns::list_for_host(&state.pool, id, &filter, page).await?,
     ))
@@ -169,4 +148,192 @@ pub async fn set_context(
     tx.commit().await?;
     vulns::rescore_host(&state.pool, id, &vulns::sla_from(&state.cfg.risk.sla)).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn validate(filter: &vulns::VulnFilter) -> ApiResult<()> {
+    if filter.search.as_deref().is_some_and(|s| s.len() > 200) {
+        return Err(ApiError::validation("search term too long"));
+    }
+    if let Some(s) = filter.status.as_deref()
+        && !matches!(s, "open" | "resolved" | "all")
+    {
+        return Err(ApiError::validation("status must be open, resolved or all"));
+    }
+    if let Some(s) = filter.severity.as_deref()
+        && !matches!(s, "critical" | "high" | "medium" | "low" | "none")
+    {
+        return Err(ApiError::validation("unknown severity"));
+    }
+    if let Some(s) = filter.sort.as_deref()
+        && !vulns::VULN_SORTS.contains(&s)
+    {
+        return Err(ApiError::validation("unknown sort"));
+    }
+    if let Some(s) = filter.risk_level.as_deref()
+        && !matches!(s, "critical" | "high" | "medium" | "low")
+    {
+        return Err(ApiError::validation("unknown risk level"));
+    }
+    Ok(())
+}
+
+/// The same findings as CSV, with the filters of the list view, up to
+/// 20,000 rows. Cells that a spreadsheet would read as a formula are
+/// prefixed with `'`.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/vulnerabilities/export", tag = "vulnerabilities",
+    params(vulns::VulnFilter),
+    responses((status = 200, content_type = "text/csv", body = String), (status = 404)))]
+pub async fn export_host_findings(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Query(filter): Query<vulns::VulnFilter>,
+) -> ApiResult<impl IntoResponse> {
+    principal.require(Permission::VulnerabilitiesRead)?;
+    validate(&filter)?;
+    // NotFound for an unknown host; the hostname names the file.
+    let hostname = invoker_database::repo::agents::get(&state.pool, id, 0)
+        .await?
+        .host
+        .hostname;
+    let page = vulns::export_for_host(&state.pool, id, &filter).await?;
+    let body = findings_csv(&hostname, &page.items);
+    let file = format!(
+        "attachment; filename=\"vulnerabilities-{}.csv\"",
+        safe_filename(&hostname)
+    );
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
+            (header::CONTENT_DISPOSITION, file),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+        ],
+        body,
+    ))
+}
+
+const CSV_HEADER: &[&str] = &[
+    "host",
+    "cve",
+    "package",
+    "arch",
+    "installed_version",
+    "fixed_version",
+    "fix_available",
+    "fix_requires_subscription",
+    "state",
+    "confidence",
+    "risk_score",
+    "risk_level",
+    "sla_due_at",
+    "cvss",
+    "severity",
+    "epss",
+    "kev",
+    "advisories",
+    "first_detected_at",
+    "last_detected_at",
+    "resolved_at",
+    "resolution",
+];
+
+fn findings_csv(hostname: &str, rows: &[vulns::HostVulnerability]) -> String {
+    let fmt = |t: time::OffsetDateTime| {
+        t.format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default()
+    };
+    let mut out = String::new();
+    push_row(&mut out, CSV_HEADER.iter().map(|h| (*h).to_owned()));
+    for v in rows {
+        let advisories = v
+            .evidence
+            .0
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|e| e["advisory_id"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        push_row(
+            &mut out,
+            [
+                hostname.to_owned(),
+                v.cve_id.clone(),
+                v.package.clone(),
+                v.arch.clone(),
+                v.installed_version.clone(),
+                v.fixed_version.clone().unwrap_or_default(),
+                v.fix_available.to_string(),
+                v.fix_requires_subscription.to_string(),
+                v.state.clone(),
+                v.confidence.clone(),
+                v.risk_score.map(|s| s.to_string()).unwrap_or_default(),
+                v.risk_level.clone().unwrap_or_default(),
+                v.sla_due_at.map(fmt).unwrap_or_default(),
+                v.cvss_score.map(|s| format!("{s:.1}")).unwrap_or_default(),
+                v.severity.clone().unwrap_or_default(),
+                v.epss_score.map(|s| format!("{s:.5}")).unwrap_or_default(),
+                v.kev.to_string(),
+                advisories,
+                fmt(v.first_detected_at),
+                fmt(v.last_detected_at),
+                v.resolved_at.map(fmt).unwrap_or_default(),
+                v.resolution.clone().unwrap_or_default(),
+            ]
+            .into_iter(),
+        );
+    }
+    out
+}
+
+/// RFC 4180 quoting, plus a `'` before cells a spreadsheet would treat as
+/// a formula. Package and advisory data comes from outside sources.
+fn csv_cell(raw: &str) -> String {
+    let guarded = if raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{raw}")
+    } else {
+        raw.to_owned()
+    };
+    if guarded.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", guarded.replace('"', "\"\""))
+    } else {
+        guarded
+    }
+}
+
+fn push_row(out: &mut String, cells: impl Iterator<Item = String>) {
+    let line: Vec<String> = cells.map(|c| csv_cell(&c)).collect();
+    out.push_str(&line.join(","));
+    out.push_str("\r\n");
+}
+
+fn safe_filename(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(100)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_cells_are_quoted_and_formula_guarded() {
+        assert_eq!(csv_cell("openssl"), "openssl");
+        assert_eq!(csv_cell("a,b"), "\"a,b\"");
+        assert_eq!(csv_cell("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_cell("=HYPERLINK(1)"), "'=HYPERLINK(1)");
+        assert_eq!(csv_cell("-1+2"), "'-1+2");
+        assert_eq!(csv_cell("@x,y"), "\"'@x,y\"");
+        assert_eq!(safe_filename("web-01.example/../x"), "web-01.example_.._x");
+    }
 }

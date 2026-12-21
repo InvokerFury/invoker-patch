@@ -343,6 +343,8 @@ pub fn CveDetailPage() -> impl IntoView {
 }
 
 fn cve_view(c: CveDetail) -> impl IntoView {
+    let can_vulns = crate::app::use_session().can("vulnerabilities.read");
+    let cve_id = c.id.clone();
     let refs = c.references.clone();
     let advisories = c.advisories.clone();
     let history = c.history.clone();
@@ -391,6 +393,7 @@ fn cve_view(c: CveDetail) -> impl IntoView {
                 }}
             </section>
         </div>
+        {can_vulns.then(|| view! { <crate::pages::vulns::AffectedHosts cve=cve_id/> })}
         <section class="card">
             <h2>"Distribution advisories and fixes"</h2>
             {if advisories.is_empty() {

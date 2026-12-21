@@ -6,6 +6,7 @@ use crate::api;
 use crate::app::{ErrorBanner, use_session};
 use crate::pages::short_time;
 use crate::pages::users::Pager;
+use crate::pages::vulns::{VulnerabilitiesTab, host_risk_cell};
 use crate::types::{
     AvailableUpdate, FleetSummary, Host, HostDetail, HostRepository, InstalledPackage,
     PackageChange, Page,
@@ -115,6 +116,10 @@ pub fn HostsPage() -> impl IntoView {
     let state = RwSignal::new(initial.get("state").unwrap_or_default());
     let reboot = RwSignal::new(initial.get("reboot").is_some_and(|v| v == "1"));
     let security = RwSignal::new(initial.get("security").is_some_and(|v| v == "1"));
+    let vulnerable = RwSignal::new(initial.get("vulnerable").is_some_and(|v| v == "1"));
+    let sort = RwSignal::new(initial.get("sort").unwrap_or_else(|| "hostname".into()));
+    let session = use_session();
+    let show_risk = session.can("vulnerabilities.read");
     let offset = RwSignal::new(0i64);
 
     let hosts = LocalResource::new(move || {
@@ -125,8 +130,12 @@ pub fn HostsPage() -> impl IntoView {
             security.get(),
             offset.get(),
         );
+        let (vul, so) = (vulnerable.get(), sort.get());
         async move {
-            let mut url = format!("/hosts?limit={PAGE}&offset={off}");
+            let mut url = format!("/hosts?limit={PAGE}&offset={off}&sort={}", api::enc(&so));
+            if vul {
+                url.push_str("&vulnerable=true");
+            }
             if !q.is_empty() {
                 url.push_str(&format!("&search={}", api::enc(&q)));
             }
@@ -166,18 +175,32 @@ pub fn HostsPage() -> impl IntoView {
                     on:change=move |e| { offset.set(0); security.set(event_target_checked(&e)); }/>
                 " Security updates"
             </label>
+            <Show when=move || show_risk>
+                <label class="check">
+                    <input type="checkbox" prop:checked=move || vulnerable.get()
+                        on:change=move |e| { offset.set(0); vulnerable.set(event_target_checked(&e)); }/>
+                    " Vulnerable"
+                </label>
+                <select aria-label="Sort hosts" prop:value=move || sort.get()
+                    on:change=move |e| { offset.set(0); sort.set(event_target_value(&e)); }>
+                    <option value="hostname">"Sort: hostname"</option>
+                    <option value="risk">"Sort: risk"</option>
+                </select>
+            </Show>
         </div>
         <table>
             <thead><tr>
                 <th scope="col">"Host"</th><th scope="col">"State"</th><th scope="col">"Operating system"</th>
-                <th scope="col">"Kernel"</th><th scope="col">"Packages"</th><th scope="col">"Updates"</th><th scope="col">"Reboot"</th>
+                <th scope="col">"Kernel"</th><th scope="col">"Packages"</th><th scope="col">"Updates"</th>
+                {show_risk.then(|| view! { <th scope="col">"Vulnerability risk"</th> })}
+                <th scope="col">"Reboot"</th>
                 <th scope="col">"Last seen (UTC)"</th><th scope="col">"Agent"</th>
             </tr></thead>
             <tbody>
                 {move || hosts.get().map(|res| match res {
-                    Err(e) => view! { <tr><td colspan="9" class="error">{e.message}</td></tr> }.into_any(),
+                    Err(e) => view! { <tr><td colspan="10" class="error">{e.message}</td></tr> }.into_any(),
                     Ok(page) if page.items.is_empty() => view! {
-                        <tr><td colspan="9" class="muted">"No hosts match. Create an enrollment token to add one."</td></tr>
+                        <tr><td colspan="10" class="muted">"No hosts match. Create an enrollment token to add one."</td></tr>
                     }.into_any(),
                     Ok(page) => page.items.into_iter().map(|h| {
                         let href = format!("/hosts/{}", h.id);
@@ -189,6 +212,7 @@ pub fn HostsPage() -> impl IntoView {
                                 <td><code>{opt(&h.kernel_version)}</code></td>
                                 <td>{h.package_count}</td>
                                 <td>{update_cell(&h)}</td>
+                                {show_risk.then(|| view! { <td>{host_risk_cell(&h)}</td> })}
                                 <td>{if h.reboot_required { view! { <span class="badge warn">"required"</span> }.into_any() } else { "—".into_any() }}</td>
                                 <td>{opt_time(&h.last_seen_at)}</td>
                                 <td>{h.agent_version.clone()}</td>
@@ -205,6 +229,7 @@ pub fn HostsPage() -> impl IntoView {
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Updates,
+    Vulnerabilities,
     Packages,
     Changes,
     Repositories,
@@ -217,7 +242,12 @@ pub fn HostDetailPage() -> impl IntoView {
     let id = Memo::new(move |_| params.with(|p| p.get("id").unwrap_or_default()));
     let reload = RwSignal::new(0u32);
     let err = RwSignal::new(None::<String>);
-    let tab = RwSignal::new(Tab::Updates);
+    let session = use_session();
+    let initial = leptos_router::hooks::use_query_map().with_untracked(|q| q.get("tab"));
+    let tab = RwSignal::new(match initial.as_deref() {
+        Some("vulnerabilities") if session.can("vulnerabilities.read") => Tab::Vulnerabilities,
+        _ => Tab::Updates,
+    });
     let detail = LocalResource::new(move || {
         let id = id.get();
         reload.track();
@@ -233,6 +263,9 @@ pub fn HostDetailPage() -> impl IntoView {
         })}
         <div class="tabs" role="tablist">
             <TabButton tab=tab value=Tab::Updates label="Updates"/>
+            <Show when=move || session.can("vulnerabilities.read")>
+                <TabButton tab=tab value=Tab::Vulnerabilities label="Vulnerabilities"/>
+            </Show>
             <TabButton tab=tab value=Tab::Packages label="Packages"/>
             <TabButton tab=tab value=Tab::Changes label="Package history"/>
             <TabButton tab=tab value=Tab::Repositories label="Repositories"/>
@@ -242,6 +275,9 @@ pub fn HostDetailPage() -> impl IntoView {
             let id = id.get();
             match tab.get() {
                 Tab::Updates => view! { <UpdatesTab id=id/> }.into_any(),
+                Tab::Vulnerabilities => {
+                    view! { <VulnerabilitiesTab id=id detail=detail reload=reload/> }.into_any()
+                }
                 Tab::Packages => view! { <PackagesTab id=id/> }.into_any(),
                 Tab::Changes => view! { <ChangesTab id=id/> }.into_any(),
                 Tab::Repositories => view! { <ReposTab id=id/> }.into_any(),

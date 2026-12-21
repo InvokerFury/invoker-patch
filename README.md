@@ -18,7 +18,7 @@ No PatchMon source code is used (see [Sprint 0 assessment](docs/architecture/spr
 | Sprint 2: Linux agent (enrolment, mTLS, inventory) | TESTED (merged) |
 | Sprint 3: update detection (DNF/YUM/APT, vendor advisories) | TESTED (merged) |
 | Sprint 4: CVE intelligence (worker, CISA KEV, FIRST EPSS, NVD, distro advisories, dashboard) | TESTED (merged) |
-| Sprint 5: vulnerability assessment (distribution-aware matching, evidence; risk scoring and dashboard next) | IN PROGRESS |
+| Sprint 5: vulnerability assessment (distribution-aware matching, evidence, explainable risk score, dashboard, CSV export) | TESTED |
 | Sprint 6–10: patching, notifications, dashboard, integrations, hardening | TODO |
 
 See [CHANGELOG.md](CHANGELOG.md) for what each release contains.
