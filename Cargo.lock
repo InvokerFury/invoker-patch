@@ -1685,7 +1685,9 @@ name = "invoker-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "clap",
+ "ed25519-dalek",
  "flate2",
  "getrandom 0.4.4",
  "hex",
@@ -1717,9 +1719,11 @@ dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
  "getrandom 0.4.4",
+ "hex",
  "invoker-package-inventory",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "uuid",
 ]

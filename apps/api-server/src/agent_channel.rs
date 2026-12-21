@@ -245,6 +245,7 @@ async fn heartbeat(
         server_time: OffsetDateTime::now_utc().unix_timestamp(),
         config: agent_config(&state, rt),
         inventory_requested: needs_inventory,
+        jobs_pending: false,
     }))
 }
 

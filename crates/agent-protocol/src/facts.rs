@@ -148,6 +148,9 @@ pub struct Heartbeat {
     pub reboot_required: bool,
     pub load_average: [f32; 3],
     pub health: AgentHealth,
+    /// Job the agent is executing right now, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_job: Option<uuid::Uuid>,
 }
 
 impl Heartbeat {
@@ -170,6 +173,9 @@ pub struct HeartbeatResponse {
     pub config: AgentConfig,
     /// Server asks for a fresh inventory (e.g. after a patch job).
     pub inventory_requested: bool,
+    /// Signed jobs are waiting at [`crate::paths::JOBS_NEXT`].
+    #[serde(default)]
+    pub jobs_pending: bool,
 }
 
 /// Vendor advisory referenced by an available update.
@@ -454,6 +460,7 @@ mod tests {
             reboot_required: false,
             load_average: [f32::NAN, 0.0, 0.0],
             health: AgentHealth::default(),
+            running_job: None,
         };
         assert!(hb.validate().is_err());
     }

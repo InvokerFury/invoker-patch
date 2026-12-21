@@ -179,6 +179,45 @@ jobs:
           for u in ups[:3]:
               print("  ", u["name"], u["arch"], u.get("installed"), "->", u["version"], u["advisories"][:2])
           PY
+      - name: Dry-run and apply security updates in a throwaway ${{ matrix.image }} container
+        # Never against a real host: the container is discarded after this step.
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD/invoker-agent:/usr/local/bin/invoker-agent:ro" -v "$PWD/out:/out" "${{ matrix.image }}" \
+            sh -c 'set -u
+                   test -s /etc/machine-id || echo 0123456789abcdef0123456789abcdef > /etc/machine-id
+                   A="invoker-agent --config /nonexistent"
+                   $A plan --selection security > /out/plan.json || true
+                   D=$(grep -m1 "\"digest\"" /out/plan.json | sed "s/.*: \"\([0-9a-f]*\)\".*/\1/")
+                   $A apply --selection security --expected-plan 0000 > /out/mismatch.json || true
+                   $A apply --selection security --expected-plan "$D" > /out/apply.json || true
+                   $A plan --selection security > /out/replan.json || true
+                   if command -v rpm >/dev/null; then
+                     rpm -qa --qf "%{NAME} %{ARCH} %|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\n" > /out/after.txt
+                   else
+                     dpkg-query -W -f "\${Package} \${Architecture} \${Version}\n" > /out/after.txt
+                   fi'
+          python3 - <<'PY'
+          import json
+          load = lambda n: json.load(open(f"out/{n}.json"))
+          plan, mismatch, apply, replan = load("plan"), load("mismatch"), load("apply"), load("replan")
+          assert plan["outcome"] == "succeeded", plan
+          changes = plan["plan"]["changes"]
+          print("planned:", len(changes), "changes, digest", plan["plan"]["digest"][:16])
+          assert mismatch["outcome"] == "plan_changed", mismatch["outcome"]
+          assert mismatch["transaction"] == [], "a refused apply must change nothing"
+          assert apply["outcome"] == "succeeded", (apply["outcome"], apply["error"])
+          after = {tuple(l.split(" ", 2)) for l in open("out/after.txt").read().splitlines()}
+          missing = [c for c in changes if c["action"] != "remove" and (c["name"], c["arch"], c["to"]) not in after]
+          assert not missing, f"planned builds not installed: {missing[:5]}"
+          done = {(c["name"], c["arch"], c["to"]) for c in apply["transaction"]}
+          not_recorded = [c for c in changes if (c["name"], c["arch"], c["to"]) not in done]
+          assert not not_recorded, f"planned changes missing from the recorded transaction: {not_recorded[:5]}"
+          left = replan["plan"]["changes"] if replan["outcome"] == "succeeded" else None
+          assert left == [], f"security updates left after apply: {left}"
+          print("applied:", len(apply["transaction"]), "changes; reboot required:", apply.get("reboot_required"),
+                "; nothing left to apply")
+          PY
 
   intel-live:
     # Synchronises the real CISA KEV and FIRST EPSS feeds into a scratch database

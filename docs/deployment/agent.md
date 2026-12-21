@@ -120,7 +120,7 @@ Logging uses `RUST_LOG` (default `info`) and goes to the journal.
 
 ```sh
 systemctl disable --now invoker-agent
-rm -rf /var/lib/invoker-agent /etc/invoker-agent /etc/systemd/system/invoker-agent.service /usr/local/bin/invoker-agent
+rm -rf /var/lib/invoker-agent /etc/invoker-agent /etc/systemd/system/invoker-agent.service /etc/systemd/system/invoker-agent-exec@.service /usr/local/bin/invoker-agent
 ```
 
 Then revoke the host in the dashboard.

@@ -7,14 +7,17 @@
 use std::time::Duration;
 
 use anyhow::Context;
+use invoker_agent_protocol::jobs::{JobResult, SignedJob};
 use invoker_agent_protocol::{
     AgentHealth, Heartbeat, HeartbeatResponse, InventoryReport, RenewRequest, RenewResponse, paths,
 };
 use tokio::time::{Instant, sleep_until};
+use uuid::Uuid;
 
 use crate::client::{self, AgentClient, SendError};
 use crate::collect;
 use crate::config::AgentConfigFile;
+use crate::jobs;
 use crate::state::{State, spool};
 
 /// Renew when less than a third of the validity, and at most ten days, remains.
@@ -58,6 +61,12 @@ struct Agent {
     next_heartbeat: Instant,
     next_inventory: Instant,
     next_renew_check: Instant,
+    executed: jobs::Executed,
+    runner: jobs::Runner,
+    /// The job being executed, at most one at a time.
+    running: Option<(Uuid, tokio::task::JoinHandle<JobResult>)>,
+    /// A finished job's result not yet accepted by the server.
+    pending_result: Option<JobResult>,
 }
 
 pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
@@ -71,7 +80,42 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         "agent starting"
     );
     let now = Instant::now();
+    let executed = jobs::Executed::load(&state.dir);
+    let pending_result = jobs::pending::load(&state.dir);
+    let runner = jobs::Runner::from_env();
+    tracing::info!(?runner, "job runner");
+    jobs::prune(&state.dir);
+    // A job handed to an exec unit before a restart: collect its result.
+    let resumed = (runner == jobs::Runner::Systemd)
+        .then(|| jobs::handed_over(&state.dir).into_iter().next())
+        .flatten()
+        .map(|id| {
+            tracing::info!(job = %id, "waiting for job started before restart");
+            let dir = state.dir.clone();
+            let handle = tokio::spawn(async move {
+                let now = client::now_unix();
+                match jobs::wait_for_unit(id, &dir).await {
+                    Ok(r) => r,
+                    Err(e) => jobs::into_result(
+                        id,
+                        now,
+                        client::now_unix(),
+                        crate::patch::Outcome {
+                            outcome: Some(invoker_agent_protocol::jobs::JobOutcome::Failed),
+                            error: Some(format!("{e:#}")),
+                            ..Default::default()
+                        },
+                        false,
+                    ),
+                }
+            });
+            (id, handle)
+        });
     let mut agent = Agent {
+        executed,
+        runner,
+        running: resumed,
+        pending_result,
         health: AgentHealth {
             spooled_reports: u32::from(spool::exists(&state.spool_path())),
             ..Default::default()
@@ -93,10 +137,19 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
             .next_heartbeat
             .min(agent.next_inventory)
             .min(agent.next_renew_check);
-        tokio::select! {
-            _ = sleep_until(wake) => {}
+        let finished = tokio::select! {
+            _ = sleep_until(wake) => None,
+            r = async {
+                match agent.running.as_mut() {
+                    Some((_, handle)) => handle.await,
+                    None => std::future::pending().await,
+                }
+            } => Some(r),
             _ = sigterm.recv() => break,
             _ = tokio::signal::ctrl_c() => break,
+        };
+        if let Some(r) = finished {
+            agent.job_finished(r).await;
         }
         let now = Instant::now();
         if now >= agent.next_renew_check {
@@ -108,6 +161,11 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         if now >= agent.next_heartbeat {
             agent.heartbeat().await;
         }
+    }
+    if let Some((id, _)) = &agent.running {
+        // Inline jobs stop with the agent; the exec unit (systemd runner)
+        // keeps running and its result is picked up after the restart.
+        tracing::warn!(job = %id, "agent stopping while a job runs");
     }
     tracing::info!("agent stopping");
     Ok(())
@@ -140,6 +198,7 @@ impl Agent {
             reboot_required: self.reboot_required_cheap(),
             load_average: live.load_average,
             health: self.health.clone(),
+            running_job: self.running.as_ref().map(|(id, _)| *id),
         };
         match self
             .client
@@ -158,7 +217,19 @@ impl Agent {
                         "clock differs from server; requests are rejected past 300s"
                     );
                 }
-                let config = resp.config.sanitized();
+                let mut config = resp.config.sanitized();
+                // The job key is pinned at enrollment; the server cannot
+                // swap it through a heartbeat.
+                if let Some(pinned) = &self.state.identity.config.job_signing_key
+                    && config.job_signing_key.as_ref() != Some(pinned)
+                {
+                    if config.job_signing_key.is_some() {
+                        tracing::warn!(
+                            "server offered a different job signing key; keeping the pinned one"
+                        );
+                    }
+                    config.job_signing_key = Some(pinned.clone());
+                }
                 if config != self.state.identity.config {
                     tracing::info!(?config, "server updated agent configuration");
                     self.state.identity.config = config;
@@ -168,6 +239,11 @@ impl Agent {
                 }
                 if resp.inventory_requested {
                     self.next_inventory = Instant::now();
+                }
+                if self.pending_result.is_some() {
+                    self.deliver_result().await;
+                } else if resp.jobs_pending && self.running.is_none() {
+                    self.fetch_job().await;
                 }
                 if spool::exists(&self.state.spool_path())
                     && self.next_inventory > Instant::now() + backoff(0)
@@ -186,6 +262,108 @@ impl Agent {
                 tracing::warn!(error = %e, retry_in_secs = delay.as_secs(), "heartbeat failed");
                 self.note_error("heartbeat", &e.to_string());
                 self.next_heartbeat = Instant::now() + delay;
+            }
+        }
+    }
+
+    /// Fetch, verify and start the next job.
+    async fn fetch_job(&mut self) {
+        let signed = match self
+            .client
+            .post_json::<_, Option<SignedJob>>(paths::JOBS_NEXT, &serde_json::json!({}))
+            .await
+        {
+            Ok(Some(j)) => j,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(error = %e, "fetching job failed");
+                return;
+            }
+        };
+        let now = client::now_unix();
+        let id = signed.job.id;
+        if let Err(reason) = jobs::check(
+            &signed,
+            self.state.identity.config.job_signing_key.as_deref(),
+            self.state.identity.agent_id,
+            &self.executed,
+            now,
+        ) {
+            tracing::warn!(job = %id, %reason, "job refused");
+            self.set_result(jobs::rejected(id, reason, now)).await;
+            return;
+        }
+        if let Err(e) = self.executed.record(id, signed.job.expires_at, now) {
+            let reason = format!("cannot record job id, refusing to run: {e:#}");
+            tracing::error!(job = %id, %reason);
+            self.set_result(jobs::rejected(id, reason, now)).await;
+            return;
+        }
+        tracing::info!(job = %id, operation = ?signed.job.operation, "job started");
+        let handle = tokio::spawn(jobs::run(
+            signed,
+            self.state.dir.clone(),
+            self.runner,
+            self.cfg.command_timeout(),
+        ));
+        self.running = Some((id, handle));
+    }
+
+    async fn job_finished(&mut self, r: Result<JobResult, tokio::task::JoinError>) {
+        let Some((id, _)) = self.running.take() else {
+            return;
+        };
+        let now = client::now_unix();
+        let result = r.unwrap_or_else(|e| {
+            jobs::into_result(
+                id,
+                now,
+                now,
+                crate::patch::Outcome {
+                    outcome: Some(invoker_agent_protocol::jobs::JobOutcome::Failed),
+                    error: Some(format!("job task ended abnormally: {e}")),
+                    ..Default::default()
+                },
+                false,
+            )
+        });
+        tracing::info!(job = %id, outcome = result.outcome.as_str(), "job finished");
+        self.reboot_required = self.reboot_required || result.reboot_required;
+        // Package state may have changed: report it promptly.
+        self.next_inventory = Instant::now();
+        self.set_result(result).await;
+    }
+
+    /// Persist a result, then try to deliver it.
+    async fn set_result(&mut self, result: JobResult) {
+        if let Err(e) = jobs::pending::save(&self.state.dir, &result) {
+            tracing::warn!(error = %e, "could not persist job result");
+        }
+        self.pending_result = Some(result);
+        self.deliver_result().await;
+    }
+
+    async fn deliver_result(&mut self) {
+        let Some(result) = self.pending_result.clone() else {
+            return;
+        };
+        match self
+            .client
+            .post_json::<_, serde_json::Value>(paths::JOB_RESULT, &result)
+            .await
+        {
+            Ok(_) => {
+                jobs::pending::clear(&self.state.dir);
+                self.pending_result = None;
+            }
+            Err(SendError::Refused { status, message }) => {
+                // The server will never take it (unknown or already reported job).
+                tracing::warn!(status, %message, "job result refused; dropping it");
+                jobs::pending::clear(&self.state.dir);
+                self.pending_result = None;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "delivering job result failed; will retry");
             }
         }
     }

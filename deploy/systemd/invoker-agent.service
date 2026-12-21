@@ -6,9 +6,12 @@ Wants=network-online.target
 
 [Service]
 Type=exec
-# Root is needed to read every package database and, from Sprint 6, to run
-# typed patch operations. The sandbox below still keeps the filesystem
-# read-only except for the agent's own state directory.
+# Root is needed to read every package database. The sandbox below keeps the
+# filesystem read-only except for the agent's own state directory: this
+# service never changes packages itself. Verified signed jobs (dry-run,
+# apply, metadata refresh, authorized reboot) are handed to the separate
+# invoker-agent-exec@<job id>.service, which re-verifies the job.
+Environment=INVOKER_AGENT_JOB_RUNNER=systemd
 ExecStart=/usr/local/bin/invoker-agent --config /etc/invoker-agent/agent.toml run
 Restart=always
 RestartSec=10
