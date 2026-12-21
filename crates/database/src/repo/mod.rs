@@ -4,6 +4,7 @@ pub mod api_tokens;
 pub mod channels;
 pub mod cves;
 pub mod enrollment_tokens;
+pub mod groups;
 pub mod inventory;
 pub mod patch_runs;
 pub mod patches;

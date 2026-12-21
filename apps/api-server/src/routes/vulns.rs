@@ -7,7 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use invoker_audit::AuditEvent;
-use invoker_database::repo::vulns;
+use invoker_database::repo::{groups, vulns};
 use invoker_database::{Page, PageRequest};
 use invoker_rbac::Permission;
 use uuid::Uuid;
@@ -94,12 +94,23 @@ pub struct HostContext {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<bool>)]
     pub internet_exposed: Option<Option<bool>>,
+    /// Deployment environment (`production`, `staging`, ...), or null to
+    /// clear. Omit to keep.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>)]
+    pub environment: Option<Option<String>>,
+    /// The host's groups (replaces them). Omit to keep.
+    pub group_ids: Option<Vec<Uuid>>,
 }
 
 /// Distinguish an explicit `null` from an omitted field.
-fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<bool>>, D::Error> {
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
     use serde::Deserialize;
-    Ok(Some(Option::<bool>::deserialize(d)?))
+    Ok(Some(Option::<T>::deserialize(d)?))
 }
 
 /// Set a host's criticality and internet exposure, then rescore its
@@ -120,7 +131,31 @@ pub async fn set_context(
             "criticality must be low, medium, high or critical",
         ));
     }
-    if body.criticality.is_none() && body.internet_exposed.is_none() {
+    let environment = body
+        .environment
+        .clone()
+        .map(|e| e.map(|e| e.trim().to_owned()).filter(|e| !e.is_empty()));
+    if let Some(Some(e)) = &environment
+        && !groups::valid_environment(e)
+    {
+        return Err(ApiError::validation(
+            "environment must be lowercase letters, digits, - or _ (start with a letter, at most 32)",
+        ));
+    }
+    let group_ids = body.group_ids.as_ref().map(|g| {
+        let mut g = g.clone();
+        g.sort();
+        g.dedup();
+        g
+    });
+    if group_ids.as_ref().is_some_and(|g| g.len() > 50) {
+        return Err(ApiError::validation("at most 50 groups per host"));
+    }
+    if body.criticality.is_none()
+        && body.internet_exposed.is_none()
+        && environment.is_none()
+        && group_ids.is_none()
+    {
         return Err(ApiError::validation("nothing to change"));
     }
     let mut tx = state.pool.begin().await?;
@@ -134,6 +169,16 @@ pub async fn set_context(
     {
         return Err(ApiError::NotFound);
     }
+    if let Some(env) = &environment {
+        groups::set_environment(&mut tx, id, env.as_deref()).await?;
+    }
+    if let Some(g) = &group_ids {
+        let unknown = groups::unknown_groups(&mut tx, g).await?;
+        if let Some(u) = unknown.first() {
+            return Err(ApiError::Validation(format!("unknown host group {u}")));
+        }
+        groups::set_host_groups(&mut tx, id, g).await?;
+    }
     invoker_audit::record(
         &mut *tx,
         &principal.actor(),
@@ -142,6 +187,8 @@ pub async fn set_context(
             .details(serde_json::json!({
                 "criticality": body.criticality,
                 "internet_exposed": body.internet_exposed,
+                "environment": environment,
+                "group_ids": group_ids,
             })),
     )
     .await?;

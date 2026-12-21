@@ -136,6 +136,12 @@ pub struct Host {
     pub risk_high_count: i32,
     #[serde(default)]
     pub sla_overdue_count: i32,
+    #[serde(default)]
+    pub environment: Option<String>,
+    #[serde(default)]
+    pub group_ids: Vec<String>,
+    #[serde(default)]
+    pub group_names: Vec<String>,
     pub enrolled_at: String,
     pub last_seen_at: Option<String>,
     pub last_inventory_at: Option<String>,
@@ -473,6 +479,17 @@ pub struct VulnSummary {
 pub struct HostContextUpdate {
     pub criticality: String,
     pub internet_exposed: Option<bool>,
+    /// null clears it.
+    pub environment: Option<String>,
+    pub group_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostGroup {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub host_count: i64,
 }
 
 // ---------------------------------------------------------------- patching
@@ -787,6 +804,10 @@ pub struct AlertRule {
     pub min_severity: String,
     pub criticalities: Vec<String>,
     pub agent_ids: Vec<String>,
+    #[serde(default)]
+    pub group_ids: Vec<String>,
+    #[serde(default)]
+    pub environments: Vec<String>,
     pub kev_only: bool,
     pub channel_ids: Vec<String>,
     pub notify_recovery: bool,
@@ -801,7 +822,8 @@ impl AlertRule {
         serde_json::json!({
             "name": self.name, "enabled": self.enabled, "event_kinds": self.event_kinds,
             "min_severity": self.min_severity, "criticalities": self.criticalities,
-            "agent_ids": self.agent_ids, "kev_only": self.kev_only, "channel_ids": self.channel_ids,
+            "agent_ids": self.agent_ids, "group_ids": self.group_ids,
+            "environments": self.environments, "kev_only": self.kev_only, "channel_ids": self.channel_ids,
             "notify_recovery": self.notify_recovery,
             "escalate_after_minutes": self.escalate_after_minutes,
             "escalation_channel_ids": self.escalation_channel_ids, "muted_until": muted_until,

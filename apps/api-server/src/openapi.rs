@@ -39,6 +39,8 @@ use crate::routes;
         routes::alerts::kinds, routes::alerts::list_rules, routes::alerts::create_rule,
         routes::alerts::update_rule, routes::alerts::delete_rule, routes::alerts::list_alerts,
         routes::alerts::alert_summary, routes::alerts::acknowledge,
+        routes::groups::list, routes::groups::create, routes::groups::update,
+        routes::groups::delete, routes::groups::set_members, routes::groups::environments,
         crate::agent_channel::enroll,
     ),
     modifiers(&Security),
