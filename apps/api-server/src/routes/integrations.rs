@@ -1,4 +1,4 @@
-//! Optional integrations (Zabbix; Wazuh in a later step). They only read
+//! Optional integrations (Zabbix, Wazuh). They only read
 //! from the external system and add context to hosts.
 //!
 //! Credentials are write-only, sealed with the master key and returned only
@@ -38,7 +38,8 @@ pub struct IntegrationBody {
     /// "host_group_ids": [], "poll_interval_secs": 300, "ca_pem": null}`.
     #[schema(value_type = Object)]
     pub settings: serde_json::Value,
-    /// API token (Zabbix). Write-only. On update, leave out to keep it.
+    /// Zabbix: the API token. Wazuh: `{"api_password": "...", "indexer_password": "..."}`.
+    /// Write-only. On update, leave out to keep it.
     #[serde(default)]
     pub secret: Option<String>,
     #[serde(default)]
@@ -59,18 +60,9 @@ fn parse(body: &IntegrationBody) -> ApiResult<(String, IntegrationSettings)> {
     Ok((name, settings))
 }
 
-fn check_secret(settings: &IntegrationSettings, secret: &str) -> ApiResult<()> {
-    if secret.len() > 4096 || secret.chars().any(char::is_control) {
+fn check_secret(secret: &str) -> ApiResult<()> {
+    if secret.len() > 4096 || secret.chars().any(|c| c.is_control() && c != '\n') {
         return Err(ApiError::Validation("the credential is not valid".into()));
-    }
-    match settings {
-        IntegrationSettings::Zabbix(_) => {
-            if !invoker_integrations::zabbix::valid_token(secret) {
-                return Err(ApiError::Validation(
-                    "the Zabbix API token should be 16-128 letters and digits".into(),
-                ));
-            }
-        }
     }
     Ok(())
 }
@@ -121,10 +113,10 @@ pub async fn create(
     let (name, settings) = parse(&body)?;
     let secret = body.secret.as_deref().filter(|s| !s.is_empty());
     if let Some(s) = secret {
-        check_secret(&settings, s)?;
+        check_secret(s)?;
     }
     settings
-        .validate(secret.is_some())
+        .validate(secret, secret.is_some())
         .map_err(ApiError::Validation)?;
     let id = Uuid::new_v4();
     let (sealed, hint) = match secret {
@@ -190,7 +182,7 @@ pub async fn update(
     }
     let change = match secret {
         Some(s) => {
-            check_secret(&settings, s)?;
+            check_secret(s)?;
             let (sealed, hint) = seal(&state, id, s)?;
             SecretChange::Set { sealed, hint }
         }
@@ -203,7 +195,7 @@ pub async fn update(
         SecretChange::Set { .. } => true,
     };
     settings
-        .validate(has_secret)
+        .validate(secret, has_secret)
         .map_err(ApiError::Validation)?;
     repo::update(
         &mut tx,
@@ -299,10 +291,16 @@ pub async fn test(
             Ok(c) => c,
             Err(e) => return Ok(Json(fail(e))),
         };
-    let version = match &settings {
-        IntegrationSettings::Zabbix(z) => {
+    let version = match (&settings, secret.as_deref()) {
+        (IntegrationSettings::Zabbix(z), _) => {
             invoker_integrations::zabbix::version(&client, z).await.ok()
         }
+        (IntegrationSettings::Wazuh(w), Some(sec)) => {
+            invoker_integrations::wazuh::version(&client, w, sec)
+                .await
+                .ok()
+        }
+        (IntegrationSettings::Wazuh(_), None) => None,
     };
     let result =
         match invoker_integrations::poll(&client, &settings, secret.as_deref(), &stored.cursor)

@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 9: Wazuh integration)
+- Wazuh 4.x: agents from the server API (JWT login, paged `GET /agents`) linked to hosts, and security alerts
+  from the indexer (incremental search from a cursor, minimum rule level, MITRE ids). Alerts are stored as
+  point-in-time events, never as open problems.
+
 ### Added (Sprint 9: Zabbix integration)
 - `invoker-integrations` crate: verified-TLS HTTP client (optional private CA, no redirects, 32 MiB cap),
   Zabbix JSON-RPC client (API token, `host.get`, `trigger.get`) and host correlation (host name, then unique IP;

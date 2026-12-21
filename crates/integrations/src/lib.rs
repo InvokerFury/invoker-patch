@@ -5,6 +5,8 @@
 //!
 //! * [`zabbix`]: hosts, interface availability and active problem triggers
 //!   through the JSON-RPC API with an API token.
+//! * [`wazuh`]: agents from the server API and security alerts from the
+//!   indexer.
 //! * Host correlation ([`correlate`]) links external hosts to enrolled
 //!   agents by host name, then by a unique IP address. Manual links and
 //!   exclusions made by an operator always win.
@@ -14,6 +16,7 @@
 
 pub mod correlate;
 pub mod http;
+pub mod wazuh;
 pub mod zabbix;
 
 use serde::{Deserialize, Serialize};
@@ -25,25 +28,37 @@ use time::OffsetDateTime;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum IntegrationSettings {
     Zabbix(zabbix::ZabbixSettings),
+    Wazuh(wazuh::WazuhSettings),
 }
 
 impl IntegrationSettings {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Zabbix(_) => "zabbix",
+            Self::Wazuh(_) => "wazuh",
         }
     }
 
-    /// Check the settings. `has_secret` says whether a credential is (or will be) stored.
-    pub fn validate(&self, has_secret: bool) -> Result<(), String> {
+    /// Check the settings. `secret` is a newly supplied credential, if any;
+    /// `has_secret` says whether a credential is (or will be) stored.
+    pub fn validate(&self, secret: Option<&str>, has_secret: bool) -> Result<(), String> {
         match self {
-            Self::Zabbix(z) => z.validate(has_secret),
+            Self::Zabbix(z) => {
+                if let Some(t) = secret
+                    && !zabbix::valid_token(t)
+                {
+                    return Err("the Zabbix API token should be 16-128 letters and digits".into());
+                }
+                z.validate(has_secret)
+            }
+            Self::Wazuh(w) => w.validate(secret, has_secret),
         }
     }
 
     pub fn poll_interval_secs(&self) -> u32 {
         match self {
             Self::Zabbix(z) => z.poll_interval_secs,
+            Self::Wazuh(w) => w.poll_interval_secs,
         }
     }
 
@@ -51,6 +66,7 @@ impl IntegrationSettings {
     pub fn ca_pem(&self) -> Option<&str> {
         match self {
             Self::Zabbix(z) => z.ca_pem.as_deref(),
+            Self::Wazuh(w) => w.ca_pem.as_deref(),
         }
     }
 
@@ -89,6 +105,9 @@ pub struct ExternalEvent {
     pub rule_id: Option<String>,
     pub occurred_at: OffsetDateTime,
     pub acknowledged: bool,
+    /// An alert that happened, rather than a problem that stays open until
+    /// it clears (stored as resolved at the time it was raised).
+    pub point_in_time: bool,
     /// Small, bounded set of extra fields for display.
     pub data: serde_json::Value,
 }
@@ -125,9 +144,9 @@ pub async fn poll(
     cursor: &serde_json::Value,
 ) -> Result<Snapshot, IntegrationError> {
     let secret = secret.ok_or(IntegrationError::MissingSecret)?;
-    let _ = cursor;
     match settings {
         IntegrationSettings::Zabbix(z) => zabbix::poll(client, z, secret).await,
+        IntegrationSettings::Wazuh(w) => wazuh::poll(client, w, secret, cursor).await,
     }
 }
 

@@ -49,6 +49,7 @@ fn problem(id: &str, host: &str) -> ExternalEvent {
         rule_id: Some("23296".into()),
         occurred_at: OffsetDateTime::now_utc(),
         acknowledged: false,
+        point_in_time: false,
         data: json!({"priority": 4}),
     }
 }
@@ -320,5 +321,90 @@ async fn auditor_reads_but_cannot_configure(pool: PgPool) {
     assert_eq!(
         e["error"]["message"],
         "missing permission `integrations.write`"
+    );
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn wazuh_alerts_are_point_in_time(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let state = AppState::new(pool.clone(), (*h.state.cfg).clone(), None).with_secrets(
+        SecretBox::new(Some(&SecretBox::generate_key().expect("key")), &[]).expect("box"),
+    );
+    let app = invoker_api::router(state);
+    let call = |m: &'static str, uri: String, b: Option<Value>| {
+        let app = app.clone();
+        let (c, x) = (h.cookie.clone(), h.csrf.clone());
+        async move { json_req(&app, m, &uri, b, Some((&c, &x))).await }
+    };
+    let settings = json!({"kind": "wazuh", "api_url": "https://wazuh.example.com:55000",
+        "api_username": "invoker-ro", "indexer_url": "https://wazuh.example.com:9200",
+        "indexer_username": "invoker-ro"});
+    let (s, e) = call(
+        "POST",
+        "/api/v1/integrations".into(),
+        Some(json!({"name": "Wazuh", "settings": settings, "secret": "api-pass"})),
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "credential must be JSON: {e}"
+    );
+    let (s, e) = call(
+        "POST",
+        "/api/v1/integrations".into(),
+        Some(json!({"name": "Wazuh", "settings": settings, "secret": r#"{"api_password": "a"}"#})),
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "indexer password needed: {e}"
+    );
+    let secret = r#"{"api_password": "api-pass", "indexer_password": "idx-pass"}"#;
+    let (s, i) = call(
+        "POST",
+        "/api/v1/integrations".into(),
+        Some(json!({"name": "Wazuh", "settings": settings, "secret": secret})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{i}");
+    assert!(!i.to_string().contains("api-pass") && !i.to_string().contains("idx-pass"));
+    let id: Uuid = i["id"].as_str().expect("id").parse().expect("uuid");
+
+    let web = host(&pool, "web-01", "10.0.0.5").await;
+    let alert = ExternalEvent {
+        point_in_time: true,
+        severity: "critical",
+        title: "sshd: brute force".into(),
+        ..problem("AY1", "001")
+    };
+    let mut wazuh_host = ext("001", "web-01", "10.0.0.5");
+    wazuh_host.status = Some("active".into());
+    for _ in 0..2 {
+        let mut tx = pool.begin().await.expect("tx");
+        repo::apply_snapshot(
+            &mut tx,
+            id,
+            std::slice::from_ref(&wazuh_host),
+            std::slice::from_ref(&alert),
+            false,
+        )
+        .await
+        .expect("apply");
+        tx.commit().await.expect("commit");
+    }
+    let (_, i) = call("GET", format!("/api/v1/integrations/{id}"), None).await;
+    assert_eq!(i["open_events"], 0, "alerts are not open problems");
+    let (_, ctx) = call("GET", format!("/api/v1/hosts/{web}/external-context"), None).await;
+    assert_eq!(ctx["links"][0]["external_status"], "active");
+    assert_eq!(
+        ctx["events"].as_array().map(Vec::len),
+        Some(1),
+        "deduplicated by id"
+    );
+    assert_eq!(
+        ctx["events"][0]["resolved_at"],
+        ctx["events"][0]["occurred_at"]
     );
 }

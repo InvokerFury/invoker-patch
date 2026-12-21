@@ -8,6 +8,7 @@ slow integration never blocks inventory, assessment or patching.
 | Integration | What it adds |
 |---|---|
 | Zabbix | Host availability and active problems (triggers in the problem state) |
+| Wazuh | Wazuh agent status and recent security alerts |
 | Grafana | See [metrics.md](metrics.md): Prometheus metrics and an example dashboard |
 
 Configure integrations in the dashboard under **Settings → Integrations** or
@@ -19,7 +20,7 @@ credential.
 
 ## Credentials
 
-Credentials (the Zabbix API token) are write-only. They are encrypted with
+Credentials (the Zabbix API token, the Wazuh passwords) are write-only. They are encrypted with
 the secrets master key (`[secrets]`, see [deployment](../deployment/README.md))
 bound to the integration's id, and the API only ever returns a masked hint
 such as `••••5f33`. `invoker-api rotate-secrets` re-encrypts them together
@@ -99,3 +100,46 @@ The token is sent in the `Authorization: Bearer` header. The worker reads:
 Because Zabbix returns every open problem, a stored problem that is no
 longer returned is marked resolved. Resolved events are deleted after
 `retention.integration_events_days` (default 90).
+
+## Wazuh
+
+Requirements: Wazuh 4.x. Invoker Patch complements Wazuh; it does not replace it.
+
+1. Create a read-only Wazuh API user (a role allowing `agent:read`).
+2. Optionally, for alerts, create a Wazuh indexer user that can read the
+   alerts indices (`wazuh-alerts-4.x-*`).
+3. Add a Wazuh integration:
+
+| Setting | Meaning |
+|---|---|
+| `api_url` | Wazuh server API, e.g. `https://wazuh.example.com:55000` |
+| `api_username` | API user |
+| `indexer_url` | Wazuh indexer, e.g. `https://wazuh.example.com:9200`. Leave empty to import agents only |
+| `indexer_username` | Indexer user (required with `indexer_url`) |
+| `alerts_index` | Index pattern, default `wazuh-alerts-4.x-*` |
+| `min_rule_level` | Lowest rule level imported, default 7 |
+| `initial_lookback_hours` | How far back the first poll reads alerts, default 24 |
+| `poll_interval_secs` | 60-86400, default 300 |
+| `ca_pem` | Optional private CA certificate (Wazuh installs its own CA by default; paste `root-ca.pem`) |
+
+The credential is a small JSON document:
+`{"api_password": "...", "indexer_password": "..."}` (the indexer password
+only when `indexer_url` is set).
+
+The worker reads:
+
+- **Agents**: a token from `POST /security/user/authenticate?raw=true`
+  (HTTP basic), then `GET /agents` page by page (up to 50,000). The manager
+  (agent `000`) is skipped. Agent status maps to availability:
+  `active` → available, `disconnected` → unavailable, otherwise unknown.
+  Agents are linked to hosts by name or IP like any external host.
+- **Alerts**: `POST <indexer>/<alerts_index>/_search` for alerts with
+  `rule.level` at or above `min_rule_level`, oldest first, from the last
+  alert seen (up to 10,000 per poll; the rest follow on the next poll).
+  Levels map to 13+ → critical, 10-12 → high, 7-9 → medium, 4-6 → low,
+  lower → info. Each alert keeps its rule id, description, groups, MITRE
+  technique ids and log location.
+
+Alerts are point-in-time events: they are shown in the host's history but
+are never counted as open problems, and they are deleted after
+`retention.integration_events_days`.

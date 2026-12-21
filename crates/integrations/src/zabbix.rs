@@ -290,6 +290,7 @@ pub fn parse_problems(v: &Value) -> Result<Vec<ExternalEvent>, IntegrationError>
                 rule_id: Some(trigger.clone()),
                 occurred_at,
                 acknowledged: num(&ev["acknowledged"]) == Some(1),
+                point_in_time: false,
                 data: json!({ "priority": priority, "event_id": event_id }),
             });
         }

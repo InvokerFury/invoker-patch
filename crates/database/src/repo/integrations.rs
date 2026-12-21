@@ -363,16 +363,19 @@ pub async fn apply_snapshot(
     let acks: Vec<bool> = events.iter().map(|e| e.acknowledged).collect();
     let data: Vec<Json<&serde_json::Value>> = events.iter().map(|e| Json(&e.data)).collect();
     let at: Vec<OffsetDateTime> = events.iter().map(|e| e.occurred_at).collect();
+    let point: Vec<bool> = events.iter().map(|e| e.point_in_time).collect();
     sqlx::query(
         "INSERT INTO integration_events (integration_id, external_id, external_host_id, agent_id, \
-           severity, title, rule_id, acknowledged, data, occurred_at) \
-         SELECT $1, u.ext, u.host, h.agent_id, u.sev, u.title, u.rule, u.ack, u.data, u.at \
+           severity, title, rule_id, acknowledged, data, occurred_at, resolved_at) \
+         SELECT $1, u.ext, u.host, h.agent_id, u.sev, u.title, u.rule, u.ack, u.data, u.at, \
+           CASE WHEN u.point THEN u.at END \
          FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::bool[], \
-                     $8::jsonb[], $9::timestamptz[]) AS u(ext, host, sev, title, rule, ack, data, at) \
+                     $8::jsonb[], $9::timestamptz[], $10::bool[]) \
+           AS u(ext, host, sev, title, rule, ack, data, at, point) \
          LEFT JOIN integration_hosts h ON h.integration_id = $1 AND h.external_id = u.host \
          ON CONFLICT (integration_id, external_id) DO UPDATE SET severity = EXCLUDED.severity, \
            title = EXCLUDED.title, acknowledged = EXCLUDED.acknowledged, data = EXCLUDED.data, \
-           agent_id = EXCLUDED.agent_id, last_seen_at = now(), resolved_at = NULL",
+           agent_id = EXCLUDED.agent_id, last_seen_at = now(), resolved_at = EXCLUDED.resolved_at",
     )
     .bind(id)
     .bind(&ev_ids)
@@ -383,6 +386,7 @@ pub async fn apply_snapshot(
     .bind(&acks)
     .bind(&data)
     .bind(&at)
+    .bind(&point)
     .execute(&mut *conn)
     .await?;
     if events_complete {
@@ -616,18 +620,17 @@ pub async fn host_context(
     Ok((links, events))
 }
 
-/// Delete events resolved (or, for alerts that never resolve, raised)
-/// more than `days` ago (retention job).
+/// Delete events resolved more than `days` ago (retention job). Alerts are
+/// stored resolved at the time they were raised.
 pub async fn purge_events_older_than(pool: &PgPool, days: i64) -> DbResult<u64> {
     let cutoff = OffsetDateTime::now_utc() - time::Duration::days(days);
-    Ok(sqlx::query(
-        "DELETE FROM integration_events WHERE resolved_at < $1 \
-           OR (resolved_at IS NULL AND occurred_at < $1 AND data ->> 'kind' = 'alert')",
+    Ok(
+        sqlx::query("DELETE FROM integration_events WHERE resolved_at < $1")
+            .bind(cutoff)
+            .execute(pool)
+            .await?
+            .rows_affected(),
     )
-    .bind(cutoff)
-    .execute(pool)
-    .await?
-    .rows_affected())
 }
 
 /// Credentials sealed with a key other than `key_id` (rotation).
