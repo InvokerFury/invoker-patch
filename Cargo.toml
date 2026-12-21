@@ -13,6 +13,7 @@ members = [
     "crates/database",
     "crates/observability",
     "crates/package-inventory",
+    "crates/patch-engine",
     "crates/pki",
     "crates/rbac",
     "crates/vulnerability-engine",
@@ -29,6 +30,7 @@ default-members = [
     "crates/database",
     "crates/observability",
     "crates/package-inventory",
+    "crates/patch-engine",
     "crates/pki",
     "crates/rbac",
     "crates/vulnerability-engine",
@@ -50,6 +52,7 @@ invoker-config = { path = "crates/config" }
 invoker-cve-intelligence = { path = "crates/cve-intelligence" }
 invoker-database = { path = "crates/database" }
 invoker-observability = { path = "crates/observability" }
+invoker-patch-engine = { path = "crates/patch-engine" }
 invoker-package-inventory = { path = "crates/package-inventory" }
 invoker-pki = { path = "crates/pki" }
 invoker-rbac = { path = "crates/rbac" }

@@ -396,6 +396,26 @@ pub struct RiskConfig {
     pub sla: SlaConfig,
 }
 
+/// Patch job rules.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PatchingConfig {
+    /// Let the creator of a patch job approve it. Off by default: an
+    /// approval must come from a second person.
+    pub allow_self_approval: bool,
+    /// How long hosts have to collect and run a dry-run.
+    pub dry_run_deadline_minutes: u32,
+}
+
+impl Default for PatchingConfig {
+    fn default() -> Self {
+        Self {
+            allow_self_approval: false,
+            dry_run_deadline_minutes: 60,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
@@ -407,6 +427,7 @@ pub struct AppConfig {
     pub intel: IntelConfig,
     pub retention: RetentionConfig,
     pub risk: RiskConfig,
+    pub patching: PatchingConfig,
 }
 
 impl AppConfig {
@@ -441,6 +462,9 @@ impl AppConfig {
             return invalid(
                 "risk.sla: days must be at least 1, at most 3650 and not decrease from critical to low",
             );
+        }
+        if !(5..=1440).contains(&self.patching.dry_run_deadline_minutes) {
+            return invalid("patching.dry_run_deadline_minutes must be between 5 and 1440");
         }
         if self.database.url.is_empty() {
             return invalid("database.url is required (set INVOKER_DATABASE__URL)");

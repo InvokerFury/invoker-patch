@@ -125,6 +125,19 @@ pub enum Operation {
     },
 }
 
+impl Operation {
+    /// Stable name, as stored in the server's job queue.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Operation::CollectInventory => "collect_inventory",
+            Operation::RefreshMetadata => "refresh_metadata",
+            Operation::DryRun { .. } => "dry_run",
+            Operation::Apply { .. } => "apply",
+            Operation::Reboot { .. } => "reboot",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
     pub id: Uuid,

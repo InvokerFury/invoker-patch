@@ -99,3 +99,9 @@ critical_days = 1
 high_days = 7
 medium_days = 30
 low_days = 90
+
+[patching]
+# An approval must come from someone other than the job's creator.
+allow_self_approval = false
+# Minutes hosts have to collect and run a dry-run.
+dry_run_deadline_minutes = 60

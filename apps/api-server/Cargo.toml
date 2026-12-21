@@ -24,6 +24,7 @@ invoker-cve-intelligence.workspace = true
 invoker-database.workspace = true
 invoker-observability.workspace = true
 invoker-package-inventory.workspace = true
+invoker-patch-engine.workspace = true
 invoker-pki.workspace = true
 invoker-rbac.workspace = true
 invoker-vulnerability-engine.workspace = true
@@ -55,6 +56,8 @@ uuid.workspace = true
 http-body-util.workspace = true
 reqwest.workspace = true
 tempfile.workspace = true
+base64.workspace = true
+ed25519-dalek = "3"
 
 [lints]
 workspace = true
