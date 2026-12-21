@@ -21,10 +21,11 @@ use invoker_agent_protocol::replay::{self, ReplayError};
 use invoker_agent_protocol::{
     AgentConfig, EnrollRequest, EnrollResponse, Heartbeat, HeartbeatResponse, InventoryReport,
     PROTOCOL_VERSION, RenewRequest, RenewResponse, headers,
+    jobs::{self as agent_jobs, Job, JobResult, SignedJob},
 };
 use invoker_audit::{Actor, ActorType, AuditEvent, Outcome};
 use invoker_auth::token::{self, TokenKind};
-use invoker_database::repo::{agents, enrollment_tokens, inventory};
+use invoker_database::repo::{agents, enrollment_tokens, inventory, patches};
 use invoker_pki::ClientIdentity;
 use rustls::RootCertStore;
 use rustls::server::WebPkiClientVerifier;
@@ -245,7 +246,7 @@ async fn heartbeat(
         server_time: OffsetDateTime::now_utc().unix_timestamp(),
         config: agent_config(&state, rt),
         inventory_requested: needs_inventory,
-        jobs_pending: false,
+        jobs_pending: patches::has_queued(&state.pool, agent.agent_id).await?,
     }))
 }
 
@@ -332,6 +333,88 @@ async fn renew(
     }))
 }
 
+/// Hand the agent its next queued job, signed with the job key it pinned
+/// at enrollment. `null` when nothing is queued.
+async fn next_job(
+    State(state): State<AppState>,
+    agent: AgentPrincipal,
+) -> ApiResult<Json<Option<SignedJob>>> {
+    let rt = runtime(&state)?;
+    let mut tx = state.pool.begin().await?;
+    let Some((id, operation, deadline)) = patches::take_next(&mut tx, agent.agent_id).await? else {
+        tx.commit().await?;
+        return Ok(Json(None));
+    };
+    let job = Job {
+        id,
+        agent_id: agent.agent_id,
+        operation,
+        issued_at: OffsetDateTime::now_utc().unix_timestamp(),
+        expires_at: deadline.unix_timestamp(),
+    };
+    let signed = agent_jobs::sign(job, rt.ca.job_signing_key())
+        .map_err(|e| ApiError::Internal(anyhow::anyhow!("signing job: {e}")))?;
+    invoker_audit::record(
+        &mut *tx,
+        &agent_actor(agent.agent_id, "agent", &agent.ctx),
+        &AuditEvent::new("agent_job.delivered")
+            .target("agent_job", id)
+            .details(serde_json::json!({ "operation": signed.job.operation.kind() })),
+    )
+    .await?;
+    tx.commit().await?;
+    metrics::counter!("invoker_agent_jobs_delivered_total").increment(1);
+    Ok(Json(Some(signed)))
+}
+
+#[derive(serde::Serialize)]
+struct ResultAck {
+    accepted: bool,
+}
+
+/// Store a job result. Unknown or already reported jobs get 409, which
+/// tells the agent to drop the result instead of retrying forever.
+async fn job_result(
+    State(state): State<AppState>,
+    agent: AgentPrincipal,
+    Json(result): Json<JobResult>,
+) -> ApiResult<Json<ResultAck>> {
+    result
+        .validate()
+        .map_err(|e| ApiError::validation(e.to_string()))?;
+    let mut tx = state.pool.begin().await?;
+    let Some(done) = patches::complete(&mut tx, agent.agent_id, &result).await? else {
+        return Err(ApiError::Conflict(
+            "unknown job, or its result was already recorded".into(),
+        ));
+    };
+    let outcome = match result.outcome {
+        agent_jobs::JobOutcome::Succeeded => Outcome::Success,
+        _ => Outcome::Failure,
+    };
+    invoker_audit::record(
+        &mut *tx,
+        &agent_actor(agent.agent_id, "agent", &agent.ctx),
+        &AuditEvent::new("agent_job.completed")
+            .target("agent_job", result.job_id)
+            .outcome(outcome)
+            .details(serde_json::json!({
+                "kind": done.kind,
+                "outcome": result.outcome.as_str(),
+                "patch_job": done.job_id,
+                "target": done.target_id,
+                "target_status": done.target_status,
+                "exit_code": result.exit_code,
+                "changes": result.transaction.len(),
+            })),
+    )
+    .await?;
+    tx.commit().await?;
+    metrics::counter!("invoker_agent_job_results_total", "kind" => done.kind, "outcome" => result.outcome.as_str())
+        .increment(1);
+    Ok(Json(ResultAck { accepted: true }))
+}
+
 /// Routes served on the mTLS listener.
 pub fn agent_router(state: AppState) -> Router {
     let max_body = state.cfg.agent.max_body_bytes;
@@ -342,6 +425,8 @@ pub fn agent_router(state: AppState) -> Router {
             post(inventory_report),
         )
         .route(invoker_agent_protocol::paths::RENEW, post(renew))
+        .route(invoker_agent_protocol::paths::JOBS_NEXT, post(next_job))
+        .route(invoker_agent_protocol::paths::JOB_RESULT, post(job_result))
         .fallback(crate::routes::health::not_found)
         .with_state(state)
         // Limit applies to the decompressed body (gzip bombs).

@@ -1735,7 +1735,9 @@ dependencies = [
  "anyhow",
  "axum",
  "axum-extra",
+ "base64 0.23.1",
  "clap",
+ "ed25519-dalek",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -1747,6 +1749,7 @@ dependencies = [
  "invoker-database",
  "invoker-observability",
  "invoker-package-inventory",
+ "invoker-patch-engine",
  "invoker-pki",
  "invoker-rbac",
  "invoker-vulnerability-engine",
@@ -1830,6 +1833,7 @@ dependencies = [
  "invoker-agent-protocol",
  "invoker-config",
  "invoker-package-inventory",
+ "invoker-patch-engine",
  "invoker-rbac",
  "invoker-vulnerability-engine",
  "serde",
@@ -1862,6 +1866,16 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "invoker-patch-engine"
+version = "0.1.0"
+dependencies = [
+ "invoker-agent-protocol",
+ "serde",
+ "serde_json",
+ "time",
 ]
 
 [[package]]

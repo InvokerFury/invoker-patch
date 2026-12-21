@@ -9,6 +9,7 @@ pub mod auth;
 pub mod health;
 pub mod hosts;
 pub mod intel;
+pub mod patches;
 pub mod roles;
 pub mod tokens;
 pub mod users;
@@ -65,6 +66,22 @@ pub fn api_v1() -> Router<AppState> {
         .route(
             "/enrollment-tokens/{id}",
             axum::routing::delete(hosts::revoke_token),
+        )
+        .route("/patch-jobs", get(patches::list).post(patches::create))
+        .route("/patch-jobs/{id}", get(patches::get))
+        .route("/patch-jobs/{id}/targets/{target_id}", get(patches::target))
+        .route("/patch-jobs/{id}/approve", post(patches::approve))
+        .route("/patch-jobs/{id}/reject", post(patches::reject))
+        .route("/patch-jobs/{id}/start", post(patches::start))
+        .route("/patch-jobs/{id}/cancel", post(patches::cancel))
+        .route("/patch-jobs/{id}/replan", post(patches::replan))
+        .route(
+            "/maintenance-windows",
+            get(patches::list_windows).post(patches::create_window),
+        )
+        .route(
+            "/maintenance-windows/{id}",
+            put(patches::update_window).delete(patches::delete_window),
         )
         .route("/agents/enroll", post(crate::agent_channel::enroll))
         .route("/openapi.json", get(crate::openapi::serve))
