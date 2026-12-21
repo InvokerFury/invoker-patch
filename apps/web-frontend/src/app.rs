@@ -5,8 +5,8 @@ use leptos_router::path;
 
 use crate::api;
 use crate::pages::{
-    account, audit, enrollment, hosts, intel, login, notifications, overview, patching, roles,
-    users, vulns,
+    account, audit, compliance, enrollment, hosts, intel, login, notifications, overview, patching,
+    roles, users, vulns,
 };
 use crate::theme;
 use crate::types::Me;
@@ -120,6 +120,8 @@ fn Shell() -> impl IntoView {
                     <Show when=move || session.can("vulnerabilities.read")><A href="/vulnerabilities">"Vulnerabilities"</A></Show>
                     <Show when=move || session.can("cves.read")><A href="/intel">"CVE intelligence"</A></Show>
                     <Show when=move || session.can("patches.read")><A href="/patching">"Patch jobs"</A></Show>
+                    <Show when=move || session.can("reports.read")><A href="/compliance">"Compliance"</A></Show>
+                    <Show when=move || session.can("reports.read")><A href="/reports">"Reports"</A></Show>
                     <Show when=move || session.can("notifications.read")>
                         <A href="/notifications">"Notifications"
                             {move || (open_alerts.get() > 0).then(|| view! {
@@ -147,6 +149,8 @@ fn Shell() -> impl IntoView {
                             <Route path=path!("/hosts") view=hosts::HostsPage/>
                             <Route path=path!("/hosts/:id") view=hosts::HostDetailPage/>
                             <Route path=path!("/host-groups") view=hosts::HostGroupsPage/>
+                            <Route path=path!("/compliance") view=compliance::CompliancePage/>
+                            <Route path=path!("/reports") view=compliance::ReportsPage/>
                             <Route path=path!("/vulnerabilities") view=vulns::VulnerabilitiesPage/>
                             <Route path=path!("/intel") view=intel::IntelPage/>
                             <Route path=path!("/cves/:id") view=intel::CveDetailPage/>

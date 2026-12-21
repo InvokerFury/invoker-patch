@@ -70,3 +70,13 @@ vulnerabilities, finish date for patch results), `group_id`, `environment`,
   both formats.
 - Vulnerability and compliance reports state whether the vulnerability
   intelligence is current, and name the sources that are stale or failing.
+
+## Dashboard
+
+- **Overview** shows the compliance tiles first (for users with
+  `reports.read`).
+- **Compliance** (`/compliance`): group and environment filters scope every
+  figure; compliance tiles, the daily trend (crosshair tooltip and a table
+  view), findings by age, and hosts ordered least compliant first.
+- **Reports** (`/reports`): choose the report, dates, severity, CVE,
+  status, group and environment, then download CSV or PDF.

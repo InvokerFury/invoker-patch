@@ -2,6 +2,7 @@ use leptos::prelude::*;
 
 use crate::api;
 use crate::app::use_session;
+use crate::pages::compliance::ComplianceTiles;
 use crate::pages::hosts::FleetTiles;
 use crate::pages::intel::IntelTiles;
 use crate::pages::vulns::VulnTiles;
@@ -14,6 +15,10 @@ pub fn OverviewPage() -> impl IntoView {
 
     view! {
         <h1>"Overview"</h1>
+        <Show when=move || session.can("reports.read")>
+            <h2>"Patch compliance"</h2>
+            <ComplianceTiles query=Signal::derive(String::new)/>
+        </Show>
         <Show when=move || session.can("hosts.read")>
             <h2>"Fleet"</h2>
             <FleetTiles/>
@@ -45,14 +50,5 @@ pub fn OverviewPage() -> impl IntoView {
                 })}
             </section>
         </div>
-        <section class="card">
-            <h2>"Roadmap status"</h2>
-            <p class="muted">
-                "This build provides authentication, role-based access control, the audit trail, agent "
-                "enrollment, package inventory, update detection, CVE intelligence (CISA KEV, EPSS, NVD "
-                "and distribution advisories) and distribution-aware vulnerability assessment with an "
-                "explainable risk score. Patch execution arrives in a later sprint."
-            </p>
-        </section>
     }
 }
