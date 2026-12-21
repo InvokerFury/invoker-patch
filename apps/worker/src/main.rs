@@ -162,6 +162,14 @@ async fn main() -> anyhow::Result<()> {
                 stop_rx.clone(),
             ));
             let snapshots = tokio::spawn(compliance::run_loop(pool.clone(), stop_rx.clone()));
+            let gauges = tokio::spawn(invoker_worker::fleet_metrics::run_loop(
+                pool.clone(),
+                invoker_worker::fleet_metrics::Settings {
+                    offline_after_secs: cfg.agent.offline_after_secs,
+                    stale_after_intervals: cfg.intel.stale_after_intervals,
+                },
+                stop_rx.clone(),
+            ));
             let retention = tokio::spawn(retention::run_loop(
                 pool.clone(),
                 cfg.retention.clone(),
@@ -174,6 +182,7 @@ async fn main() -> anyhow::Result<()> {
             let _ = rollout.await;
             let _ = scanner.await;
             let _ = snapshots.await;
+            let _ = gauges.await;
             if let Some(n) = notifier {
                 let _ = n.await;
             }

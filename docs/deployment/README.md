@@ -73,10 +73,10 @@ or clients can spoof their address.
 | `/metrics` | Prometheus. Not authenticated: block it at the proxy or restrict by network |
 
 The worker serves the same three endpoints on `intel.worker_bind` (default
-`127.0.0.1:9091`). Its metrics include `invoker_intel_sync_total{provider,result}`,
-`invoker_intel_sync_duration_seconds`, `invoker_intel_records` and
-`invoker_intel_last_success_timestamp_seconds`; alert when the last success is
-older than the source's interval times `intel.stale_after_intervals`.
+`127.0.0.1:9091`), including fleet gauges for agents, vulnerabilities,
+compliance, CVE source freshness and patch jobs. See
+[metrics.md](../operations/metrics.md) for the full list, example alert rules
+and the optional Prometheus and Grafana stack in `deploy/monitoring/`.
 
 ## Backup and restore
 

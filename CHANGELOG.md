@@ -4,6 +4,14 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 9: Grafana and Prometheus)
+- Worker fleet gauges refreshed every minute from the database: agents by state, open findings by risk,
+  vulnerable CVEs by severity and KEV, compliance ratio, reboot pending, CVE source freshness and patch
+  job/target status. No per-host labels.
+- `deploy/monitoring/`: Prometheus scrape config, example alert rules, provisioned Grafana dashboard and a
+  Compose overlay. All optional.
+- `docs/operations/metrics.md`: every metric, its labels and meaning.
+
 ### Added (Sprint 5: vulnerability dashboard)
 - Vulnerabilities page: fleet risk tiles, CVEs by published severity, remediation counts and hosts ranked by risk.
 - Host "Vulnerabilities" tab: filters (status, risk level, KEV, fix released, past SLA), sort, per-finding

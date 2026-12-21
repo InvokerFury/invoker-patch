@@ -1,0 +1,34 @@
+# Example alert rules. Thresholds are starting points, not requirements.
+groups:
+  - name: invoker-patch
+    rules:
+      - alert: InvokerWorkerMetricsStale
+        expr: time() - max(invoker_fleet_metrics_last_success_timestamp_seconds) > 600
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: Invoker worker has not refreshed fleet metrics for 10 minutes
+      - alert: InvokerIntelSourceStale
+        expr: max by (provider) (invoker_intel_source_stale) == 1
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "CVE intelligence source {{ $labels.provider }} is stale"
+      - alert: InvokerKevPresent
+        expr: max(invoker_vulnerable_cves_kev) > 0
+        for: 1h
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} CISA KEV CVE(s) affect monitored hosts"
+      - alert: InvokerFindingsPastSla
+        expr: max(invoker_open_findings_overdue) > 0
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} vulnerability finding(s) are past their SLA target"
+      - alert: InvokerAgentsOffline
+        expr: max(invoker_agents{state="offline"}) > 0
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} agent(s) have stopped reporting"
