@@ -1,0 +1,539 @@
+//! Synthetic agent load generator.
+//!
+//! Enrolls N simulated agents with one enrollment token, then drives the real
+//! mTLS agent channel the way `invoker-agent` does: a heartbeat every
+//! `--heartbeat-secs` and a gzip inventory report every `--inventory-secs`,
+//! with a small share of packages changing between reports. It records
+//! latency and errors per operation and prints a summary (and JSON with
+//! `--out`).
+//!
+//! It never sends job results or patch operations. Point it only at a test
+//! deployment: every simulated agent becomes a real host record.
+
+use std::io::Write;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, bail};
+use clap::Parser;
+use invoker_agent_protocol::{
+    AgentHealth, CpuInfo, EnrollRequest, EnrollResponse, Heartbeat, HostFacts, InventoryReport,
+    OsInfo, PROTOCOL_VERSION, PackageManager, Repository, headers, paths,
+};
+use invoker_package_inventory::{Package, PackageFormat};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use tokio::sync::{Mutex, Semaphore};
+
+#[derive(Parser, Debug, Clone)]
+#[command(
+    version,
+    about = "Synthetic agent load for Invoker Patch test deployments"
+)]
+struct Args {
+    /// API base URL used for enrollment, e.g. https://patch-test.example.com
+    #[arg(long)]
+    server: String,
+    /// Enrollment token (ipe_...) with enough uses for --agents.
+    #[arg(long, env = "INVOKER_LOADGEN_TOKEN")]
+    token: String,
+    /// Number of simulated agents.
+    #[arg(long, default_value_t = 100)]
+    agents: usize,
+    /// How long to run after enrollment, in seconds.
+    #[arg(long, default_value_t = 300)]
+    duration_secs: u64,
+    /// Heartbeat interval per agent (the agent default is 60).
+    #[arg(long, default_value_t = 60)]
+    heartbeat_secs: u64,
+    /// Inventory interval per agent (the agent default is 3600).
+    #[arg(long, default_value_t = 3600)]
+    inventory_secs: u64,
+    /// Installed packages per simulated host.
+    #[arg(long, default_value_t = 800)]
+    packages: usize,
+    /// Share of packages whose release changes between two reports.
+    #[arg(long, default_value_t = 0.01)]
+    change_ratio: f64,
+    /// Parallel enrollments.
+    #[arg(long, default_value_t = 16)]
+    enroll_concurrency: usize,
+    /// PEM CA for the API certificate (enrollment) when it is private.
+    #[arg(long)]
+    api_ca: Option<std::path::PathBuf>,
+    /// Write the summary as JSON here.
+    #[arg(long)]
+    out: Option<std::path::PathBuf>,
+    /// Hostname prefix for simulated hosts.
+    #[arg(long, default_value = "load")]
+    prefix: String,
+}
+
+#[derive(Default)]
+struct Samples {
+    ok_ms: Vec<f64>,
+    errors: u64,
+    last_error: Option<String>,
+}
+
+#[derive(Default)]
+struct Stats {
+    enroll: Samples,
+    heartbeat: Samples,
+    inventory: Samples,
+    /// Inventory reports the server deferred with 429 (backpressure); the
+    /// generator retries them like the agent does.
+    inventory_deferred: u64,
+    /// Seconds from the start of the run until each agent's first report was stored.
+    first_report_secs: Vec<f64>,
+}
+
+#[derive(Serialize)]
+struct OpSummary {
+    ok: usize,
+    errors: u64,
+    p50_ms: f64,
+    p95_ms: f64,
+    p99_ms: f64,
+    max_ms: f64,
+    last_error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Summary {
+    agents: usize,
+    duration_secs: u64,
+    heartbeat_secs: u64,
+    inventory_secs: u64,
+    packages: usize,
+    heartbeats_per_sec: f64,
+    inventories_per_sec: f64,
+    inventory_deferred: u64,
+    /// Agents whose first inventory was stored before the run ended.
+    first_reports_stored: usize,
+    /// Seconds until 50 % / 100 % of agents had their first inventory stored.
+    first_report_p50_secs: f64,
+    first_report_all_secs: Option<f64>,
+    enroll: OpSummary,
+    heartbeat: OpSummary,
+    inventory: OpSummary,
+}
+
+fn summarize(s: &mut Samples) -> OpSummary {
+    s.ok_ms.sort_by(f64::total_cmp);
+    let pick = |q: f64| -> f64 {
+        if s.ok_ms.is_empty() {
+            return 0.0;
+        }
+        let i = ((s.ok_ms.len() as f64 - 1.0) * q).round() as usize;
+        (s.ok_ms[i] * 10.0).round() / 10.0
+    };
+    OpSummary {
+        ok: s.ok_ms.len(),
+        errors: s.errors,
+        p50_ms: pick(0.50),
+        p95_ms: pick(0.95),
+        p99_ms: pick(0.99),
+        max_ms: pick(1.0),
+        last_error: s.last_error.clone(),
+    }
+}
+
+struct Agent {
+    index: usize,
+    machine_id: String,
+    hostname: String,
+    http: reqwest::Client,
+    endpoint: String,
+    packages: Vec<Package>,
+    generation: u64,
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let args = Args::parse();
+    if !args.token.starts_with("ipe_") {
+        bail!("enrollment tokens start with ipe_");
+    }
+    if args.agents == 0 || args.heartbeat_secs == 0 || args.inventory_secs == 0 {
+        bail!("--agents, --heartbeat-secs and --inventory-secs must be positive");
+    }
+    let stats = Arc::new(Mutex::new(Stats::default()));
+
+    eprintln!("enrolling {} agents against {}", args.agents, args.server);
+    let enroll_http = {
+        let mut b = reqwest::Client::builder()
+            .tls_backend_rustls()
+            .timeout(Duration::from_secs(60));
+        if let Some(p) = &args.api_ca {
+            let pem = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+            b = b.add_root_certificate(reqwest::Certificate::from_pem(&pem)?);
+        }
+        b.build()?
+    };
+    let sem = Arc::new(Semaphore::new(args.enroll_concurrency.max(1)));
+    let mut tasks = Vec::new();
+    for i in 0..args.agents {
+        let (sem, http, args, stats) = (
+            sem.clone(),
+            enroll_http.clone(),
+            args.clone(),
+            stats.clone(),
+        );
+        tasks.push(tokio::spawn(async move {
+            let _permit = sem.acquire().await.ok()?;
+            let started = Instant::now();
+            match enroll(&http, &args, i).await {
+                Ok(a) => {
+                    stats.lock().await.enroll.ok_ms.push(ms(started));
+                    Some(a)
+                }
+                Err(e) => {
+                    let mut st = stats.lock().await;
+                    st.enroll.errors += 1;
+                    st.enroll.last_error = Some(format!("{e:#}"));
+                    None
+                }
+            }
+        }));
+    }
+    let mut agents = Vec::new();
+    for t in tasks {
+        if let Ok(Some(a)) = t.await {
+            agents.push(a);
+        }
+    }
+    if agents.is_empty() {
+        let st = stats.lock().await;
+        bail!(
+            "no agent enrolled: {}",
+            st.enroll.last_error.clone().unwrap_or_default()
+        );
+    }
+    eprintln!(
+        "{} enrolled; running for {}s",
+        agents.len(),
+        args.duration_secs
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(args.duration_secs);
+    let run_started = Instant::now();
+    let n = agents.len();
+    let mut runs = Vec::new();
+    for mut a in agents {
+        let (args, stats) = (args.clone(), stats.clone());
+        runs.push(tokio::spawn(async move {
+            let run_started = run_started;
+            // Spread agents evenly over one heartbeat interval, as real fleets are.
+            let offset = Duration::from_millis(
+                (args.heartbeat_secs * 1000 * a.index as u64) / n.max(1) as u64,
+            );
+            tokio::time::sleep(offset.min(deadline.saturating_duration_since(Instant::now())))
+                .await;
+            // First report right away, like an agent after enrollment.
+            let mut next_inv = Instant::now();
+            let mut next_hb = Instant::now();
+            while Instant::now() < deadline {
+                let now = Instant::now();
+                if now >= next_inv {
+                    let started = Instant::now();
+                    let r = send_inventory(&mut a, &args).await;
+                    let deferred = matches!(&r, Err(e) if e.to_string().contains("HTTP 429"));
+                    if deferred {
+                        // Server backpressure: retry after its Retry-After (30 s),
+                        // spread by agent index so retries do not arrive together.
+                        a.generation -= 1;
+                        stats.lock().await.inventory_deferred += 1;
+                        next_inv = Instant::now()
+                            + Duration::from_secs(30)
+                            + Duration::from_millis((a.index as u64 * 7919) % 10_000);
+                    } else {
+                        if r.is_ok() && a.generation == 1 {
+                            stats
+                                .lock()
+                                .await
+                                .first_report_secs
+                                .push(run_started.elapsed().as_secs_f64());
+                        }
+                        record(&stats, |s| &mut s.inventory, started, r).await;
+                        next_inv = Instant::now() + Duration::from_secs(args.inventory_secs);
+                    }
+                }
+                if now >= next_hb {
+                    let started = Instant::now();
+                    let r = send_heartbeat(&a).await;
+                    record(&stats, |s| &mut s.heartbeat, started, r).await;
+                    next_hb = Instant::now() + Duration::from_secs(args.heartbeat_secs);
+                }
+                let wake = next_hb.min(next_inv).min(deadline);
+                tokio::time::sleep_until(wake.into()).await;
+            }
+        }));
+    }
+    for r in runs {
+        let _ = r.await;
+    }
+    let elapsed = run_started.elapsed().as_secs_f64().max(1.0);
+
+    let mut st = stats.lock().await;
+    let summary = Summary {
+        agents: n,
+        duration_secs: args.duration_secs,
+        heartbeat_secs: args.heartbeat_secs,
+        inventory_secs: args.inventory_secs,
+        packages: args.packages,
+        heartbeats_per_sec: round1(st.heartbeat.ok_ms.len() as f64 / elapsed),
+        inventories_per_sec: round1(st.inventory.ok_ms.len() as f64 / elapsed),
+        inventory_deferred: st.inventory_deferred,
+        first_reports_stored: st.first_report_secs.len(),
+        first_report_p50_secs: {
+            st.first_report_secs.sort_by(f64::total_cmp);
+            round1(
+                st.first_report_secs
+                    .get(st.first_report_secs.len() / 2)
+                    .copied()
+                    .unwrap_or(0.0),
+            )
+        },
+        first_report_all_secs: (st.first_report_secs.len() == n)
+            .then(|| round1(st.first_report_secs.last().copied().unwrap_or(0.0))),
+        enroll: summarize(&mut st.enroll),
+        heartbeat: summarize(&mut st.heartbeat),
+        inventory: summarize(&mut st.inventory),
+    };
+    let json = serde_json::to_string_pretty(&summary)?;
+    println!("{json}");
+    if let Some(p) = &args.out {
+        std::fs::write(p, &json).with_context(|| format!("writing {}", p.display()))?;
+    }
+    if summary.heartbeat.errors + summary.inventory.errors > 0 {
+        eprintln!("warning: some requests failed; see last_error");
+    }
+    Ok(())
+}
+
+fn round1(x: f64) -> f64 {
+    (x * 10.0).round() / 10.0
+}
+
+fn ms(started: Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1000.0
+}
+
+async fn record(
+    stats: &Mutex<Stats>,
+    field: impl Fn(&mut Stats) -> &mut Samples,
+    started: Instant,
+    result: anyhow::Result<()>,
+) {
+    let elapsed = ms(started);
+    let mut st = stats.lock().await;
+    let s = field(&mut st);
+    match result {
+        Ok(()) => s.ok_ms.push(elapsed),
+        Err(e) => {
+            s.errors += 1;
+            s.last_error = Some(format!("{e:#}"));
+        }
+    }
+}
+
+async fn enroll(http: &reqwest::Client, args: &Args, index: usize) -> anyhow::Result<Agent> {
+    let hostname = format!("{}-{index:05}", args.prefix);
+    let machine_id = format!("{:032x}", uuid::Uuid::new_v4().as_u128());
+    let (key_pem, csr_pem) = invoker_pki::generate_agent_key_and_csr(&hostname)?;
+    let req = EnrollRequest {
+        protocol_version: PROTOCOL_VERSION,
+        token: args.token.clone(),
+        csr_pem,
+        hostname: hostname.clone(),
+        machine_id: machine_id.clone(),
+        agent_version: concat!("loadgen-", env!("CARGO_PKG_VERSION")).to_owned(),
+    };
+    let resp = http
+        .post(format!(
+            "{}{}",
+            args.server.trim_end_matches('/'),
+            paths::ENROLL
+        ))
+        .json(&req)
+        .send()
+        .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body: String = resp
+            .text()
+            .await
+            .unwrap_or_default()
+            .chars()
+            .take(300)
+            .collect();
+        bail!("enroll HTTP {}: {body}", status.as_u16());
+    }
+    let e: EnrollResponse = resp.json().await?;
+    let identity =
+        reqwest::Identity::from_pem(format!("{}\n{}", e.certificate_pem, key_pem).as_bytes())?;
+    let ca = reqwest::Certificate::from_pem(e.ca_certificate_pem.as_bytes())?;
+    let http = reqwest::Client::builder()
+        .tls_backend_rustls()
+        .tls_certs_only([ca])
+        .identity(identity)
+        .https_only(true)
+        .timeout(Duration::from_secs(120))
+        // Drop pooled connections before the server's idle timeout (30 s by
+        // default) closes them, so a request never races a closing socket.
+        .pool_idle_timeout(Duration::from_secs(20))
+        .build()?;
+    Ok(Agent {
+        index,
+        machine_id,
+        hostname,
+        http,
+        endpoint: e.agent_endpoint.trim_end_matches('/').to_owned(),
+        packages: synthetic_packages(args.packages),
+        generation: 0,
+    })
+}
+
+/// Deterministic package set shaped like a small RHEL-family server.
+fn synthetic_packages(n: usize) -> Vec<Package> {
+    (0..n)
+        .map(|i| Package {
+            name: format!("pkg-{i:04}"),
+            epoch: (i % 17 == 0).then_some(1),
+            version: format!("{}.{}.{}", 1 + i % 5, i % 13, i % 7),
+            release: format!("{}.el9", 1 + i % 9),
+            arch: if i % 11 == 0 { "noarch" } else { "x86_64" }.into(),
+            repository: Some(if i % 3 == 0 { "appstream" } else { "baseos" }.into()),
+            installed_at: None,
+            source_name: None,
+            source_version: None,
+        })
+        .collect()
+}
+
+async fn post(a: &Agent, path: &str, body: Vec<u8>, gzip: bool) -> anyhow::Result<()> {
+    let mut req = a
+        .http
+        .post(format!("{}{path}", a.endpoint))
+        .header(headers::PROTOCOL, PROTOCOL_VERSION.to_string())
+        .header(
+            headers::TIMESTAMP,
+            time::OffsetDateTime::now_utc().unix_timestamp().to_string(),
+        )
+        .header(headers::NONCE, hex::encode(uuid::Uuid::new_v4().as_bytes()))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body);
+    if gzip {
+        req = req.header(reqwest::header::CONTENT_ENCODING, "gzip");
+    }
+    let resp = req.send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body: String = resp
+            .text()
+            .await
+            .unwrap_or_default()
+            .chars()
+            .take(300)
+            .collect();
+        bail!("{path} HTTP {}: {body}", status.as_u16());
+    }
+    // Drain the body so the connection is reused.
+    let _ = resp.bytes().await?;
+    Ok(())
+}
+
+async fn send_heartbeat(a: &Agent) -> anyhow::Result<()> {
+    let hb = Heartbeat {
+        agent_version: concat!("loadgen-", env!("CARGO_PKG_VERSION")).to_owned(),
+        uptime_secs: 1000,
+        reboot_required: false,
+        load_average: [0.1, 0.1, 0.1],
+        health: AgentHealth::default(),
+        running_job: None,
+    };
+    post(a, paths::HEARTBEAT, serde_json::to_vec(&hb)?, false).await
+}
+
+async fn send_inventory(a: &mut Agent, args: &Args) -> anyhow::Result<()> {
+    if a.generation > 0 {
+        // Bump the release of a few packages, rotating through the set.
+        let changes = ((a.packages.len() as f64) * args.change_ratio).ceil() as usize;
+        let len = a.packages.len().max(1);
+        for k in 0..changes {
+            let i = (a.generation as usize * changes + k) % len;
+            let p = &mut a.packages[i];
+            p.release = format!(
+                "{}.{}.el9",
+                p.release.trim_end_matches(".el9"),
+                a.generation
+            );
+        }
+    }
+    a.generation += 1;
+    let mut hasher = Sha256::new();
+    for p in &a.packages {
+        hasher.update(p.name.as_bytes());
+        hasher.update(p.version.as_bytes());
+        hasher.update(p.release.as_bytes());
+    }
+    let report = InventoryReport {
+        collected_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+        facts: HostFacts {
+            hostname: a.hostname.clone(),
+            fqdn: None,
+            machine_id: a.machine_id.clone(),
+            os: OsInfo {
+                id: "rocky".into(),
+                version_id: "9.4".into(),
+                name: "Rocky Linux".into(),
+                pretty_name: "Rocky Linux 9.4 (Blue Onyx)".into(),
+                ..Default::default()
+            },
+            kernel_version: "5.14.0-427.13.1.el9_4.x86_64".into(),
+            architecture: "x86_64".into(),
+            cpu: CpuInfo {
+                model: "loadgen".into(),
+                logical_cores: 2,
+            },
+            memory_total_bytes: 4 << 30,
+            memory_available_bytes: 2 << 30,
+            disks: vec![],
+            ip_addresses: vec![format!(
+                "10.{}.{}.{}",
+                200 + a.index / 65536 % 50,
+                a.index / 256 % 256,
+                a.index % 256
+            )],
+            package_manager: Some(PackageManager::Dnf),
+            reboot_required: false,
+            uptime_secs: 1000,
+        },
+        format: PackageFormat::Rpm,
+        packages: a.packages.clone(),
+        repositories: vec![
+            Repository {
+                id: "baseos".into(),
+                name: "BaseOS".into(),
+                enabled: true,
+                url: None,
+            },
+            Repository {
+                id: "appstream".into(),
+                name: "AppStream".into(),
+                enabled: true,
+                url: None,
+            },
+        ],
+        inventory_hash: hex::encode(hasher.finalize()),
+        updates: vec![],
+        update_status: None,
+    };
+    let json = serde_json::to_vec(&report)?;
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&json)?;
+    post(a, paths::INVENTORY, enc.finish()?, true).await
+}

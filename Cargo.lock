@@ -1929,6 +1929,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "invoker-loadgen"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "flate2",
+ "hex",
+ "invoker-agent-protocol",
+ "invoker-package-inventory",
+ "invoker-pki",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "invoker-notification"
 version = "0.1.0"
 dependencies = [

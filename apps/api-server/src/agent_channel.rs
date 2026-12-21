@@ -9,7 +9,8 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration as StdDuration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration as StdDuration, Instant};
 
 use anyhow::Context;
 use axum::extract::{FromRequestParts, Request, State};
@@ -265,6 +266,16 @@ async fn inventory_report(
     report
         .validate()
         .map_err(|e| ApiError::validation(e.to_string()))?;
+    let rt = runtime(&state)?;
+    let Ok(Ok(_slot)) = tokio::time::timeout(
+        StdDuration::from_secs(5),
+        rt.inventory_slots.clone().acquire_owned(),
+    )
+    .await
+    else {
+        metrics::counter!("invoker_inventory_backpressure_total").increment(1);
+        return Err(ApiError::RateLimited(30));
+    };
     let mut tx = state.pool.begin().await?;
     let out = inventory::apply_report(&mut tx, agent.agent_id, &report).await?;
     if !out.unchanged && out.changes > 0 {
@@ -463,6 +474,12 @@ pub fn tls_config(state: &AppState) -> anyhow::Result<rustls::ServerConfig> {
     Ok(cfg)
 }
 
+/// Per-connection request tracking for the idle timeout.
+struct Activity {
+    in_flight: AtomicUsize,
+    last: std::sync::Mutex<Instant>,
+}
+
 /// Run the mTLS listener until `shutdown` flips to true.
 pub async fn serve(
     listener: tokio::net::TcpListener,
@@ -472,6 +489,7 @@ pub async fn serve(
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(&state)?));
     let app = agent_router(state.clone());
     let permits = Arc::new(Semaphore::new(state.cfg.agent.max_connections));
+    let idle_timeout = StdDuration::from_secs(state.cfg.agent.idle_timeout_secs.max(1));
     loop {
         let (tcp, peer) = tokio::select! {
             res = listener.accept() => match res {
@@ -517,22 +535,55 @@ pub async fn serve(
                 }
             };
             let svc = app.layer(Extension(ident)).layer(Extension(PeerAddr(peer)));
+            let activity = Arc::new(Activity {
+                in_flight: AtomicUsize::new(0),
+                last: std::sync::Mutex::new(Instant::now()),
+            });
+            let act = activity.clone();
             let hyper_svc =
                 hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
-                    svc.clone().oneshot(req.map(axum::body::Body::new))
+                    let act = act.clone();
+                    act.in_flight.fetch_add(1, Ordering::Relaxed);
+                    let fut = svc.clone().oneshot(req.map(axum::body::Body::new));
+                    async move {
+                        let res = fut.await;
+                        if let Ok(mut t) = act.last.lock() {
+                            *t = Instant::now();
+                        }
+                        act.in_flight.fetch_sub(1, Ordering::Relaxed);
+                        res
+                    }
                 });
             let builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
             let conn = builder.serve_connection_with_upgrades(TokioIo::new(tls), hyper_svc);
             tokio::pin!(conn);
-            tokio::select! {
-                res = conn.as_mut() => {
-                    if let Err(e) = res {
-                        tracing::debug!(%peer, error = %e, "agent connection ended with error");
+            // Close idle keep-alive connections: an agent talks once a minute,
+            // and holding its socket in between only uses up connection slots.
+            let mut idle_check = tokio::time::interval(StdDuration::from_secs(5));
+            idle_check.tick().await;
+            loop {
+                tokio::select! {
+                    res = conn.as_mut() => {
+                        if let Err(e) = res {
+                            tracing::debug!(%peer, error = %e, "agent connection ended with error");
+                        }
+                        break;
                     }
-                }
-                _ = conn_shutdown.changed() => {
-                    conn.as_mut().graceful_shutdown();
-                    let _ = conn.await;
+                    _ = conn_shutdown.changed() => {
+                        conn.as_mut().graceful_shutdown();
+                        let _ = conn.await;
+                        break;
+                    }
+                    _ = idle_check.tick() => {
+                        if activity.in_flight.load(Ordering::Relaxed) == 0
+                            && activity.last.lock().map(|t| t.elapsed() >= idle_timeout).unwrap_or(true)
+                        {
+                            // Graceful: finishes a request that races with this.
+                            conn.as_mut().graceful_shutdown();
+                            let _ = conn.await;
+                            break;
+                        }
+                    }
                 }
             }
         });

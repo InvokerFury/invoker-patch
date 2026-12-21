@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/api-server",
     "apps/linux-agent",
+    "apps/loadgen",
     "apps/web-frontend",
     "apps/worker",
     "crates/agent-protocol",
