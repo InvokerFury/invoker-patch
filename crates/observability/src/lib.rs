@@ -64,3 +64,33 @@ fn describe_metrics() {
         "Database pool connections by state"
     );
 }
+
+/// Whether a `/metrics` request may be served. With no token configured the
+/// endpoint is open; otherwise `Authorization: Bearer <token>` must match
+/// (compared in constant time).
+pub fn metrics_authorized(authorization: Option<&str>, token: Option<&str>) -> bool {
+    use subtle::ConstantTimeEq;
+    let Some(token) = token else {
+        return true;
+    };
+    let Some(given) = authorization.and_then(|v| v.strip_prefix("Bearer ")) else {
+        return false;
+    };
+    given.as_bytes().ct_eq(token.as_bytes()).into()
+}
+
+#[cfg(test)]
+mod metrics_auth_tests {
+    use super::metrics_authorized;
+
+    #[test]
+    fn token_is_optional_and_exact() {
+        let t = "0123456789abcdef0123456789abcdef";
+        assert!(metrics_authorized(None, None));
+        assert!(metrics_authorized(Some("Bearer x"), None));
+        assert!(!metrics_authorized(None, Some(t)));
+        assert!(!metrics_authorized(Some("Bearer wrong"), Some(t)));
+        assert!(!metrics_authorized(Some(t), Some(t)));
+        assert!(metrics_authorized(Some(&format!("Bearer {t}")), Some(t)));
+    }
+}

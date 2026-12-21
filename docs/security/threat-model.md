@@ -32,10 +32,16 @@ the ability to change packages on every managed server.
 | Feed outage or truncated feed wiping intelligence | Transactional apply; integrity checks (declared count, invalid-row ratio); shrink guard (>10 % drop refused); older EPSS refused; failures keep last-known-good data | `failures_keep_last_known_good_data`, `epss_sync_records_material_moves` |
 | Oversized or compressed-bomb feed | Streaming download cap and decompressed-size cap (`intel.max_download_bytes`) | `gzip_is_detected_and_bounded` |
 | Stale intelligence shown as current | Per-source freshness; API `current` flag false when any enabled source is stale | `cve_intelligence_endpoints` |
+| Missing permission check on a new route | Security suite walks every route in the OpenAPI document (and fails if the router has an undocumented route): anonymous gets 401, a user with no role gets 403, cookie sessions without a valid CSRF token cannot change anything | `apps/api-server/tests/security.rs` |
+| Injection or crash through query, path or body | Typed extractors and bound SQL parameters; hostile strings (SQL, path traversal, NUL, bidi, oversized bodies) sent to every route must never give 5xx or database error text | `hostile_input_never_causes_a_server_error`, `oversized_bodies_are_rejected` |
+| Credential disclosure through the API | Secrets sealed at rest, never returned by list, get or audit endpoints | `secrets_never_come_back` |
+| Metrics scraping by outsiders | Optional bearer token on `/metrics` (`server.metrics_token`), constant-time compare | `metrics_token_is_enforced_when_set` |
 | Forced weak first password | Temporary passwords set `must_change_password`; API blocks other routes until changed | `user_lifecycle_with_forced_password_change` |
 
 ## Known gaps (tracked)
 - Rate limiter state is per process; multiple replicas multiply the limit.
 - No MFA or OIDC yet.
-- `/metrics` is unauthenticated; restrict at the proxy.
+- `/metrics` is open unless `server.metrics_token` is set; restrict it at the proxy otherwise.
+- Request bodies are parsed before the permission check, so a user without the permission can get 400/422
+  instead of 403 for a malformed body. Nothing is read or changed; the suite accepts this only for writes.
 - Container image and release artifacts are not yet signed (Sprint 10).

@@ -4,6 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Security (Sprint 10: hardening tests)
+- API security suite over every route from the OpenAPI document: anonymous 401, no-role 403, CSRF on every
+  write, hostile query/path/body input never 5xx or database error text, security headers, cookie flags,
+  body limit, secrets never returned, forged agent enrollment refused. Fails if a route is undocumented.
+- Optional `server.metrics_token`: bearer token on `/metrics` for API and worker.
+
 ### Added (Sprint 9: integrations dashboard)
 - Integrations page (settings.read to view, integrations.write to change): create and edit Zabbix and Wazuh
   connections, test, sync now, delete, and review external hosts with manual link, "not ours" and automatic.

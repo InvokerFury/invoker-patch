@@ -12,14 +12,20 @@ use sqlx::PgPool;
 struct HealthState {
     pool: PgPool,
     metrics: Option<PrometheusHandle>,
+    token: Option<String>,
 }
 
-pub fn router(pool: PgPool, metrics: Option<PrometheusHandle>) -> Router {
+/// `token`: optional bearer token required on `/metrics` (`server.metrics_token`).
+pub fn router(pool: PgPool, metrics: Option<PrometheusHandle>, token: Option<String>) -> Router {
     Router::new()
         .route("/health/live", get(|| async { "ok" }))
         .route("/health/ready", get(ready))
         .route("/metrics", get(render_metrics))
-        .with_state(HealthState { pool, metrics })
+        .with_state(HealthState {
+            pool,
+            metrics,
+            token,
+        })
 }
 
 async fn ready(State(s): State<HealthState>) -> impl IntoResponse {
@@ -32,7 +38,20 @@ async fn ready(State(s): State<HealthState>) -> impl IntoResponse {
     }
 }
 
-async fn render_metrics(State(s): State<HealthState>) -> impl IntoResponse {
+async fn render_metrics(
+    State(s): State<HealthState>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    let auth = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if !invoker_observability::metrics_authorized(auth, s.token.as_deref()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer")],
+        )
+            .into_response();
+    }
     match &s.metrics {
         Some(h) => (
             StatusCode::OK,

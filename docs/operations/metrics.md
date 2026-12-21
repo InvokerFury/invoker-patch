@@ -8,8 +8,13 @@ services expose Prometheus text on `/metrics`:
 | `invoker-api` | `server.bind` (default `127.0.0.1:8080`) | HTTP traffic, logins, agent channel, report exports |
 | `invoker-worker` | `intel.worker_bind` (default `127.0.0.1:9091`) | Fleet gauges, CVE sync, assessment, patch rollout, notifications |
 
-`/metrics` is not authenticated. Keep it on an internal network or block it
-at the reverse proxy.
+By default `/metrics` is open. Keep it on an internal network or block it at
+the reverse proxy, or set `server.metrics_token` (environment
+`INVOKER_SERVER__METRICS_TOKEN`, 32 to 256 printable characters, for example
+`openssl rand -hex 32`). Both processes then require
+`Authorization: Bearer <token>` and answer 401 otherwise; the commented
+`authorization` blocks in `deploy/monitoring/prometheus.yml` show the scrape
+side. Health endpoints stay open.
 
 ## Fleet gauges
 

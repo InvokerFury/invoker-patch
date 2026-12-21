@@ -129,11 +129,18 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!(bind = %intel.worker_bind, version = env!("CARGO_PKG_VERSION"), "invoker-worker started");
             let mut health_stop = stop_rx.clone();
             let health = tokio::spawn(
-                axum::serve(listener, health::router(pool.clone(), Some(metrics)))
-                    .with_graceful_shutdown(async move {
-                        let _ = health_stop.changed().await;
-                    })
-                    .into_future(),
+                axum::serve(
+                    listener,
+                    health::router(
+                        pool.clone(),
+                        Some(metrics),
+                        cfg.server.metrics_token.clone(),
+                    ),
+                )
+                .with_graceful_shutdown(async move {
+                    let _ = health_stop.changed().await;
+                })
+                .into_future(),
             );
             let scheduler = tokio::spawn(sync::run_scheduler(syncer, feeds, stop_rx.clone()));
             let assessor = tokio::spawn(assess::run_loop(
