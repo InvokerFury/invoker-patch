@@ -64,6 +64,14 @@ struct Args {
     /// Write the summary as JSON here.
     #[arg(long)]
     out: Option<std::path::PathBuf>,
+    /// JSON array of packages (the agent's package format) to report instead
+    /// of the synthetic set, e.g. exported from a real host. --packages is ignored.
+    #[arg(long)]
+    packages_from: Option<std::path::PathBuf>,
+    /// Operating system to report, as os-release ID:VERSION_ID. Use a Debian
+    /// family ID (debian, ubuntu) with a dpkg package list.
+    #[arg(long, default_value = "rocky:9.4")]
+    os: String,
     /// Hostname prefix for simulated hosts.
     #[arg(long, default_value = "load")]
     prefix: String,
@@ -139,6 +147,14 @@ fn summarize(s: &mut Samples) -> OpSummary {
     }
 }
 
+#[derive(Clone)]
+struct Template {
+    packages: Vec<Package>,
+    os_id: String,
+    os_version: String,
+    format: PackageFormat,
+}
+
 struct Agent {
     index: usize,
     machine_id: String,
@@ -147,6 +163,7 @@ struct Agent {
     endpoint: String,
     packages: Vec<Package>,
     generation: u64,
+    template: Arc<Template>,
 }
 
 #[tokio::main]
@@ -161,6 +178,28 @@ async fn main() -> anyhow::Result<()> {
         bail!("--agents, --heartbeat-secs and --inventory-secs must be positive");
     }
     let stats = Arc::new(Mutex::new(Stats::default()));
+    let (os_id, os_version) = args
+        .os
+        .split_once(':')
+        .context("--os must be ID:VERSION_ID, e.g. ubuntu:24.04")?;
+    let format = if matches!(os_id, "debian" | "ubuntu") {
+        PackageFormat::Deb
+    } else {
+        PackageFormat::Rpm
+    };
+    let packages = match &args.packages_from {
+        Some(p) => {
+            let raw = std::fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+            serde_json::from_slice::<Vec<Package>>(&raw).context("parsing --packages-from")?
+        }
+        None => synthetic_packages(args.packages),
+    };
+    let template = Arc::new(Template {
+        packages,
+        os_id: os_id.to_owned(),
+        os_version: os_version.to_owned(),
+        format,
+    });
 
     eprintln!("enrolling {} agents against {}", args.agents, args.server);
     let enroll_http = {
@@ -176,16 +215,17 @@ async fn main() -> anyhow::Result<()> {
     let sem = Arc::new(Semaphore::new(args.enroll_concurrency.max(1)));
     let mut tasks = Vec::new();
     for i in 0..args.agents {
-        let (sem, http, args, stats) = (
+        let (sem, http, args, stats, template) = (
             sem.clone(),
             enroll_http.clone(),
             args.clone(),
             stats.clone(),
+            template.clone(),
         );
         tasks.push(tokio::spawn(async move {
             let _permit = sem.acquire().await.ok()?;
             let started = Instant::now();
-            match enroll(&http, &args, i).await {
+            match enroll(&http, &args, i, template).await {
                 Ok(a) => {
                     stats.lock().await.enroll.ok_ms.push(ms(started));
                     Some(a)
@@ -340,7 +380,12 @@ async fn record(
     }
 }
 
-async fn enroll(http: &reqwest::Client, args: &Args, index: usize) -> anyhow::Result<Agent> {
+async fn enroll(
+    http: &reqwest::Client,
+    args: &Args,
+    index: usize,
+    template: Arc<Template>,
+) -> anyhow::Result<Agent> {
     let hostname = format!("{}-{index:05}", args.prefix);
     let machine_id = format!("{:032x}", uuid::Uuid::new_v4().as_u128());
     let (key_pem, csr_pem) = invoker_pki::generate_agent_key_and_csr(&hostname)?;
@@ -392,8 +437,9 @@ async fn enroll(http: &reqwest::Client, args: &Args, index: usize) -> anyhow::Re
         hostname,
         http,
         endpoint: e.agent_endpoint.trim_end_matches('/').to_owned(),
-        packages: synthetic_packages(args.packages),
+        packages: template.packages.clone(),
         generation: 0,
+        template,
     })
 }
 
@@ -466,11 +512,10 @@ async fn send_inventory(a: &mut Agent, args: &Args) -> anyhow::Result<()> {
         for k in 0..changes {
             let i = (a.generation as usize * changes + k) % len;
             let p = &mut a.packages[i];
-            p.release = format!(
-                "{}.{}.el9",
-                p.release.trim_end_matches(".el9"),
-                a.generation
-            );
+            match a.template.format {
+                PackageFormat::Deb => p.version = format!("{}+lg{}", p.version, a.generation),
+                _ => p.release = format!("{}.{}", p.release, a.generation),
+            }
         }
     }
     a.generation += 1;
@@ -487,13 +532,16 @@ async fn send_inventory(a: &mut Agent, args: &Args) -> anyhow::Result<()> {
             fqdn: None,
             machine_id: a.machine_id.clone(),
             os: OsInfo {
-                id: "rocky".into(),
-                version_id: "9.4".into(),
-                name: "Rocky Linux".into(),
-                pretty_name: "Rocky Linux 9.4 (Blue Onyx)".into(),
+                id: a.template.os_id.clone(),
+                version_id: a.template.os_version.clone(),
+                name: a.template.os_id.clone(),
+                pretty_name: format!("{} {}", a.template.os_id, a.template.os_version),
                 ..Default::default()
             },
-            kernel_version: "5.14.0-427.13.1.el9_4.x86_64".into(),
+            kernel_version: match a.template.format {
+                PackageFormat::Deb => "6.8.0-45-generic".into(),
+                _ => "5.14.0-427.13.1.el9_4.x86_64".into(),
+            },
             architecture: "x86_64".into(),
             cpu: CpuInfo {
                 model: "loadgen".into(),
@@ -508,11 +556,14 @@ async fn send_inventory(a: &mut Agent, args: &Args) -> anyhow::Result<()> {
                 a.index / 256 % 256,
                 a.index % 256
             )],
-            package_manager: Some(PackageManager::Dnf),
+            package_manager: Some(match a.template.format {
+                PackageFormat::Deb => PackageManager::Apt,
+                _ => PackageManager::Dnf,
+            }),
             reboot_required: false,
             uptime_secs: 1000,
         },
-        format: PackageFormat::Rpm,
+        format: a.template.format,
         packages: a.packages.clone(),
         repositories: vec![
             Repository {

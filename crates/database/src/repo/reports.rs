@@ -77,7 +77,8 @@ pub async fn vulnerabilities(
            c.severity, c.cvss_score::float8 AS cvss_score, c.epss_score::float8 AS epss_score, \
            COALESCE(c.kev, false) AS kev, v.package, v.installed_version, v.fixed_version, \
            v.fix_available, v.state, v.risk_level, v.risk_score, v.first_detected_at, \
-           v.last_detected_at, v.sla_due_at, v.resolved_at, v.resolution \
+           CASE WHEN v.resolved_at IS NULL THEN GREATEST(v.last_detected_at, CASE WHEN a.assessment_state = 'ok' THEN a.assessed_at END) \
+             ELSE v.last_detected_at END AS last_detected_at, v.sla_due_at, v.resolved_at, v.resolution \
          {filter} \
          ORDER BY v.risk_score DESC NULLS LAST, lower(a.hostname), v.cve_id, v.package \
          LIMIT $10"

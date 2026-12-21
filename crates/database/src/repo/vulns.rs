@@ -310,6 +310,9 @@ async fn store_findings(
     sqlx::query("DELETE FROM va_in WHERE cve_id !~ '^CVE-[0-9]{4}-[0-9]{4,19}$'")
         .execute(&mut **tx)
         .await?;
+    sqlx::query("CREATE INDEX ON va_in (cve_id, package, arch)")
+        .execute(&mut **tx)
+        .await?;
     sqlx::query(
         "INSERT INTO cves (id) SELECT DISTINCT cve_id FROM va_in ON CONFLICT (id) DO NOTHING",
     )
@@ -364,7 +367,16 @@ async fn store_findings(
            last_detected_at = now(), \
            first_detected_at = CASE WHEN vulnerability_assessments.resolved_at IS NULL \
              THEN vulnerability_assessments.first_detected_at ELSE now() END, \
-           resolved_at = NULL, resolution = NULL",
+           resolved_at = NULL, resolution = NULL \
+         WHERE vulnerability_assessments.resolved_at IS NOT NULL \
+            OR (vulnerability_assessments.installed_version, vulnerability_assessments.fixed_version, \
+                vulnerability_assessments.fix_available, vulnerability_assessments.fix_requires_subscription, \
+                vulnerability_assessments.state, vulnerability_assessments.confidence, \
+                vulnerability_assessments.distro, vulnerability_assessments.distro_version, \
+                vulnerability_assessments.notes) \
+               IS DISTINCT FROM (EXCLUDED.installed_version, EXCLUDED.fixed_version, EXCLUDED.fix_available, \
+                EXCLUDED.fix_requires_subscription, EXCLUDED.state, EXCLUDED.confidence, EXCLUDED.distro, \
+                EXCLUDED.distro_version, EXCLUDED.notes)",
     )
     .bind(agent_id)
     .bind(distro)
@@ -372,9 +384,35 @@ async fn store_findings(
     .execute(&mut **tx)
     .await?;
 
+    // Evidence is diffed, not rewritten: an unchanged host keeps its rows,
+    // which matters at thousands of findings per host.
     sqlx::query(
-        "DELETE FROM vulnerability_evidence e USING vulnerability_assessments v \
-         WHERE e.assessment_id = v.id AND v.agent_id = $1 AND v.resolved_at IS NULL",
+        "CREATE TEMP TABLE ev_in ON COMMIT DROP AS \
+         SELECT DISTINCT ON (v.id, ev->>'advisory_id', ev->>'advisory_package') v.id AS assessment_id, \
+           ev->>'advisory_id' AS advisory_id, ev->>'source' AS source, \
+           ev->>'advisory_package' AS advisory_package, ev->>'fixed_version' AS fixed_version, \
+           ev->>'verdict' AS verdict \
+         FROM va_in i JOIN vulnerability_assessments v ON v.agent_id = $1 AND v.cve_id = i.cve_id \
+           AND v.package = i.package AND v.arch = i.arch \
+         CROSS JOIN LATERAL jsonb_array_elements(i.evidence) ev",
+    )
+    .bind(agent_id)
+    .execute(&mut **tx)
+    .await?;
+    // Temp tables have no statistics; without them the anti-join below is
+    // planned as a nested loop (300 ms per host at 10,000 evidence rows).
+    sqlx::query("CREATE INDEX ON ev_in (assessment_id, advisory_id, advisory_package)")
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("ANALYZE ev_in").execute(&mut **tx).await?;
+    sqlx::query(
+        // Driven by an id array so the planner uses the evidence primary key;
+        // a join here was planned as a scan of the whole evidence table.
+        "DELETE FROM vulnerability_evidence e \
+         WHERE e.assessment_id = ANY (ARRAY(SELECT id FROM vulnerability_assessments \
+                                            WHERE agent_id = $1 AND resolved_at IS NULL)) \
+           AND NOT EXISTS (SELECT 1 FROM ev_in n WHERE n.assessment_id = e.assessment_id \
+             AND n.advisory_id = e.advisory_id AND n.advisory_package = e.advisory_package)",
     )
     .bind(agent_id)
     .execute(&mut **tx)
@@ -382,14 +420,12 @@ async fn store_findings(
     sqlx::query(
         "INSERT INTO vulnerability_evidence (assessment_id, advisory_id, source, advisory_package, \
            fixed_version, verdict) \
-         SELECT v.id, ev->>'advisory_id', ev->>'source', ev->>'advisory_package', \
-           ev->>'fixed_version', ev->>'verdict' \
-         FROM va_in i JOIN vulnerability_assessments v ON v.agent_id = $1 AND v.cve_id = i.cve_id \
-           AND v.package = i.package AND v.arch = i.arch \
-         CROSS JOIN LATERAL jsonb_array_elements(i.evidence) ev \
-         ON CONFLICT DO NOTHING",
+         SELECT assessment_id, advisory_id, source, advisory_package, fixed_version, verdict FROM ev_in \
+         ON CONFLICT (assessment_id, advisory_id, advisory_package) DO UPDATE SET \
+           source = EXCLUDED.source, fixed_version = EXCLUDED.fixed_version, verdict = EXCLUDED.verdict \
+         WHERE (vulnerability_evidence.source, vulnerability_evidence.fixed_version, vulnerability_evidence.verdict) \
+           IS DISTINCT FROM (EXCLUDED.source, EXCLUDED.fixed_version, EXCLUDED.verdict)",
     )
-    .bind(agent_id)
     .execute(&mut **tx)
     .await?;
 
@@ -701,7 +737,10 @@ fn order_for(sort: Option<&str>) -> &'static str {
 const VULN_COLS: &str = "v.id, v.cve_id, v.package, v.arch, v.installed_version, v.fixed_version, \
     v.fix_available, v.fix_requires_subscription, v.state, v.confidence, v.distro, v.distro_version, v.notes, \
     v.risk_score, v.risk_level, v.risk_factors, v.sla_due_at, v.first_detected_at, \
-    v.last_detected_at, v.resolved_at, v.resolution, left(c.description, 300) AS description, \
+    CASE WHEN v.resolved_at IS NULL \
+      THEN GREATEST(v.last_detected_at, (SELECT ag.assessed_at FROM agents ag WHERE ag.id = v.agent_id AND ag.assessment_state = 'ok')) \
+      ELSE v.last_detected_at END AS last_detected_at, \
+    v.resolved_at, v.resolution, left(c.description, 300) AS description, \
     c.cvss_score::float8 AS cvss_score, c.severity, c.epss_score, c.kev, \
     COALESCE((SELECT jsonb_agg(jsonb_build_object('advisory_id', e.advisory_id, 'source', e.source, \
       'advisory_package', e.advisory_package, 'fixed_version', e.fixed_version, 'verdict', e.verdict) \
