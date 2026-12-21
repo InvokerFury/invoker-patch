@@ -419,16 +419,35 @@ impl Default for PatchingConfig {
     }
 }
 
-/// Keys for secrets stored in the database (notification credentials).
-/// Set them through the environment only, never in a file under version
-/// control: `INVOKER_SECRETS__MASTER_KEY` (32 random bytes, base64; generate
-/// with `invoker-api generate-key`) and, while rotating,
-/// `INVOKER_SECRETS__PREVIOUS_KEYS='[old-key]'`.
-#[derive(Clone, Default, Deserialize, Serialize)]
+/// Master key for secrets stored in the database (notification
+/// credentials). It is taken from the first source that is set:
+///
+/// 1. `master_key` (`INVOKER_SECRETS__MASTER_KEY`), from the environment;
+/// 2. OpenBao, when `openbao.enabled` (optional);
+/// 3. `key_file`, created with a random key on first start (the default:
+///    nothing to set up). API and worker must see the same file.
+///
+/// `previous_keys` (environment) only open values sealed before a rotation.
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SecretsConfig {
     pub master_key: Option<String>,
     pub previous_keys: Vec<String>,
+    /// Key file used when neither the environment nor OpenBao provides a
+    /// key. Empty: no file (credentials then cannot be stored).
+    pub key_file: PathBuf,
+    pub openbao: OpenBaoConfig,
+}
+
+impl Default for SecretsConfig {
+    fn default() -> Self {
+        Self {
+            master_key: None,
+            previous_keys: vec![],
+            key_file: PathBuf::from("/var/lib/invoker/secrets/master.key"),
+            openbao: OpenBaoConfig::default(),
+        }
+    }
 }
 
 impl fmt::Debug for SecretsConfig {
@@ -439,6 +458,76 @@ impl fmt::Debug for SecretsConfig {
                 &self.master_key.as_ref().map(|_| "<redacted>"),
             )
             .field("previous_keys", &self.previous_keys.len())
+            .field("key_file", &self.key_file)
+            .field("openbao", &self.openbao)
+            .finish()
+    }
+}
+
+/// Optional: read the master key from an OpenBao (or Vault) KV v2 secret.
+/// Authenticate with a token (`token`, or `token_file` written by an agent)
+/// or with AppRole (`role_id` plus `secret_id` / `secret_id_file`).
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OpenBaoConfig {
+    pub enabled: bool,
+    /// e.g. `https://openbao.example.com:8200`
+    pub address: String,
+    pub namespace: Option<String>,
+    pub token: Option<String>,
+    pub token_file: Option<PathBuf>,
+    pub role_id: Option<String>,
+    pub secret_id: Option<String>,
+    pub secret_id_file: Option<PathBuf>,
+    /// AppRole auth mount.
+    pub approle_mount: String,
+    /// KV v2 mount and secret path, and the field holding the key.
+    pub mount: String,
+    pub path: String,
+    pub field: String,
+    /// Extra CA certificate (PEM) for a private OpenBao TLS certificate.
+    pub ca_file: Option<PathBuf>,
+    pub timeout_secs: u64,
+}
+
+impl Default for OpenBaoConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            address: String::new(),
+            namespace: None,
+            token: None,
+            token_file: None,
+            role_id: None,
+            secret_id: None,
+            secret_id_file: None,
+            approle_mount: "approle".into(),
+            mount: "secret".into(),
+            path: "invoker-patch".into(),
+            field: "master_key".into(),
+            ca_file: None,
+            timeout_secs: 10,
+        }
+    }
+}
+
+impl fmt::Debug for OpenBaoConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenBaoConfig")
+            .field("enabled", &self.enabled)
+            .field("address", &self.address)
+            .field("namespace", &self.namespace)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("token_file", &self.token_file)
+            .field("role_id", &self.role_id)
+            .field("secret_id", &self.secret_id.as_ref().map(|_| "<redacted>"))
+            .field("secret_id_file", &self.secret_id_file)
+            .field("approle_mount", &self.approle_mount)
+            .field("mount", &self.mount)
+            .field("path", &self.path)
+            .field("field", &self.field)
+            .field("ca_file", &self.ca_file)
+            .field("timeout_secs", &self.timeout_secs)
             .finish()
     }
 }
@@ -552,6 +641,30 @@ impl AppConfig {
             && !n.public_url.starts_with("http://")
         {
             return invalid("notifications.public_url must be an http(s) URL");
+        }
+        let bao = &self.secrets.openbao;
+        if bao.enabled {
+            if !(bao.address.starts_with("https://")
+                || bao.address.starts_with("http://127.0.0.1")
+                || bao.address.starts_with("http://localhost"))
+            {
+                return invalid("secrets.openbao.address must be an https URL");
+            }
+            let token =
+                bao.token.as_deref().is_some_and(|t| !t.is_empty()) || bao.token_file.is_some();
+            let approle =
+                bao.role_id.is_some() && (bao.secret_id.is_some() || bao.secret_id_file.is_some());
+            if token == approle {
+                return invalid(
+                    "secrets.openbao needs either a token (token or token_file) or AppRole (role_id and secret_id or secret_id_file)",
+                );
+            }
+            if bao.mount.is_empty() || bao.path.is_empty() || bao.field.is_empty() {
+                return invalid("secrets.openbao.mount, path and field must be set");
+            }
+            if !(1..=120).contains(&bao.timeout_secs) {
+                return invalid("secrets.openbao.timeout_secs must be between 1 and 120");
+            }
         }
         if !(n.epss_alert_threshold > 0.0 && n.epss_alert_threshold <= 1.0) {
             return invalid("notifications.epss_alert_threshold must be in (0, 1]");

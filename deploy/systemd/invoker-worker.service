@@ -1,5 +1,5 @@
 [Unit]
-Description=Invoker Patch background worker (CVE intelligence, retention)
+Description=Invoker Patch background worker (CVE intelligence, assessment, patch rollout, notifications)
 Documentation=https://github.com/InvokerFury/invoker-patch
 After=network-online.target postgresql.service invoker-api.service
 Wants=network-online.target
@@ -31,7 +31,11 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 CapabilityBoundingSet=
 AmbientCapabilities=
-# The worker keeps no local state; feeds are applied straight to PostgreSQL.
+# Shares /var/lib/invoker/secrets/master.key with the API (the first of the
+# two to start creates it); feeds are applied straight to PostgreSQL.
+StateDirectory=invoker
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/invoker
 # Outbound HTTPS to the intelligence feeds honours HTTPS_PROXY from the EnvironmentFile.
 
 [Install]

@@ -87,11 +87,10 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::RotateSecrets => {
-            let secrets = invoker_secrets::SecretBox::new(
-                cfg.secrets.master_key.as_deref(),
-                &cfg.secrets.previous_keys,
-            )
-            .context("loading the secrets master key")?;
+            let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
+                .await
+                .context("loading the secrets master key")?;
+            tracing::info!(%source, "secrets master key loaded");
             let Some(key_id) = secrets.key_id().map(str::to_owned) else {
                 bail!("no secrets master key is configured");
             };
@@ -128,14 +127,14 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
     }
     let bind = cfg.server.bind;
     let agent_cfg = cfg.agent.clone();
-    let secrets = invoker_secrets::SecretBox::new(
-        cfg.secrets.master_key.as_deref(),
-        &cfg.secrets.previous_keys,
-    )
-    .context("loading the secrets master key")?;
-    if !secrets.is_enabled() {
+    let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
+        .await
+        .context("loading the secrets master key")?;
+    if secrets.is_enabled() {
+        tracing::info!(%source, key_id = secrets.key_id(), "secrets master key loaded");
+    } else {
         tracing::warn!(
-            "no secrets master key is configured: notification credentials cannot be saved"
+            "no secrets master key (secrets.key_file is empty): notification credentials cannot be saved"
         );
     }
     let mut state =

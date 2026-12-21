@@ -11,6 +11,8 @@
 //!
 //! Sealed format: `v1.<key-id>.<base64(nonce || ciphertext || tag)>`.
 
+pub mod source;
+
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD as B64;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
