@@ -76,6 +76,7 @@ async fn setup(pool: &PgPool, provider: Provider, first: Reply) -> (Syncer, Feed
             request_interval: std::time::Duration::from_millis(1),
             ..Default::default()
         },
+        osv: Default::default(),
     };
     let feed = Feed {
         provider,
@@ -425,6 +426,7 @@ async fn nvd_setup(pool: &PgPool, server: NvdServer) -> (Syncer, Feed, NvdShared
             request_interval: std::time::Duration::from_millis(1),
             max_pages_per_run: 10,
         },
+        osv: Default::default(),
     };
     let feed = Feed {
         provider: Provider::Nvd,
@@ -578,4 +580,204 @@ async fn nvd_resumes_after_failed_page(pool: PgPool) {
             .as_deref(),
         Some("2.0")
     );
+}
+
+// ------------------------------------------------------------------ OSV
+
+type Files = Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>;
+
+async fn serve_files(files: Files) -> String {
+    use axum::extract::State;
+    use axum::http::Uri;
+    let app = Router::new()
+        .fallback(|State(f): State<Files>, uri: Uri| async move {
+            match f.lock().expect("lock").get(uri.path()) {
+                Some(b) => (StatusCode::OK, b.clone()).into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
+            }
+        })
+        .with_state(files);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    format!("http://{addr}")
+}
+
+fn zip_of(records: &[(&str, &str)]) -> Vec<u8> {
+    let mut cur = std::io::Cursor::new(Vec::new());
+    {
+        let mut w = zip::ZipWriter::new(&mut cur);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, body) in records {
+            w.start_file(format!("{name}.json"), opts).expect("start");
+            w.write_all(body.as_bytes()).expect("write");
+        }
+        w.finish().expect("finish");
+    }
+    cur.into_inner()
+}
+
+fn alsa(id: &str, modified: &str, cves: &[&str], fixed: Option<&str>, withdrawn: bool) -> String {
+    let events = match fixed {
+        Some(f) => json!([{ "introduced": "0" }, { "fixed": f }]),
+        None => json!([{ "introduced": "0" }]),
+    };
+    let mut v = json!({ "id": id, "modified": modified, "published": "2026-12-01T00:00:00Z",
+        "summary": "Important: openssl security update", "upstream": cves,
+        "affected": [{ "package": { "name": "openssl", "ecosystem": "AlmaLinux:9" },
+                       "ranges": [{ "type": "ECOSYSTEM", "events": events }] },
+                     { "package": { "name": "openssl", "ecosystem": "AlmaLinux:7" },
+                       "ranges": [{ "type": "ECOSYSTEM", "events": events }] }],
+        "references": [{ "type": "ADVISORY", "url": format!("https://errata.almalinux.org/9/{id}.html") }] });
+    if withdrawn {
+        v["withdrawn"] = json!(modified);
+    }
+    v.to_string()
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn osv_full_load_then_incremental_changes(pool: PgPool) {
+    use invoker_cve_intelligence::osv::Ecosystem;
+    // A CVE known from another source, so history can be attached.
+    sqlx::query("INSERT INTO cves (id) VALUES ('CVE-2026-1111'), ('CVE-2026-3333')")
+        .execute(&pool)
+        .await
+        .expect("cves");
+
+    let a1 = alsa(
+        "ALSA-2026:1",
+        "2026-12-01T00:00:00Z",
+        &["CVE-2026-1111"],
+        None,
+        false,
+    );
+    let a2 = alsa(
+        "ALSA-2026:2",
+        "2026-12-02T00:00:00Z",
+        &["CVE-2026-2222"],
+        Some("1:3.0.7-30.el9"),
+        false,
+    );
+    let files: Files = Arc::new(Mutex::new(std::collections::HashMap::from([(
+        "/AlmaLinux/all.zip".to_owned(),
+        zip_of(&[("ALSA-2026:1", &a1), ("ALSA-2026:2", &a2)]),
+    )])));
+    let base = serve_files(files.clone()).await;
+    let syncer = Syncer {
+        pool: pool.clone(),
+        fetcher: Fetcher::for_tests(16 * 1024 * 1024, 1),
+        max_bytes: 64 * 1024 * 1024,
+        lease_secs: 600,
+        nvd: Default::default(),
+        osv: invoker_worker::sync::OsvOptions {
+            request_interval: std::time::Duration::from_millis(1),
+            ..Default::default()
+        },
+    };
+    let feed = Feed {
+        provider: Provider::Osv(Ecosystem::Alma),
+        url: base,
+        enabled: true,
+        interval_secs: 3600,
+    };
+    syncer
+        .register(std::slice::from_ref(&feed))
+        .await
+        .expect("register");
+
+    let out = syncer.run_now(&feed).await.expect("full load");
+    assert_eq!(out.records, Some(2));
+    assert_eq!(
+        out.detail["outcome"]["packages"], 2,
+        "AlmaLinux 7 is not managed"
+    );
+    assert_eq!(out.cursor["last_modified"], "2026-12-02T00:00:00Z");
+    let d = cves::get(&pool, "CVE-2026-1111").await.expect("cve");
+    assert_eq!(d.advisories.len(), 1);
+    assert_eq!(d.advisories[0].severity.as_deref(), Some("important"));
+    assert_eq!(
+        d.advisories[0].packages.0[0]["fixed_version"],
+        Value::Null,
+        "no fix yet"
+    );
+    assert!(d.history.is_empty(), "initial load writes no history");
+    let only_osv = cves::get(&pool, "CVE-2026-2222")
+        .await
+        .expect("advisory-only CVE gets a catalogue row");
+    assert_eq!(only_osv.cve.sources, vec!["osv_almalinux".to_string()]);
+    assert_eq!(only_osv.advisories.len(), 1);
+
+    // Incremental: ALSA-2026:1 gains a fix, ALSA-2026:3 is new, ALSA-2026:2 is withdrawn.
+    let a1b = alsa(
+        "ALSA-2026:1",
+        "2026-12-03T00:00:00Z",
+        &["CVE-2026-1111"],
+        Some("1:3.0.7-31.el9"),
+        false,
+    );
+    let a3 = alsa(
+        "ALSA-2026:3",
+        "2026-12-04T00:00:00Z",
+        &["CVE-2026-3333"],
+        Some("1:3.0.7-32.el9"),
+        false,
+    );
+    let a2w = alsa(
+        "ALSA-2026:2",
+        "2026-12-05T00:00:00Z",
+        &["CVE-2026-2222"],
+        Some("1:3.0.7-30.el9"),
+        true,
+    );
+    {
+        let mut f = files.lock().expect("lock");
+        f.insert("/AlmaLinux/modified_id.csv".into(), b"2026-12-05T00:00:00Z,ALSA-2026:2\n2026-12-04T00:00:00Z,ALSA-2026:3\n2026-12-03T00:00:00Z,ALSA-2026:1\n2026-12-03T00:00:00Z,ALSA-2026:404\n2026-12-02T00:00:00Z,ALSA-2026:2\n".to_vec());
+        f.insert("/AlmaLinux/ALSA-2026:1.json".into(), a1b.into_bytes());
+        f.insert("/AlmaLinux/ALSA-2026:2.json".into(), a2w.into_bytes());
+        f.insert("/AlmaLinux/ALSA-2026:3.json".into(), a3.into_bytes());
+    }
+    let out = syncer.run_now(&feed).await.expect("incremental");
+    assert_eq!(out.detail["mode"], "incremental");
+    assert_eq!(out.detail["missing"], 1, "404 index entry is skipped");
+    let o = &out.detail["outcome"];
+    assert_eq!(
+        (
+            o["new_fixes"].as_u64(),
+            o["new_advisories"].as_u64(),
+            o["withdrawn"].as_u64()
+        ),
+        (Some(1), Some(1), Some(1)),
+        "{o}"
+    );
+    let h = cves::get(&pool, "CVE-2026-1111")
+        .await
+        .expect("cve")
+        .history;
+    assert_eq!(h[0].field, "fix_available");
+    assert_eq!(
+        h[0].new_value.as_deref(),
+        Some("almalinux 9 openssl 1:3.0.7-31.el9 (ALSA-2026:1)")
+    );
+    let h3 = cves::get(&pool, "CVE-2026-3333")
+        .await
+        .expect("cve")
+        .history;
+    assert_eq!(
+        (h3[0].field.as_str(), h3[0].new_value.as_deref()),
+        ("vendor_advisory", Some("ALSA-2026:3"))
+    );
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM advisory_packages WHERE advisory_id = 'ALSA-2026:2'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!(left, 0, "withdrawn advisory no longer lists packages");
+    assert_eq!(out.cursor["last_modified"], "2026-12-05T00:00:00Z");
+
+    // Nothing new: no requests for records, no changes.
+    let out = syncer.run_now(&feed).await.expect("idle");
+    assert_eq!(out.detail["changed_in_index"], 0);
 }

@@ -259,6 +259,38 @@ impl NvdConfig {
     }
 }
 
+/// Distribution advisories from the OSV bulk export.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OsvConfig {
+    pub enabled: bool,
+    /// Bucket base URL, e.g. an internal mirror with the same layout.
+    pub url: String,
+    pub interval_secs: u32,
+    /// `debian`, `ubuntu`, `redhat`, `rocky`, `almalinux`.
+    pub ecosystems: Vec<String>,
+    /// Cap for an `all.zip` archive streamed to a temporary file
+    /// (Ubuntu's is about 1 GB).
+    pub max_archive_bytes: u64,
+    /// Above this many changed records an incremental run reloads the archive.
+    pub max_incremental_records: u32,
+}
+
+impl Default for OsvConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: "https://osv-vulnerabilities.storage.googleapis.com".into(),
+            interval_secs: 4 * 3600,
+            ecosystems: ["debian", "ubuntu", "redhat", "rocky", "almalinux"]
+                .map(String::from)
+                .to_vec(),
+            max_archive_bytes: 4 * 1024 * 1024 * 1024,
+            max_incremental_records: 3000,
+        }
+    }
+}
+
 /// CVE intelligence worker settings.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -281,6 +313,8 @@ pub struct IntelConfig {
     pub epss: FeedConfig,
     /// NVD CVE API 2.0 (descriptions, CVSS, dates, references).
     pub nvd: NvdConfig,
+    /// Distribution security advisories (OSV).
+    pub osv: OsvConfig,
 }
 
 impl Default for IntelConfig {
@@ -303,6 +337,7 @@ impl Default for IntelConfig {
                 ..FeedConfig::default()
             },
             nvd: NvdConfig::default(),
+            osv: OsvConfig::default(),
         }
     }
 }
@@ -435,6 +470,24 @@ impl AppConfig {
             .is_some_and(|k| k.len() > 128 || k.chars().any(|c| !c.is_ascii_graphic()))
         {
             return invalid("intel.nvd.api_key is malformed");
+        }
+        let osv = &self.intel.osv;
+        if osv.enabled && !osv.url.starts_with("https://") {
+            return invalid("intel.osv.url must be an https:// URL");
+        }
+        if let Some(bad) = osv
+            .ecosystems
+            .iter()
+            .find(|e| !["debian", "ubuntu", "redhat", "rocky", "almalinux"].contains(&e.as_str()))
+        {
+            return Err(ConfigError::Invalid(format!(
+                "intel.osv.ecosystems: unknown `{bad}`"
+            )));
+        }
+        if osv.interval_secs < 900 || osv.max_incremental_records == 0 {
+            return invalid(
+                "intel.osv.interval_secs must be at least 900 and max_incremental_records positive",
+            );
         }
         if self.intel.max_attempts == 0 || self.intel.stale_after_intervals == 0 {
             return invalid("intel.max_attempts and intel.stale_after_intervals must be positive");

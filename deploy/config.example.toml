@@ -69,6 +69,17 @@ request_interval_ms = 0
 # The first full load (about 320k CVEs, ~160 pages) is spread over runs.
 max_pages_per_run = 100
 
+[intel.osv]
+# Distribution security advisories (Debian, Ubuntu, Red Hat, Rocky, Alma)
+# from the OSV bulk export. First run loads each all.zip (Ubuntu ~1 GB,
+# streamed to a temporary file); later runs fetch only changed records.
+enabled = true
+url = "https://osv-vulnerabilities.storage.googleapis.com"
+interval_secs = 14400
+ecosystems = ["debian", "ubuntu", "redhat", "rocky", "almalinux"]
+max_archive_bytes = 4294967296
+max_incremental_records = 3000
+
 [retention]
 # Days to keep history; 0 keeps it forever.
 audit_days = 400

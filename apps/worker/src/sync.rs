@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use invoker_config::IntelConfig;
-use invoker_cve_intelligence::fetch::{Fetched, Fetcher, Validators, decompress_limited};
+use invoker_cve_intelligence::fetch::{
+    Downloaded, Fetched, Fetcher, Validators, decompress_limited,
+};
+use invoker_cve_intelligence::osv::{self, Ecosystem, OsvAdvisory};
 use invoker_cve_intelligence::{Provider, epss, kev, nvd};
 use invoker_database::repo::cves;
 use serde_json::{Value, json};
@@ -43,7 +46,15 @@ impl Default for NvdOptions {
 
 impl Feed {
     pub fn from_config(cfg: &IntelConfig) -> Vec<Feed> {
-        vec![
+        let osv_feeds = Ecosystem::ALL.iter().map(|e| Feed {
+            provider: Provider::Osv(*e),
+            url: cfg.osv.url.clone(),
+            enabled: cfg.enabled
+                && cfg.osv.enabled
+                && cfg.osv.ecosystems.iter().any(|n| n == e.config_name()),
+            interval_secs: cfg.osv.interval_secs,
+        });
+        let mut feeds = vec![
             Feed {
                 provider: Provider::Kev,
                 url: cfg.kev.url.clone(),
@@ -62,9 +73,33 @@ impl Feed {
                 enabled: cfg.enabled && cfg.nvd.enabled,
                 interval_secs: cfg.nvd.interval_secs,
             },
-        ]
+        ];
+        feeds.extend(osv_feeds);
+        feeds
     }
 }
+
+/// OSV archive and incremental settings.
+#[derive(Clone)]
+pub struct OsvOptions {
+    pub max_archive_bytes: u64,
+    pub max_incremental_records: u32,
+    /// Pause between single-record downloads in incremental runs.
+    pub request_interval: Duration,
+}
+
+impl Default for OsvOptions {
+    fn default() -> Self {
+        Self {
+            max_archive_bytes: 4 * 1024 * 1024 * 1024,
+            max_incremental_records: 3000,
+            request_interval: Duration::from_millis(20),
+        }
+    }
+}
+
+/// Advisories applied per transaction.
+const OSV_BATCH: usize = 1000;
 
 /// Result of one successful run.
 #[derive(Debug, Clone)]
@@ -93,6 +128,7 @@ pub struct Syncer {
     /// Seconds after which a `running` claim is considered abandoned.
     pub lease_secs: i64,
     pub nvd: NvdOptions,
+    pub osv: OsvOptions,
 }
 
 impl Syncer {
@@ -177,6 +213,9 @@ impl Syncer {
         if feed.provider == Provider::Nvd {
             return self.run_nvd(feed, cursor).await;
         }
+        if let Provider::Osv(eco) = feed.provider {
+            return self.run_osv(feed, eco, cursor).await;
+        }
         let validators: Validators =
             serde_json::from_value(cursor.get("http").cloned().unwrap_or(Value::Null))
                 .unwrap_or_default();
@@ -205,7 +244,7 @@ impl Syncer {
         match feed.provider {
             Provider::Kev => self.apply_kev(&bytes, prev_version, validators).await,
             Provider::Epss => self.apply_epss(&bytes, prev_version, validators).await,
-            Provider::Nvd => unreachable!("handled above"),
+            Provider::Nvd | Provider::Osv(_) => unreachable!("handled above"),
         }
     }
 
@@ -430,6 +469,212 @@ impl Syncer {
         })
     }
 
+    /// OSV: the first run (or one after a long gap) loads `all.zip`; later
+    /// runs read `modified_id.csv` and fetch only the changed records.
+    /// Cursor: `{"mode":"incremental","last_modified":"<RFC 3339>"}`.
+    async fn run_osv(
+        &self,
+        feed: &Feed,
+        eco: Ecosystem,
+        cursor: Value,
+    ) -> anyhow::Result<RunOutcome> {
+        let since = cursor
+            .get("last_modified")
+            .and_then(Value::as_str)
+            .and_then(|s| {
+                time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
+            });
+        let Some(since) = since else {
+            return self.osv_full(feed, eco, false).await;
+        };
+        let index_url = eco.index_url(&feed.url);
+        let index = match self
+            .fetcher
+            .get(&index_url, &Validators::default())
+            .await
+            .context("downloading OSV index")?
+        {
+            Fetched::Body { bytes, .. } => {
+                String::from_utf8(bytes).context("OSV index is not UTF-8")?
+            }
+            Fetched::NotModified => bail!("unexpected 304 for OSV index"),
+        };
+        let changed = osv::modified_since(&index, since).context("parsing OSV index")?;
+        if changed.len() > self.osv.max_incremental_records as usize {
+            tracing::info!(
+                provider = feed.provider.code(),
+                changed = changed.len(),
+                "many changes; reloading archive"
+            );
+            return self.osv_full(feed, eco, true).await;
+        }
+        let newest = changed.first().map(|(t, _)| *t).unwrap_or(since);
+        let mut batch = Vec::new();
+        let mut totals = cves::OsvOutcome::default();
+        let (mut parsed, mut missing) = (0i64, 0u64);
+        for (n, (_, id)) in changed.iter().enumerate() {
+            let Some(url) = eco.record_url(&feed.url, id) else {
+                continue;
+            };
+            if n > 0 {
+                tokio::time::sleep(self.osv.request_interval).await;
+            }
+            match self.fetcher.get(&url, &Validators::default()).await {
+                Ok(Fetched::Body { bytes, .. }) => {
+                    parsed += 1;
+                    if let Some(a) =
+                        osv::parse_record(&bytes).with_context(|| format!("parsing {id}"))?
+                    {
+                        batch.push(a);
+                    }
+                }
+                // Index entries can outlive deleted records.
+                Err(invoker_cve_intelligence::fetch::FetchError::Status(404)) => missing += 1,
+                Ok(Fetched::NotModified) => {}
+                Err(e) => return Err(anyhow::Error::new(e).context(format!("downloading {id}"))),
+            }
+            if batch.len() >= OSV_BATCH {
+                self.apply_osv_batch(feed, &mut batch, true, &mut totals)
+                    .await?;
+            }
+        }
+        self.apply_osv_batch(feed, &mut batch, true, &mut totals)
+            .await?;
+        let version = rfc3339(newest);
+        Ok(RunOutcome {
+            records: Some(parsed),
+            data_version: Some(version.clone()),
+            cursor: json!({ "mode": "incremental", "last_modified": version }),
+            detail: json!({ "mode": "incremental", "changed_in_index": changed.len(), "missing": missing,
+                "outcome": totals }),
+            next_run_in_secs: None,
+        })
+    }
+
+    async fn osv_full(
+        &self,
+        feed: &Feed,
+        eco: Ecosystem,
+        record_changes: bool,
+    ) -> anyhow::Result<RunOutcome> {
+        let url = eco.archive_url(&feed.url);
+        let mut file = tempfile::tempfile().context("creating temporary file for OSV archive")?;
+        let size = match self
+            .fetcher
+            .download_to(
+                &url,
+                &Validators::default(),
+                &mut file,
+                self.osv.max_archive_bytes,
+            )
+            .await
+            .context("downloading OSV archive")?
+        {
+            Downloaded::Written { bytes, .. } => bytes,
+            Downloaded::NotModified => bail!("unexpected 304 for OSV archive"),
+        };
+        // Parse on a blocking thread; apply batches here as they arrive.
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<OsvAdvisory>>(2);
+        let reader = tokio::task::spawn_blocking(move || -> anyhow::Result<(usize, usize)> {
+            let mut batch = Vec::with_capacity(OSV_BATCH);
+            let mut errors = 0usize;
+            let total = osv::for_each_record(std::io::BufReader::new(file), |bytes| {
+                match osv::parse_record(bytes) {
+                    Ok(Some(a)) => batch.push(a),
+                    Ok(None) => {}
+                    Err(e) => {
+                        errors += 1;
+                        tracing::debug!(error = %e, "skipping invalid OSV record");
+                    }
+                }
+                if batch.len() >= OSV_BATCH && tx.blocking_send(std::mem::take(&mut batch)).is_err()
+                {
+                    return Err(invoker_cve_intelligence::ParseError::Malformed(
+                        "consumer stopped".into(),
+                    ));
+                }
+                Ok(())
+            })?;
+            if !batch.is_empty() {
+                let _ = tx.blocking_send(batch);
+            }
+            Ok((total, errors))
+        });
+        let mut totals = cves::OsvOutcome::default();
+        let mut newest: Option<time::OffsetDateTime> = None;
+        let mut kept = 0i64;
+        while let Some(mut batch) = rx.recv().await {
+            kept += batch.len() as i64;
+            newest = newest.max(batch.iter().map(|a| a.modified).max());
+            self.apply_osv_batch(feed, &mut batch, record_changes, &mut totals)
+                .await?;
+        }
+        let (total, errors) = reader.await.context("archive reader panicked")??;
+        if total == 0 {
+            bail!("OSV archive contains no records");
+        }
+        if errors * 100 > total {
+            bail!("{errors} of {total} OSV records failed validation");
+        }
+        let newest = newest.context("archive has no records for supported releases")?;
+        let version = rfc3339(newest);
+        Ok(RunOutcome {
+            records: Some(kept),
+            data_version: Some(version.clone()),
+            cursor: json!({ "mode": "incremental", "last_modified": version }),
+            detail: json!({ "mode": "full", "archive_bytes": size, "archive_records": total,
+                "invalid_records": errors, "outcome": totals }),
+            next_run_in_secs: None,
+        })
+    }
+
+    async fn apply_osv_batch(
+        &self,
+        feed: &Feed,
+        batch: &mut Vec<OsvAdvisory>,
+        record_changes: bool,
+        totals: &mut cves::OsvOutcome,
+    ) -> anyhow::Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let rows: Vec<cves::OsvRecord<'_>> = batch
+            .iter()
+            .map(|a| cves::OsvRecord {
+                id: &a.id,
+                summary: a.summary.as_deref(),
+                details: a.details.as_deref(),
+                url: a.url.as_deref(),
+                severity: a.severity,
+                published: a.published,
+                modified: a.modified,
+                withdrawn: a.withdrawn,
+                cve_ids: &a.cve_ids,
+                packages: a
+                    .affected
+                    .iter()
+                    .map(|p| cves::OsvPackage {
+                        distro: p.distro,
+                        distro_version: &p.distro_version,
+                        package: &p.package,
+                        fixed_version: p.fixed.as_deref(),
+                    })
+                    .collect(),
+            })
+            .collect();
+        let mut tx = self.pool.begin().await?;
+        let o = cves::apply_osv(&mut tx, feed.provider.code(), &rows, record_changes).await?;
+        tx.commit().await?;
+        totals.changed += o.changed;
+        totals.new_advisories += o.new_advisories;
+        totals.withdrawn += o.withdrawn;
+        totals.packages += o.packages;
+        totals.new_fixes += o.new_fixes;
+        drop(rows);
+        batch.clear();
+        Ok(())
+    }
+
     /// Force an immediate run of one provider (CLI `sync`).
     pub async fn run_now(&self, feed: &Feed) -> anyhow::Result<RunOutcome> {
         if !cves::request_sync(&self.pool, feed.provider.code()).await? {
@@ -510,4 +755,9 @@ fn nvd_record(c: &nvd::NvdCve) -> cves::NvdRecord<'_> {
             })
             .collect(),
     }
+}
+
+fn rfc3339(t: time::OffsetDateTime) -> String {
+    t.format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
 }

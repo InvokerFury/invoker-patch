@@ -29,5 +29,10 @@ history) must document retention here before they merge.
 - `cve_history` grows only with material changes, so its volume is small
   (KEV adds a few entries a week; large EPSS moves are rare).
 - `cve_sources` has one row per provider.
+- `vendor_advisories` and `advisory_packages` mirror the vendors' current
+  data (about 180k advisories and 4M package rows with all five ecosystems
+  enabled). Rows are replaced in place when a vendor changes an advisory and
+  are not purged; disable unused ecosystems with `intel.osv.ecosystems` to
+  save space (Ubuntu alone is about 3.5M rows).
 - `cve_references` holds at most 100 rows per CVE and is replaced when NVD
   modifies the CVE (roughly 1 to 2 million rows in total).
