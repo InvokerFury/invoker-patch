@@ -84,8 +84,8 @@ What these numbers say:
   of (CVE, package) findings, many of them without a fix yet. At about 7 MB of
   findings and evidence per host, 5,000 such hosts need roughly 35-40 GB for
   findings alone. Plan PostgreSQL storage for that; resolved
-  findings are purged after `retention.inventory_history_days`. RHEL-family hosts usually have far
-  fewer open findings because their advisories list only fixed problems.
+  findings are purged after `retention.inventory_history_days`. Other distributions were not measured;
+  the count depends on how many unfixed problems their advisories list.
 - **Assessment time scales with hosts, about 0.5-1 s per host per worker.** A
   full re-assessment (it runs after a vendor advisory sync that changed data) of 5,000 hosts takes
   about 40 minutes with one worker. Several workers share the queue safely
