@@ -45,29 +45,7 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
     })?;
     let format = pm.format();
 
-    let (mut packages, bad) = match format {
-        PackageFormat::Rpm => {
-            let out = exec::run("rpm", &["-qa", "--qf", rpm::RPM_QUERY_FORMAT], timeout).await?;
-            if out.status != 0 {
-                bail!("rpm -qa exited with status {}", out.status);
-            }
-            rpm::parse_rpm_qa(&out.stdout)
-        }
-        PackageFormat::Deb => {
-            let out =
-                exec::run("dpkg-query", &["-W", "-f", deb::DPKG_QUERY_FORMAT], timeout).await?;
-            if out.status != 0 {
-                bail!("dpkg-query exited with status {}", out.status);
-            }
-            deb::parse_dpkg_query(&out.stdout)
-        }
-    };
-    if bad > 0 {
-        tracing::warn!(lines = bad, "skipped unparseable package lines");
-    }
-    if packages.is_empty() {
-        bail!("package query returned no installed packages");
-    }
+    let mut packages = installed_packages(format, timeout).await?;
     if packages.len() > MAX_PACKAGES {
         tracing::warn!(
             count = packages.len(),
@@ -121,6 +99,37 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
         .validate()
         .context("collected inventory failed validation")?;
     Ok(report)
+}
+
+/// Installed packages from the local package database (rpm or dpkg).
+pub async fn installed_packages(
+    format: PackageFormat,
+    timeout: Duration,
+) -> anyhow::Result<Vec<Package>> {
+    let (packages, bad) = match format {
+        PackageFormat::Rpm => {
+            let out = exec::run("rpm", &["-qa", "--qf", rpm::RPM_QUERY_FORMAT], timeout).await?;
+            if out.status != 0 {
+                bail!("rpm -qa exited with status {}", out.status);
+            }
+            rpm::parse_rpm_qa(&out.stdout)
+        }
+        PackageFormat::Deb => {
+            let out =
+                exec::run("dpkg-query", &["-W", "-f", deb::DPKG_QUERY_FORMAT], timeout).await?;
+            if out.status != 0 {
+                bail!("dpkg-query exited with status {}", out.status);
+            }
+            deb::parse_dpkg_query(&out.stdout)
+        }
+    };
+    if bad > 0 {
+        tracing::warn!(lines = bad, "skipped unparseable package lines");
+    }
+    if packages.is_empty() {
+        bail!("package query returned no installed packages");
+    }
+    Ok(packages)
 }
 
 /// Debian: the `reboot-required` flag file written by update-notifier and

@@ -34,6 +34,10 @@ pub mod paths {
     pub const HEARTBEAT: &str = "/agent/v1/heartbeat";
     pub const INVENTORY: &str = "/agent/v1/inventory";
     pub const RENEW: &str = "/agent/v1/certificate/renew";
+    /// POST, empty body: returns the next signed job or `null`.
+    pub const JOBS_NEXT: &str = "/agent/v1/jobs/next";
+    /// POST a [`crate::jobs::JobResult`].
+    pub const JOB_RESULT: &str = "/agent/v1/jobs/result";
     /// Enrollment happens on the public API (no client certificate yet).
     pub const ENROLL: &str = "/api/v1/agents/enroll";
 }

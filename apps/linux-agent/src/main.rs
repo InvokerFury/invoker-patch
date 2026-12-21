@@ -1,8 +1,10 @@
 //! Invoker Patch Linux agent.
 //!
 //! Outbound-only: it enrolls once over HTTPS, then reports heartbeats and
-//! package inventory over mutual TLS. It never accepts inbound connections
-//! and never runs commands received from the network (ADR-0004).
+//! package inventory over mutual TLS. It never accepts inbound connections.
+//! The only work it takes from the server are signed, typed jobs (dry-run,
+//! apply, refresh metadata, authorized reboot); there is no command or shell
+//! operation (ADR-0004).
 
 mod client;
 mod collect;
@@ -10,6 +12,8 @@ mod config;
 mod daemon;
 mod enroll;
 mod exec;
+mod jobs;
+mod patch;
 mod state;
 
 use std::path::PathBuf;
@@ -58,6 +62,65 @@ enum Command {
     Collect,
     /// Show enrollment state.
     Status,
+    /// Simulate updates on this host and print the plan as JSON. Changes no
+    /// packages (APT and DNF may refresh their metadata caches).
+    Plan {
+        #[command(flatten)]
+        select: Select,
+    },
+    /// Run one signed job handed over by the agent service. Used by the
+    /// `invoker-agent-exec@.service` unit; verifies the job again.
+    #[command(hide = true)]
+    ExecJob { id: uuid::Uuid },
+    /// Apply updates on this host, but only if a fresh simulation matches the
+    /// plan digest printed by `plan`. Same effect as running the package
+    /// manager as root; intended for operators and CI tests.
+    Apply {
+        #[command(flatten)]
+        select: Select,
+        /// Digest of the reviewed plan.
+        #[arg(long)]
+        expected_plan: String,
+        /// Allow the transaction to remove packages.
+        #[arg(long)]
+        allow_removals: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct Select {
+    /// all, security, packages (with --package) or advisories (with --advisory).
+    #[arg(long, default_value = "security")]
+    selection: String,
+    #[arg(long = "package")]
+    packages: Vec<String>,
+    #[arg(long = "advisory")]
+    advisories: Vec<String>,
+}
+
+impl Select {
+    fn parse(self) -> anyhow::Result<invoker_agent_protocol::jobs::PackageSelection> {
+        use invoker_agent_protocol::jobs::{AdvisoryId, PackageName, PackageSelection};
+        Ok(match self.selection.as_str() {
+            "all" => PackageSelection::All,
+            "security" => PackageSelection::SecurityOnly,
+            "packages" => PackageSelection::Packages {
+                names: self
+                    .packages
+                    .into_iter()
+                    .map(PackageName::try_from)
+                    .collect::<Result<_, _>>()?,
+            },
+            "advisories" => PackageSelection::Advisories {
+                ids: self
+                    .advisories
+                    .into_iter()
+                    .map(AdvisoryId::try_from)
+                    .collect::<Result<_, _>>()?,
+            },
+            other => anyhow::bail!("unknown selection {other:?}"),
+        })
+    }
 }
 
 fn main() -> anyhow::Result<()> {
@@ -67,6 +130,8 @@ fn main() -> anyhow::Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .with_target(false)
+        // stdout carries JSON output (collect, plan, apply).
+        .with_writer(std::io::stderr)
         .init();
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -117,6 +182,54 @@ fn main() -> anyhow::Result<()> {
                 .await
             }
             Command::Run => daemon::run(cfg).await,
+            Command::ExecJob { id } => {
+                let st = state::State::load(&cfg.state_dir).context("agent is not enrolled")?;
+                jobs::exec_unit(
+                    &st.dir,
+                    id,
+                    st.identity.config.job_signing_key.as_deref(),
+                    st.identity.agent_id,
+                    cfg.command_timeout(),
+                )
+                .await
+            }
+            Command::Plan { select } => {
+                let op = invoker_agent_protocol::jobs::Operation::DryRun {
+                    selection: select.parse()?,
+                };
+                print_outcome(jobs::execute(&op, cfg.command_timeout()).await)
+            }
+            Command::Apply {
+                select,
+                expected_plan,
+                allow_removals,
+            } => {
+                let op = invoker_agent_protocol::jobs::Operation::Apply {
+                    selection: select.parse()?,
+                    expected_plan,
+                    allow_removals,
+                };
+                print_outcome(jobs::execute(&op, cfg.command_timeout()).await)
+            }
         }
     })
+}
+
+fn print_outcome(o: patch::Outcome) -> anyhow::Result<()> {
+    let ok = o.outcome == Some(invoker_agent_protocol::jobs::JobOutcome::Succeeded);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "outcome": o.outcome,
+            "exit_code": o.exit_code,
+            "plan": o.plan,
+            "transaction": o.transaction,
+            "error": o.error,
+        }))?
+    );
+    if ok {
+        Ok(())
+    } else {
+        anyhow::bail!("operation did not succeed")
+    }
 }

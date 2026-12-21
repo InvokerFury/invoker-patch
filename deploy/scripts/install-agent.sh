@@ -34,6 +34,7 @@ install -m 0755 "$BINARY" /usr/local/bin/invoker-agent
 install -d -m 0755 /etc/invoker-agent
 [ -f /etc/invoker-agent/agent.toml ] || install -m 0644 "$SRC_DIR/../agent/agent.example.toml" /etc/invoker-agent/agent.toml
 install -m 0644 "$SRC_DIR/../systemd/invoker-agent.service" /etc/systemd/system/invoker-agent.service
+install -m 0644 "$SRC_DIR/../systemd/invoker-agent-exec@.service" /etc/systemd/system/invoker-agent-exec@.service
 
 set -- --server "$SERVER" --ca-fingerprint "$FINGERPRINT"
 [ -n "$API_CA" ] && set -- "$@" --api-ca-file "$API_CA"

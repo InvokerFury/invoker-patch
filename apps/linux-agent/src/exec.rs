@@ -52,3 +52,115 @@ pub async fn run(
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
     })
 }
+
+/// One argument of a package-manager command. Only string literals and
+/// values that passed type validation exist, so nothing received from the
+/// network can become an option, a glob or a shell word (there is no shell).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Arg {
+    Lit(&'static str),
+    /// Validated package name; never starts with `-`.
+    Package(invoker_agent_protocol::jobs::PackageName),
+    /// `--advisories=ID,ID`, from validated advisory ids.
+    Advisories(Vec<invoker_agent_protocol::jobs::AdvisoryId>),
+    /// A number, e.g. minutes for `shutdown -r +N`.
+    PlusMinutes(u32),
+    /// `invoker-agent-exec@<job id>.service`.
+    ExecUnit(uuid::Uuid),
+}
+
+impl Arg {
+    fn render(&self) -> String {
+        match self {
+            Arg::Lit(s) => (*s).to_owned(),
+            Arg::Package(p) => p.as_str().to_owned(),
+            Arg::Advisories(ids) => format!(
+                "--advisories={}",
+                ids.iter().map(|i| i.as_str()).collect::<Vec<_>>().join(",")
+            ),
+            Arg::PlusMinutes(n) => format!("+{n}"),
+            Arg::ExecUnit(id) => format!("invoker-agent-exec@{id}.service"),
+        }
+    }
+}
+
+pub fn render(args: &[Arg]) -> Vec<String> {
+    args.iter().map(Arg::render).collect()
+}
+
+pub struct FullOutput {
+    pub status: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Run a package-manager command with typed arguments and fixed extra
+/// environment. With `timeout: None` the command is never killed: stopping
+/// rpm or dpkg in the middle of a transaction can leave the package database
+/// inconsistent, so applies run to completion.
+pub async fn run_typed(
+    program: &'static str,
+    args: &[Arg],
+    env: &[(&'static str, &'static str)],
+    timeout: Option<Duration>,
+) -> anyhow::Result<FullOutput> {
+    let path = which(program).with_context(|| format!("{program} not found"))?;
+    let mut cmd = Command::new(&path);
+    cmd.args(render(args))
+        .env_clear()
+        .env("PATH", SEARCH_PATH)
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    // Killed on timeout only when a timeout is given.
+    cmd.kill_on_drop(timeout.is_some());
+    let child = cmd.spawn().with_context(|| format!("starting {program}"))?;
+    let out = match timeout {
+        Some(t) => match tokio::time::timeout(t, child.wait_with_output()).await {
+            Ok(r) => r.with_context(|| format!("running {program}"))?,
+            Err(_) => bail!("{program} timed out after {}s", t.as_secs()),
+        },
+        None => child
+            .wait_with_output()
+            .await
+            .with_context(|| format!("running {program}"))?,
+    };
+    Ok(FullOutput {
+        status: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use invoker_agent_protocol::jobs::{AdvisoryId, PackageName};
+
+    #[test]
+    fn typed_arguments_render_without_interpretation() {
+        let args = [
+            Arg::Lit("upgrade"),
+            Arg::Package(PackageName::try_from("openssl-libs".to_owned()).expect("name")),
+            Arg::Advisories(vec![
+                AdvisoryId::try_from("RHSA-2024:1234".to_owned()).expect("id"),
+                AdvisoryId::try_from("RLSA-2024:9".to_owned()).expect("id"),
+            ]),
+            Arg::PlusMinutes(2),
+        ];
+        assert_eq!(
+            render(&args),
+            [
+                "upgrade",
+                "openssl-libs",
+                "--advisories=RHSA-2024:1234,RLSA-2024:9",
+                "+2"
+            ]
+        );
+    }
+}
