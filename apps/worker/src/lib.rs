@@ -9,6 +9,7 @@
 //! ([`assess`]), rolls out approved patch jobs ([`patching`]) and applies
 //! data retention to historical tables.
 
+pub mod alerting;
 pub mod assess;
 pub mod health;
 pub mod notify;

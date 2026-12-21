@@ -352,6 +352,8 @@ pub struct RetentionConfig {
     pub inventory_history_days: u32,
     /// Material CVE changes (KEV, EPSS, severity). 0 keeps them forever.
     pub cve_history_days: u32,
+    /// Resolved alerts and their delivery history. 0 keeps them forever.
+    pub alerts_days: u32,
     /// Seconds between retention passes.
     pub interval_secs: u32,
 }
@@ -362,6 +364,7 @@ impl Default for RetentionConfig {
             audit_days: 400,
             inventory_history_days: 365,
             cve_history_days: 730,
+            alerts_days: 180,
             interval_secs: 6 * 3600,
         }
     }
@@ -458,6 +461,9 @@ pub struct NotificationConfig {
     pub telegram_api_url: String,
     /// Timeout for one send.
     pub send_timeout_secs: u64,
+    /// Raise a "likely to be exploited" alert for open findings whose CVE
+    /// has an EPSS probability at or above this (0..1).
+    pub epss_alert_threshold: f64,
 }
 
 impl Default for NotificationConfig {
@@ -470,6 +476,7 @@ impl Default for NotificationConfig {
             public_url: String::new(),
             telegram_api_url: "https://api.telegram.org".into(),
             send_timeout_secs: 30,
+            epss_alert_threshold: 0.5,
         }
     }
 }
@@ -545,6 +552,9 @@ impl AppConfig {
             && !n.public_url.starts_with("http://")
         {
             return invalid("notifications.public_url must be an http(s) URL");
+        }
+        if !(n.epss_alert_threshold > 0.0 && n.epss_alert_threshold <= 1.0) {
+            return invalid("notifications.epss_alert_threshold must be in (0, 1]");
         }
         if !(5..=1440).contains(&self.patching.dry_run_deadline_minutes) {
             return invalid("patching.dry_run_deadline_minutes must be between 5 and 1440");

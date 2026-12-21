@@ -7,7 +7,7 @@ use invoker_config::AppConfig;
 use invoker_cve_intelligence::Provider;
 use invoker_cve_intelligence::fetch::Fetcher;
 use invoker_worker::sync::{NvdOptions, OsvOptions};
-use invoker_worker::{Feed, Syncer, assess, health, notify, patching, retention, sync};
+use invoker_worker::{Feed, Syncer, alerting, assess, health, notify, patching, retention, sync};
 
 #[derive(Parser)]
 #[command(
@@ -155,6 +155,11 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 None
             };
+            let scanner = tokio::spawn(alerting::run_loop(
+                pool.clone(),
+                cfg.notifications.epss_alert_threshold,
+                stop_rx.clone(),
+            ));
             let retention = tokio::spawn(retention::run_loop(
                 pool.clone(),
                 cfg.retention.clone(),
@@ -165,6 +170,7 @@ async fn main() -> anyhow::Result<()> {
             let _ = scheduler.await;
             let _ = assessor.await;
             let _ = rollout.await;
+            let _ = scanner.await;
             if let Some(n) = notifier {
                 let _ = n.await;
             }

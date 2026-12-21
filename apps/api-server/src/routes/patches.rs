@@ -450,6 +450,25 @@ pub async fn start(
             .details(serde_json::json!({ "hosts": hosts })),
     )
     .await?;
+    let name: String = sqlx::query_scalar("SELECT name FROM patch_jobs WHERE id = $1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    invoker_database::repo::alerts::emit(
+        &mut tx,
+        &invoker_database::repo::alerts::NewEvent {
+            kind: "patch.started".into(),
+            severity: "info".into(),
+            dedup_key: format!("patch.started:{id}"),
+            title: format!("Patch job \"{name}\" started"),
+            summary: format!("Started by {} on {hosts} host(s).", principal.user.username),
+            details: serde_json::json!({ "job": name, "hosts": hosts }),
+            patch_job_id: Some(id),
+            informational: true,
+            ..Default::default()
+        },
+    )
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

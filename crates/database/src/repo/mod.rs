@@ -8,6 +8,7 @@ pub mod inventory;
 pub mod patch_runs;
 pub mod patches;
 pub mod roles;
+pub mod rules;
 pub mod sessions;
 pub mod users;
 pub mod vulns;

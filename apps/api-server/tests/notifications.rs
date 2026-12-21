@@ -360,3 +360,213 @@ async fn deliveries_and_dead_letter_requeue(pool: PgPool) {
     .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn alert_rules_and_feed(pool: PgPool) {
+    let (h, app, _) = setup(&pool, true).await;
+    let (_, ch) = call(
+        &h,
+        &app,
+        "POST",
+        "/api/v1/notification-channels",
+        Some(json!({
+            "name": "SecOps", "settings": {"kind": "telegram", "chat_id": "-1001"}, "secret": TOKEN
+        })),
+    )
+    .await;
+    let ch = ch["id"].as_str().expect("id").to_owned();
+
+    let (s, kinds) = call(&h, &app, "GET", "/api/v1/alert-kinds", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(
+        kinds
+            .as_array()
+            .expect("kinds")
+            .iter()
+            .any(|k| k["kind"] == "vulnerability.kev")
+    );
+
+    // Validation.
+    for (body, why) in [
+        (
+            json!({"name": "r", "min_severity": "high", "channel_ids": []}),
+            "no channel",
+        ),
+        (
+            json!({"name": "r", "min_severity": "urgent", "channel_ids": [ch]}),
+            "severity",
+        ),
+        (
+            json!({"name": "r", "min_severity": "high", "channel_ids": [ch], "event_kinds": ["rm.rf"]}),
+            "kind",
+        ),
+        (
+            json!({"name": "r", "min_severity": "high", "channel_ids": [uuid::Uuid::new_v4()]}),
+            "unknown channel",
+        ),
+        (
+            json!({"name": "r", "min_severity": "high", "channel_ids": [ch], "escalate_after_minutes": 30}),
+            "escalation channels",
+        ),
+        (
+            json!({"name": "r", "min_severity": "high", "channel_ids": [ch], "escalate_after_minutes": 1, "escalation_channel_ids": [ch]}),
+            "minutes",
+        ),
+    ] {
+        let (s, b) = call(&h, &app, "POST", "/api/v1/alert-rules", Some(body)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{why}: {b}");
+    }
+    let (s, rule) = call(
+        &h,
+        &app,
+        "POST",
+        "/api/v1/alert-rules",
+        Some(json!({
+            "name": "Critical to SecOps", "min_severity": "critical", "channel_ids": [ch, ch],
+            "event_kinds": ["vulnerability.kev", "patch.failed"],
+            "escalate_after_minutes": 60, "escalation_channel_ids": [ch]
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{rule}");
+    assert_eq!(
+        rule["channel_ids"].as_array().expect("c").len(),
+        1,
+        "deduplicated"
+    );
+    let rid = rule["id"].as_str().expect("id").to_owned();
+    let (s, _) = call(
+        &h,
+        &app,
+        "POST",
+        "/api/v1/alert-rules",
+        Some(json!({
+            "name": "Critical to SecOps", "min_severity": "high", "channel_ids": [ch]
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, rule) = call(
+        &h,
+        &app,
+        "PUT",
+        &format!("/api/v1/alert-rules/{rid}"),
+        Some(json!({
+            "name": "Critical to SecOps", "min_severity": "high", "channel_ids": [ch],
+            "muted_until": "2030-01-01T00:00:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{rule}");
+    assert_eq!(rule["muted_until"], "2030-01-01T00:00:00Z");
+    assert_eq!(rule["escalate_after_minutes"], Value::Null);
+
+    // The feed and acknowledgement.
+    let mut tx = pool.begin().await.expect("tx");
+    let id = alerts::emit(
+        &mut tx,
+        &NewEvent {
+            kind: "vulnerability.kev".into(),
+            severity: "critical".into(),
+            dedup_key: "kev:web01".into(),
+            title: "web01: 1 actively exploited vulnerability".into(),
+            summary: "CVE-2024-3094".into(),
+            details: json!({}),
+            ..NewEvent::default()
+        },
+    )
+    .await
+    .expect("emit")
+    .id();
+    tx.commit().await.expect("commit");
+    let (_, sum) = call(&h, &app, "GET", "/api/v1/alerts/summary", None).await;
+    assert_eq!(sum, json!([{"severity": "critical", "count": 1}]));
+    let (_, page) = call(
+        &h,
+        &app,
+        "GET",
+        "/api/v1/alerts?state=open&min_severity=high",
+        None,
+    )
+    .await;
+    assert_eq!(page["total"], 1);
+    assert_eq!(
+        page["items"][0]["title"],
+        "web01: 1 actively exploited vulnerability"
+    );
+
+    // A read-only auditor sees alerts but cannot silence them.
+    let auditor: uuid::Uuid = sqlx::query_scalar("SELECT id FROM roles WHERE name = 'auditor'")
+        .fetch_one(&pool)
+        .await
+        .expect("role");
+    let (s, u) = call(
+        &h,
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(json!({
+            "username": "auditor1", "password": "Read-Only-Battery-Staple-9", "role_ids": [auditor]
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{u}");
+    sqlx::query("UPDATE users SET must_change_password = false WHERE username = 'auditor1'")
+        .execute(&pool)
+        .await
+        .expect("pw");
+    let (ac, acsrf) = common::login(&app, "auditor1", "Read-Only-Battery-Staple-9").await;
+    let (s, _) = json_req(&app, "GET", "/api/v1/alerts", None, Some((&ac, &acsrf))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = json_req(
+        &app,
+        "POST",
+        &format!("/api/v1/alerts/{id}/acknowledge"),
+        None,
+        Some((&ac, &acsrf)),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = json_req(
+        &app,
+        "POST",
+        "/api/v1/alert-rules",
+        Some(json!({
+            "name": "x", "min_severity": "high", "channel_ids": [ch]
+        })),
+        Some((&ac, &acsrf)),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    let (s, _) = call(
+        &h,
+        &app,
+        "POST",
+        &format!("/api/v1/alerts/{id}/acknowledge"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = call(
+        &h,
+        &app,
+        "POST",
+        &format!("/api/v1/alerts/{id}/acknowledge"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (_, page) = call(&h, &app, "GET", "/api/v1/alerts?state=acknowledged", None).await;
+    assert_eq!(page["items"][0]["acknowledged_by_name"], "admin");
+
+    let (s, _) = call(
+        &h,
+        &app,
+        "DELETE",
+        &format!("/api/v1/alert-rules/{rid}"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+}

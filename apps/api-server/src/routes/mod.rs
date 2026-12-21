@@ -4,6 +4,7 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::state::AppState;
 
+pub mod alerts;
 pub mod audit;
 pub mod auth;
 pub mod health;
@@ -84,6 +85,18 @@ pub fn api_v1() -> Router<AppState> {
             "/maintenance-windows/{id}",
             put(patches::update_window).delete(patches::delete_window),
         )
+        .route("/alert-kinds", get(alerts::kinds))
+        .route(
+            "/alert-rules",
+            get(alerts::list_rules).post(alerts::create_rule),
+        )
+        .route(
+            "/alert-rules/{id}",
+            put(alerts::update_rule).delete(alerts::delete_rule),
+        )
+        .route("/alerts", get(alerts::list_alerts))
+        .route("/alerts/summary", get(alerts::alert_summary))
+        .route("/alerts/{id}/acknowledge", post(alerts::acknowledge))
         .route(
             "/notification-channels",
             get(notifications::list_channels).post(notifications::create_channel),

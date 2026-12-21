@@ -103,3 +103,71 @@ send_timeout_secs = 30
 | `invoker_notifications_sent_total{channel}` | Messages delivered |
 | `invoker_notifications_failed_total{channel,status}` | Failed attempts (`failed` = will retry, `dead`) |
 | `invoker_notification_deliveries{status}` | Deliveries by status (alert on `dead` > 0) |
+
+## What raises alerts
+
+| Kind | When | Severity | Lifecycle |
+|---|---|---|---|
+| `vulnerability.kev` | A host has open findings whose CVE is in CISA KEV | critical | Problem |
+| `vulnerability.critical` | A host has open findings with critical platform risk | critical | Problem |
+| `vulnerability.epss` | A host has open findings with EPSS ≥ `epss_alert_threshold` | high | Problem |
+| `vulnerability.sla_overdue` | A host has open findings past their remediation target | highest among them | Problem |
+| `host.reboot_required` | A host reports a pending reboot | medium | Problem |
+| `vulnerability.new` | New findings on a host (since the last scan) | highest among them | Fact |
+| `vulnerability.fix_available` | A fix became available for open findings | highest among them | Fact |
+| `vulnerability.remediated` | Findings confirmed fixed by a new assessment | highest among them | Fact |
+| `patch.started` | A patch job was started | info | Fact |
+| `patch.completed` | Every host was patched and verified | info | Fact |
+| `patch.failed` | A job failed or completed with failures | high | Fact |
+| `patch.cancelled` | A job was cancelled | low | Fact |
+| `patch.verification_failed` | A host's packages do not match its approved plan after patching | high | Problem |
+
+`GET /api/v1/alert-kinds` lists them.
+
+**Problems** are kept as one open alert per host and kind, listing the
+affected CVEs. The scanner (every minute) compares the current state with
+the open alert:
+
+- unchanged: nothing is sent, however often inventories arrive;
+- grown (a CVE was added to KEV, a new critical finding): the alert is
+  replaced by a new one, which is sent, with the new CVEs named first;
+- shrunk: the alert is updated in place, nothing is sent;
+- empty: the alert is resolved and a recovery is sent to the channels that
+  received it.
+
+A newly enrolled host therefore produces one message per kind, not one per
+CVE. A patch job's verification failure stays open until acknowledged.
+
+**Facts** are sent once. Vulnerability facts are collected per host over a
+time window that trails the clock by two minutes, so findings written by an
+assessment still in progress are picked up by the next window instead of
+being missed. A fix that happened before alerting was installed is not
+announced.
+
+Patch job alerts are written in the same transaction as the job change.
+Vulnerability alerts are written in one transaction with the scanner's
+watermark, so a crash repeats a window rather than losing it.
+
+## Alert rules
+
+A rule sends matching alerts to 1–20 channels:
+
+| Field | Meaning |
+|---|---|
+| `event_kinds` | Kinds to send; empty means all |
+| `min_severity` | Lowest severity sent (`info` … `critical`) |
+| `criticalities` | Host criticalities (business criticality); empty means any |
+| `agent_ids` | Specific hosts; empty means any |
+| `kev_only` | Only alerts about CISA KEV vulnerabilities |
+| `notify_recovery` | Also send the recovery when a problem ends |
+| `escalate_after_minutes` + `escalation_channel_ids` | Still open (not acknowledged or resolved) after this delay: notify these channels too, once |
+| `muted_until` | Suppress until then: alerts are recorded (`suppressed` in the history) but not sent; use it for maintenance |
+
+An alert that matches several rules is sent to each channel once.
+Acknowledging an alert (`POST /api/v1/alerts/{id}/acknowledge`) stops its
+escalation; it needs `vulnerabilities.triage` or `patches.execute`, so
+read-only auditors cannot silence alerts. Every alert, sent or not, is
+listed under *Notifications → Alerts* (`GET /api/v1/alerts`).
+
+Resolved alerts and their delivery history are deleted after
+`retention.alerts_days` (default 180).
