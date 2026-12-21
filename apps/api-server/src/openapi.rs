@@ -23,6 +23,8 @@ use crate::routes;
         routes::hosts::create_token, routes::hosts::list_tokens, routes::hosts::revoke_token,
         routes::intel::sources, routes::intel::request_sync, routes::intel::summary,
         routes::intel::list, routes::intel::get,
+        routes::vulns::summary, routes::vulns::host_findings, routes::vulns::request_assessment,
+        routes::vulns::affected_hosts,
         crate::agent_channel::enroll,
     ),
     modifiers(&Security),
@@ -33,6 +35,7 @@ use crate::routes;
         (name = "audit", description = "Audit trail"),
         (name = "hosts", description = "Hosts, package inventory and enrollment tokens"),
         (name = "intel", description = "CVE intelligence and source freshness"),
+        (name = "vulnerabilities", description = "Vulnerability assessments of hosts"),
         (name = "agents", description = "Agent enrollment (token-authenticated)"),
         (name = "health", description = "Probes"),
     )

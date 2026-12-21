@@ -109,6 +109,7 @@ mod tests {
             repository: None,
             installed_at: None,
             source_name: None,
+            source_version: None,
         }
     }
 

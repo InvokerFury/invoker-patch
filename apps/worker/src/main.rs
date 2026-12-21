@@ -7,13 +7,13 @@ use invoker_config::AppConfig;
 use invoker_cve_intelligence::Provider;
 use invoker_cve_intelligence::fetch::Fetcher;
 use invoker_worker::sync::{NvdOptions, OsvOptions};
-use invoker_worker::{Feed, Syncer, health, retention, sync};
+use invoker_worker::{Feed, Syncer, assess, health, retention, sync};
 
 #[derive(Parser)]
 #[command(
     name = "invoker-worker",
     version,
-    about = "Invoker Patch background worker"
+    about = "Invoker Patch background worker: CVE intelligence sync and vulnerability assessment"
 )]
 struct Cli {
     /// Optional TOML configuration file. Environment variables (INVOKER_*) override it.
@@ -30,6 +30,11 @@ enum Command {
     /// Synchronise one provider now and exit (`cisa_kev`, `first_epss`, `nvd`, `osv_debian`, `osv_ubuntu`,
     /// `osv_redhat`, `osv_rocky`, `osv_almalinux`).
     Sync { provider: String },
+    /// Assess every host that is due (or all hosts with `--all`) now and exit.
+    Assess {
+        #[arg(long)]
+        all: bool,
+    },
     /// Validate configuration and exit.
     CheckConfig,
 }
@@ -101,6 +106,14 @@ async fn main() -> anyhow::Result<()> {
             );
             Ok(())
         }
+        Command::Assess { all } => {
+            if all {
+                invoker_database::repo::vulns::request_all(&pool).await?;
+            }
+            let hosts = assess::drain(&pool).await?;
+            println!("assessed {hosts} host(s)");
+            Ok(())
+        }
         Command::Run => {
             let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
             let listener = tokio::net::TcpListener::bind(intel.worker_bind)
@@ -116,6 +129,7 @@ async fn main() -> anyhow::Result<()> {
                     .into_future(),
             );
             let scheduler = tokio::spawn(sync::run_scheduler(syncer, feeds, stop_rx.clone()));
+            let assessor = tokio::spawn(assess::run_loop(pool.clone(), stop_rx.clone()));
             let retention = tokio::spawn(retention::run_loop(
                 pool.clone(),
                 cfg.retention.clone(),
@@ -124,6 +138,7 @@ async fn main() -> anyhow::Result<()> {
             shutdown_signal().await;
             let _ = stop_tx.send(true);
             let _ = scheduler.await;
+            let _ = assessor.await;
             let _ = retention.await;
             health.await??;
             pool.close().await;

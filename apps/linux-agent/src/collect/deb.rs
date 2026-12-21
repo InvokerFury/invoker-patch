@@ -4,8 +4,7 @@ use invoker_package_inventory::{Package, dpkg};
 
 /// Format string passed to `dpkg-query -W -f`. Tab separated so names and
 /// versions (which never contain tabs) split unambiguously.
-pub const DPKG_QUERY_FORMAT: &str =
-    "${Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${source:Package}\n";
+pub const DPKG_QUERY_FORMAT: &str = "${Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${source:Package}\t${source:Version}\n";
 
 /// Parse `dpkg-query` output. Only packages whose current state is
 /// "installed" (second status letter `i`) are kept; config-files-only and
@@ -16,7 +15,7 @@ pub fn parse_dpkg_query(text: &str) -> (Vec<Package>, usize) {
     let mut bad = 0;
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let f: Vec<&str> = line.split('\t').collect();
-        let [name, version, arch, status, source] = f[..] else {
+        let [name, version, arch, status, source, source_version] = f[..] else {
             bad += 1;
             continue;
         };
@@ -37,6 +36,10 @@ pub fn parse_dpkg_query(text: &str) -> (Vec<Package>, usize) {
             repository: None,
             installed_at: None,
             source_name: (!source.is_empty() && source != name).then(|| source.to_owned()),
+            source_version: {
+                let sv = source_version.trim();
+                (!sv.is_empty() && sv != version && dpkg::parse(sv).is_ok()).then(|| sv.to_owned())
+            },
         });
     }
     (out, bad)
@@ -48,11 +51,11 @@ mod tests {
 
     #[test]
     fn parses_installed_only() {
-        let text = "bash\t5.2.21-2ubuntu4\tamd64\tii \tbash\n\
-                    libssl3t64\t3.0.13-0ubuntu3.4\tamd64\tii \topenssl\n\
-                    oldpkg\t1.0-1\tamd64\trc \toldpkg\n\
-                    held\t1:2.3~rc1-0ubuntu1\tall\thi \theld\n\
-                    noversion\t\tamd64\tii \tnoversion\n\
+        let text = "bash\t5.2.21-2ubuntu4\tamd64\tii \tbash\t5.2.21-2ubuntu4\n\
+                    libssl3t64\t3.0.13-0ubuntu3.4\tamd64\tii \topenssl\t3.0.13-0ubuntu3.4\n\
+                    oldpkg\t1.0-1\tamd64\trc \toldpkg\t1.0-1\n\
+                    held\t1:2.3~rc1-0ubuntu1\tall\thi \theld\t1:2.3~rc1-0ubuntu1\n\
+                    noversion\t\tamd64\tii \tnoversion\t\n\
                     broken line\n";
         let (pkgs, bad) = parse_dpkg_query(text);
         assert_eq!(bad, 2);
@@ -66,11 +69,27 @@ mod tests {
             (pkgs[2].epoch, pkgs[2].version.as_str()),
             (Some(1), "2.3~rc1")
         );
+        assert!(
+            pkgs.iter().all(|p| p.source_version.is_none()),
+            "same as binary"
+        );
+    }
+
+    #[test]
+    fn source_version_kept_when_it_differs() {
+        // bsdutils carries its own epoch; advisories list util-linux versions.
+        let (pkgs, _) = parse_dpkg_query(
+            "bsdutils\t1:2.39.3-9ubuntu6.6\tamd64\tii \tutil-linux\t2.39.3-9ubuntu6.6\n",
+        );
+        assert_eq!(pkgs[0].epoch, Some(1));
+        assert_eq!(pkgs[0].source_name.as_deref(), Some("util-linux"));
+        assert_eq!(pkgs[0].source_version.as_deref(), Some("2.39.3-9ubuntu6.6"));
     }
 
     #[test]
     fn native_package_without_revision() {
-        let (pkgs, _) = parse_dpkg_query("adduser\t3.137ubuntu1\tall\tii \tadduser\n");
+        let (pkgs, _) =
+            parse_dpkg_query("adduser\t3.137ubuntu1\tall\tii \tadduser\t3.137ubuntu1\n");
         assert_eq!(
             (pkgs[0].version.as_str(), pkgs[0].release.as_str()),
             ("3.137ubuntu1", "")

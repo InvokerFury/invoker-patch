@@ -1826,6 +1826,7 @@ dependencies = [
  "invoker-config",
  "invoker-package-inventory",
  "invoker-rbac",
+ "invoker-vulnerability-engine",
  "serde",
  "serde_json",
  "sqlx",
@@ -1887,6 +1888,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "invoker-vulnerability-engine"
+version = "0.1.0"
+dependencies = [
+ "invoker-package-inventory",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "invoker-web"
 version = "0.1.0"
 dependencies = [
@@ -1910,11 +1920,13 @@ dependencies = [
  "axum",
  "clap",
  "flate2",
+ "invoker-agent-protocol",
  "invoker-audit",
  "invoker-config",
  "invoker-cve-intelligence",
  "invoker-database",
  "invoker-observability",
+ "invoker-vulnerability-engine",
  "metrics",
  "metrics-exporter-prometheus",
  "rustls",

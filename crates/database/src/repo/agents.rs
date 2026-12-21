@@ -30,6 +30,14 @@ pub struct Host {
     #[serde(with = "time::serde::rfc3339::option")]
     pub updates_refreshed_at: Option<OffsetDateTime>,
     pub updates_error: Option<String>,
+    /// Open vulnerability findings (host, CVE, package) and distinct CVEs.
+    pub vulnerability_count: i32,
+    pub cve_count: i32,
+    /// `ok`, `unsupported`, `no_data`, `error`, or null before the first run.
+    pub assessment_state: Option<String>,
+    pub assessment_detail: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub assessed_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     pub enrolled_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -51,10 +59,11 @@ pub struct HostDetail {
 }
 
 const HOST_SELECT: &str = "SELECT a.id, a.hostname, a.fqdn, a.status, \
-    (a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $1)) AS online, \
+    COALESCE(a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $1), false) AS online, \
     a.agent_version, os.distro_id AS os_distro, os.version_id AS os_version, os.name AS os_name, \
     a.kernel_version, a.architecture, a.package_manager, a.reboot_required, a.package_count, \
     a.update_count, a.security_update_count, a.updates_state, a.updates_refreshed_at, a.updates_error, \
+    a.vulnerability_count, a.cve_count, a.assessment_state, a.assessment_detail, a.assessed_at, \
     a.enrolled_at, a.last_seen_at, a.last_inventory_at";
 
 #[derive(Clone, Debug, Default, serde::Deserialize, utoipa::IntoParams)]
@@ -67,6 +76,8 @@ pub struct HostFilter {
     pub reboot_required: Option<bool>,
     /// Only hosts with at least one security update.
     pub security_updates: Option<bool>,
+    /// Only hosts with at least one open vulnerability finding.
+    pub vulnerable: Option<bool>,
 }
 
 pub async fn list(
@@ -90,9 +101,10 @@ pub async fn list(
              OR ($3 = 'offline' AND a.status = 'active' AND (a.last_seen_at IS NULL OR a.last_seen_at <= now() - make_interval(secs => $1)))) \
         AND ($4::text IS NULL OR os.distro_id = $4) \
         AND ($5::bool IS NULL OR a.reboot_required = $5) \
-        AND ($6::bool IS NULL OR (a.security_update_count > 0) = $6)";
+        AND ($6::bool IS NULL OR (a.security_update_count > 0) = $6) \
+        AND ($7::bool IS NULL OR (a.vulnerability_count > 0) = $7)";
     let items = sqlx::query_as::<_, Host>(sqlx::AssertSqlSafe(format!(
-        "{HOST_SELECT}{WHERE} ORDER BY lower(a.hostname), a.id LIMIT $7 OFFSET $8"
+        "{HOST_SELECT}{WHERE} ORDER BY lower(a.hostname), a.id LIMIT $8 OFFSET $9"
     )))
     .bind(secs)
     .bind(&pattern)
@@ -100,6 +112,7 @@ pub async fn list(
     .bind(f.os_distro.as_deref())
     .bind(f.reboot_required)
     .bind(f.security_updates)
+    .bind(f.vulnerable)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
@@ -111,6 +124,7 @@ pub async fn list(
         .bind(f.os_distro.as_deref())
         .bind(f.reboot_required)
         .bind(f.security_updates)
+        .bind(f.vulnerable)
         .fetch_one(pool)
         .await?;
     Ok(Page {

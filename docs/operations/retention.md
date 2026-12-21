@@ -36,3 +36,13 @@ history) must document retention here before they merge.
   save space (Ubuntu alone is about 3.5M rows).
 - `cve_references` holds at most 100 rows per CVE and is replaced when NVD
   modifies the CVE (roughly 1 to 2 million rows in total).
+
+## Vulnerability assessment (Sprint 5)
+
+- `vulnerability_assessments` holds one row per host, CVE and package. Open
+  rows are updated in place by each assessment; resolved rows are deleted
+  after `retention.inventory_history_days` (default 365, 0 = keep).
+- `vulnerability_evidence` is replaced for open findings on every
+  assessment and deleted with its finding.
+- A typical Ubuntu host has several thousand open rows (most of them CVEs
+  without a fix yet); RPM hosts have far fewer.

@@ -12,6 +12,7 @@ pub mod intel;
 pub mod roles;
 pub mod tokens;
 pub mod users;
+pub mod vulns;
 
 pub fn api_v1() -> Router<AppState> {
     Router::new()
@@ -37,6 +38,10 @@ pub fn api_v1() -> Router<AppState> {
         .route("/cves", get(intel::list))
         .route("/cves/summary", get(intel::summary))
         .route("/cves/{id}", get(intel::get))
+        .route("/cves/{id}/hosts", get(vulns::affected_hosts))
+        .route("/vulnerabilities/summary", get(vulns::summary))
+        .route("/hosts/{id}/vulnerabilities", get(vulns::host_findings))
+        .route("/hosts/{id}/assess", post(vulns::request_assessment))
         .route("/hosts", get(hosts::list))
         .route("/hosts/summary", get(hosts::summary))
         .route("/hosts/{id}", get(hosts::get))

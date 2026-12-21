@@ -52,6 +52,11 @@ pub struct Package {
     /// Source package name (Debian `Source:`, RPM `SOURCERPM` without suffix).
     #[serde(default)]
     pub source_name: Option<String>,
+    /// Source package version when it differs from the binary version
+    /// (Debian binaries can carry their own epoch or a binNMU suffix).
+    /// Distribution advisories list fixed *source* versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_version: Option<String>,
 }
 
 impl Package {
@@ -125,6 +130,7 @@ mod tests {
             repository: None,
             installed_at: None,
             source_name: None,
+            source_version: None,
         }
     }
 

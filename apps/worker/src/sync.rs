@@ -9,7 +9,7 @@ use invoker_cve_intelligence::fetch::{
 };
 use invoker_cve_intelligence::osv::{self, Ecosystem, OsvAdvisory};
 use invoker_cve_intelligence::{Provider, epss, kev, nvd};
-use invoker_database::repo::cves;
+use invoker_database::repo::{cves, vulns};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::watch;
@@ -195,6 +195,14 @@ impl Syncer {
                 tracing::info!(provider = code, duration_ms, records = ?outcome.records,
                     version = outcome.data_version.as_deref().unwrap_or("unchanged"),
                     detail = %outcome.detail, "synchronisation succeeded");
+                if affects_assessments(feed.provider, &outcome.detail) {
+                    let hosts = vulns::request_all(&self.pool).await?;
+                    tracing::info!(
+                        provider = code,
+                        hosts,
+                        "advisory data changed; hosts queued for reassessment"
+                    );
+                }
                 Ok(outcome)
             }
             Err(e) => {
@@ -689,6 +697,13 @@ impl Syncer {
 /// Poll every provider until `stop` flips. Providers run concurrently so a
 /// large download cannot delay a small one; a run in progress at shutdown is
 /// abandoned (its transaction rolls back) and recorded as interrupted.
+/// Whether a successful run changed data that vulnerability findings are
+/// derived from, so every host must be reassessed.
+fn affects_assessments(provider: Provider, detail: &Value) -> bool {
+    matches!(provider, Provider::Osv(_))
+        && detail["outcome"]["changed"].as_i64().is_some_and(|n| n > 0)
+}
+
 pub async fn run_scheduler(syncer: Syncer, feeds: Vec<Feed>, stop: watch::Receiver<bool>) {
     let mut tasks = Vec::new();
     for feed in feeds.into_iter().filter(|f| f.enabled) {

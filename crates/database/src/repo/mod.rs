@@ -6,3 +6,4 @@ pub mod inventory;
 pub mod roles;
 pub mod sessions;
 pub mod users;
+pub mod vulns;
