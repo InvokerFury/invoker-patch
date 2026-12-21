@@ -16,6 +16,8 @@ members = [
     "crates/patch-engine",
     "crates/pki",
     "crates/rbac",
+    "crates/secrets",
+    "crates/notification",
     "crates/vulnerability-engine",
 ]
 default-members = [
@@ -33,6 +35,8 @@ default-members = [
     "crates/patch-engine",
     "crates/pki",
     "crates/rbac",
+    "crates/secrets",
+    "crates/notification",
     "crates/vulnerability-engine",
 ]
 
@@ -51,11 +55,13 @@ invoker-auth = { path = "crates/auth" }
 invoker-config = { path = "crates/config" }
 invoker-cve-intelligence = { path = "crates/cve-intelligence" }
 invoker-database = { path = "crates/database" }
+invoker-notification = { path = "crates/notification" }
 invoker-observability = { path = "crates/observability" }
 invoker-patch-engine = { path = "crates/patch-engine" }
 invoker-package-inventory = { path = "crates/package-inventory" }
 invoker-pki = { path = "crates/pki" }
 invoker-rbac = { path = "crates/rbac" }
+invoker-secrets = { path = "crates/secrets" }
 invoker-vulnerability-engine = { path = "crates/vulnerability-engine" }
 
 anyhow = "1"

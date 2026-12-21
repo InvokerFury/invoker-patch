@@ -46,3 +46,31 @@ pub async fn create_admin(
     tx.commit().await?;
     Ok(user.id)
 }
+
+/// Re-encrypt every stored credential that is not sealed with the current
+/// key. Fails without changing anything else if a credential cannot be
+/// opened (its key is missing from `previous_keys`).
+pub async fn rotate_secrets(
+    pool: &sqlx::PgPool,
+    secrets: &invoker_secrets::SecretBox,
+    key_id: &str,
+) -> anyhow::Result<usize> {
+    use invoker_database::repo::channels;
+    let stale = channels::sealed_with_other_key(pool, key_id).await?;
+    let mut tx = pool.begin().await?;
+    let mut n = 0;
+    for (id, sealed) in stale {
+        let ctx = format!("channel:{id}");
+        let plain = secrets
+            .open(&ctx, &sealed)
+            .map_err(|e| anyhow::anyhow!("channel {id}: {e}"))?;
+        let resealed = secrets
+            .seal(&ctx, &plain)
+            .map_err(|e| anyhow::anyhow!("channel {id}: {e}"))?;
+        if channels::replace_sealed(&mut *tx, id, &sealed, &resealed).await? {
+            n += 1;
+        }
+    }
+    tx.commit().await?;
+    Ok(n)
+}

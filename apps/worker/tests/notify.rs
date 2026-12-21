@@ -1,0 +1,448 @@
+//! Notification outbox against a real database and a mock Telegram API:
+//! routing, deduplication, delivery, retries with backoff, dead letters,
+//! suppression, escalation and recovery notices.
+
+use std::sync::{Arc, Mutex};
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use invoker_config::NotificationConfig;
+use invoker_database::repo::alerts::{self, Emitted, NewEvent};
+use invoker_database::repo::channels::{self, NewChannel};
+use invoker_secrets::SecretBox;
+use invoker_worker::notify::{Notifier, channel_context};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+const TOKEN: &str = "123456789:AAH-test_token_0123456789abcdef";
+
+#[derive(Clone, Default)]
+struct Mock {
+    /// (token from the path, chat_id, text) of every request.
+    calls: Arc<Mutex<Vec<(String, String, String)>>>,
+}
+
+impl Mock {
+    fn calls_to(&self, chat: &str) -> Vec<String> {
+        self.calls
+            .lock()
+            .expect("ok")
+            .iter()
+            .filter(|c| c.1 == chat)
+            .map(|c| c.2.clone())
+            .collect()
+    }
+}
+
+/// Chat ids pick the behaviour: `ok-*` succeeds, `flaky` gets HTTP 500,
+/// `kicked` gets 403 and `busy` gets 429 with retry_after.
+async fn send_message(
+    State(m): State<Mock>,
+    Path(bot): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let chat = body["chat_id"].as_str().unwrap_or_default().to_owned();
+    let text = body["text"].as_str().unwrap_or_default().to_owned();
+    m.calls.lock().expect("ok").push((
+        bot.trim_start_matches("bot").to_owned(),
+        chat.clone(),
+        text,
+    ));
+    match chat.as_str() {
+        c if c.starts_with("ok") => (
+            StatusCode::OK,
+            Json(serde_json::json!({"ok": true, "result": {}})),
+        ),
+        "kicked" => (
+            StatusCode::FORBIDDEN,
+            Json(
+                serde_json::json!({"ok": false, "description": "Forbidden: bot was kicked from the group chat"}),
+            ),
+        ),
+        "busy" => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(
+                serde_json::json!({"ok": false, "description": "Too Many Requests", "parameters": {"retry_after": 120}}),
+            ),
+        ),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"ok": false, "description": "Internal Server Error"})),
+        ),
+    }
+}
+
+async fn mock_telegram() -> (String, Mock) {
+    let mock = Mock::default();
+    let app = axum::Router::new()
+        .route("/{bot}/sendMessage", axum::routing::post(send_message))
+        .with_state(mock.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("ok");
+    let addr = listener.local_addr().expect("ok");
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (format!("http://{addr}"), mock)
+}
+
+fn key() -> String {
+    SecretBox::generate_key().expect("ok")
+}
+
+async fn notifier(pool: &PgPool, api: &str, secrets: &Arc<SecretBox>) -> Notifier {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    Notifier::new(
+        pool.clone(),
+        NotificationConfig {
+            max_attempts: 3,
+            base_backoff_secs: 30,
+            max_backoff_secs: 600,
+            public_url: "https://patch.example.com".into(),
+            telegram_api_url: api.into(),
+            send_timeout_secs: 5,
+            ..NotificationConfig::default()
+        },
+        secrets.clone(),
+    )
+    .expect("ok")
+}
+
+async fn channel(pool: &PgPool, secrets: &SecretBox, name: &str, chat: &str) -> Uuid {
+    let id = Uuid::new_v4();
+    let sealed = secrets.seal(&channel_context(id), TOKEN).expect("ok");
+    let mut conn = pool.acquire().await.expect("ok");
+    let created_by: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, password_hash) VALUES ($1, 'x') \
+         ON CONFLICT DO NOTHING RETURNING id",
+    )
+    .bind(format!("u-{name}"))
+    .fetch_one(&mut *conn)
+    .await
+    .expect("ok");
+    channels::create(
+        &mut conn,
+        &NewChannel {
+            id,
+            name,
+            kind: "telegram",
+            enabled: true,
+            settings: serde_json::json!({"chat_id": chat}),
+            sealed_secret: Some(sealed),
+            secret_hint: Some(invoker_secrets::mask(TOKEN)),
+            created_by,
+        },
+    )
+    .await
+    .expect("ok");
+    id
+}
+
+async fn rule(pool: &PgPool, name: &str, channels: &[Uuid], muted: bool) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO alert_rules (name, min_severity, channel_ids, muted_until) \
+         VALUES ($1, 'high', $2, CASE WHEN $3 THEN now() + interval '1 day' END) RETURNING id",
+    )
+    .bind(name)
+    .bind(channels)
+    .bind(muted)
+    .fetch_one(pool)
+    .await
+    .expect("ok")
+}
+
+fn event(key: &str, severity: &str) -> NewEvent {
+    NewEvent {
+        kind: "vulnerability.new".into(),
+        severity: severity.into(),
+        dedup_key: key.into(),
+        title: format!("web01: {key} <b>affected</b>"),
+        summary: "openssl 3.0.7-24.el9 is vulnerable; fixed in 3.0.7-27.el9".into(),
+        details: serde_json::json!({}),
+        cve_id: Some(key.into()),
+        criticality: Some("high".into()),
+        ..NewEvent::default()
+    }
+}
+
+async fn emit(pool: &PgPool, e: &NewEvent) -> Emitted {
+    let mut tx = pool.begin().await.expect("ok");
+    let r = alerts::emit(&mut tx, e).await.expect("ok");
+    tx.commit().await.expect("ok");
+    r
+}
+
+async fn statuses(pool: &PgPool, channel: Uuid) -> Vec<(String, String, i32)> {
+    sqlx::query_as(
+        "SELECT purpose, status, attempts FROM notification_deliveries WHERE channel_id = $1 ORDER BY id",
+    )
+    .bind(channel)
+    .fetch_all(pool)
+    .await
+    .expect("ok")
+}
+
+/// Make every waiting retry due now.
+async fn fast_forward(pool: &PgPool) {
+    sqlx::query(
+        "UPDATE notification_deliveries SET next_attempt_at = now() WHERE status = 'failed'",
+    )
+    .execute(pool)
+    .await
+    .expect("ok");
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn delivers_once_and_deduplicates(pool: PgPool) {
+    let (api, mock) = mock_telegram().await;
+    let secrets = Arc::new(SecretBox::new(Some(&key()), &[]).expect("ok"));
+    let n = notifier(&pool, &api, &secrets).await;
+    let ch = channel(&pool, &secrets, "secops", "ok-secops").await;
+    rule(&pool, "high and up", &[ch], false).await;
+
+    let first = emit(&pool, &event("CVE-2024-3094", "critical")).await;
+    assert!(matches!(first, Emitted::New(_)));
+    // Below the rule's minimum severity: recorded, not sent.
+    emit(&pool, &event("CVE-2024-0001", "medium")).await;
+
+    let s = n.tick().await.expect("ok");
+    assert_eq!(s.routed, 2);
+    assert_eq!(s.sent, 1);
+    let sent = mock.calls_to("ok-secops");
+    assert_eq!(sent.len(), 1);
+    // The token is only used in the URL path, and markup from data is escaped.
+    assert_eq!(mock.calls.lock().expect("ok")[0].0, TOKEN);
+    assert!(sent[0].contains("CVE-2024-3094"), "{}", sent[0]);
+    assert!(
+        sent[0].contains("&lt;b&gt;affected&lt;/b&gt;"),
+        "{}",
+        sent[0]
+    );
+    assert!(
+        sent[0].contains("https://patch.example.com/"),
+        "{}",
+        sent[0]
+    );
+
+    // The same open problem seen again (an unchanged scan) is not resent.
+    let again = emit(&pool, &event("CVE-2024-3094", "critical")).await;
+    assert_eq!(again, Emitted::Repeated(first.id()));
+    let s = n.tick().await.expect("ok");
+    assert_eq!((s.routed, s.sent), (0, 0));
+    assert_eq!(mock.calls_to("ok-secops").len(), 1);
+    let occurrences: i32 = sqlx::query_scalar("SELECT occurrences FROM alert_events WHERE id = $1")
+        .bind(first.id())
+        .fetch_one(&pool)
+        .await
+        .expect("ok");
+    assert_eq!(occurrences, 2);
+    assert_eq!(
+        statuses(&pool, ch).await,
+        vec![("notify".into(), "sent".into(), 1)]
+    );
+    let last_ok: bool = sqlx::query_scalar(
+        "SELECT last_success_at IS NOT NULL FROM notification_channels WHERE id = $1",
+    )
+    .bind(ch)
+    .fetch_one(&pool)
+    .await
+    .expect("ok");
+    assert!(last_ok);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn retries_with_backoff_then_dead_letters(pool: PgPool) {
+    let (api, mock) = mock_telegram().await;
+    let secrets = Arc::new(SecretBox::new(Some(&key()), &[]).expect("ok"));
+    let n = notifier(&pool, &api, &secrets).await;
+    let flaky = channel(&pool, &secrets, "flaky", "flaky").await;
+    let kicked = channel(&pool, &secrets, "kicked", "kicked").await;
+    let busy = channel(&pool, &secrets, "busy", "busy").await;
+    rule(&pool, "all", &[flaky, kicked, busy], false).await;
+    emit(&pool, &event("CVE-2024-3094", "critical")).await;
+
+    let s = n.tick().await.expect("ok");
+    assert_eq!(s.sent, 0);
+    // A refusal (bot removed from the chat) is not retried.
+    assert_eq!(
+        statuses(&pool, kicked).await,
+        vec![("notify".into(), "dead".into(), 1)]
+    );
+    let err: String =
+        sqlx::query_scalar("SELECT last_error FROM notification_channels WHERE id = $1")
+            .bind(kicked)
+            .fetch_one(&pool)
+            .await
+            .expect("ok");
+    assert!(err.contains("bot was kicked"), "{err}");
+    assert!(!err.contains(TOKEN));
+    // A server error is retried after the backoff (30 s ±20 %), a rate
+    // limit after Telegram's retry_after (120 s).
+    let waits: Vec<(String, f64)> = sqlx::query_as(
+        "SELECT c.name, extract(epoch FROM d.next_attempt_at - now())::float8 \
+         FROM notification_deliveries d JOIN notification_channels c ON c.id = d.channel_id \
+         WHERE d.status = 'failed' ORDER BY c.name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("ok");
+    assert_eq!(waits.len(), 2);
+    assert_eq!(waits[0].0, "busy");
+    assert!(waits[0].1 > 110.0 && waits[0].1 <= 121.0, "{waits:?}");
+    assert_eq!(waits[1].0, "flaky");
+    assert!(waits[1].1 > 20.0 && waits[1].1 <= 37.0, "{waits:?}");
+
+    // Nothing is due yet.
+    let s = n.tick().await.expect("ok");
+    assert_eq!((s.sent, s.retried, s.dead), (0, 0, 0));
+
+    // Attempts 2 and 3 fail: the third (max_attempts) dead-letters.
+    fast_forward(&pool).await;
+    n.tick().await.expect("ok");
+    fast_forward(&pool).await;
+    let s = n.tick().await.expect("ok");
+    assert_eq!(s.dead, 2);
+    assert_eq!(
+        statuses(&pool, flaky).await,
+        vec![("notify".into(), "dead".into(), 3)]
+    );
+    assert_eq!(mock.calls_to("flaky").len(), 3);
+    assert_eq!(mock.calls_to("kicked").len(), 1);
+
+    // A requeued dead letter is tried again (and, once the channel is
+    // fixed, sent).
+    sqlx::query(
+        "UPDATE notification_channels SET settings = '{\"chat_id\": \"ok-fixed\"}' WHERE id = $1",
+    )
+    .bind(flaky)
+    .execute(&pool)
+    .await
+    .expect("ok");
+    let dead: i64 =
+        sqlx::query_scalar("SELECT id FROM notification_deliveries WHERE channel_id = $1")
+            .bind(flaky)
+            .fetch_one(&pool)
+            .await
+            .expect("ok");
+    assert!(alerts::retry_dead(&pool, dead).await.expect("ok"));
+    assert!(!alerts::retry_dead(&pool, dead).await.expect("ok"));
+    let s = n.tick().await.expect("ok");
+    assert_eq!(s.sent, 1);
+    assert_eq!(mock.calls_to("ok-fixed").len(), 1);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn recovery_suppression_and_escalation(pool: PgPool) {
+    let (api, mock) = mock_telegram().await;
+    let secrets = Arc::new(SecretBox::new(Some(&key()), &[]).expect("ok"));
+    let n = notifier(&pool, &api, &secrets).await;
+    let team = channel(&pool, &secrets, "team", "ok-team").await;
+    let oncall = channel(&pool, &secrets, "oncall", "ok-oncall").await;
+    let quiet = channel(&pool, &secrets, "quiet", "ok-quiet").await;
+    sqlx::query(
+        "INSERT INTO alert_rules (name, min_severity, channel_ids, escalate_after_minutes, escalation_channel_ids) \
+         VALUES ('escalating', 'high', $1, 30, $2)",
+    )
+    .bind(vec![team])
+    .bind(vec![oncall])
+    .execute(&pool)
+    .await
+    .expect("ok");
+    rule(&pool, "muted", &[quiet], true).await;
+
+    let open = emit(&pool, &event("CVE-2024-3094", "critical")).await;
+    let other = emit(&pool, &event("CVE-2024-6387", "high")).await;
+    n.tick().await.expect("ok");
+    assert_eq!(mock.calls_to("ok-team").len(), 2);
+    // Muted: recorded as suppressed, never sent.
+    assert_eq!(mock.calls_to("ok-quiet").len(), 0);
+    let q = statuses(&pool, quiet).await;
+    assert!(q.iter().all(|d| d.1 == "suppressed"), "{q:?}");
+
+    // Not yet past the escalation delay.
+    assert_eq!(n.tick().await.expect("ok").escalated, 0);
+    // 31 minutes later, one acknowledged and one still open.
+    sqlx::query("UPDATE alert_events SET created_at = now() - interval '31 minutes'")
+        .execute(&pool)
+        .await
+        .expect("ok");
+    let ack_user: Uuid = sqlx::query_scalar("SELECT id FROM users LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .expect("ok");
+    assert!(
+        alerts::acknowledge(&pool, other.id(), ack_user)
+            .await
+            .expect("ok")
+    );
+    let s = n.tick().await.expect("ok");
+    assert_eq!(s.escalated, 1);
+    let escalations = mock.calls_to("ok-oncall");
+    assert_eq!(escalations.len(), 1);
+    assert!(
+        escalations[0].contains("ESCALATED") || escalations[0].contains("Escalat"),
+        "{}",
+        escalations[0]
+    );
+    // Escalation happens once.
+    assert_eq!(n.tick().await.expect("ok").escalated, 0);
+
+    // The problem goes away: a recovery goes to the channel that was told.
+    let mut tx = pool.begin().await.expect("ok");
+    let rec = alerts::resolve(
+        &mut tx,
+        "CVE-2024-3094",
+        &NewEvent {
+            kind: "vulnerability.resolved".into(),
+            title: "web01: CVE-2024-3094 remediated".into(),
+            summary: "openssl 3.0.7-27.el9 installed and verified".into(),
+            ..NewEvent::default()
+        },
+    )
+    .await
+    .expect("ok");
+    tx.commit().await.expect("ok");
+    assert!(rec.is_some());
+    n.tick().await.expect("ok");
+    let team_msgs = mock.calls_to("ok-team");
+    assert_eq!(team_msgs.len(), 3);
+    assert!(team_msgs[2].contains("remediated"), "{}", team_msgs[2]);
+    // Not to the muted channel, which was never told about the problem.
+    assert_eq!(mock.calls_to("ok-quiet").len(), 0);
+    // Resolving again does nothing, and the same CVE reappearing later is a
+    // new problem.
+    let mut tx = pool.begin().await.expect("ok");
+    assert!(
+        alerts::resolve(&mut tx, "CVE-2024-3094", &NewEvent::default())
+            .await
+            .expect("ok")
+            .is_none()
+    );
+    tx.commit().await.expect("ok");
+    let back = emit(&pool, &event("CVE-2024-3094", "critical")).await;
+    assert!(matches!(back, Emitted::New(id) if id != open.id()));
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn undecryptable_credentials_are_dead_lettered_without_leaking(pool: PgPool) {
+    let (api, mock) = mock_telegram().await;
+    let sealing = SecretBox::new(Some(&key()), &[]).expect("ok");
+    let ch = channel(&pool, &sealing, "lost-key", "ok-x").await;
+    rule(&pool, "all", &[ch], false).await;
+    emit(&pool, &event("CVE-2024-3094", "critical")).await;
+    // The worker runs with a different key (the old one was lost).
+    let other = Arc::new(SecretBox::new(Some(&key()), &[]).expect("ok"));
+    let s = notifier(&pool, &api, &other)
+        .await
+        .tick()
+        .await
+        .expect("ok");
+    assert_eq!(s.dead, 1);
+    assert!(mock.calls.lock().expect("ok").is_empty());
+    let err: String = sqlx::query_scalar("SELECT last_error FROM notification_deliveries")
+        .fetch_one(&pool)
+        .await
+        .expect("ok");
+    assert!(err.contains("cannot be decrypted"), "{err}");
+}

@@ -9,6 +9,7 @@ pub mod auth;
 pub mod health;
 pub mod hosts;
 pub mod intel;
+pub mod notifications;
 pub mod patches;
 pub mod roles;
 pub mod tokens;
@@ -82,6 +83,32 @@ pub fn api_v1() -> Router<AppState> {
         .route(
             "/maintenance-windows/{id}",
             put(patches::update_window).delete(patches::delete_window),
+        )
+        .route(
+            "/notification-channels",
+            get(notifications::list_channels).post(notifications::create_channel),
+        )
+        .route(
+            "/notification-channels/{id}",
+            get(notifications::get_channel)
+                .put(notifications::update_channel)
+                .delete(notifications::delete_channel),
+        )
+        .route(
+            "/notification-channels/{id}/test",
+            post(notifications::test_channel),
+        )
+        .route(
+            "/notification-deliveries",
+            get(notifications::list_deliveries),
+        )
+        .route(
+            "/notification-deliveries/summary",
+            get(notifications::delivery_summary),
+        )
+        .route(
+            "/notification-deliveries/{id}/retry",
+            post(notifications::retry_delivery),
         )
         .route("/agents/enroll", post(crate::agent_channel::enroll))
         .route("/openapi.json", get(crate::openapi::serve))

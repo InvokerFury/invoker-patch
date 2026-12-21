@@ -105,3 +105,20 @@ low_days = 90
 allow_self_approval = false
 # Minutes hosts have to collect and run a dry-run.
 dry_run_deadline_minutes = 60
+
+[notifications]
+# Dashboard address used for links in Telegram and email messages.
+public_url = ""
+# Attempts per delivery before it is dead-lettered; retries back off
+# exponentially from base_backoff_secs up to max_backoff_secs.
+max_attempts = 8
+base_backoff_secs = 30
+max_backoff_secs = 3600
+
+# Channel credentials (Telegram bot tokens, SMTP passwords) are encrypted in
+# the database with a master key that must come from the environment:
+#   INVOKER_SECRETS__MASTER_KEY=$(invoker-api generate-key)
+# Keep it in your secret store (OpenBao/Vault, systemd credentials); losing
+# it means re-entering channel credentials. To rotate, set the new key and
+# INVOKER_SECRETS__PREVIOUS_KEYS='["<old key>"]', then run
+# `invoker-api rotate-secrets`.

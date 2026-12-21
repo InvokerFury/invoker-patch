@@ -1,0 +1,266 @@
+//! Notification channels and their delivery history. The sealed secret is
+//! only read by [`secret`] (for sending) and never selected into the
+//! listing types.
+
+use serde::Serialize;
+use sqlx::types::Json;
+use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{DbError, DbResult, Page, PageRequest};
+
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct Channel {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: String,
+    pub enabled: bool,
+    #[schema(value_type = Object)]
+    pub settings: Json<serde_json::Value>,
+    /// Whether a credential is stored. Its value is never returned.
+    pub has_secret: bool,
+    /// Masked credential, e.g. `••••PsVM`.
+    pub secret_hint: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub last_success_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub last_failure_at: Option<OffsetDateTime>,
+    pub last_error: Option<String>,
+    pub pending: i64,
+    pub dead: i64,
+}
+
+const COLS: &str = "c.id, c.name, c.kind, c.enabled, c.settings, (c.secret IS NOT NULL) AS has_secret, \
+    c.secret_hint, c.created_at, c.last_success_at, c.last_failure_at, c.last_error, \
+    (SELECT count(*) FROM notification_deliveries d WHERE d.channel_id = c.id \
+       AND d.status IN ('pending', 'sending', 'failed')) AS pending, \
+    (SELECT count(*) FROM notification_deliveries d WHERE d.channel_id = c.id AND d.status = 'dead') AS dead \
+    FROM notification_channels c";
+
+pub async fn list(pool: &PgPool) -> DbResult<Vec<Channel>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLS} ORDER BY c.name"
+    )))
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn get<'e>(db: impl PgExecutor<'e>, id: Uuid) -> DbResult<Channel> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLS} WHERE c.id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await?
+    .ok_or(DbError::NotFound)
+}
+
+/// Kind, settings and sealed secret, for sending.
+pub async fn secret<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+) -> DbResult<(String, Json<serde_json::Value>, Option<String>)> {
+    sqlx::query_as("SELECT kind, settings, secret FROM notification_channels WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(DbError::NotFound)
+}
+
+pub struct NewChannel<'a> {
+    pub id: Uuid,
+    pub name: &'a str,
+    pub kind: &'a str,
+    pub enabled: bool,
+    pub settings: serde_json::Value,
+    /// Already sealed for `channel:<id>`.
+    pub sealed_secret: Option<String>,
+    pub secret_hint: Option<String>,
+    pub created_by: Uuid,
+}
+
+pub async fn create(conn: &mut PgConnection, c: &NewChannel<'_>) -> DbResult<()> {
+    sqlx::query(
+        "INSERT INTO notification_channels (id, name, kind, enabled, settings, secret, secret_hint, created_by) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(c.id)
+    .bind(c.name)
+    .bind(c.kind)
+    .bind(c.enabled)
+    .bind(Json(&c.settings))
+    .bind(&c.sealed_secret)
+    .bind(&c.secret_hint)
+    .bind(c.created_by)
+    .execute(conn)
+    .await
+    .map_err(DbError::classify)?;
+    Ok(())
+}
+
+/// What to do with the stored secret on update.
+pub enum SecretChange {
+    Keep,
+    Clear,
+    Set { sealed: String, hint: String },
+}
+
+pub async fn update(
+    conn: &mut PgConnection,
+    id: Uuid,
+    name: &str,
+    enabled: bool,
+    settings: &serde_json::Value,
+    secret: &SecretChange,
+) -> DbResult<()> {
+    let (set, sealed, hint) = match secret {
+        SecretChange::Keep => (false, None, None),
+        SecretChange::Clear => (true, None, None),
+        SecretChange::Set { sealed, hint } => (true, Some(sealed.as_str()), Some(hint.as_str())),
+    };
+    let n = sqlx::query(
+        "UPDATE notification_channels SET name = $2, enabled = $3, settings = $4, \
+           secret = CASE WHEN $5 THEN $6 ELSE secret END, \
+           secret_hint = CASE WHEN $5 THEN $7 ELSE secret_hint END, updated_at = now() \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(enabled)
+    .bind(Json(settings))
+    .bind(set)
+    .bind(sealed)
+    .bind(hint)
+    .execute(conn)
+    .await
+    .map_err(DbError::classify)?
+    .rows_affected();
+    if n == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
+}
+
+/// Delete a channel. Refused while an alert rule still sends to it.
+pub async fn delete(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM alert_rules WHERE $1 = ANY(channel_ids) OR $1 = ANY(escalation_channel_ids))",
+    )
+    .bind(id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if used {
+        return Err(DbError::Conflict(
+            "an alert rule still sends to this channel".into(),
+        ));
+    }
+    let n = sqlx::query("DELETE FROM notification_channels WHERE id = $1")
+        .bind(id)
+        .execute(conn)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
+}
+
+/// Sealed secrets not sealed under `key_id`, for rotation.
+pub async fn sealed_with_other_key(pool: &PgPool, key_id: &str) -> DbResult<Vec<(Uuid, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT id, secret FROM notification_channels \
+         WHERE secret IS NOT NULL AND split_part(secret, '.', 2) <> $1",
+    )
+    .bind(key_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn replace_sealed<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    old: &str,
+    new: &str,
+) -> DbResult<bool> {
+    Ok(
+        sqlx::query("UPDATE notification_channels SET secret = $3 WHERE id = $1 AND secret = $2")
+            .bind(id)
+            .bind(old)
+            .bind(new)
+            .execute(db)
+            .await?
+            .rows_affected()
+            > 0,
+    )
+}
+
+// ---------------------------------------------------------------- deliveries
+
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct Delivery {
+    pub id: i64,
+    pub event_id: i64,
+    pub event_title: String,
+    pub severity: String,
+    pub channel_id: Uuid,
+    pub channel_name: String,
+    pub rule_name: Option<String>,
+    pub purpose: String,
+    pub recovery: bool,
+    pub status: String,
+    pub attempts: i32,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub next_attempt_at: OffsetDateTime,
+    pub last_error: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub sent_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub created_at: OffsetDateTime,
+}
+
+pub async fn deliveries(
+    pool: &PgPool,
+    status: Option<&str>,
+    channel: Option<Uuid>,
+    page: PageRequest,
+) -> DbResult<Page<Delivery>> {
+    let page = page.clamped();
+    const FILTER: &str =
+        "($1::text IS NULL OR d.status = $1) AND ($2::uuid IS NULL OR d.channel_id = $2)";
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM notification_deliveries d WHERE {FILTER}"
+    )))
+    .bind(status)
+    .bind(channel)
+    .fetch_one(pool)
+    .await?;
+    let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT d.id, d.event_id, e.title AS event_title, e.severity, d.channel_id, c.name AS channel_name, \
+           r.name AS rule_name, d.purpose, (e.recovery_of IS NOT NULL) AS recovery, d.status, d.attempts, \
+           d.next_attempt_at, d.last_error, d.sent_at, d.created_at \
+         FROM notification_deliveries d JOIN alert_events e ON e.id = d.event_id \
+         JOIN notification_channels c ON c.id = d.channel_id LEFT JOIN alert_rules r ON r.id = d.rule_id \
+         WHERE {FILTER} ORDER BY d.created_at DESC, d.id DESC LIMIT $3 OFFSET $4"
+    )))
+    .bind(status)
+    .bind(channel)
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await?;
+    Ok(Page {
+        items,
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    })
+}
