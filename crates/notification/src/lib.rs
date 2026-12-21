@@ -261,6 +261,10 @@ pub struct Sender {
 
 impl Sender {
     pub fn new(telegram_api: &str, timeout: Duration) -> Result<Self, String> {
+        // reqwest is built without a default TLS provider; make sure one is
+        // installed (no-op when the process already did it).
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .user_agent(concat!("invoker-patch/", env!("CARGO_PKG_VERSION")))
             .timeout(timeout)
@@ -383,5 +387,12 @@ mod tests {
         assert!(s.validate(true).is_ok());
         assert!(s.validate(false).is_err());
         assert!(s.to_stored().get("kind").is_none());
+    }
+
+    #[test]
+    fn sender_builds_without_a_preinstalled_tls_provider() {
+        // Regression: the API process had no provider and the test-send
+        // endpoint panicked inside reqwest.
+        assert!(Sender::new("https://api.telegram.org", Duration::from_secs(5)).is_ok());
     }
 }

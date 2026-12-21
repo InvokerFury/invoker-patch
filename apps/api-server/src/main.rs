@@ -43,6 +43,8 @@ enum Command {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let command = cli.command.unwrap_or(Command::Serve);
     if let Command::Openapi = command {
         println!("{}", invoker_api::openapi::document_json()?);
