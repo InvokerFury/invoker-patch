@@ -41,6 +41,7 @@ use crate::routes;
         routes::alerts::alert_summary, routes::alerts::acknowledge,
         routes::groups::list, routes::groups::create, routes::groups::update,
         routes::groups::delete, routes::groups::set_members, routes::groups::environments,
+        routes::compliance::summary, routes::compliance::hosts, routes::compliance::history,
         crate::agent_channel::enroll,
     ),
     modifiers(&Security),
@@ -54,6 +55,7 @@ use crate::routes;
         (name = "vulnerabilities", description = "Vulnerability assessments of hosts"),
         (name = "patching", description = "Patch jobs, approvals and maintenance windows"),
         (name = "notifications", description = "Notification channels, alerts and delivery history"),
+        (name = "reports", description = "Patch compliance and exportable reports"),
         (name = "agents", description = "Agent enrollment (token-authenticated)"),
         (name = "health", description = "Probes"),
     )

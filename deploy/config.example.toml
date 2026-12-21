@@ -87,6 +87,8 @@ inventory_history_days = 365
 cve_history_days = 730
 # Resolved alerts and their delivery history.
 alerts_days = 180
+# Daily per-host compliance history (trend charts and reports).
+compliance_days = 730
 interval_secs = 21600
 
 [log]
