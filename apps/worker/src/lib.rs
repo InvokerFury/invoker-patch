@@ -15,6 +15,7 @@ pub mod assess;
 pub mod compliance;
 pub mod fleet_metrics;
 pub mod health;
+pub mod integrations;
 pub mod notify;
 pub mod patching;
 pub mod retention;

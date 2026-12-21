@@ -20,6 +20,7 @@ invoker-audit.workspace = true
 invoker-config.workspace = true
 invoker-cve-intelligence.workspace = true
 invoker-database.workspace = true
+invoker-integrations.workspace = true
 invoker-notification.workspace = true
 invoker-observability.workspace = true
 invoker-package-inventory.workspace = true

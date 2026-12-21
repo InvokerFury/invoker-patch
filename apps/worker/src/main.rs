@@ -142,15 +142,17 @@ async fn main() -> anyhow::Result<()> {
                 stop_rx.clone(),
             ));
             let rollout = tokio::spawn(patching::run_loop(pool.clone(), stop_rx.clone()));
+            // Notification and integration credentials are sealed with the master key.
+            let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
+                .await
+                .context("loading the secrets master key")?;
+            tracing::info!(%source, key_id = secrets.key_id(), "secrets master key loaded");
+            let secrets = std::sync::Arc::new(secrets);
             let notifier = if cfg.notifications.enabled {
-                let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
-                    .await
-                    .context("loading the secrets master key")?;
-                tracing::info!(%source, key_id = secrets.key_id(), "secrets master key loaded");
                 let n = notify::Notifier::new(
                     pool.clone(),
                     cfg.notifications.clone(),
-                    std::sync::Arc::new(secrets),
+                    secrets.clone(),
                 )?;
                 Some(tokio::spawn(notify::run_loop(n, stop_rx.clone())))
             } else {
@@ -162,6 +164,11 @@ async fn main() -> anyhow::Result<()> {
                 stop_rx.clone(),
             ));
             let snapshots = tokio::spawn(compliance::run_loop(pool.clone(), stop_rx.clone()));
+            let integrations = tokio::spawn(invoker_worker::integrations::run_loop(
+                pool.clone(),
+                secrets,
+                stop_rx.clone(),
+            ));
             let gauges = tokio::spawn(invoker_worker::fleet_metrics::run_loop(
                 pool.clone(),
                 invoker_worker::fleet_metrics::Settings {
@@ -183,6 +190,7 @@ async fn main() -> anyhow::Result<()> {
             let _ = scanner.await;
             let _ = snapshots.await;
             let _ = gauges.await;
+            let _ = integrations.await;
             if let Some(n) = notifier {
                 let _ = n.await;
             }

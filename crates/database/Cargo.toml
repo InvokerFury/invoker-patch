@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 invoker-config.workspace = true
+invoker-integrations.workspace = true
 invoker-agent-protocol.workspace = true
 invoker-patch-engine.workspace = true
 invoker-package-inventory.workspace = true

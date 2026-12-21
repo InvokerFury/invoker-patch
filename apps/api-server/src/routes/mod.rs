@@ -11,6 +11,7 @@ pub mod compliance;
 pub mod groups;
 pub mod health;
 pub mod hosts;
+pub mod integrations;
 pub mod intel;
 pub mod notifications;
 pub mod patches;
@@ -111,6 +112,27 @@ pub fn api_v1() -> Router<AppState> {
         .route("/alerts", get(alerts::list_alerts))
         .route("/alerts/summary", get(alerts::alert_summary))
         .route("/alerts/{id}/acknowledge", post(alerts::acknowledge))
+        .route(
+            "/integrations",
+            get(integrations::list).post(integrations::create),
+        )
+        .route(
+            "/integrations/{id}",
+            get(integrations::get)
+                .put(integrations::update)
+                .delete(integrations::delete),
+        )
+        .route("/integrations/{id}/test", post(integrations::test))
+        .route("/integrations/{id}/sync", post(integrations::sync))
+        .route("/integrations/{id}/hosts", get(integrations::hosts))
+        .route(
+            "/integrations/{id}/hosts/{external_id}/link",
+            put(integrations::set_link),
+        )
+        .route(
+            "/hosts/{id}/external-context",
+            get(integrations::host_context),
+        )
         .route(
             "/notification-channels",
             get(notifications::list_channels).post(notifications::create_channel),

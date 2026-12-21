@@ -89,6 +89,8 @@ cve_history_days = 730
 alerts_days = 180
 # Daily per-host compliance history (trend charts and reports).
 compliance_days = 730
+# Resolved Zabbix problems and Wazuh alerts.
+integration_events_days = 90
 interval_secs = 21600
 
 [log]

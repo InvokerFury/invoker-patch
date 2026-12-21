@@ -356,6 +356,8 @@ pub struct RetentionConfig {
     pub alerts_days: u32,
     /// Daily per-host compliance history. 0 keeps it forever.
     pub compliance_days: u32,
+    /// Resolved integration problems and Wazuh alerts. 0 keeps them forever.
+    pub integration_events_days: u32,
     /// Seconds between retention passes.
     pub interval_secs: u32,
 }
@@ -368,6 +370,7 @@ impl Default for RetentionConfig {
             cve_history_days: 730,
             alerts_days: 180,
             compliance_days: 730,
+            integration_events_days: 90,
             interval_secs: 6 * 3600,
         }
     }

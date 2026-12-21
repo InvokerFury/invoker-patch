@@ -1807,6 +1807,7 @@ dependencies = [
  "invoker-config",
  "invoker-cve-intelligence",
  "invoker-database",
+ "invoker-integrations",
  "invoker-notification",
  "invoker-observability",
  "invoker-package-inventory",
@@ -1895,6 +1896,7 @@ version = "0.1.0"
 dependencies = [
  "invoker-agent-protocol",
  "invoker-config",
+ "invoker-integrations",
  "invoker-package-inventory",
  "invoker-patch-engine",
  "invoker-rbac",
@@ -1907,6 +1909,22 @@ dependencies = [
  "tokio",
  "tracing",
  "utoipa",
+ "uuid",
+]
+
+[[package]]
+name = "invoker-integrations"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -2052,6 +2070,7 @@ dependencies = [
  "invoker-config",
  "invoker-cve-intelligence",
  "invoker-database",
+ "invoker-integrations",
  "invoker-notification",
  "invoker-observability",
  "invoker-package-inventory",

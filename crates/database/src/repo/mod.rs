@@ -6,6 +6,7 @@ pub mod compliance;
 pub mod cves;
 pub mod enrollment_tokens;
 pub mod groups;
+pub mod integrations;
 pub mod inventory;
 pub mod patch_runs;
 pub mod patches;

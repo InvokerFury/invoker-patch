@@ -43,6 +43,10 @@ use crate::routes;
         routes::groups::delete, routes::groups::set_members, routes::groups::environments,
         routes::compliance::summary, routes::compliance::hosts, routes::compliance::history,
         routes::reports::export,
+        routes::integrations::list, routes::integrations::get, routes::integrations::create,
+        routes::integrations::update, routes::integrations::delete, routes::integrations::test,
+        routes::integrations::sync, routes::integrations::hosts, routes::integrations::set_link,
+        routes::integrations::host_context,
         crate::agent_channel::enroll,
     ),
     modifiers(&Security),
@@ -57,6 +61,7 @@ use crate::routes;
         (name = "patching", description = "Patch jobs, approvals and maintenance windows"),
         (name = "notifications", description = "Notification channels, alerts and delivery history"),
         (name = "reports", description = "Patch compliance and exportable reports"),
+        (name = "integrations", description = "Optional read-only Zabbix and Wazuh integrations"),
         (name = "agents", description = "Agent enrollment (token-authenticated)"),
         (name = "health", description = "Probes"),
     )
