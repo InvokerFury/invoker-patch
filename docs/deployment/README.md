@@ -86,6 +86,10 @@ DATABASE_URL=postgres://.../empty_db deploy/scripts/restore.sh /var/backups/invo
 ```
 
 `restore.sh` verifies the SHA-256 checksum and refuses a non-empty target database.
+Also back up `agent.pki_dir` and the secrets key file
+(`/var/lib/invoker/secrets/master.key`, unless the key comes from the
+environment or OpenBao): notification credentials in the dump cannot be
+opened without it.
 Test restores regularly.
 
 ## Upgrades

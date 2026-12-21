@@ -53,16 +53,28 @@ Telegram bot tokens and SMTP passwords are **write-only**:
 - Send errors are reported without the URL, so a token never appears in
   logs, the dashboard or the audit trail.
 
-The master key comes from the environment, never from the database:
+The master key is never stored in the database. It comes from the first
+of these sources that is set (API and worker must end up with the same key):
 
-```sh
-invoker-api generate-key            # prints a new key
-export INVOKER_SECRETS__MASTER_KEY=…  # API and worker need the same key
-```
+1. **Environment**: `INVOKER_SECRETS__MASTER_KEY`
+   (`invoker-api generate-key` prints a new one).
+2. **OpenBao** (optional): with `[secrets.openbao] enabled = true` the key
+   is read from a KV v2 secret (`mount`/`path`, field `field`), using a
+   token (`token_file`, e.g. written by OpenBao Agent, or `token`) or
+   AppRole (`role_id` plus `secret_id_file` or `secret_id`). If OpenBao is
+   enabled but cannot be read, startup fails rather than using another
+   key. To store a key there:
+   `bao kv put secret/invoker-patch master_key="$(invoker-api generate-key)"`.
+3. **Key file** (default, nothing to set up): `secrets.key_file`
+   (`/var/lib/invoker/secrets/master.key`). If it does not exist it is
+   created on first start with a random key, mode 0600 in a 0700
+   directory. Files readable by group or others are refused. In Docker
+   Compose it lives in the `secrets` volume shared by API and worker.
 
-Keep it in your secret store (OpenBao/Vault, systemd credentials,
-Docker secrets). Without it, channels that need a credential cannot be
-saved, and if it is lost, channel credentials must be entered again.
+Startup logs which source was used, never the key. Back up the key file (or
+keep the key in your secret store) with the database: if it is lost,
+channel credentials must be entered again. With `key_file = ""` and no
+other source, channels that need a credential cannot be saved.
 
 **Rotation.** Set the new key as `INVOKER_SECRETS__MASTER_KEY`, move the old
 one to `INVOKER_SECRETS__PREVIOUS_KEYS='["<old key>"]'`, restart, then run

@@ -16,7 +16,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin invoker \
- && install -d -o invoker -g invoker -m 0700 /var/lib/invoker/pki
+ && install -d -o invoker -g invoker -m 0700 /var/lib/invoker/pki /var/lib/invoker/secrets
 COPY --from=build /out/invoker-api /out/invoker-worker /usr/local/bin/
 COPY --from=build /out/web /usr/share/invoker/web
 ENV INVOKER_SERVER__BIND=0.0.0.0:8080 \

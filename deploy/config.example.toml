@@ -120,9 +120,31 @@ max_backoff_secs = 3600
 epss_alert_threshold = 0.5
 
 # Channel credentials (Telegram bot tokens, SMTP passwords) are encrypted in
-# the database with a master key that must come from the environment:
-#   INVOKER_SECRETS__MASTER_KEY=$(invoker-api generate-key)
-# Keep it in your secret store (OpenBao/Vault, systemd credentials); losing
-# it means re-entering channel credentials. To rotate, set the new key and
-# INVOKER_SECRETS__PREVIOUS_KEYS='["<old key>"]', then run
-# `invoker-api rotate-secrets`.
+# the database with a master key. It is taken from the first source set:
+#   1. INVOKER_SECRETS__MASTER_KEY (environment; `invoker-api generate-key`)
+#   2. OpenBao, when [secrets.openbao] enabled = true (optional)
+#   3. key_file, created with a random key on first start (default)
+# API and worker must resolve the same key. Back up the key file with the
+# database; losing the key means re-entering channel credentials. To rotate,
+# set the new key and INVOKER_SECRETS__PREVIOUS_KEYS='["<old key>"]', then
+# run `invoker-api rotate-secrets`.
+[secrets]
+key_file = "/var/lib/invoker/secrets/master.key"
+
+# Optional: read the master key from an OpenBao (or Vault) KV v2 secret.
+# If enabled and unreachable, startup fails instead of using another key.
+[secrets.openbao]
+enabled = false
+address = "https://openbao.example.com:8200"
+# namespace = "ops"
+# Token auth (token_file is preferred over token, e.g. from OpenBao Agent):
+# token_file = "/run/openbao/token"
+# or AppRole:
+# role_id = "…"
+# secret_id_file = "/etc/invoker/openbao-secret-id"
+approle_mount = "approle"
+mount = "secret"
+path = "invoker-patch"
+field = "master_key"
+# ca_file = "/etc/invoker/openbao-ca.pem"
+timeout_secs = 10

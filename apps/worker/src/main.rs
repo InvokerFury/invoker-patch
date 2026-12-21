@@ -141,11 +141,10 @@ async fn main() -> anyhow::Result<()> {
             ));
             let rollout = tokio::spawn(patching::run_loop(pool.clone(), stop_rx.clone()));
             let notifier = if cfg.notifications.enabled {
-                let secrets = invoker_secrets::SecretBox::new(
-                    cfg.secrets.master_key.as_deref(),
-                    &cfg.secrets.previous_keys,
-                )
-                .context("loading the secrets master key")?;
+                let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
+                    .await
+                    .context("loading the secrets master key")?;
+                tracing::info!(%source, key_id = secrets.key_id(), "secrets master key loaded");
                 let n = notify::Notifier::new(
                     pool.clone(),
                     cfg.notifications.clone(),
