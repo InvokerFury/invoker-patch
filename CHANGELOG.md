@@ -4,6 +4,18 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 10: load testing)
+- `invoker-loadgen`: simulated agents over the real enrollment and mTLS agent channel, with latency and error
+  summary; `deploy/scripts/load-test.sh` runs a scenario on a throwaway database.
+- `docs/operations/capacity.md`: measured results for 100, 1,000 and 5,000 agents and the sizing they imply.
+
+### Fixed (Sprint 10: load testing)
+- Idle agent keep-alive connections filled `agent.max_connections` at 5,000 agents. The listener closes
+  connections idle for `agent.idle_timeout_secs` (default 30); the agent drops pooled connections after 20 s.
+- A reconnect storm took every database connection. Inventory writes are limited to
+  `agent.max_concurrent_inventory` (default 8); extra reports get 429 with Retry-After and the agent retries.
+  New metric `invoker_inventory_backpressure_total`.
+
 ### Security (Sprint 10: hardening tests)
 - API security suite over every route from the OpenAPI document: anonymous 401, no-role 403, CSRF on every
   write, hostile query/path/body input never 5xx or database error text, security headers, cookie flags,

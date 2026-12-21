@@ -31,6 +31,9 @@ pub struct AgentRuntime {
     pub ca: AgentCa,
     pub nonces: NonceCache,
     pub enroll_limiter: RateLimiter,
+    /// Bounds concurrent inventory writes so a reconnect storm cannot take
+    /// every database connection (heartbeats and the dashboard keep theirs).
+    pub inventory_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl AgentRuntime {
@@ -39,6 +42,7 @@ impl AgentRuntime {
             ca,
             nonces: NonceCache::new(200_000),
             enroll_limiter: RateLimiter::new(20, Duration::from_secs(600)),
+            inventory_slots: Arc::new(tokio::sync::Semaphore::new(8)),
         }
     }
 }
@@ -64,7 +68,10 @@ impl AppState {
         self
     }
 
-    pub fn with_agents(mut self, runtime: AgentRuntime) -> Self {
+    pub fn with_agents(mut self, mut runtime: AgentRuntime) -> Self {
+        runtime.inventory_slots = Arc::new(tokio::sync::Semaphore::new(
+            self.cfg.agent.max_concurrent_inventory.max(1),
+        ));
         self.agents = Some(Arc::new(runtime));
         self
     }

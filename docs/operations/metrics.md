@@ -16,6 +16,12 @@ the reverse proxy, or set `server.metrics_token` (environment
 `authorization` blocks in `deploy/monitoring/prometheus.yml` show the scrape
 side. Health endpoints stay open.
 
+## Agent channel
+
+`invoker_inventory_backpressure_total` counts inventory reports answered with 429 because
+`agent.max_concurrent_inventory` writes were already running. A steady rise means the database is too slow
+for the inventory schedule; see `capacity.md`.
+
 ## Fleet gauges
 
 The worker recomputes these from the database every 60 seconds, so they

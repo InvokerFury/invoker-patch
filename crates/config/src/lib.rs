@@ -179,7 +179,16 @@ pub struct AgentChannelConfig {
     pub offline_after_secs: i64,
     /// Maximum decompressed request body on the agent channel.
     pub max_body_bytes: usize,
+    /// Open agent connections at most; further connections are dropped.
     pub max_connections: usize,
+    /// Close an agent connection after this long without a request, so idle
+    /// keep-alive connections do not hold connection slots between
+    /// heartbeats. Keep it below `heartbeat_interval_secs`.
+    pub idle_timeout_secs: u64,
+    /// Inventory reports written at the same time. Further reports wait up to
+    /// 5 s, then get 429 and the agent retries later. Keep it well below
+    /// `database.max_connections`.
+    pub max_concurrent_inventory: usize,
 }
 
 impl Default for AgentChannelConfig {
@@ -196,6 +205,8 @@ impl Default for AgentChannelConfig {
             offline_after_secs: 300,
             max_body_bytes: 32 * 1024 * 1024,
             max_connections: 4096,
+            idle_timeout_secs: 30,
+            max_concurrent_inventory: 8,
         }
     }
 }
@@ -634,6 +645,19 @@ impl AppConfig {
 
     pub fn validate(&self) -> Result<(), ConfigError> {
         let invalid = |m: &str| Err(ConfigError::Invalid(m.to_owned()));
+        if self.agent.idle_timeout_secs == 0 || self.agent.max_concurrent_inventory == 0 {
+            return invalid(
+                "agent.idle_timeout_secs and agent.max_concurrent_inventory must be positive",
+            );
+        }
+        if self.agent.enabled
+            && self.agent.max_concurrent_inventory as u64
+                >= u64::from(self.database.max_connections)
+        {
+            return invalid(
+                "agent.max_concurrent_inventory must be below database.max_connections",
+            );
+        }
         if let Some(t) = &self.server.metrics_token
             && (t.len() < 32 || t.len() > 256 || !t.bytes().all(|b| b.is_ascii_graphic()))
         {

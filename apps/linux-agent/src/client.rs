@@ -48,6 +48,9 @@ impl AgentClient {
             .https_only(true)
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(120))
+            // Drop pooled connections before the server's idle timeout (30 s by
+            // default) closes them, so a request never races a closing socket.
+            .pool_idle_timeout(Duration::from_secs(20))
             .user_agent(concat!("invoker-agent/", env!("CARGO_PKG_VERSION")))
             .build()
             .context("building mTLS client")?;
