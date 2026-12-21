@@ -1813,6 +1813,7 @@ dependencies = [
  "invoker-patch-engine",
  "invoker-pki",
  "invoker-rbac",
+ "invoker-reporting",
  "invoker-secrets",
  "invoker-vulnerability-engine",
  "metrics",
@@ -1984,6 +1985,13 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "utoipa",
+]
+
+[[package]]
+name = "invoker-reporting"
+version = "0.1.0"
+dependencies = [
+ "pdf-writer",
 ]
 
 [[package]]
@@ -2768,6 +2776,18 @@ name = "pathdiff"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df94ce210e5bc13cb6651479fa48d14f601d9858cfe0467f43ae157023b938d3"
+
+[[package]]
+name = "pdf-writer"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ebae694e2aa3805ba367e04697e9b41ebe8954ef86ae32b69534f4829899f3d"
+dependencies = [
+ "bitflags",
+ "itoa",
+ "memchr",
+ "ryu",
+]
 
 [[package]]
 name = "pear"

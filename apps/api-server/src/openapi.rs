@@ -42,6 +42,7 @@ use crate::routes;
         routes::groups::list, routes::groups::create, routes::groups::update,
         routes::groups::delete, routes::groups::set_members, routes::groups::environments,
         routes::compliance::summary, routes::compliance::hosts, routes::compliance::history,
+        routes::reports::export,
         crate::agent_channel::enroll,
     ),
     modifiers(&Security),

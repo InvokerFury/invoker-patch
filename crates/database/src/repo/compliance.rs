@@ -26,13 +26,14 @@ pub struct Scope {
 
 /// Host filter for `$1`..`$4` (group, environment, distro, host) on
 /// `agents a LEFT JOIN operating_systems os`.
-const SCOPE: &str = "a.status = 'active' \
+pub(crate) const SCOPE: &str = "a.status = 'active' \
     AND ($1::uuid IS NULL OR EXISTS (SELECT 1 FROM host_group_members m WHERE m.agent_id = a.id AND m.group_id = $1)) \
     AND ($2::text IS NULL OR a.environment = $2) \
     AND ($3::text IS NULL OR os.distro_id = $3) \
     AND ($4::uuid IS NULL OR a.id = $4)";
 
-const HOSTS: &str = "agents a LEFT JOIN operating_systems os ON os.id = a.operating_system_id";
+pub(crate) const HOSTS: &str =
+    "agents a LEFT JOIN operating_systems os ON os.id = a.operating_system_id";
 
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
 pub struct ComplianceSummary {
