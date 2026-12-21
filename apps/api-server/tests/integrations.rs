@@ -280,7 +280,7 @@ async fn configure_correlate_and_link(pool: PgPool) {
 
     // Sync request and delete.
     let (s, _) = admin("POST", format!("/api/v1/integrations/{id}/sync"), None).await;
-    assert_eq!(s, StatusCode::ACCEPTED);
+    assert_eq!(s, StatusCode::NO_CONTENT);
     let (s, _) = admin("DELETE", format!("/api/v1/integrations/{id}"), None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     let (_, ctx) = admin("GET", format!("/api/v1/hosts/{web}/external-context"), None).await;

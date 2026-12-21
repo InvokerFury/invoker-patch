@@ -18,6 +18,17 @@ with the API (`/api/v1/integrations`). Reading the configuration needs
 context needs `hosts.read`. Every change is in the audit log, never with the
 credential.
 
+## Dashboard
+
+**Integrations** in the sidebar lists every connection with its last poll, status and error. Administrators
+(`integrations.write`) can add, edit, test, sync now and delete. **Hosts** on a row shows the external hosts
+from the last poll and how each is linked: automatic (host name or unique IP), manual, or excluded ("Not
+ours"). A manual link or exclusion survives later polls; "Automatic" hands the host back to correlation.
+
+On a host page, **Monitoring & security** shows the linked external hosts and their open Zabbix problems and
+recent Wazuh alerts. Credentials are never shown again after they are saved; leave the field empty to keep
+the stored value.
+
 ## Credentials
 
 Credentials (the Zabbix API token, the Wazuh passwords) are write-only. They are encrypted with

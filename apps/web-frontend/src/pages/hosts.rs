@@ -4,6 +4,7 @@ use leptos_router::hooks::use_params_map;
 
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
+use crate::pages::integrations::ExternalTab;
 use crate::pages::short_time;
 use crate::pages::users::Pager;
 use crate::pages::vulns::{VulnerabilitiesTab, host_risk_cell};
@@ -275,6 +276,7 @@ enum Tab {
     Changes,
     Repositories,
     Facts,
+    External,
 }
 
 #[component]
@@ -311,6 +313,7 @@ pub fn HostDetailPage() -> impl IntoView {
             <TabButton tab=tab value=Tab::Changes label="Package history"/>
             <TabButton tab=tab value=Tab::Repositories label="Repositories"/>
             <TabButton tab=tab value=Tab::Facts label="System"/>
+            <TabButton tab=tab value=Tab::External label="Monitoring & security"/>
         </div>
         {move || {
             let id = id.get();
@@ -323,6 +326,7 @@ pub fn HostDetailPage() -> impl IntoView {
                 Tab::Changes => view! { <ChangesTab id=id/> }.into_any(),
                 Tab::Repositories => view! { <ReposTab id=id/> }.into_any(),
                 Tab::Facts => view! { <FactsTab detail=detail/> }.into_any(),
+                Tab::External => view! { <ExternalTab id=id/> }.into_any(),
             }
         }}
     }
