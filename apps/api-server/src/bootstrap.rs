@@ -55,7 +55,7 @@ pub async fn rotate_secrets(
     secrets: &invoker_secrets::SecretBox,
     key_id: &str,
 ) -> anyhow::Result<usize> {
-    use invoker_database::repo::channels;
+    use invoker_database::repo::{channels, integrations};
     let stale = channels::sealed_with_other_key(pool, key_id).await?;
     let mut tx = pool.begin().await?;
     let mut n = 0;
@@ -68,6 +68,18 @@ pub async fn rotate_secrets(
             .seal(&ctx, &plain)
             .map_err(|e| anyhow::anyhow!("channel {id}: {e}"))?;
         if channels::replace_sealed(&mut *tx, id, &sealed, &resealed).await? {
+            n += 1;
+        }
+    }
+    for (id, sealed) in integrations::sealed_with_other_key(pool, key_id).await? {
+        let ctx = format!("integration:{id}");
+        let plain = secrets
+            .open(&ctx, &sealed)
+            .map_err(|e| anyhow::anyhow!("integration {id}: {e}"))?;
+        let resealed = secrets
+            .seal(&ctx, &plain)
+            .map_err(|e| anyhow::anyhow!("integration {id}: {e}"))?;
+        if integrations::replace_sealed(&mut *tx, id, &sealed, &resealed).await? {
             n += 1;
         }
     }

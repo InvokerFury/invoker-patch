@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use invoker_config::RetentionConfig;
-use invoker_database::repo::{alerts, compliance, cves, inventory, vulns};
+use invoker_database::repo::{alerts, compliance, cves, integrations, inventory, vulns};
 use sqlx::PgPool;
 use tokio::sync::watch;
 
@@ -18,6 +18,8 @@ pub struct Purged {
     pub alerts: u64,
     /// Daily host compliance rows.
     pub compliance: u64,
+    /// Resolved integration problems and old Wazuh alerts.
+    pub integration_events: u64,
 }
 
 /// One retention pass. A period of 0 days keeps that data forever.
@@ -43,6 +45,11 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
     if cfg.compliance_days > 0 {
         p.compliance = compliance::purge_older_than(pool, i64::from(cfg.compliance_days)).await?;
     }
+    if cfg.integration_events_days > 0 {
+        p.integration_events =
+            integrations::purge_events_older_than(pool, i64::from(cfg.integration_events_days))
+                .await?;
+    }
     for (table, n) in [
         ("audit_logs", p.audit),
         ("package_inventory_history", p.inventory_history),
@@ -50,6 +57,7 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
         ("vulnerability_assessments", p.resolved_findings),
         ("alert_events", p.alerts),
         ("host_compliance_daily", p.compliance),
+        ("integration_events", p.integration_events),
     ] {
         metrics::counter!("invoker_retention_deleted_rows_total", "table" => table).increment(n);
     }
@@ -66,6 +74,7 @@ pub async fn run_loop(pool: PgPool, cfg: RetentionConfig, mut stop: watch::Recei
                 resolved_findings = p.resolved_findings,
                 alerts = p.alerts,
                 compliance = p.compliance,
+                integration_events = p.integration_events,
                 "retention pass complete"
             ),
             Err(e) => tracing::error!(error = %format!("{e:#}"), "retention pass failed"),

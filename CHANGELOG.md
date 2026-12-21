@@ -4,6 +4,17 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 9: Zabbix integration)
+- `invoker-integrations` crate: verified-TLS HTTP client (optional private CA, no redirects, 32 MiB cap),
+  Zabbix JSON-RPC client (API token, `host.get`, `trigger.get`) and host correlation (host name, then unique IP;
+  ambiguous matches are left unlinked).
+- Migration: `integrations` (sealed credential, poll status, backoff), `integration_hosts` (external hosts and
+  automatic/manual/excluded links), `integration_events` (problems with resolution).
+- Worker: polls due integrations, stores hosts, links and events, resolves problems that cleared, keeps data
+  and backs off on failure. `invoker-api rotate-secrets` covers integration credentials.
+- API: `/api/v1/integrations` (CRUD, test, sync, hosts, manual link) and `/api/v1/hosts/{id}/external-context`.
+- Retention: `retention.integration_events_days` (default 90).
+
 ### Added (Sprint 9: Grafana and Prometheus)
 - Worker fleet gauges refreshed every minute from the database: agents by state, open findings by risk,
   vulnerable CVEs by severity and KEV, compliance ratio, reboot pending, CVE source freshness and patch
