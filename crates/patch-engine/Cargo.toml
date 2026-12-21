@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 invoker-agent-protocol.workspace = true
+invoker-package-inventory.workspace = true
 serde.workspace = true
 time.workspace = true
 

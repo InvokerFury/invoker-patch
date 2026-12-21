@@ -6,10 +6,12 @@
 //! previously synchronised data in place and is recorded on the source.
 //!
 //! The worker also assesses hosts against the synchronised advisories
-//! ([`assess`]) and applies data retention to historical tables.
+//! ([`assess`]), rolls out approved patch jobs ([`patching`]) and applies
+//! data retention to historical tables.
 
 pub mod assess;
 pub mod health;
+pub mod patching;
 pub mod retention;
 pub mod sync;
 

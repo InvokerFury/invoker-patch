@@ -242,6 +242,93 @@ pub fn next_step(r: Rollout, p: Progress, window_open: bool) -> Decision {
     }
 }
 
+// ---------------------------------------------------------------- verification
+
+/// One installed build of a package, as reported in the host's inventory.
+#[derive(Clone, Debug)]
+pub struct Installed {
+    pub name: String,
+    pub arch: String,
+    /// Full version (`epoch:version-release`), as [`invoker_package_inventory::Package::evr`].
+    pub evr: String,
+}
+
+/// A planned change the inventory does not show.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mismatch {
+    pub action: String,
+    pub name: String,
+    pub arch: String,
+    /// What the plan promised (`None` for removals).
+    pub expected: Option<String>,
+    /// Builds of this package the inventory shows.
+    pub found: Vec<String>,
+}
+
+/// Outcome of comparing an approved plan with the inventory collected after
+/// the transaction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verification {
+    pub checked: usize,
+    pub confirmed: usize,
+    pub mismatches: Vec<Mismatch>,
+}
+
+impl Verification {
+    pub fn passed(&self) -> bool {
+        self.mismatches.is_empty()
+    }
+}
+
+/// Check every planned change against the installed packages: installs,
+/// upgrades, downgrades and reinstalls must show the planned build (several
+/// builds may be installed, e.g. kernels); removals must be gone. Versions
+/// are compared with the distribution's rules, never as plain strings.
+pub fn verify_plan(
+    format: invoker_package_inventory::PackageFormat,
+    plan: &[invoker_agent_protocol::jobs::PackageChange],
+    installed: &[Installed],
+) -> Verification {
+    use invoker_agent_protocol::jobs::ChangeAction;
+    let same = |a: &str, b: &str| {
+        invoker_package_inventory::compare(format, a, b)
+            .map(|o| o.is_eq())
+            .unwrap_or(a == b)
+    };
+    let mut mismatches = Vec::new();
+    for change in plan {
+        let builds: Vec<&Installed> = installed
+            .iter()
+            .filter(|p| p.name == change.name && p.arch == change.arch)
+            .collect();
+        let ok = match change.action {
+            ChangeAction::Remove => match change.from.as_deref() {
+                // Only the planned build must be gone; other builds may stay.
+                Some(from) => !builds.iter().any(|p| same(&p.evr, from)),
+                None => builds.is_empty(),
+            },
+            _ => change
+                .to
+                .as_deref()
+                .is_some_and(|to| builds.iter().any(|p| same(&p.evr, to))),
+        };
+        if !ok {
+            mismatches.push(Mismatch {
+                action: change.action.as_str().to_owned(),
+                name: change.name.clone(),
+                arch: change.arch.clone(),
+                expected: change.to.clone(),
+                found: builds.iter().map(|p| p.evr.clone()).collect(),
+            });
+        }
+    }
+    Verification {
+        checked: plan.len(),
+        confirmed: plan.len() - mismatches.len(),
+        mismatches,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,5 +465,70 @@ mod tests {
         };
         assert_eq!(next_step(r, full, true), Decision::Wait);
         assert_eq!(next_step(r, Progress::default(), true), Decision::Done);
+    }
+    #[test]
+    fn plans_are_verified_against_inventory() {
+        use invoker_agent_protocol::jobs::{ChangeAction, PackageChange};
+        use invoker_package_inventory::PackageFormat;
+        let change = |action, name: &str, from: Option<&str>, to: Option<&str>| PackageChange {
+            action,
+            name: name.into(),
+            arch: "x86_64".into(),
+            from: from.map(Into::into),
+            to: to.map(Into::into),
+        };
+        let inst = |name: &str, evr: &str| Installed {
+            name: name.into(),
+            arch: "x86_64".into(),
+            evr: evr.into(),
+        };
+        let plan = vec![
+            change(
+                ChangeAction::Upgrade,
+                "openssl",
+                Some("1:3.0.7-24.el9"),
+                Some("1:3.0.7-27.el9"),
+            ),
+            change(
+                ChangeAction::Install,
+                "kernel",
+                None,
+                Some("5.14.0-503.el9"),
+            ),
+            change(ChangeAction::Remove, "kernel", Some("5.14.0-1.el9"), None),
+            change(
+                ChangeAction::Upgrade,
+                "curl",
+                Some("7.76.1-29.el9"),
+                Some("7.76.1-31.el9"),
+            ),
+        ];
+        let installed = vec![
+            inst("openssl", "1:3.0.7-27.el9"),
+            inst("kernel", "5.14.0-427.el9"),
+            inst("kernel", "5.14.0-503.el9"),
+            // curl did not move.
+            inst("curl", "7.76.1-29.el9"),
+        ];
+        let v = verify_plan(PackageFormat::Rpm, &plan, &installed);
+        assert_eq!(v.checked, 4);
+        assert_eq!(v.confirmed, 3);
+        assert!(!v.passed());
+        assert_eq!(v.mismatches[0].name, "curl");
+        assert_eq!(v.mismatches[0].found, vec!["7.76.1-29.el9".to_owned()]);
+
+        // Debian: a zero epoch written out is the same version.
+        let plan = vec![change(
+            ChangeAction::Upgrade,
+            "jq",
+            Some("1.7.1-3"),
+            Some("1.7.1-3ubuntu0.24.04.1"),
+        )];
+        let v = verify_plan(
+            PackageFormat::Deb,
+            &plan,
+            &[inst("jq", "0:1.7.1-3ubuntu0.24.04.1")],
+        );
+        assert!(v.passed(), "{v:?}");
     }
 }
