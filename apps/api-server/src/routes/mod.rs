@@ -41,6 +41,10 @@ pub fn api_v1() -> Router<AppState> {
         .route("/cves/{id}/hosts", get(vulns::affected_hosts))
         .route("/vulnerabilities/summary", get(vulns::summary))
         .route("/hosts/{id}/vulnerabilities", get(vulns::host_findings))
+        .route(
+            "/hosts/{id}/vulnerabilities/export",
+            get(vulns::export_host_findings),
+        )
         .route("/hosts/{id}/assess", post(vulns::request_assessment))
         .route(
             "/hosts/{id}/context",

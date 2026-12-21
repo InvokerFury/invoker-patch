@@ -709,6 +709,32 @@ pub async fn list_for_host(
     page: PageRequest,
 ) -> DbResult<Page<HostVulnerability>> {
     let page = page.clamped();
+    query_findings(pool, agent_id, f, page).await
+}
+
+/// Most rows one export returns; the dashboard says when it was cut.
+pub const EXPORT_MAX_ROWS: i64 = 20_000;
+
+/// Findings for an export: same filters and order as [`list_for_host`],
+/// up to [`EXPORT_MAX_ROWS`].
+pub async fn export_for_host(
+    pool: &PgPool,
+    agent_id: Uuid,
+    f: &VulnFilter,
+) -> DbResult<Page<HostVulnerability>> {
+    let page = PageRequest {
+        limit: EXPORT_MAX_ROWS,
+        offset: 0,
+    };
+    query_findings(pool, agent_id, f, page).await
+}
+
+async fn query_findings(
+    pool: &PgPool,
+    agent_id: Uuid,
+    f: &VulnFilter,
+    page: PageRequest,
+) -> DbResult<Page<HostVulnerability>> {
     let search = f.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let pattern = search.map(like_pattern);
     let status = f.status.as_deref().unwrap_or("open");

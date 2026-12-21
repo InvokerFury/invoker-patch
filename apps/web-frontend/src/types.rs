@@ -114,6 +114,28 @@ pub struct Host {
     pub updates_refreshed_at: Option<String>,
     #[serde(default)]
     pub updates_error: Option<String>,
+    #[serde(default)]
+    pub vulnerability_count: i32,
+    #[serde(default)]
+    pub cve_count: i32,
+    #[serde(default)]
+    pub assessment_state: Option<String>,
+    #[serde(default)]
+    pub assessment_detail: Option<String>,
+    #[serde(default)]
+    pub assessed_at: Option<String>,
+    #[serde(default)]
+    pub criticality: String,
+    #[serde(default)]
+    pub internet_exposed: Option<bool>,
+    #[serde(default)]
+    pub max_risk_score: i16,
+    #[serde(default)]
+    pub risk_critical_count: i32,
+    #[serde(default)]
+    pub risk_high_count: i32,
+    #[serde(default)]
+    pub sla_overdue_count: i32,
     pub enrolled_at: String,
     pub last_seen_at: Option<String>,
     pub last_inventory_at: Option<String>,
@@ -355,4 +377,100 @@ pub struct CveDetail {
     pub references: Vec<CveReference>,
     pub advisories: Vec<CveAdvisory>,
     pub history: Vec<CveChange>,
+}
+
+/// One finding: a package on a host affected by a CVE.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostVulnerability {
+    pub id: i64,
+    pub cve_id: String,
+    pub package: String,
+    pub arch: String,
+    pub installed_version: String,
+    pub fixed_version: Option<String>,
+    pub fix_available: bool,
+    pub fix_requires_subscription: bool,
+    pub state: String,
+    pub confidence: String,
+    pub distro: String,
+    pub distro_version: String,
+    pub notes: Vec<String>,
+    pub risk_score: Option<i16>,
+    pub risk_level: Option<String>,
+    pub risk_factors: Vec<RiskFactor>,
+    pub sla_due_at: Option<String>,
+    pub first_detected_at: String,
+    pub last_detected_at: String,
+    pub resolved_at: Option<String>,
+    pub resolution: Option<String>,
+    pub description: Option<String>,
+    pub cvss_score: Option<f64>,
+    pub severity: Option<String>,
+    pub epss_score: Option<f32>,
+    pub kev: bool,
+    pub evidence: Vec<Evidence>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RiskFactor {
+    pub factor: String,
+    pub points: i32,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Evidence {
+    pub advisory_id: String,
+    pub source: String,
+    pub advisory_package: String,
+    pub fixed_version: Option<String>,
+    pub verdict: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AffectedHost {
+    pub agent_id: String,
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub package: String,
+    pub arch: String,
+    pub installed_version: String,
+    pub fixed_version: Option<String>,
+    pub fix_available: bool,
+    pub fix_requires_subscription: bool,
+    pub state: String,
+    pub confidence: String,
+    pub risk_score: Option<i16>,
+    pub risk_level: Option<String>,
+    pub criticality: String,
+    pub first_detected_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct VulnSummary {
+    pub cves: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub medium: i64,
+    pub low: i64,
+    pub unscored: i64,
+    pub kev: i64,
+    pub fixable: i64,
+    pub fixable_with_subscription: i64,
+    pub findings: i64,
+    pub affected_hosts: i64,
+    pub resolved_30d: i64,
+    pub hosts_assessed: i64,
+    pub risk_critical: i64,
+    pub risk_high: i64,
+    pub risk_medium: i64,
+    pub risk_low: i64,
+    pub overdue: i64,
+    pub hosts_unassessed: i64,
+}
+
+#[derive(Serialize)]
+pub struct HostContextUpdate {
+    pub criticality: String,
+    pub internet_exposed: Option<bool>,
 }

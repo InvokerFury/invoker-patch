@@ -88,6 +88,29 @@ impl Client {
         (status, json, set_cookie)
     }
 
+    /// GET returning the raw body and content type, for non-JSON responses.
+    async fn get_text(&self, uri: &str) -> (StatusCode, String, String) {
+        let mut req = Request::builder().method("GET").uri(uri);
+        if let Some(c) = &self.cookie {
+            req = req.header(header::COOKIE, c);
+        }
+        let resp = self
+            .app
+            .clone()
+            .oneshot(req.body(Body::empty()).expect("request"))
+            .await
+            .expect("response");
+        let status = resp.status();
+        let ctype = resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let bytes = resp.into_body().collect().await.expect("body").to_bytes();
+        (status, ctype, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     async fn get(&self, uri: &str) -> (StatusCode, Value) {
         let (s, v, _) = self.send("GET", uri, None, false).await;
         (s, v)
@@ -707,6 +730,33 @@ async fn vulnerability_endpoints(pool: PgPool) {
         .await
         .0,
         StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    // CSV export uses the list filters; external text is formula-guarded.
+    let (s, ctype, csv) = c
+        .get_text(&format!("/api/v1/hosts/{agent}/vulnerabilities/export"))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(ctype.starts_with("text/csv"), "{ctype}");
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(lines.len(), 2, "{csv}");
+    assert!(lines[0].starts_with("host,cve,package,"));
+    assert!(lines[1].starts_with("web-01,CVE-2024-0001,openssl-libs,x86_64,1:3.0.7-27.el9,"));
+    assert!(lines[1].contains(",RLSA-2024:1,"));
+    let (_, _, csv) = c
+        .get_text(&format!(
+            "/api/v1/hosts/{agent}/vulnerabilities/export?status=resolved"
+        ))
+        .await;
+    assert_eq!(csv.lines().count(), 1);
+    assert_eq!(
+        c.get_text(&format!(
+            "/api/v1/hosts/{}/vulnerabilities/export",
+            uuid::Uuid::nil()
+        ))
+        .await
+        .0,
+        StatusCode::NOT_FOUND
     );
 
     let (s, hosts) = c.get("/api/v1/cves/cve-2024-0001/hosts").await;

@@ -1,10 +1,10 @@
 :root, [data-theme="dark"] {
   --bg: #0f1419; --panel: #171e26; --border: #2a3441; --text: #e6edf3; --muted: #8b98a5;
-  --accent: #3b82f6; --accent-text: #fff; --ok: #1f9d55; --bad: #d64545; --warn: #b7791f; --notice: #1e3a5f;
+  --accent: #3b82f6; --accent-text: #fff; --ok: #1f9d55; --bad: #d64545; --warn: #b7791f; --high: #c2410c; --notice: #1e3a5f;
 }
 [data-theme="light"] {
   --bg: #f5f7fa; --panel: #ffffff; --border: #d8dee6; --text: #1b2430; --muted: #5b6776;
-  --accent: #1d4ed8; --accent-text: #fff; --ok: #157347; --bad: #b42318; --warn: #9a5b00; --notice: #e0ecff;
+  --accent: #1d4ed8; --accent-text: #fff; --ok: #157347; --bad: #b42318; --warn: #9a5b00; --high: #b23c0a; --notice: #e0ecff;
 }
 * { box-sizing: border-box; }
 body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
@@ -69,3 +69,23 @@ details summary { cursor: pointer; font-weight: 600; }
 .desc { max-width: 60ch; overflow-wrap: anywhere; }
 .error.small { font-size: .8rem; max-width: 40ch; overflow-wrap: anywhere; }
 ul.refs { padding-left: 1.2rem; overflow-wrap: anywhere; }
+/* Platform risk levels and finding details */
+.badge.risk-critical { background: var(--bad); color: #fff; border-color: var(--bad); }
+.badge.risk-high { background: var(--high); color: #fff; border-color: var(--high); }
+.badge.risk-medium { background: var(--warn); color: #fff; border-color: var(--warn); }
+.badge.risk-low { color: var(--muted); }
+.badge.conf-low { border-style: dashed; }
+.tile.risk-tile-critical .num { color: var(--bad); }
+.tile.risk-tile-high .num { color: var(--high); }
+.toolbar.wrap { flex-wrap: wrap; align-items: center; }
+a.button { display: inline-block; padding: .45rem .9rem; border-radius: 6px; border: 1px solid var(--border); color: var(--text); text-decoration: none; }
+a.button:hover { border-color: var(--accent); }
+button.small { padding: .15rem .55rem; font-size: .85rem; }
+tbody.finding + tbody.finding tr:first-child td { border-top: 0; }
+tr.detail-row > td { background: var(--bg); }
+tr.detail-row h3 { font-size: .95rem; margin: .25rem 0 .5rem; }
+table.compact { font-size: .85rem; margin-bottom: .5rem; }
+table.compact th, table.compact td { padding: .3rem .5rem; }
+ul.notes { padding-left: 1.2rem; color: var(--muted); }
+.badge { white-space: nowrap; }
+td.nowrap { white-space: nowrap; }
