@@ -56,6 +56,7 @@ pub fn parse_rpm_qa(text: &str) -> (Vec<Package>, usize) {
             repository: None,
             installed_at: installtime.parse::<i64>().ok(),
             source_name: source_name(sourcerpm).filter(|s| s != name),
+            source_version: None,
         });
     }
     (out, bad)

@@ -649,3 +649,110 @@ async fn cve_intelligence_endpoints(pool: PgPool) {
         StatusCode::FORBIDDEN
     );
 }
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn vulnerability_endpoints(pool: PgPool) {
+    let mut c = Client::new(&pool).await;
+    c.login("admin", ADMIN_PW).await;
+    let agent: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO agents (machine_id, hostname, agent_version) VALUES (md5('x'), 'web-01', '0.1.0') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("agent");
+    sqlx::query("INSERT INTO cves (id, severity, cvss_score, kev) VALUES ('CVE-2024-0001', 'high', 7.5, true)")
+        .execute(&pool)
+        .await
+        .expect("cve");
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO vulnerability_assessments (agent_id, cve_id, package, arch, installed_version, \
+           fixed_version, fix_available, state, confidence, distro, distro_version) \
+         VALUES ($1, 'CVE-2024-0001', 'openssl-libs', 'x86_64', '1:3.0.7-27.el9', '1:3.0.7-28.el9_4', true, \
+           'vulnerable', 'high', 'rocky', '9') RETURNING id",
+    )
+    .bind(agent)
+    .fetch_one(&pool)
+    .await
+    .expect("finding");
+    sqlx::query(
+        "INSERT INTO vulnerability_evidence (assessment_id, advisory_id, source, advisory_package, fixed_version, verdict) \
+         VALUES ($1, 'RLSA-2024:1', 'osv_rocky', 'openssl-libs', '1:3.0.7-28.el9_4', 'installed_older')",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .expect("evidence");
+
+    let (s, page) = c
+        .get(&format!("/api/v1/hosts/{agent}/vulnerabilities"))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(page["total"], 1);
+    let v = &page["items"][0];
+    assert_eq!(v["cve_id"], "CVE-2024-0001");
+    assert_eq!(v["kev"], true);
+    assert_eq!(v["severity"], "high");
+    assert!(v["first_detected_at"].is_string());
+    assert_eq!(v["evidence"][0]["advisory_id"], "RLSA-2024:1");
+    let (_, page) = c
+        .get(&format!(
+            "/api/v1/hosts/{agent}/vulnerabilities?status=resolved"
+        ))
+        .await;
+    assert_eq!(page["total"], 0);
+    assert_eq!(
+        c.get(&format!(
+            "/api/v1/hosts/{agent}/vulnerabilities?sort=id;drop"
+        ))
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+
+    let (s, hosts) = c.get("/api/v1/cves/cve-2024-0001/hosts").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(hosts["items"][0]["hostname"], "web-01");
+    let (_, sum) = c.get("/api/v1/vulnerabilities/summary").await;
+    assert_eq!(
+        (
+            sum["cves"].as_i64(),
+            sum["kev"].as_i64(),
+            sum["high"].as_i64()
+        ),
+        (Some(1), Some(1), Some(1))
+    );
+
+    sqlx::query("UPDATE agents SET assessment_requested_at = NULL")
+        .execute(&pool)
+        .await
+        .expect("clear");
+    assert_eq!(
+        c.post(&format!("/api/v1/hosts/{agent}/assess"), json!({}))
+            .await
+            .0,
+        StatusCode::ACCEPTED
+    );
+    let (due, audited): (bool, i64) = sqlx::query_as(
+        "SELECT (SELECT assessment_requested_at IS NOT NULL FROM agents), \
+           (SELECT count(*) FROM audit_logs WHERE action = 'host.assess_request')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("state");
+    assert_eq!((due, audited), (true, 1));
+    assert_eq!(
+        c.post(
+            &format!("/api/v1/hosts/{}/assess", uuid::Uuid::nil()),
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let (s, hosts) = c.get("/api/v1/hosts?vulnerable=false").await;
+    assert_eq!(s, StatusCode::OK, "{hosts}");
+    assert_eq!(
+        hosts["total"], 1,
+        "counts are maintained by the worker, not this test"
+    );
+}

@@ -233,6 +233,60 @@ jobs:
           test "$(psql "$PGURL" -tAc "SELECT count(*) FROM cves WHERE epss_score IS NOT NULL")" -gt 200000
           psql "$PGURL" -c "SELECT id, epss_score, kev_date_added FROM cves WHERE kev ORDER BY epss_score DESC NULLS LAST LIMIT 5"
 
+  assess-live:
+    # Real end-to-end check of vulnerability assessment: synchronise real
+    # distribution advisories, collect real inventories inside distribution
+    # containers (read-only), ingest and assess them, and compare the findings
+    # with the security updates each host's own package manager reports.
+    runs-on: ubuntu-24.04
+    needs: [test, agent-build]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: invoker
+          POSTGRES_PASSWORD: invoker-ci
+          POSTGRES_DB: invoker
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U invoker" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      INVOKER_DATABASE__URL: postgres://invoker:invoker-ci@localhost:5432/invoker
+      DATABASE_URL: postgres://invoker:invoker-ci@localhost:5432/invoker
+      INVOKER_LOG__FORMAT: pretty
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: invoker-agent-x86_64-linux-musl
+          path: agent
+      - run: cargo build --locked --release -p invoker-worker
+      - name: Sync distribution advisories
+        run: |
+          for p in osv_rocky osv_almalinux osv_redhat osv_debian osv_ubuntu; do
+            ./target/release/invoker-worker sync "$p" | cut -c1-300
+          done
+      - name: Collect inventories in distribution containers
+        run: |
+          chmod +x agent/invoker-agent
+          mkdir reports
+          for image in rockylinux/rockylinux:9 almalinux:8 oraclelinux:9 debian:12 ubuntu:22.04 ubuntu:24.04; do
+            out="reports/$(echo "$image" | tr '/:' '__').json"
+            docker run --rm -v "$PWD/agent/invoker-agent:/usr/local/bin/invoker-agent:ro" "$image" \
+              sh -c 'test -s /etc/machine-id || echo 0123456789abcdef0123456789abcdef > /etc/machine-id
+                     if command -v dnf >/dev/null; then dnf -q makecache >/dev/null 2>&1; else apt-get update -qq >/dev/null 2>&1; fi
+                     invoker-agent --config /nonexistent collect' > "$out"
+          done
+          ls -la reports
+      - name: Assess and compare with pending security updates
+        env:
+          ASSESS_REPORTS: ${{ github.workspace }}/reports
+          ASSESS_MIN_COVERAGE: "0.6"
+        run: cargo test --locked -p invoker-worker --test assess_live -- --ignored --nocapture
+
   container:
     runs-on: ubuntu-24.04
     needs: [test, frontend]

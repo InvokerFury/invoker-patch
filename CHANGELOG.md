@@ -4,6 +4,24 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 5: vulnerability assessment)
+- `vulnerability-engine` crate: distribution-aware matching of installed packages against vendor advisories
+  (RPM/dpkg version rules, backports via vendor fixed builds, source packages for Debian/Ubuntu, running kernel
+  only, EUS/stream fixes, Ubuntu Pro-only fixes, Oracle Linux/CentOS Stream as "potentially affected").
+- Migration: `vulnerability_assessments`, `vulnerability_evidence`, assessment scheduling and counts on `agents`,
+  `package_inventory.source_version`.
+- Worker: assessment loop with leases and retry, `invoker-worker assess [--all]`; hosts are queued on inventory,
+  kernel or OS changes and when advisories change. Resolved findings follow inventory-history retention.
+- Agent reports the Debian source package version when it differs from the binary version.
+- API: `GET /api/v1/hosts/{id}/vulnerabilities` (with evidence), `POST /api/v1/hosts/{id}/assess`,
+  `GET /api/v1/cves/{id}/hosts`, `GET /api/v1/vulnerabilities/summary`; host list shows finding counts and
+  assessment state and filters on `vulnerable`.
+- CI job `assess-live`: real advisories, real container inventories, comparison with pending security updates.
+
+### Fixed
+- Host list returned a server error for a host that had never checked in.
+- OSV package entries with an unusable fixed version are dropped instead of being stored as "no fix yet".
+
 ### Added (Sprint 4: CVE intelligence dashboard)
 - CVE intelligence page: stale-data banner, per-source status (last success and attempt, duration, records,
   data version, failures, Sync now), CVE catalogue with search, KEV, severity and EPSS filters and sorting.

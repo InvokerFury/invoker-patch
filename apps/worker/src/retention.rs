@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use invoker_config::RetentionConfig;
-use invoker_database::repo::{cves, inventory};
+use invoker_database::repo::{cves, inventory, vulns};
 use sqlx::PgPool;
 use tokio::sync::watch;
 
@@ -12,6 +12,8 @@ pub struct Purged {
     pub audit: u64,
     pub inventory_history: u64,
     pub cve_history: u64,
+    /// Resolved vulnerability findings (same period as inventory history).
+    pub resolved_findings: u64,
 }
 
 /// One retention pass. A period of 0 days keeps that data forever.
@@ -24,6 +26,8 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
         p.inventory_history =
             inventory::purge_history_older_than(pool, i64::from(cfg.inventory_history_days))
                 .await?;
+        p.resolved_findings =
+            vulns::purge_resolved_older_than(pool, i64::from(cfg.inventory_history_days)).await?;
     }
     if cfg.cve_history_days > 0 {
         p.cve_history =
@@ -33,6 +37,7 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
         ("audit_logs", p.audit),
         ("package_inventory_history", p.inventory_history),
         ("cve_history", p.cve_history),
+        ("vulnerability_assessments", p.resolved_findings),
     ] {
         metrics::counter!("invoker_retention_deleted_rows_total", "table" => table).increment(n);
     }
@@ -46,6 +51,7 @@ pub async fn run_loop(pool: PgPool, cfg: RetentionConfig, mut stop: watch::Recei
                 audit = p.audit,
                 inventory_history = p.inventory_history,
                 cve_history = p.cve_history,
+                resolved_findings = p.resolved_findings,
                 "retention pass complete"
             ),
             Err(e) => tracing::error!(error = %format!("{e:#}"), "retention pass failed"),

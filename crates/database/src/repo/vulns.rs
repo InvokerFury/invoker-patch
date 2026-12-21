@@ -1,0 +1,654 @@
+//! Vulnerability assessments: per-host findings, evidence and scheduling.
+//!
+//! Matching happens in `invoker-vulnerability-engine`; this module loads its
+//! inputs and stores its output. Findings are only resolved by a later
+//! assessment of the host's real inventory.
+
+use std::collections::BTreeSet;
+
+use invoker_package_inventory::Package;
+use invoker_vulnerability_engine::{AdvisoryEntry, Finding};
+use serde::Serialize;
+use sqlx::{FromRow, PgExecutor, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{DbError, DbResult, Page, PageRequest, like_pattern};
+
+// ------------------------------------------------------------ scheduling
+
+/// Ask for a fresh assessment of every active host (after advisory data
+/// changed). Returns the number of hosts marked.
+pub async fn request_all<'e>(db: impl PgExecutor<'e>) -> DbResult<u64> {
+    Ok(
+        sqlx::query("UPDATE agents SET assessment_requested_at = now() WHERE status = 'active'")
+            .execute(db)
+            .await?
+            .rows_affected(),
+    )
+}
+
+/// Ask for a fresh assessment of one host.
+pub async fn request<'e>(db: impl PgExecutor<'e>, agent_id: Uuid) -> DbResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE agents SET assessment_requested_at = now() WHERE id = $1 AND status = 'active'",
+    )
+    .bind(agent_id)
+    .execute(db)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// A host leased for assessment, with the request time it answers.
+#[derive(Debug, Clone, FromRow)]
+pub struct Claim {
+    pub agent_id: Uuid,
+    pub requested_at: OffsetDateTime,
+}
+
+/// Lease up to `limit` due hosts for `lease_secs`. Safe with several workers.
+pub async fn claim_due(pool: &PgPool, limit: i64, lease_secs: i64) -> DbResult<Vec<Claim>> {
+    Ok(sqlx::query_as::<_, Claim>(
+        "UPDATE agents a SET assessment_claimed_until = now() + make_interval(secs => $2) \
+         FROM (SELECT id FROM agents \
+               WHERE assessment_requested_at IS NOT NULL AND status = 'active' \
+                 AND (assessment_claimed_until IS NULL OR assessment_claimed_until < now()) \
+               ORDER BY assessment_requested_at LIMIT $1 FOR UPDATE SKIP LOCKED) d \
+         WHERE a.id = d.id RETURNING a.id AS agent_id, a.assessment_requested_at AS requested_at",
+    )
+    .bind(limit)
+    .bind(lease_secs as f64)
+    .fetch_all(pool)
+    .await?)
+}
+
+// ------------------------------------------------------------ inputs
+
+/// What the engine needs to know about a host.
+#[derive(Debug, Clone)]
+pub struct HostInput {
+    pub distro_id: Option<String>,
+    pub version_id: Option<String>,
+    pub kernel_version: Option<String>,
+    pub packages: Vec<Package>,
+}
+
+#[derive(FromRow)]
+struct PkgRow {
+    name: String,
+    arch: String,
+    epoch: i32,
+    version: String,
+    release: String,
+    source_name: Option<String>,
+    source_version: Option<String>,
+}
+
+pub async fn load_host(pool: &PgPool, agent_id: Uuid) -> DbResult<HostInput> {
+    let (distro_id, version_id, kernel_version): (Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT os.distro_id, os.version_id, a.kernel_version FROM agents a \
+             LEFT JOIN operating_systems os ON os.id = a.operating_system_id WHERE a.id = $1",
+        )
+        .bind(agent_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(DbError::NotFound)?;
+    let rows = sqlx::query_as::<_, PkgRow>(
+        "SELECT name, arch, epoch, version, release, source_name, source_version FROM package_inventory \
+         WHERE agent_id = $1",
+    )
+    .bind(agent_id)
+    .fetch_all(pool)
+    .await?;
+    let packages = rows
+        .into_iter()
+        .map(|r| Package {
+            name: r.name,
+            epoch: u32::try_from(r.epoch).ok().filter(|e| *e > 0),
+            version: r.version,
+            release: r.release,
+            arch: r.arch,
+            repository: None,
+            installed_at: None,
+            source_name: r.source_name,
+            source_version: r.source_version,
+        })
+        .collect();
+    Ok(HostInput {
+        distro_id,
+        version_id,
+        kernel_version,
+        packages,
+    })
+}
+
+/// Whether any advisory data exists for a release.
+pub async fn has_advisory_data(pool: &PgPool, distro: &str, release: &str) -> DbResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM advisory_packages WHERE distro = $1 AND distro_version = $2)",
+    )
+    .bind(distro)
+    .bind(release)
+    .fetch_one(pool)
+    .await?)
+}
+
+#[derive(FromRow)]
+struct EntryRow {
+    advisory_id: String,
+    source: String,
+    package: String,
+    fixed_version: Option<String>,
+    cve_ids: Vec<String>,
+}
+
+/// Current (not withdrawn) advisory entries for these packages.
+pub async fn load_entries(
+    pool: &PgPool,
+    distro: &str,
+    release: &str,
+    keys: &BTreeSet<String>,
+) -> DbResult<Vec<AdvisoryEntry>> {
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let rows = sqlx::query_as::<_, EntryRow>(
+        "SELECT ap.advisory_id, va.source, ap.package, ap.fixed_version, va.cve_ids \
+         FROM advisory_packages ap JOIN vendor_advisories va ON va.id = ap.advisory_id \
+         WHERE ap.distro = $1 AND ap.distro_version = $2 AND ap.package = ANY($3) \
+           AND va.withdrawn_at IS NULL AND cardinality(va.cve_ids) > 0",
+    )
+    .bind(distro)
+    .bind(release)
+    .bind(&keys)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| AdvisoryEntry {
+            advisory_id: r.advisory_id,
+            source: r.source,
+            package: r.package,
+            fixed_version: r.fixed_version,
+            cve_ids: r.cve_ids,
+        })
+        .collect())
+}
+
+// ------------------------------------------------------------ results
+
+/// Outcome of one host assessment.
+pub enum Outcome<'a> {
+    /// Findings for the host's release.
+    Assessed {
+        distro: &'a str,
+        release: &'a str,
+        findings: &'a [Finding],
+        detail: String,
+    },
+    /// No advisory data set covers the host (`unsupported`) or none has been
+    /// synchronised yet (`no_data`). Existing findings are left as they are.
+    Unavailable { state: &'static str, detail: String },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct SaveStats {
+    /// Findings that were not open before this run.
+    pub new: i64,
+    /// Open findings this run no longer reproduced.
+    pub resolved: i64,
+    /// Open findings after this run.
+    pub open: i64,
+}
+
+/// SQL rendering of an installed package's version, matching
+/// `Package::evr` (epoch only when non-zero, release only when present).
+const INSTALLED_EVR: &str = "(CASE WHEN p.epoch > 0 THEN p.epoch || ':' ELSE '' END) || p.version \
+    || (CASE WHEN p.release = '' THEN '' ELSE '-' || p.release END)";
+
+/// Store an assessment and release the host's lease. The pending request is
+/// cleared only if no newer one arrived while the run was in progress.
+pub async fn save(
+    pool: &PgPool,
+    agent_id: Uuid,
+    requested_at: OffsetDateTime,
+    outcome: Outcome<'_>,
+) -> DbResult<SaveStats> {
+    let mut tx = pool.begin().await?;
+    let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM agents WHERE id = $1 FOR UPDATE")
+        .bind(agent_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    if exists.is_none() {
+        return Err(DbError::NotFound);
+    }
+    let mut stats = SaveStats::default();
+    let (state, detail) = match outcome {
+        Outcome::Unavailable { state, detail } => (state, detail),
+        Outcome::Assessed {
+            distro,
+            release,
+            findings,
+            detail,
+        } => {
+            stats = store_findings(&mut tx, agent_id, distro, release, findings).await?;
+            ("ok", detail)
+        }
+    };
+    sqlx::query(
+        "UPDATE agents SET assessed_at = now(), assessment_state = $2, assessment_detail = $3, \
+           assessment_claimed_until = NULL, \
+           assessment_requested_at = CASE WHEN assessment_requested_at <= $4 THEN NULL \
+                                          ELSE assessment_requested_at END, \
+           vulnerability_count = (SELECT count(*) FROM vulnerability_assessments \
+                                  WHERE agent_id = $1 AND resolved_at IS NULL), \
+           cve_count = (SELECT count(DISTINCT cve_id) FROM vulnerability_assessments \
+                        WHERE agent_id = $1 AND resolved_at IS NULL) \
+         WHERE id = $1",
+    )
+    .bind(agent_id)
+    .bind(state)
+    .bind(&detail)
+    .bind(requested_at)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(stats)
+}
+
+async fn store_findings(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    agent_id: Uuid,
+    distro: &str,
+    release: &str,
+    findings: &[Finding],
+) -> DbResult<SaveStats> {
+    sqlx::query(
+        "CREATE TEMP TABLE va_in (cve_id TEXT, package TEXT, arch TEXT, installed_version TEXT, \
+           fixed_version TEXT, fix_available BOOLEAN, fix_sub BOOLEAN, state TEXT, confidence TEXT, notes JSONB, \
+           evidence JSONB) ON COMMIT DROP",
+    )
+    .execute(&mut **tx)
+    .await?;
+    for chunk in findings.chunks(2000) {
+        let col = |f: fn(&Finding) -> String| chunk.iter().map(f).collect::<Vec<_>>();
+        let json = |v: serde_json::Result<serde_json::Value>| {
+            v.map_err(|e| DbError::Constraint(e.to_string()))
+        };
+        let mut notes = Vec::with_capacity(chunk.len());
+        let mut evidence = Vec::with_capacity(chunk.len());
+        for f in chunk {
+            notes.push(json(serde_json::to_value(&f.notes))?);
+            evidence.push(json(serde_json::to_value(&f.evidence))?);
+        }
+        sqlx::query(
+            "INSERT INTO va_in SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], \
+               $5::text[], $6::bool[], $11::bool[], $7::text[], $8::text[], $9::jsonb[], $10::jsonb[])",
+        )
+        .bind(col(|f| f.cve_id.clone()))
+        .bind(col(|f| f.package.clone()))
+        .bind(col(|f| f.arch.clone()))
+        .bind(col(|f| f.installed_version.clone()))
+        .bind(chunk.iter().map(|f| f.fixed_version.clone()).collect::<Vec<_>>())
+        .bind(chunk.iter().map(|f| f.fix_available).collect::<Vec<_>>())
+        .bind(col(|f| f.state.as_str().to_owned()))
+        .bind(col(|f| f.confidence.as_str().to_owned()))
+        .bind(notes)
+        .bind(evidence)
+        .bind(
+            chunk
+                .iter()
+                .map(|f| f.fix_requires_subscription)
+                .collect::<Vec<_>>(),
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
+    // Advisory CVE ids normally already have a catalogue row; add any that
+    // do not (valid ids only) so the foreign key holds.
+    sqlx::query("DELETE FROM va_in WHERE cve_id !~ '^CVE-[0-9]{4}-[0-9]{4,19}$'")
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO cves (id) SELECT DISTINCT cve_id FROM va_in ON CONFLICT (id) DO NOTHING",
+    )
+    .execute(&mut **tx)
+    .await?;
+
+    let new: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM va_in i WHERE NOT EXISTS (SELECT 1 FROM vulnerability_assessments v \
+           WHERE v.agent_id = $1 AND v.cve_id = i.cve_id AND v.package = i.package \
+             AND v.arch = i.arch AND v.resolved_at IS NULL)",
+    )
+    .bind(agent_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    let resolved = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE vulnerability_assessments v SET state = 'fixed', resolved_at = now(), \
+           resolution = CASE \
+             WHEN NOT EXISTS (SELECT 1 FROM package_inventory p WHERE p.agent_id = v.agent_id \
+                              AND p.name = v.package AND p.arch = v.arch) THEN 'package_removed' \
+             WHEN NOT EXISTS (SELECT 1 FROM package_inventory p WHERE p.agent_id = v.agent_id \
+                              AND p.name = v.package AND p.arch = v.arch \
+                              AND {INSTALLED_EVR} = v.installed_version) THEN 'package_updated' \
+             ELSE 'no_longer_listed' END \
+         WHERE v.agent_id = $1 AND v.resolved_at IS NULL AND NOT EXISTS ( \
+           SELECT 1 FROM va_in i WHERE i.cve_id = v.cve_id AND i.package = v.package AND i.arch = v.arch)"
+    )))
+    .bind(agent_id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+
+    // A finding that reappears after being resolved is a new detection.
+    sqlx::query(
+        "INSERT INTO vulnerability_assessments (agent_id, cve_id, package, arch, installed_version, \
+           fixed_version, fix_available, fix_requires_subscription, state, confidence, distro, \
+           distro_version, notes) \
+         SELECT DISTINCT ON (i.cve_id, i.package, i.arch) $1, i.cve_id, i.package, i.arch, \
+           i.installed_version, i.fixed_version, i.fix_available, i.fix_sub, i.state, i.confidence, $2, $3, \
+           ARRAY(SELECT jsonb_array_elements_text(i.notes)) FROM va_in i \
+         ON CONFLICT (agent_id, cve_id, package, arch) DO UPDATE SET \
+           installed_version = EXCLUDED.installed_version, fixed_version = EXCLUDED.fixed_version, \
+           fix_available = EXCLUDED.fix_available, \
+           fix_requires_subscription = EXCLUDED.fix_requires_subscription, state = EXCLUDED.state, \
+           confidence = EXCLUDED.confidence, distro = EXCLUDED.distro, \
+           distro_version = EXCLUDED.distro_version, notes = EXCLUDED.notes, \
+           last_detected_at = now(), \
+           first_detected_at = CASE WHEN vulnerability_assessments.resolved_at IS NULL \
+             THEN vulnerability_assessments.first_detected_at ELSE now() END, \
+           resolved_at = NULL, resolution = NULL",
+    )
+    .bind(agent_id)
+    .bind(distro)
+    .bind(release)
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "DELETE FROM vulnerability_evidence e USING vulnerability_assessments v \
+         WHERE e.assessment_id = v.id AND v.agent_id = $1 AND v.resolved_at IS NULL",
+    )
+    .bind(agent_id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO vulnerability_evidence (assessment_id, advisory_id, source, advisory_package, \
+           fixed_version, verdict) \
+         SELECT v.id, ev->>'advisory_id', ev->>'source', ev->>'advisory_package', \
+           ev->>'fixed_version', ev->>'verdict' \
+         FROM va_in i JOIN vulnerability_assessments v ON v.agent_id = $1 AND v.cve_id = i.cve_id \
+           AND v.package = i.package AND v.arch = i.arch \
+         CROSS JOIN LATERAL jsonb_array_elements(i.evidence) ev \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(agent_id)
+    .execute(&mut **tx)
+    .await?;
+
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM vulnerability_assessments WHERE agent_id = $1 AND resolved_at IS NULL",
+    )
+    .bind(agent_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(SaveStats {
+        new,
+        resolved: i64::try_from(resolved).unwrap_or(i64::MAX),
+        open,
+    })
+}
+
+/// Record a failed assessment. The request stays pending and the host is
+/// retried after `retry_secs`.
+pub async fn fail(pool: &PgPool, agent_id: Uuid, error: &str, retry_secs: i64) -> DbResult<()> {
+    sqlx::query(
+        "UPDATE agents SET assessment_state = 'error', assessment_detail = $2, \
+           assessment_claimed_until = now() + make_interval(secs => $3) WHERE id = $1",
+    )
+    .bind(agent_id)
+    .bind(error)
+    .bind(retry_secs as f64)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Delete resolved findings older than `days` (with their evidence).
+pub async fn purge_resolved_older_than(pool: &PgPool, days: i64) -> DbResult<u64> {
+    Ok(sqlx::query(
+        "DELETE FROM vulnerability_assessments \
+         WHERE resolved_at IS NOT NULL AND resolved_at < now() - make_interval(days => $1)",
+    )
+    .bind(i32::try_from(days).unwrap_or(i32::MAX))
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
+// ------------------------------------------------------------ read model
+
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct HostVulnerability {
+    pub id: i64,
+    pub cve_id: String,
+    pub package: String,
+    pub arch: String,
+    pub installed_version: String,
+    pub fixed_version: Option<String>,
+    pub fix_available: bool,
+    /// The only fix is an Ubuntu Pro (ESM) build.
+    pub fix_requires_subscription: bool,
+    /// `vulnerable`, `potentially_affected`, `unknown` or `fixed`.
+    pub state: String,
+    pub confidence: String,
+    pub distro: String,
+    pub distro_version: String,
+    pub notes: Vec<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub first_detected_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub last_detected_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub resolved_at: Option<OffsetDateTime>,
+    pub resolution: Option<String>,
+    // Source scores, as published.
+    pub description: Option<String>,
+    pub cvss_score: Option<f64>,
+    pub severity: Option<String>,
+    pub epss_score: Option<f32>,
+    pub kev: bool,
+    /// Advisory entries behind the finding.
+    #[schema(value_type = Vec<Object>)]
+    pub evidence: sqlx::types::Json<serde_json::Value>,
+}
+
+/// Filters for a host's findings.
+#[derive(Clone, Debug, Default, serde::Deserialize, utoipa::IntoParams)]
+pub struct VulnFilter {
+    /// `open` (default), `resolved` or `all`.
+    pub status: Option<String>,
+    /// CVE id prefix, package name or description text.
+    pub search: Option<String>,
+    pub severity: Option<String>,
+    pub kev: Option<bool>,
+    pub fix_available: Option<bool>,
+    /// `severity` (default), `epss`, `detected`, `cve`, `package`.
+    pub sort: Option<String>,
+}
+
+pub const VULN_SORTS: &[&str] = &["severity", "epss", "detected", "cve", "package"];
+
+fn order_for(sort: Option<&str>) -> &'static str {
+    match sort.unwrap_or("severity") {
+        "epss" => "c.epss_score DESC NULLS LAST, v.id",
+        "detected" => "v.first_detected_at DESC, v.id",
+        "cve" => "substr(v.cve_id, 5, 4) DESC, length(v.cve_id) DESC, v.cve_id DESC, v.id",
+        "package" => "v.package, v.cve_id, v.id",
+        _ => "c.kev DESC, c.cvss_score DESC NULLS LAST, c.epss_score DESC NULLS LAST, v.id",
+    }
+}
+
+const VULN_COLS: &str = "v.id, v.cve_id, v.package, v.arch, v.installed_version, v.fixed_version, \
+    v.fix_available, v.fix_requires_subscription, v.state, v.confidence, v.distro, v.distro_version, v.notes, v.first_detected_at, \
+    v.last_detected_at, v.resolved_at, v.resolution, left(c.description, 300) AS description, \
+    c.cvss_score::float8 AS cvss_score, c.severity, c.epss_score, c.kev, \
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('advisory_id', e.advisory_id, 'source', e.source, \
+      'advisory_package', e.advisory_package, 'fixed_version', e.fixed_version, 'verdict', e.verdict) \
+      ORDER BY e.advisory_id) FROM vulnerability_evidence e WHERE e.assessment_id = v.id), '[]'::jsonb) AS evidence";
+
+pub async fn list_for_host(
+    pool: &PgPool,
+    agent_id: Uuid,
+    f: &VulnFilter,
+    page: PageRequest,
+) -> DbResult<Page<HostVulnerability>> {
+    let page = page.clamped();
+    let search = f.search.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let pattern = search.map(like_pattern);
+    let status = f.status.as_deref().unwrap_or("open");
+    const WHERE: &str = " FROM vulnerability_assessments v JOIN cves c ON c.id = v.cve_id \
+        WHERE v.agent_id = $1 \
+        AND ($2 = 'all' OR ($2 = 'open' AND v.resolved_at IS NULL) OR ($2 = 'resolved' AND v.resolved_at IS NOT NULL)) \
+        AND ($3::text IS NULL OR v.cve_id ILIKE $3 OR v.package ILIKE $3 OR c.description ILIKE $3) \
+        AND ($4::text IS NULL OR c.severity = $4) AND ($5::bool IS NULL OR c.kev = $5) \
+        AND ($6::bool IS NULL OR v.fix_available = $6)";
+    let order = order_for(f.sort.as_deref());
+    let items = sqlx::query_as::<_, HostVulnerability>(sqlx::AssertSqlSafe(format!(
+        "SELECT {VULN_COLS}{WHERE} ORDER BY {order} LIMIT $7 OFFSET $8"
+    )))
+    .bind(agent_id)
+    .bind(status)
+    .bind(&pattern)
+    .bind(f.severity.as_deref())
+    .bind(f.kev)
+    .bind(f.fix_available)
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await?;
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*){WHERE}")))
+        .bind(agent_id)
+        .bind(status)
+        .bind(&pattern)
+        .bind(f.severity.as_deref())
+        .bind(f.kev)
+        .bind(f.fix_available)
+        .fetch_one(pool)
+        .await?;
+    Ok(Page {
+        items,
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    })
+}
+
+/// A host affected by one CVE.
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct AffectedHost {
+    pub agent_id: Uuid,
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub package: String,
+    pub arch: String,
+    pub installed_version: String,
+    pub fixed_version: Option<String>,
+    pub fix_available: bool,
+    pub fix_requires_subscription: bool,
+    pub state: String,
+    pub confidence: String,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub first_detected_at: OffsetDateTime,
+}
+
+pub async fn affected_hosts(
+    pool: &PgPool,
+    cve_id: &str,
+    page: PageRequest,
+) -> DbResult<Page<AffectedHost>> {
+    let page = page.clamped();
+    const FROM: &str = " FROM vulnerability_assessments v JOIN agents a ON a.id = v.agent_id \
+        LEFT JOIN operating_systems os ON os.id = a.operating_system_id \
+        WHERE v.cve_id = $1 AND v.resolved_at IS NULL AND a.status = 'active'";
+    let items = sqlx::query_as::<_, AffectedHost>(sqlx::AssertSqlSafe(format!(
+        "SELECT v.agent_id, a.hostname, os.name AS os_name, v.package, v.arch, v.installed_version, \
+           v.fixed_version, v.fix_available, v.fix_requires_subscription, v.state, v.confidence, \
+           v.first_detected_at{FROM} \
+         ORDER BY lower(a.hostname), v.package LIMIT $2 OFFSET $3"
+    )))
+    .bind(cve_id)
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await?;
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*){FROM}")))
+        .bind(cve_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(Page {
+        items,
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    })
+}
+
+/// Fleet-wide vulnerability counts (open findings on active hosts).
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct VulnSummary {
+    /// Distinct CVEs with at least one open finding.
+    pub cves: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub medium: i64,
+    pub low: i64,
+    /// CVEs without a CVSS score from NVD yet.
+    pub unscored: i64,
+    pub kev: i64,
+    /// CVEs with a publicly available vendor fix for at least one affected host.
+    pub fixable: i64,
+    /// CVEs whose only fixes need a subscription (Ubuntu Pro / ESM).
+    pub fixable_with_subscription: i64,
+    /// Open findings (host, CVE, package).
+    pub findings: i64,
+    pub affected_hosts: i64,
+    pub resolved_30d: i64,
+    pub hosts_assessed: i64,
+    /// Active hosts whose assessment is unsupported, has no data or failed.
+    pub hosts_unassessed: i64,
+}
+
+pub async fn summary(pool: &PgPool) -> DbResult<VulnSummary> {
+    Ok(sqlx::query_as::<_, VulnSummary>(
+        "WITH open AS (SELECT v.* FROM vulnerability_assessments v JOIN agents a ON a.id = v.agent_id \
+                       WHERE v.resolved_at IS NULL AND a.status = 'active'), \
+              per_cve AS (SELECT o.cve_id, \
+                bool_or(o.fix_available AND NOT o.fix_requires_subscription) AS fixable, \
+                bool_or(o.fix_requires_subscription) AS sub_fix FROM open o GROUP BY o.cve_id) \
+         SELECT count(*) AS cves, \
+           count(*) FILTER (WHERE c.severity = 'critical') AS critical, \
+           count(*) FILTER (WHERE c.severity = 'high') AS high, \
+           count(*) FILTER (WHERE c.severity = 'medium') AS medium, \
+           count(*) FILTER (WHERE c.severity IN ('low', 'none')) AS low, \
+           count(*) FILTER (WHERE c.severity IS NULL) AS unscored, \
+           count(*) FILTER (WHERE c.kev) AS kev, \
+           count(*) FILTER (WHERE p.fixable) AS fixable, \
+           count(*) FILTER (WHERE p.sub_fix AND NOT p.fixable) AS fixable_with_subscription, \
+           (SELECT count(*) FROM open) AS findings, \
+           (SELECT count(DISTINCT agent_id) FROM open) AS affected_hosts, \
+           (SELECT count(*) FROM vulnerability_assessments \
+              WHERE resolved_at > now() - interval '30 days') AS resolved_30d, \
+           (SELECT count(*) FROM agents WHERE status = 'active' AND assessment_state = 'ok') AS hosts_assessed, \
+           (SELECT count(*) FROM agents WHERE status = 'active' \
+              AND (assessment_state IS NULL OR assessment_state <> 'ok')) AS hosts_unassessed \
+         FROM per_cve p JOIN cves c ON c.id = p.cve_id",
+    )
+    .fetch_one(pool)
+    .await?)
+}

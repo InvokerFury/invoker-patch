@@ -232,6 +232,7 @@ fn pkg(name: &str, v: &str, r: &str) -> Package {
         repository: Some("baseos".into()),
         installed_at: None,
         source_name: None,
+        source_version: None,
     }
 }
 

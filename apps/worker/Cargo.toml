@@ -1,6 +1,6 @@
 [package]
 name = "invoker-worker"
-description = "Invoker Patch background worker: CVE intelligence synchronisation"
+description = "Invoker Patch background worker: CVE intelligence synchronisation and vulnerability assessment"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,6 +21,7 @@ invoker-config.workspace = true
 invoker-cve-intelligence.workspace = true
 invoker-database.workspace = true
 invoker-observability.workspace = true
+invoker-vulnerability-engine.workspace = true
 
 anyhow.workspace = true
 axum.workspace = true
@@ -36,6 +37,7 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+invoker-agent-protocol.workspace = true
 flate2.workspace = true
 zip = { workspace = true, features = ["deflate-flate2"] }
 

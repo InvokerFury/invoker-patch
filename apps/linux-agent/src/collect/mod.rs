@@ -175,6 +175,10 @@ pub fn inventory_hash(
             p.source_name.as_deref().unwrap_or(""),
         );
         h.update(line.as_bytes());
+        // Appended only when present so RPM hashes stay unchanged.
+        if let Some(sv) = &p.source_version {
+            h.update(format!("s\t{sv}\n").as_bytes());
+        }
     }
     let mut repos: Vec<&Repository> = repos.iter().collect();
     repos.sort_by(|a, b| a.id.cmp(&b.id));
@@ -224,6 +228,7 @@ mod tests {
             repository: None,
             installed_at: Some(1),
             source_name: None,
+            source_version: None,
         }
     }
 

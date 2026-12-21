@@ -256,6 +256,9 @@ impl InventoryReport {
             if let Some(r) = &p.repository {
                 check_text("packages.repository", r, 256)?;
             }
+            if let Some(s) = &p.source_version {
+                check_text("packages.source_version", s, 256)?;
+            }
             if let Some(s) = &p.source_name {
                 check_text("packages.source_name", s, 256)?;
             }
@@ -368,6 +371,7 @@ mod tests {
                 repository: Some("baseos".into()),
                 installed_at: None,
                 source_name: None,
+                source_version: None,
             }],
             repositories: vec![Repository {
                 id: "baseos".into(),
