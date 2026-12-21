@@ -14,6 +14,9 @@ pub enum ApiError {
     InvalidCredentials,
     #[error("missing permission `{0}`")]
     Forbidden(String),
+    /// A 403 whose message is a full sentence (a rule, not a permission).
+    #[error("{0}")]
+    Denied(String),
     #[error("CSRF token missing or invalid")]
     Csrf,
     #[error("password change required")]
@@ -48,9 +51,10 @@ impl ApiError {
     pub fn status(&self) -> StatusCode {
         match self {
             ApiError::Unauthenticated | ApiError::InvalidCredentials => StatusCode::UNAUTHORIZED,
-            ApiError::Forbidden(_) | ApiError::Csrf | ApiError::PasswordChangeRequired => {
-                StatusCode::FORBIDDEN
-            }
+            ApiError::Forbidden(_)
+            | ApiError::Denied(_)
+            | ApiError::Csrf
+            | ApiError::PasswordChangeRequired => StatusCode::FORBIDDEN,
             ApiError::NotFound => StatusCode::NOT_FOUND,
             ApiError::Conflict(_) => StatusCode::CONFLICT,
             ApiError::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -64,7 +68,7 @@ impl ApiError {
         match self {
             ApiError::Unauthenticated => "unauthenticated",
             ApiError::InvalidCredentials => "invalid_credentials",
-            ApiError::Forbidden(_) => "forbidden",
+            ApiError::Forbidden(_) | ApiError::Denied(_) => "forbidden",
             ApiError::Csrf => "csrf_failed",
             ApiError::PasswordChangeRequired => "password_change_required",
             ApiError::NotFound => "not_found",

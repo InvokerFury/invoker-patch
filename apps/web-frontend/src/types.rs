@@ -474,3 +474,225 @@ pub struct HostContextUpdate {
     pub criticality: String,
     pub internet_exposed: Option<bool>,
 }
+
+// ---------------------------------------------------------------- patching
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PatchJob {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub selection: serde_json::Value,
+    pub allow_removals: bool,
+    pub reboot: String,
+    pub status: String,
+    pub status_detail: Option<String>,
+    pub maintenance_window: Option<String>,
+    pub canary_count: i32,
+    pub batch_size: i32,
+    pub max_parallel: i32,
+    pub max_failures: i32,
+    pub apply_timeout_minutes: i32,
+    pub created_by: String,
+    pub created_by_name: Option<String>,
+    pub created_at: String,
+    pub approved_by_name: Option<String>,
+    pub approved_at: Option<String>,
+    pub reboot_authorized_by_name: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub target_count: i64,
+    pub planning: i64,
+    pub planned: i64,
+    pub nothing_to_do: i64,
+    pub plan_failed: i64,
+    pub in_progress: i64,
+    pub verified: i64,
+    pub failed: i64,
+    pub cancelled: i64,
+    pub planned_changes: i64,
+    pub planned_removals: i64,
+}
+
+impl PatchJob {
+    /// Short human description of what the job updates.
+    pub fn selection_label(&self) -> String {
+        let s = &self.selection;
+        let list = |k: &str| {
+            s[k].as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default()
+        };
+        match s["kind"].as_str().unwrap_or("") {
+            "all" => "All available updates".into(),
+            "security" => "Security updates".into(),
+            "packages" => format!("Packages: {}", list("names")),
+            "advisories" => format!("Advisories: {}", list("ids")),
+            "cves" => format!("CVEs: {}", list("ids")),
+            other => other.to_owned(),
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "planning" | "awaiting_approval" | "approved" | "running"
+        ) || (self.status == "cancelled" && self.finished_at.is_none())
+    }
+}
+
+/// Badge class for job and host states.
+pub fn patch_badge(status: &str) -> &'static str {
+    match status {
+        "completed" | "verified" | "approved" | "nothing_to_do" => "badge ok",
+        "failed"
+        | "plan_failed"
+        | "rejected"
+        | "timed_out"
+        | "plan_changed"
+        | "verification_failed" => "badge bad",
+        "completed_with_failures" | "awaiting_approval" | "skipped" => "badge warn",
+        _ => "badge",
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PatchTarget {
+    pub id: i64,
+    pub agent_id: String,
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub criticality: String,
+    pub status: String,
+    pub batch: Option<i32>,
+    pub plan_changes: Option<i32>,
+    pub plan_removals: Option<i32>,
+    pub planned_at: Option<String>,
+    pub dispatched_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub exit_code: Option<i32>,
+    pub reboot_required: Option<bool>,
+    pub error: Option<String>,
+    pub verified_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Approval {
+    pub username: Option<String>,
+    pub decision: String,
+    pub comment: Option<String>,
+    pub reboot_authorized: bool,
+    pub decided_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Rollback {
+    pub feasibility: String,
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PatchJobDetail {
+    #[serde(flatten)]
+    pub job: PatchJob,
+    pub targets: Vec<PatchTarget>,
+    pub approvals: Vec<Approval>,
+    pub rollback: Rollback,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PlannedChange {
+    pub action: String,
+    pub name: String,
+    pub arch: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct StoredPlan {
+    pub changes: Vec<PlannedChange>,
+    pub digest: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Transaction {
+    pub action: String,
+    pub package: String,
+    pub arch: String,
+    pub from_version: Option<String>,
+    pub to_version: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Mismatch {
+    pub name: String,
+    pub arch: String,
+    pub expected: Option<String>,
+    pub found: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct VerificationResult {
+    #[serde(default)]
+    pub checked: Option<usize>,
+    #[serde(default)]
+    pub confirmed: Option<usize>,
+    #[serde(default)]
+    pub mismatches: Vec<Mismatch>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TargetDetail {
+    #[serde(flatten)]
+    pub target: PatchTarget,
+    pub plan: Option<StoredPlan>,
+    pub output: Option<String>,
+    pub verification: Option<VerificationResult>,
+    pub transaction: Vec<Transaction>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MaintenanceWindow {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub days_of_week: Vec<i16>,
+    pub start_time: String,
+    pub duration_minutes: i32,
+    pub utc_offset_minutes: i32,
+    pub enabled: bool,
+    pub jobs_using: i64,
+}
+
+impl MaintenanceWindow {
+    pub fn summary(&self) -> String {
+        const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        let days: Vec<&str> = self
+            .days_of_week
+            .iter()
+            .filter_map(|d| DAYS.get((*d as usize).wrapping_sub(1)).copied())
+            .collect();
+        let off = self.utc_offset_minutes;
+        let sign = if off < 0 { '-' } else { '+' };
+        format!(
+            "{} {} for {} h {:02} min (UTC{sign}{:02}:{:02})",
+            days.join(", "),
+            self.start_time,
+            self.duration_minutes / 60,
+            self.duration_minutes % 60,
+            off.abs() / 60,
+            off.abs() % 60
+        )
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CreatedJob {
+    pub id: String,
+}

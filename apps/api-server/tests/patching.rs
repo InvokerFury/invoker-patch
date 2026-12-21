@@ -433,6 +433,13 @@ async fn reboot_removals_and_replan(pool: PgPool) {
         .admin("GET", &format!("/api/v1/patch-jobs/{job_id}"), None)
         .await;
     assert_eq!(job["reboot_authorized_by_name"], "approver", "{job}");
+    // The approver saw what could be undone: partial at best, kernels kept.
+    assert_eq!(job["rollback"]["feasibility"], "partial");
+    let notes = job["rollback"]["notes"].to_string();
+    assert!(
+        notes.contains("dnf history undo") && notes.contains("Kernels"),
+        "{notes}"
+    );
 
     // A failed dry-run marks the host as not plannable.
     let (s, created) = create_job(

@@ -265,6 +265,9 @@ pub struct JobDetail {
     pub job: patches::PatchJob,
     pub targets: Vec<patches::PatchTarget>,
     pub approvals: Vec<patches::Approval>,
+    /// What could be undone afterwards, for the approver.
+    #[schema(value_type = Object)]
+    pub rollback: invoker_patch_engine::Rollback,
 }
 
 #[utoipa::path(get, path = "/api/v1/patch-jobs/{id}", tag = "patching",
@@ -276,10 +279,23 @@ pub async fn get(
 ) -> ApiResult<Json<JobDetail>> {
     principal.require(Permission::PatchesRead)?;
     let job = patches::get(&state.pool, id).await?;
+    let targets = patches::targets(&state.pool, id).await?;
+    let mut families: Vec<&str> = targets
+        .iter()
+        .filter_map(|t| t.os_family.as_deref())
+        .collect();
+    families.sort_unstable();
+    families.dedup();
+    let rollback = invoker_patch_engine::rollback(
+        &families,
+        patches::plans_touch_kernel(&state.pool, id).await?,
+        job.planned_removals > 0,
+    );
     Ok(Json(JobDetail {
-        targets: patches::targets(&state.pool, id).await?,
         approvals: patches::approvals(&state.pool, id).await?,
+        targets,
         job,
+        rollback,
     }))
 }
 
@@ -350,8 +366,8 @@ async fn decide(
         )));
     }
     if job.created_by == principal.user.id && !state.cfg.patching.allow_self_approval {
-        return Err(ApiError::Forbidden(
-            "patches.approve (a second person must approve their own job)".into(),
+        return Err(ApiError::Denied(
+            "a second person must approve this job: its creator cannot approve it".into(),
         ));
     }
     let mut reboot_authorized = false;

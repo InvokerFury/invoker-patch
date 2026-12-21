@@ -329,6 +329,60 @@ pub fn verify_plan(
     }
 }
 
+// ---------------------------------------------------------------- rollback
+
+/// What can be undone after a job, shown before it is approved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rollback {
+    /// `partial` when some undo path exists, `none` otherwise. Never `full`:
+    /// package scripts and configuration changes are not reversible.
+    pub feasibility: String,
+    pub notes: Vec<String>,
+}
+
+/// Rollback feasibility for hosts of these package families (`rpm`,
+/// `deb`), given whether the plans touch kernels or remove packages.
+pub fn rollback(families: &[&str], kernel: bool, removals: bool) -> Rollback {
+    let rpm = families.contains(&"rpm");
+    let deb = families.contains(&"deb");
+    let mut notes = Vec::new();
+    if rpm {
+        notes.push(
+            "RHEL family: `dnf history undo` can revert the transaction only if the previous builds are \
+             still in the enabled repositories or the local cache."
+                .to_owned(),
+        );
+    }
+    if deb {
+        notes.push(
+            "Debian/Ubuntu: APT has no transaction undo; downgrading needs the old versions in the archive \
+             or /var/cache/apt/archives."
+                .to_owned(),
+        );
+    }
+    if kernel {
+        notes.push(
+            "Kernels are installed side by side: the previous kernel stays bootable until it is removed."
+                .to_owned(),
+        );
+    }
+    if removals {
+        notes.push(
+            "Removed packages must be reinstalled by hand, and their configuration may be lost."
+                .to_owned(),
+        );
+    }
+    notes.push(
+        "Not reversible on any distribution: configuration changes and data migrations made by package \
+         scripts, and services restarted during the update. Snapshot critical hosts first."
+            .to_owned(),
+    );
+    Rollback {
+        feasibility: if rpm || deb { "partial" } else { "none" }.to_owned(),
+        notes,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,5 +584,12 @@ mod tests {
             &[inst("jq", "0:1.7.1-3ubuntu0.24.04.1")],
         );
         assert!(v.passed(), "{v:?}");
+    }
+    #[test]
+    fn rollback_is_never_full() {
+        let r = rollback(&["rpm", "deb"], true, true);
+        assert_eq!(r.feasibility, "partial");
+        assert_eq!(r.notes.len(), 5);
+        assert_eq!(rollback(&[], false, false).feasibility, "none");
     }
 }
