@@ -859,3 +859,65 @@ pub fn severity_class(sev: &str) -> &'static str {
         _ => "badge",
     }
 }
+
+// -------------------------------------------------------------- compliance
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ComplianceSummary {
+    pub hosts: i64,
+    pub hosts_assessed: i64,
+    pub hosts_compliant: i64,
+    pub compliance_percent: Option<f64>,
+    pub open_findings: i64,
+    pub kev_open: i64,
+    pub overdue: i64,
+    pub overdue_critical: i64,
+    pub overdue_high: i64,
+    pub overdue_medium: i64,
+    pub overdue_low: i64,
+    pub age_0_7: i64,
+    pub age_8_30: i64,
+    pub age_31_90: i64,
+    pub age_over_90: i64,
+    pub unpatched_critical_assets: i64,
+    pub reboot_pending: i64,
+    pub remediated_30d: i64,
+    pub remediated_within_sla_30d: i64,
+    pub mean_days_to_remediate_90d: Option<f64>,
+    pub patch_targets_30d: i64,
+    pub patch_targets_succeeded_30d: i64,
+    pub patch_targets_failed_30d: i64,
+    pub patch_success_percent_30d: Option<f64>,
+    pub patch_jobs_failed_30d: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostCompliance {
+    pub id: String,
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub environment: Option<String>,
+    pub criticality: String,
+    pub assessed: bool,
+    pub compliant: Option<bool>,
+    pub open_findings: i64,
+    pub overdue: i64,
+    pub risk_critical: i64,
+    pub risk_high: i64,
+    pub oldest_overdue_since: Option<String>,
+    pub reboot_required: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HistoryPoint {
+    pub day: String,
+    pub hosts: i64,
+    pub hosts_assessed: i64,
+    pub hosts_compliant: i64,
+    pub compliance_percent: Option<f64>,
+    pub open_findings: i64,
+    pub overdue_findings: i64,
+    pub risk_critical: i64,
+    pub risk_high: i64,
+    pub kev_findings: i64,
+}
