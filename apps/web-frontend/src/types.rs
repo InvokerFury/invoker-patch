@@ -696,3 +696,144 @@ impl MaintenanceWindow {
 pub struct CreatedJob {
     pub id: String,
 }
+
+// ------------------------------------------------------------ notifications
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AlertEvent {
+    pub id: i64,
+    pub kind: String,
+    pub severity: String,
+    pub title: String,
+    pub summary: String,
+    pub agent_id: Option<String>,
+    pub hostname: Option<String>,
+    pub cve_id: Option<String>,
+    pub patch_job_id: Option<String>,
+    pub kev: bool,
+    pub state: String,
+    pub recovery_of: Option<i64>,
+    pub occurrences: i32,
+    pub created_at: String,
+    pub acknowledged_by_name: Option<String>,
+    pub acknowledged_at: Option<String>,
+    pub escalated_at: Option<String>,
+    pub deliveries_sent: i64,
+    pub deliveries_failed: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct OpenCount {
+    pub severity: String,
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub enabled: bool,
+    pub settings: serde_json::Value,
+    pub has_secret: bool,
+    pub secret_hint: Option<String>,
+    pub last_success_at: Option<String>,
+    pub last_failure_at: Option<String>,
+    pub last_error: Option<String>,
+    pub pending: i64,
+    pub dead: i64,
+}
+
+impl Channel {
+    /// Where messages go, for display.
+    pub fn target(&self) -> String {
+        let s = &self.settings;
+        match self.kind.as_str() {
+            "telegram" => format!("chat {}", s["chat_id"].as_str().unwrap_or("?")),
+            _ => {
+                let to: Vec<&str> = s["to"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                    .unwrap_or_default();
+                format!(
+                    "{} via {}:{}",
+                    to.join(", "),
+                    s["host"].as_str().unwrap_or("?"),
+                    s["port"].as_u64().unwrap_or(0)
+                )
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TestResult {
+    pub sent: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AlertKind {
+    pub kind: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AlertRule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub event_kinds: Vec<String>,
+    pub min_severity: String,
+    pub criticalities: Vec<String>,
+    pub agent_ids: Vec<String>,
+    pub kev_only: bool,
+    pub channel_ids: Vec<String>,
+    pub notify_recovery: bool,
+    pub escalate_after_minutes: Option<i32>,
+    pub escalation_channel_ids: Vec<String>,
+    pub muted_until: Option<String>,
+}
+
+impl AlertRule {
+    /// The rule as an update body, with `muted_until` replaced.
+    pub fn body_with_mute(&self, muted_until: Option<String>) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name, "enabled": self.enabled, "event_kinds": self.event_kinds,
+            "min_severity": self.min_severity, "criticalities": self.criticalities,
+            "agent_ids": self.agent_ids, "kev_only": self.kev_only, "channel_ids": self.channel_ids,
+            "notify_recovery": self.notify_recovery,
+            "escalate_after_minutes": self.escalate_after_minutes,
+            "escalation_channel_ids": self.escalation_channel_ids, "muted_until": muted_until,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Delivery {
+    pub id: i64,
+    pub event_id: i64,
+    pub event_title: String,
+    pub severity: String,
+    pub channel_name: String,
+    pub rule_name: Option<String>,
+    pub purpose: String,
+    pub recovery: bool,
+    pub status: String,
+    pub attempts: i32,
+    pub next_attempt_at: String,
+    pub last_error: Option<String>,
+    pub sent_at: Option<String>,
+    pub created_at: String,
+}
+
+/// Badge class for an alert severity.
+pub fn severity_class(sev: &str) -> &'static str {
+    match sev {
+        "critical" => "badge risk-critical",
+        "high" => "badge risk-high",
+        "medium" => "badge risk-medium",
+        "low" => "badge risk-low",
+        _ => "badge",
+    }
+}

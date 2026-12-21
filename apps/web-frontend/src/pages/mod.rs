@@ -4,6 +4,7 @@ pub mod enrollment;
 pub mod hosts;
 pub mod intel;
 pub mod login;
+pub mod notifications;
 pub mod overview;
 pub mod patching;
 pub mod roles;
