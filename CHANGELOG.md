@@ -4,6 +4,14 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 10: release automation and disaster recovery)
+- `.github/workflows/release.yml`: on a `vX.Y.Z` tag, builds server, static agent, dashboard and deploy
+  bundles, SBOM, checksums; keyless Sigstore signatures and SLSA provenance; signed container image on GHCR;
+  opens a draft release for review. `docs/deployment/releases.md` explains verification.
+- `backup.sh --state` also archives the agent PKI and secrets key file; `restore.sh --state` restores them
+  safely (no foreign paths, no overwrites). Checksum files now use relative names.
+- `docs/operations/disaster-recovery.md`: what to back up, restore runbook, tested drill.
+
 ### Added (Sprint 10: load testing)
 - `invoker-loadgen`: simulated agents over the real enrollment and mTLS agent channel, with latency and error
   summary; `deploy/scripts/load-test.sh` runs a scenario on a throwaway database.

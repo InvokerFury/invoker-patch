@@ -81,16 +81,15 @@ and the optional Prometheus and Grafana stack in `deploy/monitoring/`.
 ## Backup and restore
 
 ```bash
-DATABASE_URL=postgres://... deploy/scripts/backup.sh /var/backups/invoker
+DATABASE_URL=postgres://... deploy/scripts/backup.sh --state /var/lib/invoker /var/backups/invoker
 DATABASE_URL=postgres://.../empty_db deploy/scripts/restore.sh /var/backups/invoker/invoker-<ts>.dump
+deploy/scripts/restore.sh --state /var/lib/invoker /var/backups/invoker/invoker-state-<ts>.tar.gz
 ```
 
-`restore.sh` verifies the SHA-256 checksum and refuses a non-empty target database.
-Also back up `agent.pki_dir` and the secrets key file
-(`/var/lib/invoker/secrets/master.key`, unless the key comes from the
-environment or OpenBao): notification credentials in the dump cannot be
-opened without it.
-Test restores regularly.
+`--state` also archives the agent PKI and the secrets key file, without which agents must enroll again
+and stored credentials cannot be opened. Both restores verify the SHA-256 checksum and refuse to overwrite
+existing data. See [disaster recovery](../operations/disaster-recovery.md) for the full runbook and
+[releases](releases.md) for verifying downloaded artifacts.
 
 ## Upgrades
 
