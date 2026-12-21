@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 
 use invoker_agent_protocol::facts::InventoryReport;
 use invoker_database::repo::{inventory, vulns};
+use invoker_vulnerability_engine::risk::Sla;
 use invoker_worker::assess;
 use sqlx::PgPool;
 
@@ -62,7 +63,7 @@ async fn real_reports_are_assessed() {
             .expect("ingest");
         tx.commit().await.expect("commit");
         vulns::request(&pool, agent).await.expect("request");
-        assess::drain(&pool).await.expect("assess");
+        assess::drain(&pool, &Sla::default()).await.expect("assess");
 
         let (state, detail, open, cves): (Option<String>, Option<String>, i32, i32) = sqlx::query_as(
             "SELECT assessment_state, assessment_detail, vulnerability_count, cve_count FROM agents WHERE id = $1",

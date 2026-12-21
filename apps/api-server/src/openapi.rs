@@ -24,7 +24,7 @@ use crate::routes;
         routes::intel::sources, routes::intel::request_sync, routes::intel::summary,
         routes::intel::list, routes::intel::get,
         routes::vulns::summary, routes::vulns::host_findings, routes::vulns::request_assessment,
-        routes::vulns::affected_hosts,
+        routes::vulns::affected_hosts, routes::vulns::set_context,
         crate::agent_channel::enroll,
     ),
     modifiers(&Security),

@@ -56,6 +56,11 @@ pub async fn host_findings(
     {
         return Err(ApiError::validation("unknown sort"));
     }
+    if let Some(s) = filter.risk_level.as_deref()
+        && !matches!(s, "critical" | "high" | "medium" | "low")
+    {
+        return Err(ApiError::validation("unknown risk level"));
+    }
     Ok(Json(
         vulns::list_for_host(&state.pool, id, &filter, page).await?,
     ))
@@ -98,4 +103,70 @@ pub async fn affected_hosts(
     principal.require(Permission::VulnerabilitiesRead)?;
     let id = invoker_cve_intelligence::normalize_cve_id(&id).ok_or(ApiError::NotFound)?;
     Ok(Json(vulns::affected_hosts(&state.pool, &id, page).await?))
+}
+
+/// Business context that feeds the platform risk score.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostContext {
+    /// `low`, `medium`, `high` or `critical`. Omit to keep.
+    pub criticality: Option<String>,
+    /// true, false, or null for unknown. Omit to keep.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<bool>)]
+    pub internet_exposed: Option<Option<bool>>,
+}
+
+/// Distinguish an explicit `null` from an omitted field.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<bool>>, D::Error> {
+    use serde::Deserialize;
+    Ok(Some(Option::<bool>::deserialize(d)?))
+}
+
+/// Set a host's criticality and internet exposure, then rescore its
+/// findings. Audited.
+#[utoipa::path(patch, path = "/api/v1/hosts/{id}/context", tag = "vulnerabilities",
+    request_body = HostContext, responses((status = 204), (status = 404), (status = 422)))]
+pub async fn set_context(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Json(body): Json<HostContext>,
+) -> ApiResult<StatusCode> {
+    principal.require(Permission::HostsWrite)?;
+    if let Some(c) = body.criticality.as_deref()
+        && invoker_vulnerability_engine::risk::Criticality::parse(c).is_none()
+    {
+        return Err(ApiError::validation(
+            "criticality must be low, medium, high or critical",
+        ));
+    }
+    if body.criticality.is_none() && body.internet_exposed.is_none() {
+        return Err(ApiError::validation("nothing to change"));
+    }
+    let mut tx = state.pool.begin().await?;
+    if !vulns::set_host_context(
+        &mut *tx,
+        id,
+        body.criticality.as_deref(),
+        body.internet_exposed,
+    )
+    .await?
+    {
+        return Err(ApiError::NotFound);
+    }
+    invoker_audit::record(
+        &mut *tx,
+        &principal.actor(),
+        &AuditEvent::new("host.context_update")
+            .target("agent", id.to_string())
+            .details(serde_json::json!({
+                "criticality": body.criticality,
+                "internet_exposed": body.internet_exposed,
+            })),
+    )
+    .await?;
+    tx.commit().await?;
+    vulns::rescore_host(&state.pool, id, &vulns::sla_from(&state.cfg.risk.sla)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

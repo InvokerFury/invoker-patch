@@ -367,6 +367,35 @@ impl Default for RetentionConfig {
     }
 }
 
+/// Remediation targets per platform risk level, in days from first
+/// detection. Defaults are a common starting point, not a compliance rule;
+/// set them to the organisation's own policy.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SlaConfig {
+    pub critical_days: u32,
+    pub high_days: u32,
+    pub medium_days: u32,
+    pub low_days: u32,
+}
+
+impl Default for SlaConfig {
+    fn default() -> Self {
+        Self {
+            critical_days: 1,
+            high_days: 7,
+            medium_days: 30,
+            low_days: 90,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RiskConfig {
+    pub sla: SlaConfig,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
@@ -377,6 +406,7 @@ pub struct AppConfig {
     pub agent: AgentChannelConfig,
     pub intel: IntelConfig,
     pub retention: RetentionConfig,
+    pub risk: RiskConfig,
 }
 
 impl AppConfig {
@@ -401,6 +431,17 @@ impl AppConfig {
 
     pub fn validate(&self) -> Result<(), ConfigError> {
         let invalid = |m: &str| Err(ConfigError::Invalid(m.to_owned()));
+        let sla = self.risk.sla;
+        if sla.critical_days == 0
+            || !(sla.critical_days <= sla.high_days
+                && sla.high_days <= sla.medium_days
+                && sla.medium_days <= sla.low_days
+                && sla.low_days <= 3650)
+        {
+            return invalid(
+                "risk.sla: days must be at least 1, at most 3650 and not decrease from critical to low",
+            );
+        }
         if self.database.url.is_empty() {
             return invalid("database.url is required (set INVOKER_DATABASE__URL)");
         }

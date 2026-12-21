@@ -2,6 +2,7 @@
 //! resolution only after the inventory changes, and request bookkeeping.
 
 use invoker_database::repo::vulns;
+use invoker_vulnerability_engine::risk::Sla;
 use invoker_worker::assess;
 use sqlx::PgPool;
 use sqlx::types::Uuid;
@@ -132,7 +133,10 @@ async fn assessment_lifecycle(pool: PgPool) {
     install(&pool, rocky, "glibc", 0, "2.34", "100.el9").await;
 
     // New hosts are due right after enrollment.
-    assert_eq!(assess::drain(&pool).await.expect("drain"), 1);
+    assert_eq!(
+        assess::drain(&pool, &Sla::default()).await.expect("drain"),
+        1
+    );
     let open = open_findings(&pool, rocky).await;
     assert_eq!(
         open,
@@ -192,7 +196,10 @@ async fn assessment_lifecycle(pool: PgPool) {
     assert!(!glibc.fix_available);
 
     // Nothing is due: draining does no work and findings are unchanged.
-    assert_eq!(assess::drain(&pool).await.expect("drain"), 0);
+    assert_eq!(
+        assess::drain(&pool, &Sla::default()).await.expect("drain"),
+        0
+    );
 
     // The package is updated on the host; the next assessment resolves the
     // openssl findings from the inventory, not from any job result.
@@ -207,7 +214,10 @@ async fn assessment_lifecycle(pool: PgPool) {
         .await
         .expect("remove");
     vulns::request(&pool, rocky).await.expect("request");
-    assert_eq!(assess::drain(&pool).await.expect("drain"), 1);
+    assert_eq!(
+        assess::drain(&pool, &Sla::default()).await.expect("drain"),
+        1
+    );
     assert!(open_findings(&pool, rocky).await.is_empty());
     let resolutions: Vec<(String, String)> = sqlx::query_as(
         "SELECT cve_id, resolution FROM vulnerability_assessments WHERE agent_id = $1 AND state = 'fixed' \
@@ -235,7 +245,7 @@ async fn assessment_lifecycle(pool: PgPool) {
         .await
         .expect("downgrade");
     vulns::request(&pool, rocky).await.expect("request");
-    assess::drain(&pool).await.expect("drain");
+    assess::drain(&pool, &Sla::default()).await.expect("drain");
     assert_eq!(open_findings(&pool, rocky).await.len(), 2);
     let hosts = vulns::affected_hosts(
         &pool,
@@ -256,7 +266,10 @@ async fn unsupported_and_missing_data_are_reported_not_hidden(pool: PgPool) {
     let arch = host(&pool, "arch", "rolling", "rpm", "6.9").await;
     let alma = host(&pool, "almalinux", "9.4", "rpm", "5.14").await;
     install(&pool, alma, "bash", 0, "5.1.8", "6.el9").await;
-    assert_eq!(assess::drain(&pool).await.expect("drain"), 2);
+    assert_eq!(
+        assess::drain(&pool, &Sla::default()).await.expect("drain"),
+        2
+    );
     let states: Vec<(String, Option<String>)> =
         sqlx::query_as("SELECT hostname, assessment_state FROM agents ORDER BY hostname")
             .fetch_all(&pool)
@@ -294,7 +307,7 @@ async fn request_during_a_run_is_not_lost(pool: PgPool) {
     .execute(&pool)
     .await
     .expect("request");
-    assess::assess_host(&pool, &claims[0])
+    assess::assess_host(&pool, &claims[0], &Sla::default())
         .await
         .expect("assess");
     let due: bool =
@@ -304,4 +317,91 @@ async fn request_during_a_run_is_not_lost(pool: PgPool) {
             .await
             .expect("due");
     assert!(due, "the newer request stays queued");
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn findings_are_risk_scored_with_explanations(pool: PgPool) {
+    advisory(
+        &pool,
+        "RLSA-9",
+        "rocky",
+        "9",
+        "openssl-libs",
+        Some("1:3.0.7-28.el9_4"),
+        &["CVE-2024-0009"],
+    )
+    .await;
+    let h = host(&pool, "rocky", "9.4", "rpm", "5.14").await;
+    install(&pool, h, "openssl-libs", 1, "3.0.7", "27.el9").await;
+    assess::drain(&pool, &Sla::default()).await.expect("drain");
+    let risk = |pool: PgPool| async move {
+        sqlx::query_as::<_, (Option<i16>, Option<String>, serde_json::Value)>(
+            "SELECT risk_score, risk_level, risk_factors FROM vulnerability_assessments WHERE cve_id = 'CVE-2024-0009'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("risk")
+    };
+    let (score, level, factors) = risk(pool.clone()).await;
+    assert_eq!((score, level.as_deref()), (Some(24), Some("low")));
+    assert_eq!(factors[0]["factor"], "severity_unknown");
+
+    // The vendor rates the advisory before NVD scores the CVE.
+    sqlx::query("UPDATE vendor_advisories SET severity = 'important' WHERE id = 'RLSA-9'")
+        .execute(&pool)
+        .await
+        .expect("vendor severity");
+    vulns::rescore_host(&pool, h, &Sla::default())
+        .await
+        .expect("rescore");
+    let (score, level, factors) = risk(pool.clone()).await;
+    assert_eq!((score, level.as_deref()), (Some(42), Some("medium")));
+    assert_eq!(factors[0]["factor"], "vendor_severity");
+
+    // NVD scores it and CISA lists it as exploited: the rescore reflects it.
+    sqlx::query("UPDATE cves SET cvss_score = 9.8, severity = 'critical', kev = true WHERE id = 'CVE-2024-0009'")
+        .execute(&pool)
+        .await
+        .expect("intel");
+    let s = vulns::rescore_all(&pool, &Sla::default())
+        .await
+        .expect("rescore");
+    assert_eq!((s.scored, s.changed), (1, 1));
+    let (score, level, factors) = risk(pool.clone()).await;
+    assert_eq!((score, level.as_deref()), (Some(84), Some("critical")));
+    let keys: Vec<&str> = factors
+        .as_array()
+        .expect("factors")
+        .iter()
+        .filter_map(|f| f["factor"].as_str())
+        .collect();
+    assert_eq!(keys, ["cvss", "kev"]);
+    // Unchanged inputs write nothing.
+    assert_eq!(
+        vulns::rescore_all(&pool, &Sla::default())
+            .await
+            .expect("rescore")
+            .changed,
+        0
+    );
+
+    // Host context: a low-criticality host lowers the score.
+    assert!(
+        vulns::set_host_context(&pool, h, Some("low"), None)
+            .await
+            .expect("context")
+    );
+    vulns::rescore_host(&pool, h, &Sla::default())
+        .await
+        .expect("rescore");
+    let (score, _, _) = risk(pool.clone()).await;
+    assert_eq!(score, Some(74));
+    let (max, crit, high): (i16, i32, i32) = sqlx::query_as(
+        "SELECT max_risk_score, risk_critical_count, risk_high_count FROM agents WHERE id = $1",
+    )
+    .bind(h)
+    .fetch_one(&pool)
+    .await
+    .expect("agent");
+    assert_eq!((max, crit, high), (74, 0, 1));
 }

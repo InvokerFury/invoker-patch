@@ -8,8 +8,10 @@
 use std::time::{Duration, Instant};
 
 use invoker_database::repo::vulns::{self, Claim, Outcome, SaveStats};
+use invoker_vulnerability_engine::risk::Sla;
 use invoker_vulnerability_engine::{assess, lookup_keys, target_for};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use tokio::sync::watch;
 
 /// How long a leased host is reserved for one run.
@@ -19,8 +21,14 @@ const RETRY_SECS: i64 = 900;
 /// Hosts leased per round.
 const BATCH: i64 = 4;
 
-/// Assess one leased host and store the result.
-pub async fn assess_host(pool: &PgPool, claim: &Claim) -> anyhow::Result<SaveStats> {
+/// Assess one leased host, store the result and score its findings.
+pub async fn assess_host(pool: &PgPool, claim: &Claim, sla: &Sla) -> anyhow::Result<SaveStats> {
+    let stats = assess_inner(pool, claim).await?;
+    vulns::rescore_host(pool, claim.agent_id, sla).await?;
+    Ok(stats)
+}
+
+async fn assess_inner(pool: &PgPool, claim: &Claim) -> anyhow::Result<SaveStats> {
     let host = vulns::load_host(pool, claim.agent_id).await?;
     let (Some(distro_id), Some(version_id)) =
         (host.distro_id.as_deref(), host.version_id.as_deref())
@@ -84,7 +92,7 @@ pub async fn assess_host(pool: &PgPool, claim: &Claim) -> anyhow::Result<SaveSta
 
 /// Lease and assess due hosts until there are none left. Returns how many
 /// hosts were processed.
-pub async fn drain(pool: &PgPool) -> anyhow::Result<usize> {
+pub async fn drain(pool: &PgPool, sla: &Sla) -> anyhow::Result<usize> {
     let mut done = 0;
     loop {
         let claims = vulns::claim_due(pool, BATCH, LEASE_SECS).await?;
@@ -92,15 +100,15 @@ pub async fn drain(pool: &PgPool) -> anyhow::Result<usize> {
             return Ok(done);
         }
         for claim in &claims {
-            run_one(pool, claim).await;
+            run_one(pool, claim, sla).await;
             done += 1;
         }
     }
 }
 
-async fn run_one(pool: &PgPool, claim: &Claim) {
+async fn run_one(pool: &PgPool, claim: &Claim, sla: &Sla) {
     let started = Instant::now();
-    match assess_host(pool, claim).await {
+    match assess_host(pool, claim, sla).await {
         Ok(stats) => {
             metrics::counter!("invoker_assessments_total", "result" => "ok").increment(1);
             tracing::info!(agent_id = %claim.agent_id, new = stats.new, resolved = stats.resolved,
@@ -117,16 +125,61 @@ async fn run_one(pool: &PgPool, claim: &Claim) {
     }
 }
 
+/// Latest successful sync of a source that risk scores depend on.
+async fn risk_inputs_changed_at(pool: &PgPool) -> anyhow::Result<Option<OffsetDateTime>> {
+    Ok(sqlx::query_scalar(
+        "SELECT max(last_success_at) FROM cve_sources WHERE provider IN ('cisa_kev', 'first_epss', 'nvd')",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Rescore all hosts when KEV, EPSS or NVD data changed since the last
+/// pass, and at least every 6 hours so SLA deadlines are applied.
+async fn rescore_if_due(
+    pool: &PgPool,
+    sla: &Sla,
+    last: &mut Option<(Instant, Option<OffsetDateTime>)>,
+) -> anyhow::Result<()> {
+    let inputs = risk_inputs_changed_at(pool).await?;
+    let due = match last {
+        None => true,
+        Some((at, seen)) => *seen != inputs || at.elapsed() >= Duration::from_secs(6 * 3600),
+    };
+    if !due {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let stats = vulns::rescore_all(pool, sla).await?;
+    tracing::info!(
+        scored = stats.scored,
+        changed = stats.changed,
+        duration_ms = started.elapsed().as_millis() as u64,
+        "risk scores refreshed"
+    );
+    *last = Some((Instant::now(), inputs));
+    Ok(())
+}
+
 /// Run assessments until `stop` is set.
-pub async fn run_loop(pool: PgPool, mut stop: watch::Receiver<bool>) {
+pub async fn run_loop(pool: PgPool, sla: Sla, mut stop: watch::Receiver<bool>) {
+    let mut last_rescore = None;
     loop {
         if *stop.borrow() {
             break;
         }
         tokio::select! {
-            r = drain(&pool) => {
+            r = drain(&pool, &sla) => {
                 if let Err(e) = r {
                     tracing::warn!(error = %e, "could not lease hosts for assessment");
+                }
+            }
+            _ = stop.changed() => break,
+        }
+        tokio::select! {
+            r = rescore_if_due(&pool, &sla, &mut last_rescore) => {
+                if let Err(e) = r {
+                    tracing::warn!(error = %format!("{e:#}"), "risk rescoring failed; previous scores kept");
                 }
             }
             _ = stop.changed() => break,

@@ -4,6 +4,14 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 5: risk scoring)
+- Platform risk score (0–100) per open finding with level, itemised explanation and SLA due date; source scores
+  (CVSS, EPSS, KEV, vendor severity) stay separate. Documented formula in `docs/operations/risk-scoring.md`.
+- Host criticality and internet exposure (`PATCH /api/v1/hosts/{id}/context`, audited) feed the score.
+- Configurable SLA targets (`[risk.sla]`, defaults 1/7/30/90 days); overdue findings counted per host and fleet.
+- Worker rescoring after assessments, after KEV/EPSS/NVD changes and every 6 hours; only changed rows are written.
+- Sorting and filtering by risk and SLA in host and finding lists; host list `sort=risk`.
+
 ### Added (Sprint 5: vulnerability assessment)
 - `vulnerability-engine` crate: distribution-aware matching of installed packages against vendor advisories
   (RPM/dpkg version rules, backports via vendor fixed builds, source packages for Debian/Ubuntu, running kernel

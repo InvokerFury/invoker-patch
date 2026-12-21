@@ -110,8 +110,13 @@ async fn main() -> anyhow::Result<()> {
             if all {
                 invoker_database::repo::vulns::request_all(&pool).await?;
             }
-            let hosts = assess::drain(&pool).await?;
-            println!("assessed {hosts} host(s)");
+            let sla = invoker_database::repo::vulns::sla_from(&cfg.risk.sla);
+            let hosts = assess::drain(&pool, &sla).await?;
+            let scores = invoker_database::repo::vulns::rescore_all(&pool, &sla).await?;
+            println!(
+                "assessed {hosts} host(s); risk scored {} finding(s), {} changed",
+                scores.scored, scores.changed
+            );
             Ok(())
         }
         Command::Run => {
@@ -129,7 +134,11 @@ async fn main() -> anyhow::Result<()> {
                     .into_future(),
             );
             let scheduler = tokio::spawn(sync::run_scheduler(syncer, feeds, stop_rx.clone()));
-            let assessor = tokio::spawn(assess::run_loop(pool.clone(), stop_rx.clone()));
+            let assessor = tokio::spawn(assess::run_loop(
+                pool.clone(),
+                invoker_database::repo::vulns::sla_from(&cfg.risk.sla),
+                stop_rx.clone(),
+            ));
             let retention = tokio::spawn(retention::run_loop(
                 pool.clone(),
                 cfg.retention.clone(),
