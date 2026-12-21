@@ -5,7 +5,8 @@ use leptos_router::path;
 
 use crate::api;
 use crate::pages::{
-    account, audit, enrollment, hosts, intel, login, overview, patching, roles, users, vulns,
+    account, audit, enrollment, hosts, intel, login, notifications, overview, patching, roles,
+    users, vulns,
 };
 use crate::theme;
 use crate::types::Me;
@@ -76,6 +77,31 @@ fn Shell() -> impl IntoView {
             session.set(None);
         });
     };
+    // Open high and critical alerts, refreshed every minute.
+    let open_alerts = RwSignal::new(0i64);
+    let poll = move || {
+        if !session.can("notifications.read") {
+            return;
+        }
+        spawn_local(async move {
+            if let Ok(counts) = api::get::<Vec<crate::types::OpenCount>>("/alerts/summary").await {
+                open_alerts.set(
+                    counts
+                        .iter()
+                        .filter(|c| c.severity == "critical" || c.severity == "high")
+                        .map(|c| c.count)
+                        .sum(),
+                );
+            }
+        });
+    };
+    poll();
+    let handle = set_interval_with_handle(poll, std::time::Duration::from_secs(60)).ok();
+    on_cleanup(move || {
+        if let Some(h) = handle {
+            h.clear();
+        }
+    });
     let username = move || {
         session.0.with(|m| {
             m.as_ref()
@@ -94,6 +120,13 @@ fn Shell() -> impl IntoView {
                     <Show when=move || session.can("vulnerabilities.read")><A href="/vulnerabilities">"Vulnerabilities"</A></Show>
                     <Show when=move || session.can("cves.read")><A href="/intel">"CVE intelligence"</A></Show>
                     <Show when=move || session.can("patches.read")><A href="/patching">"Patch jobs"</A></Show>
+                    <Show when=move || session.can("notifications.read")>
+                        <A href="/notifications">"Notifications"
+                            {move || (open_alerts.get() > 0).then(|| view! {
+                                <span class="count" title="Open high and critical alerts">{open_alerts.get()}</span>
+                            })}
+                        </A>
+                    </Show>
                     <Show when=move || session.can("agents.enroll")><A href="/enroll">"Enroll hosts"</A></Show>
                     <Show when=move || session.can("users.read")><A href="/users">"Users"</A></Show>
                     <Show when=move || session.can("roles.read")><A href="/roles">"Roles"</A></Show>
@@ -119,6 +152,10 @@ fn Shell() -> impl IntoView {
                             <Route path=path!("/patching") view=patching::PatchJobsPage/>
                             <Route path=path!("/patching/:id") view=patching::PatchJobPage/>
                             <Route path=path!("/maintenance-windows") view=patching::WindowsPage/>
+                            <Route path=path!("/notifications") view=notifications::AlertsPage/>
+                            <Route path=path!("/notifications/channels") view=notifications::ChannelsPage/>
+                            <Route path=path!("/notifications/rules") view=notifications::RulesPage/>
+                            <Route path=path!("/notifications/deliveries") view=notifications::DeliveriesPage/>
                             <Route path=path!("/enroll") view=enrollment::EnrollmentPage/>
                             <Route path=path!("/users") view=users::UsersPage/>
                             <Route path=path!("/roles") view=roles::RolesPage/>

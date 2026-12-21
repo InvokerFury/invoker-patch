@@ -171,3 +171,18 @@ listed under *Notifications → Alerts* (`GET /api/v1/alerts`).
 
 Resolved alerts and their delivery history are deleted after
 `retention.alerts_days` (default 180).
+
+## Dashboard
+
+*Notifications* in the sidebar (with a count of open high and critical
+alerts, refreshed every minute) has four tabs:
+
+- **Alerts**: the feed, refreshed every 30 seconds, filtered by state and
+  severity, with acknowledgement.
+- **Channels**: create and edit Telegram and email channels, send a test
+  message, see each channel's last result and dead letters. A stored
+  credential is shown only as its last four characters; leave the field
+  empty when editing to keep it.
+- **Alert rules**: create, mute for 4 hours, unmute and delete rules.
+- **Delivery history**: every message with its status, attempts, next
+  retry and last error; dead letters can be requeued.

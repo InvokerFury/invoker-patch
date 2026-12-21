@@ -89,3 +89,8 @@ table.compact th, table.compact td { padding: .3rem .5rem; }
 ul.notes { padding-left: 1.2rem; color: var(--muted); }
 .badge { white-space: nowrap; }
 td.nowrap { white-space: nowrap; }
+.muted.small, div.small { font-size: .8rem; }
+nav.tabs a.tab { padding: .4rem .75rem; text-decoration: none; }
+nav.tabs a.tab[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
+.count { display: inline-block; min-width: 1.3rem; margin-left: .35rem; padding: 0 .35rem; border-radius: 999px;
+  background: var(--bad); color: #fff; font-size: .75rem; text-align: center; }
