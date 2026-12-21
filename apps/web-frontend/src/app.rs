@@ -146,6 +146,7 @@ fn Shell() -> impl IntoView {
                             <Route path=path!("/") view=overview::OverviewPage/>
                             <Route path=path!("/hosts") view=hosts::HostsPage/>
                             <Route path=path!("/hosts/:id") view=hosts::HostDetailPage/>
+                            <Route path=path!("/host-groups") view=hosts::HostGroupsPage/>
                             <Route path=path!("/vulnerabilities") view=vulns::VulnerabilitiesPage/>
                             <Route path=path!("/intel") view=intel::IntelPage/>
                             <Route path=path!("/cves/:id") view=intel::CveDetailPage/>

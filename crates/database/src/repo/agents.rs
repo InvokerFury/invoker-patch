@@ -48,6 +48,11 @@ pub struct Host {
     pub risk_high_count: i32,
     /// Open findings past their SLA target.
     pub sla_overdue_count: i32,
+    /// Deployment environment (`production`, ...); null when not set.
+    pub environment: Option<String>,
+    /// Groups the host belongs to (ids and names in the same order).
+    pub group_ids: Vec<Uuid>,
+    pub group_names: Vec<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub enrolled_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -75,7 +80,11 @@ const HOST_SELECT: &str = "SELECT a.id, a.hostname, a.fqdn, a.status, \
     a.update_count, a.security_update_count, a.updates_state, a.updates_refreshed_at, a.updates_error, \
     a.vulnerability_count, a.cve_count, a.assessment_state, a.assessment_detail, a.assessed_at, \
     a.criticality, a.internet_exposed, a.max_risk_score, a.risk_critical_count, a.risk_high_count, \
-    a.sla_overdue_count, \
+    a.sla_overdue_count, a.environment, \
+    ARRAY(SELECT g.id FROM host_group_members m JOIN host_groups g ON g.id = m.group_id \
+          WHERE m.agent_id = a.id ORDER BY lower(g.name)) AS group_ids, \
+    ARRAY(SELECT g.name FROM host_group_members m JOIN host_groups g ON g.id = m.group_id \
+          WHERE m.agent_id = a.id ORDER BY lower(g.name)) AS group_names, \
     a.enrolled_at, a.last_seen_at, a.last_inventory_at";
 
 #[derive(Clone, Debug, Default, serde::Deserialize, utoipa::IntoParams)]
@@ -90,6 +99,10 @@ pub struct HostFilter {
     pub security_updates: Option<bool>,
     /// Only hosts with at least one open vulnerability finding.
     pub vulnerable: Option<bool>,
+    /// Only hosts in this group.
+    pub group_id: Option<Uuid>,
+    /// Only hosts in this environment.
+    pub environment: Option<String>,
     /// `hostname` (default) or `risk` (highest risk first).
     pub sort: Option<String>,
 }
@@ -116,7 +129,9 @@ pub async fn list(
         AND ($4::text IS NULL OR os.distro_id = $4) \
         AND ($5::bool IS NULL OR a.reboot_required = $5) \
         AND ($6::bool IS NULL OR (a.security_update_count > 0) = $6) \
-        AND ($7::bool IS NULL OR (a.vulnerability_count > 0) = $7)";
+        AND ($7::bool IS NULL OR (a.vulnerability_count > 0) = $7) \
+        AND ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM host_group_members m WHERE m.agent_id = a.id AND m.group_id = $8)) \
+        AND ($9::text IS NULL OR a.environment = $9)";
     // ORDER BY from a fixed allow-list.
     let order = match f.sort.as_deref() {
         Some("risk") => {
@@ -125,7 +140,7 @@ pub async fn list(
         _ => "lower(a.hostname), a.id",
     };
     let items = sqlx::query_as::<_, Host>(sqlx::AssertSqlSafe(format!(
-        "{HOST_SELECT}{WHERE} ORDER BY {order} LIMIT $8 OFFSET $9"
+        "{HOST_SELECT}{WHERE} ORDER BY {order} LIMIT $10 OFFSET $11"
     )))
     .bind(secs)
     .bind(&pattern)
@@ -134,6 +149,8 @@ pub async fn list(
     .bind(f.reboot_required)
     .bind(f.security_updates)
     .bind(f.vulnerable)
+    .bind(f.group_id)
+    .bind(f.environment.as_deref())
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
@@ -146,6 +163,8 @@ pub async fn list(
         .bind(f.reboot_required)
         .bind(f.security_updates)
         .bind(f.vulnerable)
+        .bind(f.group_id)
+        .bind(f.environment.as_deref())
         .fetch_one(pool)
         .await?;
     Ok(Page {

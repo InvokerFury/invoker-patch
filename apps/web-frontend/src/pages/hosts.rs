@@ -8,7 +8,7 @@ use crate::pages::short_time;
 use crate::pages::users::Pager;
 use crate::pages::vulns::{VulnerabilitiesTab, host_risk_cell};
 use crate::types::{
-    AvailableUpdate, FleetSummary, Host, HostDetail, HostRepository, InstalledPackage,
+    AvailableUpdate, FleetSummary, Host, HostDetail, HostGroup, HostRepository, InstalledPackage,
     PackageChange, Page,
 };
 
@@ -118,6 +118,18 @@ pub fn HostsPage() -> impl IntoView {
     let security = RwSignal::new(initial.get("security").is_some_and(|v| v == "1"));
     let vulnerable = RwSignal::new(initial.get("vulnerable").is_some_and(|v| v == "1"));
     let sort = RwSignal::new(initial.get("sort").unwrap_or_else(|| "hostname".into()));
+    let group = RwSignal::new(initial.get("group").unwrap_or_default());
+    let environment = RwSignal::new(initial.get("environment").unwrap_or_default());
+    let groups = LocalResource::new(|| async {
+        api::get::<Vec<HostGroup>>("/host-groups")
+            .await
+            .unwrap_or_default()
+    });
+    let environments = LocalResource::new(|| async {
+        api::get::<Vec<String>>("/host-environments")
+            .await
+            .unwrap_or_default()
+    });
     let session = use_session();
     let show_risk = session.can("vulnerabilities.read");
     let offset = RwSignal::new(0i64);
@@ -130,7 +142,7 @@ pub fn HostsPage() -> impl IntoView {
             security.get(),
             offset.get(),
         );
-        let (vul, so) = (vulnerable.get(), sort.get());
+        let (vul, so, gr, env) = (vulnerable.get(), sort.get(), group.get(), environment.get());
         async move {
             let mut url = format!("/hosts?limit={PAGE}&offset={off}&sort={}", api::enc(&so));
             if vul {
@@ -145,6 +157,12 @@ pub fn HostsPage() -> impl IntoView {
             if rb {
                 url.push_str("&reboot_required=true");
             }
+            if !gr.is_empty() {
+                url.push_str(&format!("&group_id={}", api::enc(&gr)));
+            }
+            if !env.is_empty() {
+                url.push_str(&format!("&environment={}", api::enc(&env)));
+            }
             if sec {
                 url.push_str("&security_updates=true");
             }
@@ -153,7 +171,10 @@ pub fn HostsPage() -> impl IntoView {
     });
 
     view! {
-        <h1>"Hosts"</h1>
+        <div class="page-head">
+            <h1>"Hosts"</h1>
+            <a class="button ghost" href="/host-groups">"Groups"</a>
+        </div>
         <FleetTiles/>
         <div class="toolbar">
             <input type="search" placeholder="Search hostname" aria-label="Search hosts"
@@ -164,6 +185,20 @@ pub fn HostsPage() -> impl IntoView {
                 <option value="online">"Online"</option>
                 <option value="offline">"Offline"</option>
                 <option value="revoked">"Revoked"</option>
+            </select>
+            <select aria-label="Filter by group" prop:value=move || group.get()
+                on:change=move |e| { offset.set(0); group.set(event_target_value(&e)); }>
+                <option value="">"All groups"</option>
+                {move || groups.get().unwrap_or_default().into_iter().map(|g| view! {
+                    <option value=g.id.clone()>{g.name.clone()}</option>
+                }).collect_view()}
+            </select>
+            <select aria-label="Filter by environment" prop:value=move || environment.get()
+                on:change=move |e| { offset.set(0); environment.set(event_target_value(&e)); }>
+                <option value="">"All environments"</option>
+                {move || environments.get().unwrap_or_default().into_iter().map(|e| view! {
+                    <option value=e.clone()>{e.clone()}</option>
+                }).collect_view()}
             </select>
             <label class="check">
                 <input type="checkbox" prop:checked=move || reboot.get()
@@ -206,7 +241,13 @@ pub fn HostsPage() -> impl IntoView {
                         let href = format!("/hosts/{}", h.id);
                         view! {
                             <tr>
-                                <td><a href=href>{h.hostname.clone()}</a></td>
+                                <td>
+                                    <a href=href>{h.hostname.clone()}</a>
+                                    <div class="tags">
+                                        {h.environment.clone().map(|e| view! { <span class="tag env">{e}</span> })}
+                                        {h.group_names.iter().map(|g| view! { <span class="tag">{g.clone()}</span> }).collect_view()}
+                                    </div>
+                                </td>
                                 <td>{state_badge(h.state())}</td>
                                 <td>{opt(&h.os_name)}</td>
                                 <td><code>{opt(&h.kernel_version)}</code></td>
@@ -604,5 +645,198 @@ fn FactsTab(detail: LocalResource<Result<HostDetail, api::ApiError>>) -> impl In
                 </table>
             }
         })
+    }
+}
+
+/// Host groups: create, rename, delete, and pick members.
+#[component]
+pub fn HostGroupsPage() -> impl IntoView {
+    let session = use_session();
+    let can_write = session.can("hosts.write");
+    let err = RwSignal::new(None::<String>);
+    let notice = RwSignal::new(None::<String>);
+    let reload = RwSignal::new(0u32);
+    let groups = LocalResource::new(move || {
+        reload.track();
+        async { api::get::<Vec<HostGroup>>("/host-groups").await }
+    });
+    // Up to 500 hosts for the member picker; larger fleets use the API.
+    let hosts = LocalResource::new(move || {
+        reload.track();
+        async {
+            api::get::<Page<Host>>("/hosts?limit=500")
+                .await
+                .map(|p| p.items)
+                .unwrap_or_default()
+        }
+    });
+    let name = RwSignal::new(String::new());
+    let description = RwSignal::new(String::new());
+    let editing = RwSignal::new(None::<HostGroup>);
+    let members = RwSignal::new(Vec::<String>::new());
+    let filter = RwSignal::new(String::new());
+
+    let create = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        err.set(None);
+        let body =
+            serde_json::json!({"name": name.get().trim(), "description": description.get().trim()});
+        spawn_local(async move {
+            match api::post::<HostGroup, _>("/host-groups", &body).await {
+                Ok(_) => {
+                    name.set(String::new());
+                    description.set(String::new());
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => err.set(Some(e.message)),
+            }
+        });
+    };
+    let remove = move |g: HostGroup| {
+        err.set(None);
+        spawn_local(async move {
+            match api::send::<serde_json::Value, ()>(
+                "DELETE",
+                &format!("/host-groups/{}", api::enc(&g.id)),
+                None,
+            )
+            .await
+            {
+                Ok(v) => {
+                    let disabled: Vec<String> = v["disabled_rules"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    notice.set(Some(if disabled.is_empty() {
+                        format!("Deleted group {}.", g.name)
+                    } else {
+                        format!(
+                            "Deleted group {}. Alert rules limited to it were disabled: {}.",
+                            g.name,
+                            disabled.join(", ")
+                        )
+                    }));
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => err.set(Some(e.message)),
+            }
+        });
+    };
+    let edit = move |g: HostGroup| {
+        let ids = hosts
+            .get()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|h| h.group_ids.contains(&g.id))
+            .map(|h| h.id)
+            .collect();
+        members.set(ids);
+        editing.set(Some(g));
+    };
+    let save_members = move |_| {
+        let Some(g) = editing.get_untracked() else {
+            return;
+        };
+        let body = serde_json::json!({"agent_ids": members.get_untracked()});
+        spawn_local(async move {
+            match api::send::<HostGroup, _>(
+                "PUT",
+                &format!("/host-groups/{}/members", api::enc(&g.id)),
+                Some(&body),
+            )
+            .await
+            {
+                Ok(g) => {
+                    notice.set(Some(format!("{} now has {} hosts.", g.name, g.host_count)));
+                    editing.set(None);
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => err.set(Some(e.message)),
+            }
+        });
+    };
+
+    view! {
+        <div class="page-head">
+            <h1>"Host groups"</h1>
+            <a class="button ghost" href="/hosts">"All hosts"</a>
+        </div>
+        <p class="muted desc">"Groups organise hosts for filters, reports and alert routing. A host can be in several groups."</p>
+        <ErrorBanner err=err/>
+        {move || notice.get().map(|m| view! { <p class="notice" role="status">{m}</p> })}
+        <table>
+            <thead><tr><th scope="col">"Group"</th><th scope="col">"Description"</th><th scope="col">"Hosts"</th>
+                <th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
+            <tbody>
+                {move || groups.get().map(|r| match r {
+                    Err(e) => view! { <tr><td colspan="4" class="error">{e.message}</td></tr> }.into_any(),
+                    Ok(gs) if gs.is_empty() => view! { <tr><td colspan="4" class="muted">"No groups yet."</td></tr> }.into_any(),
+                    Ok(gs) => gs.into_iter().map(|g| {
+                        let href = format!("/hosts?group={}", g.id);
+                        let (g1, g2) = (g.clone(), g.clone());
+                        view! {
+                            <tr>
+                                <td><a href=href>{g.name.clone()}</a></td>
+                                <td>{g.description.clone()}</td>
+                                <td>{g.host_count}</td>
+                                <td class="nowrap">{can_write.then(|| view! {
+                                    <button class="ghost small" on:click=move |_| edit(g1.clone())>"Members"</button>
+                                    <button class="ghost small" on:click=move |_| remove(g2.clone())>"Delete"</button>
+                                })}</td>
+                            </tr>
+                        }
+                    }).collect_view().into_any(),
+                })}
+            </tbody>
+        </table>
+        {move || editing.get().map(|g| view! {
+            <section class="card">
+                <h2>{format!("Members of {}", g.name)}</h2>
+                <div class="toolbar">
+                    <input type="search" placeholder="Filter hosts" aria-label="Filter hosts"
+                        on:input=move |e| filter.set(event_target_value(&e))/>
+                    <span class="muted">{move || format!("{} selected", members.with(Vec::len))}</span>
+                </div>
+                <div class="check-list">
+                    {move || {
+                        let f = filter.get().to_lowercase();
+                        hosts.get().unwrap_or_default().into_iter()
+                            .filter(|h| f.is_empty() || h.hostname.to_lowercase().contains(&f))
+                            .map(|h| {
+                                let (a, b) = (h.id.clone(), h.id.clone());
+                                view! {
+                                    <label class="check"><input type="checkbox"
+                                        prop:checked=move || members.with(|xs| xs.contains(&a))
+                                        on:change=move |_| members.update(|xs| {
+                                            if let Some(i) = xs.iter().position(|x| *x == b) { xs.remove(i); } else { xs.push(b.clone()); }
+                                        })/>{h.hostname.clone()}
+                                        {h.environment.clone().map(|e| view! { <span class="tag env">{e}</span> })}
+                                    </label>
+                                }
+                            }).collect_view()
+                    }}
+                </div>
+                <div class="form-row">
+                    <button on:click=save_members>"Save members"</button>
+                    <button class="ghost" on:click=move |_| editing.set(None)>"Cancel"</button>
+                </div>
+            </section>
+        })}
+        <Show when=move || can_write>
+            <section class="card">
+                <h2>"New group"</h2>
+                <form on:submit=create class="form-row">
+                    <label>"Name" <input required maxlength="64" placeholder="Web tier"
+                        prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/></label>
+                    <label>"Description" <input maxlength="500" placeholder="Optional"
+                        prop:value=move || description.get() on:input=move |e| description.set(event_target_value(&e))/></label>
+                    <button type="submit">"Create group"</button>
+                </form>
+            </section>
+        </Show>
     }
 }

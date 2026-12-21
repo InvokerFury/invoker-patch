@@ -246,6 +246,10 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
            AND {} >= {} \
            AND (cardinality(r.criticalities) = 0 OR e.criticality = ANY(r.criticalities)) \
            AND (cardinality(r.agent_ids) = 0 OR e.agent_id = ANY(r.agent_ids)) \
+           AND (cardinality(r.group_ids) = 0 OR EXISTS (SELECT 1 FROM host_group_members m \
+                WHERE m.agent_id = e.agent_id AND m.group_id = ANY(r.group_ids))) \
+           AND (cardinality(r.environments) = 0 OR EXISTS (SELECT 1 FROM agents ag \
+                WHERE ag.id = e.agent_id AND ag.environment = ANY(r.environments))) \
            AND (NOT r.kev_only OR e.kev) \
          JOIN notification_channels c ON c.id = ANY(r.channel_ids) AND c.enabled \
          WHERE e.id = ANY($1) AND e.recovery_of IS NULL \

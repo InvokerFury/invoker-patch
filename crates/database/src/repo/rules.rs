@@ -17,6 +17,10 @@ pub struct AlertRule {
     pub min_severity: String,
     pub criticalities: Vec<String>,
     pub agent_ids: Vec<Uuid>,
+    /// Host groups; empty: any.
+    pub group_ids: Vec<Uuid>,
+    /// Host environments; empty: any.
+    pub environments: Vec<String>,
     pub kev_only: bool,
     pub channel_ids: Vec<Uuid>,
     pub notify_recovery: bool,
@@ -33,7 +37,7 @@ pub struct AlertRule {
     pub updated_at: OffsetDateTime,
 }
 
-const COLS: &str = "id, name, enabled, event_kinds, min_severity, criticalities, agent_ids, kev_only, \
+const COLS: &str = "id, name, enabled, event_kinds, min_severity, criticalities, agent_ids, group_ids, environments, kev_only, \
     channel_ids, notify_recovery, escalate_after_minutes, escalation_channel_ids, muted_until, \
     created_at, updated_at";
 
@@ -45,6 +49,8 @@ pub struct RuleInput {
     pub min_severity: String,
     pub criticalities: Vec<String>,
     pub agent_ids: Vec<Uuid>,
+    pub group_ids: Vec<Uuid>,
+    pub environments: Vec<String>,
     pub kev_only: bool,
     pub channel_ids: Vec<Uuid>,
     pub notify_recovery: bool,
@@ -84,8 +90,9 @@ pub async fn unknown_channels(conn: &mut PgConnection, ids: &[Uuid]) -> DbResult
 pub async fn create(conn: &mut PgConnection, r: &RuleInput, by: Uuid) -> DbResult<Uuid> {
     sqlx::query_scalar(
         "INSERT INTO alert_rules (name, enabled, event_kinds, min_severity, criticalities, agent_ids, kev_only, \
-           channel_ids, notify_recovery, escalate_after_minutes, escalation_channel_ids, muted_until, created_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id",
+           channel_ids, notify_recovery, escalate_after_minutes, escalation_channel_ids, muted_until, created_by, \
+           group_ids, environments) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id",
     )
     .bind(&r.name)
     .bind(r.enabled)
@@ -100,6 +107,8 @@ pub async fn create(conn: &mut PgConnection, r: &RuleInput, by: Uuid) -> DbResul
     .bind(&r.escalation_channel_ids)
     .bind(r.muted_until)
     .bind(by)
+    .bind(&r.group_ids)
+    .bind(&r.environments)
     .fetch_one(conn)
     .await
     .map_err(DbError::classify)
@@ -109,7 +118,8 @@ pub async fn update(conn: &mut PgConnection, id: Uuid, r: &RuleInput) -> DbResul
     let n = sqlx::query(
         "UPDATE alert_rules SET name = $2, enabled = $3, event_kinds = $4, min_severity = $5, \
            criticalities = $6, agent_ids = $7, kev_only = $8, channel_ids = $9, notify_recovery = $10, \
-           escalate_after_minutes = $11, escalation_channel_ids = $12, muted_until = $13, updated_at = now() \
+           escalate_after_minutes = $11, escalation_channel_ids = $12, muted_until = $13, group_ids = $14, environments = $15, \
+           updated_at = now() \
          WHERE id = $1",
     )
     .bind(id)
@@ -125,6 +135,8 @@ pub async fn update(conn: &mut PgConnection, id: Uuid, r: &RuleInput) -> DbResul
     .bind(r.escalate_after_minutes)
     .bind(&r.escalation_channel_ids)
     .bind(r.muted_until)
+    .bind(&r.group_ids)
+    .bind(&r.environments)
     .execute(conn)
     .await
     .map_err(DbError::classify)?

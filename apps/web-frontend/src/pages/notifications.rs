@@ -13,7 +13,8 @@ use crate::app::{ErrorBanner, use_session};
 use crate::pages::short_time;
 use crate::pages::users::Pager;
 use crate::types::{
-    AlertEvent, AlertKind, AlertRule, Channel, Delivery, Page, TestResult, severity_class,
+    AlertEvent, AlertKind, AlertRule, Channel, Delivery, HostGroup, Page, TestResult,
+    severity_class,
 };
 
 const PAGE: i64 = 50;
@@ -466,6 +467,11 @@ pub fn RulesPage() -> impl IntoView {
                 .unwrap_or_default()
         }
     });
+    let host_groups = LocalResource::new(|| async {
+        api::get::<Vec<HostGroup>>("/host-groups")
+            .await
+            .unwrap_or_default()
+    });
     let kinds = LocalResource::new(|| async {
         api::get::<Vec<AlertKind>>("/alert-kinds")
             .await
@@ -482,6 +488,8 @@ pub fn RulesPage() -> impl IntoView {
     let sel_kinds = RwSignal::new(Vec::<String>::new());
     let min = RwSignal::new("high".to_owned());
     let crit = RwSignal::new(Vec::<String>::new());
+    let sel_groups = RwSignal::new(Vec::<String>::new());
+    let envs = RwSignal::new(String::new());
     let kev_only = RwSignal::new(false);
     let sel_channels = RwSignal::new(Vec::<String>::new());
     let recovery = RwSignal::new(true);
@@ -510,9 +518,16 @@ pub fn RulesPage() -> impl IntoView {
             err.set(Some("Escalation delay must be a number of minutes.".into()));
             return;
         };
+        let environments: Vec<String> = envs
+            .get()
+            .split(',')
+            .map(|e| e.trim().to_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect();
         let body = json!({
             "name": name.get().trim(), "event_kinds": sel_kinds.get(), "min_severity": min.get(),
-            "criticalities": crit.get(), "kev_only": kev_only.get(), "channel_ids": sel_channels.get(),
+            "criticalities": crit.get(), "group_ids": sel_groups.get(), "environments": environments,
+            "kev_only": kev_only.get(), "channel_ids": sel_channels.get(),
             "notify_recovery": recovery.get(), "escalate_after_minutes": minutes,
             "escalation_channel_ids": if minutes.is_null() { vec![] } else { esc_channels.get() },
         });
@@ -522,6 +537,8 @@ pub fn RulesPage() -> impl IntoView {
                     name.set(String::new());
                     sel_kinds.set(vec![]);
                     sel_channels.set(vec![]);
+                    sel_groups.set(vec![]);
+                    envs.set(String::new());
                     escalate.set(String::new());
                     esc_channels.set(vec![]);
                     reload.update(|n| *n += 1);
@@ -589,12 +606,20 @@ pub fn RulesPage() -> impl IntoView {
                     Err(e) => view! { <tr><td colspan="6" class="error">{e.message}</td></tr> }.into_any(),
                     Ok(rs) if rs.is_empty() => view! { <tr><td colspan="6" class="muted">"No rules yet: alerts are recorded but not sent."</td></tr> }.into_any(),
                     Ok(rs) => rs.into_iter().map(|r| {
+                        let group_label = {
+                            let all = host_groups.get().unwrap_or_default();
+                            r.group_ids.iter().map(|id| all.iter().find(|g| &g.id == id)
+                                .map(|g| g.name.clone()).unwrap_or_else(|| id.chars().take(8).collect()))
+                                .collect::<Vec<_>>().join("/")
+                        };
                         let sends = format!(
-                            "{} · {} and above{}{}",
+                            "{} · {} and above{}{}{}{}",
                             if r.event_kinds.is_empty() { "all kinds".to_owned() } else { r.event_kinds.join(", ") },
                             r.min_severity,
                             if r.kev_only { " · KEV only" } else { "" },
                             if r.criticalities.is_empty() { String::new() } else { format!(" · {} hosts", r.criticalities.join("/")) },
+                            if r.group_ids.is_empty() { String::new() } else { format!(" · groups {group_label}") },
+                            if r.environments.is_empty() { String::new() } else { format!(" · env {}", r.environments.join("/")) },
                         );
                         let to = r.channel_ids.iter().map(|c| channel_name(c)).collect::<Vec<_>>().join(", ");
                         let esc = r.escalate_after_minutes.map(|m| format!(
@@ -661,6 +686,20 @@ pub fn RulesPage() -> impl IntoView {
                                 on:change=move |_| toggle(crit, c.to_owned())/>{c}</label>
                         }).collect_view()}
                     </fieldset>
+                    <fieldset>
+                        <legend>"Host groups (none ticked: any)"</legend>
+                        {move || host_groups.get().unwrap_or_default().into_iter().map(|g| {
+                            let (v1, v2) = (g.id.clone(), g.id.clone());
+                            view! {
+                                <label class="check"><input type="checkbox"
+                                    prop:checked=move || sel_groups.with(|xs| xs.contains(&v1))
+                                    on:change=move |_| toggle(sel_groups, v2.clone())/>{g.name.clone()}</label>
+                            }
+                        }).collect_view()}
+                    </fieldset>
+                    <label>"Environments (comma-separated, empty: any)"
+                        <input maxlength="200" placeholder="production, staging"
+                            prop:value=move || envs.get() on:input=move |e| envs.set(event_target_value(&e))/></label>
                     <label class="check"><input type="checkbox" prop:checked=move || kev_only.get()
                         on:change=move |e| kev_only.set(event_target_checked(&e))/>"Only CISA KEV vulnerabilities"</label>
                     <fieldset>

@@ -94,3 +94,11 @@ nav.tabs a.tab { padding: .4rem .75rem; text-decoration: none; }
 nav.tabs a.tab[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
 .count { display: inline-block; min-width: 1.3rem; margin-left: .35rem; padding: 0 .35rem; border-radius: 999px;
   background: var(--bad); color: #fff; font-size: .75rem; text-align: center; }
+
+/* Host groups and environments */
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.tags { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .2rem; }
+.tag { font-size: .72rem; padding: .05rem .4rem; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+.tag.env { border-color: var(--accent); color: var(--accent); }
+.check-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: .25rem .75rem; max-height: 22rem; overflow-y: auto; margin: .5rem 0; }
+fieldset.inline-checks { display: flex; flex-wrap: wrap; gap: .25rem .9rem; border: 1px solid var(--border); border-radius: 6px; margin: .5rem 0; }

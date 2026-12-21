@@ -13,7 +13,8 @@ use crate::pages::intel::severity_badge;
 use crate::pages::short_time;
 use crate::pages::users::Pager;
 use crate::types::{
-    AffectedHost, Host, HostContextUpdate, HostDetail, HostVulnerability, Page, VulnSummary,
+    AffectedHost, Host, HostContextUpdate, HostDetail, HostGroup, HostVulnerability, Page,
+    VulnSummary,
 };
 
 const PAGE: i64 = 50;
@@ -289,9 +290,17 @@ fn RiskContext(
         }
         .to_owned(),
     );
+    let environment = RwSignal::new(host.environment.clone().unwrap_or_default());
+    let groups = RwSignal::new(host.group_ids.clone());
+    let all_groups = LocalResource::new(|| async {
+        api::get::<Vec<HostGroup>>("/host-groups")
+            .await
+            .unwrap_or_default()
+    });
     let busy = RwSignal::new(false);
 
     let save = move |_| {
+        let env = environment.get_untracked().trim().to_lowercase();
         let body = HostContextUpdate {
             criticality: criticality.get_untracked(),
             internet_exposed: match exposed.get_untracked().as_str() {
@@ -299,6 +308,8 @@ fn RiskContext(
                 "no" => Some(false),
                 _ => None,
             },
+            environment: (!env.is_empty()).then_some(env),
+            group_ids: groups.get_untracked(),
         };
         let id = id.get_value();
         busy.set(true);
@@ -355,8 +366,8 @@ fn RiskContext(
                 </dl>
             </section>
             <section class="card">
-                <h2>"Risk context"</h2>
-                <p class="muted">"Used only for the platform risk score, never to hide a finding."</p>
+                <h2>"Host context"</h2>
+                <p class="muted">"Criticality and exposure feed the platform risk score (never hiding a finding). Environment and groups are used for filters, reports and alert routing."</p>
                 <div class="form-row">
                     <label>"Business criticality"
                         <select prop:value=move || criticality.get() disabled=!can_edit
@@ -375,6 +386,35 @@ fn RiskContext(
                             <option value="no">"No"</option>
                         </select>
                     </label>
+                    <label>"Environment"
+                        <input list="env-options" maxlength="32" placeholder="production" disabled=!can_edit
+                            prop:value=move || environment.get()
+                            on:input=move |e| environment.set(event_target_value(&e))/>
+                        <datalist id="env-options">
+                            {["production", "staging", "development", "test"].map(|e| view! { <option value=e/> }).collect_view()}
+                        </datalist>
+                    </label>
+                </div>
+                <fieldset class="inline-checks">
+                    <legend>"Groups"</legend>
+                    {move || {
+                        let gs = all_groups.get().unwrap_or_default();
+                        if gs.is_empty() {
+                            return view! { <span class="muted">"No host groups yet. Create them under Hosts → Groups."</span> }.into_any();
+                        }
+                        gs.into_iter().map(|g| {
+                            let (a, b) = (g.id.clone(), g.id.clone());
+                            view! {
+                                <label class="check"><input type="checkbox" disabled=!can_edit
+                                    prop:checked=move || groups.with(|xs| xs.contains(&a))
+                                    on:change=move |_| groups.update(|xs| {
+                                        if let Some(i) = xs.iter().position(|x| *x == b) { xs.remove(i); } else { xs.push(b.clone()); }
+                                    })/>{g.name.clone()}</label>
+                            }
+                        }).collect_view().into_any()
+                    }}
+                </fieldset>
+                <div class="form-row">
                     <Show when=move || can_edit>
                         <button on:click=save disabled=move || busy.get()>"Save"</button>
                         <button class="ghost" on:click=reassess disabled=move || busy.get()

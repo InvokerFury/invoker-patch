@@ -10,6 +10,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use invoker_audit::AuditEvent;
 use invoker_database::repo::alerts::{self, KINDS, SEVERITIES};
+use invoker_database::repo::groups;
 use invoker_database::repo::rules::{self, AlertRule, RuleInput};
 use invoker_database::{Page, PageRequest};
 use invoker_rbac::Permission;
@@ -39,6 +40,12 @@ pub struct RuleBody {
     /// Specific hosts; empty: any.
     #[serde(default)]
     pub agent_ids: Vec<Uuid>,
+    /// Hosts in any of these groups; empty: any.
+    #[serde(default)]
+    pub group_ids: Vec<Uuid>,
+    /// Hosts in any of these environments; empty: any.
+    #[serde(default)]
+    pub environments: Vec<String>,
     /// Only events about CISA KEV vulnerabilities.
     #[serde(default)]
     pub kev_only: bool,
@@ -96,6 +103,20 @@ async fn validate(conn: &mut sqlx::PgConnection, b: &RuleBody) -> ApiResult<Rule
     if b.agent_ids.len() > 500 {
         return bad("at most 500 hosts per rule".into());
     }
+    if b.group_ids.len() > 50 || b.environments.len() > 20 {
+        return bad("at most 50 groups and 20 environments per rule".into());
+    }
+    if let Some(e) = b
+        .environments
+        .iter()
+        .find(|e| !groups::valid_environment(e))
+    {
+        return bad(format!("invalid environment `{e}`"));
+    }
+    let unknown_groups = groups::unknown_groups(conn, &b.group_ids).await?;
+    if let Some(g) = unknown_groups.first() {
+        return bad(format!("unknown host group {g}"));
+    }
     let channels = dedup(&b.channel_ids);
     if channels.is_empty() || channels.len() > 20 {
         return bad("a rule sends to 1-20 channels".into());
@@ -126,6 +147,8 @@ async fn validate(conn: &mut sqlx::PgConnection, b: &RuleBody) -> ApiResult<Rule
         min_severity: b.min_severity.clone(),
         criticalities: dedup(&b.criticalities),
         agent_ids: dedup(&b.agent_ids),
+        group_ids: dedup(&b.group_ids),
+        environments: dedup(&b.environments),
         kev_only: b.kev_only,
         channel_ids: channels,
         notify_recovery: b.notify_recovery,
@@ -139,6 +162,7 @@ fn summary(r: &RuleInput) -> serde_json::Value {
     serde_json::json!({
         "name": r.name, "enabled": r.enabled, "event_kinds": r.event_kinds,
         "min_severity": r.min_severity, "channels": r.channel_ids,
+        "group_ids": r.group_ids, "environments": r.environments,
         "escalate_after_minutes": r.escalate_after_minutes, "muted_until": r.muted_until.map(|t| t.to_string()),
     })
 }
