@@ -984,7 +984,7 @@ pub async fn complete(
                reboot_required = $4, error = $5, output = $6, \
                verification = CASE WHEN $7::jsonb IS NOT NULL \
                  THEN jsonb_build_object('new_plan', $7::jsonb) ELSE verification END \
-             WHERE id = $1 AND status IN ('queued', 'running') RETURNING job_id",
+             WHERE id = $1 AND status IN ('queued', 'running', 'timed_out') RETURNING job_id",
         )
         .bind(target_id)
         .bind(status)

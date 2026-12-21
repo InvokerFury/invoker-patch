@@ -7,13 +7,13 @@ use invoker_config::AppConfig;
 use invoker_cve_intelligence::Provider;
 use invoker_cve_intelligence::fetch::Fetcher;
 use invoker_worker::sync::{NvdOptions, OsvOptions};
-use invoker_worker::{Feed, Syncer, assess, health, retention, sync};
+use invoker_worker::{Feed, Syncer, assess, health, patching, retention, sync};
 
 #[derive(Parser)]
 #[command(
     name = "invoker-worker",
     version,
-    about = "Invoker Patch background worker: CVE intelligence sync and vulnerability assessment"
+    about = "Invoker Patch background worker: CVE intelligence sync, vulnerability assessment and patch rollout"
 )]
 struct Cli {
     /// Optional TOML configuration file. Environment variables (INVOKER_*) override it.
@@ -139,6 +139,7 @@ async fn main() -> anyhow::Result<()> {
                 invoker_database::repo::vulns::sla_from(&cfg.risk.sla),
                 stop_rx.clone(),
             ));
+            let rollout = tokio::spawn(patching::run_loop(pool.clone(), stop_rx.clone()));
             let retention = tokio::spawn(retention::run_loop(
                 pool.clone(),
                 cfg.retention.clone(),
@@ -148,6 +149,7 @@ async fn main() -> anyhow::Result<()> {
             let _ = stop_tx.send(true);
             let _ = scheduler.await;
             let _ = assessor.await;
+            let _ = rollout.await;
             let _ = retention.await;
             health.await??;
             pool.close().await;
