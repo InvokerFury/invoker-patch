@@ -4,6 +4,17 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Sprint 4: CVE intelligence dashboard)
+- CVE intelligence page: stale-data banner, per-source status (last success and attempt, duration, records,
+  data version, failures, Sync now), CVE catalogue with search, KEV, severity and EPSS filters and sorting.
+- CVE detail page: source-published scores, KEV entry, distribution advisories with fixed versions per release,
+  references (http/https only), change history. Overview shows intelligence tiles.
+
+### Fixed
+- API dates and timestamps serialize as ISO 8601 strings.
+- CVEs referenced only by a vendor advisory get a catalogue row, so their detail page resolves.
+- CVE ids sort by year and sequence number instead of as text.
+
 ### Added (Sprint 4: distribution advisories)
 - OSV providers for Debian, Ubuntu (LTS), Red Hat (RHEL 8-10), Rocky Linux and AlmaLinux: archive full load streamed
   to disk, incremental updates from `modified_id.csv`, strict id/package/version validation.

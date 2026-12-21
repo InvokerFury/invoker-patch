@@ -3,6 +3,7 @@ use leptos::prelude::*;
 use crate::api;
 use crate::app::use_session;
 use crate::pages::hosts::FleetTiles;
+use crate::pages::intel::IntelTiles;
 
 #[component]
 pub fn OverviewPage() -> impl IntoView {
@@ -15,6 +16,10 @@ pub fn OverviewPage() -> impl IntoView {
         <Show when=move || session.can("hosts.read")>
             <h2>"Fleet"</h2>
             <FleetTiles/>
+        </Show>
+        <Show when=move || session.can("cves.read")>
+            <h2>"Vulnerability intelligence"</h2>
+            <IntelTiles/>
         </Show>
         <div class="grid">
             <section class="card">
@@ -39,8 +44,9 @@ pub fn OverviewPage() -> impl IntoView {
             <h2>"Roadmap status"</h2>
             <p class="muted">
                 "This build provides authentication, role-based access control, the audit trail, agent "
-                "enrollment and host package inventory. Update detection, CVE intelligence, vulnerability "
-                "assessment and patch execution arrive in later sprints."
+                "enrollment, package inventory, update detection and CVE intelligence (CISA KEV, EPSS, NVD "
+                "and distribution advisories). Vulnerability assessment of hosts and patch execution arrive "
+                "in later sprints."
             </p>
         </section>
     }

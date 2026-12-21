@@ -921,12 +921,16 @@ pub async fn list(
     });
     let pattern = search.map(like_pattern);
     // ORDER BY comes from a fixed allow-list, never from input text.
+    // CVE ids compare by year, then sequence number (CVE-2026-10000 is newer
+    // than CVE-2026-9999), so a plain text sort is wrong.
+    const BY_ID: &str = "substr(id, 5, 4) DESC, length(id) DESC, id DESC";
     let order = match f.sort.as_deref().unwrap_or("epss") {
-        "kev_added" => "kev_date_added DESC NULLS LAST, id DESC",
-        "published" => "published_at DESC NULLS LAST, id DESC",
-        "cvss" => "cvss_score DESC NULLS LAST, id DESC",
-        "id" => "id DESC",
-        _ => "epss_score DESC NULLS LAST, id DESC",
+        "kev_added" => format!("kev_date_added DESC NULLS LAST, {BY_ID}"),
+        "published" => format!("published_at DESC NULLS LAST, {BY_ID}"),
+        "cvss" => format!("cvss_score DESC NULLS LAST, {BY_ID}"),
+        "id" => BY_ID.to_string(),
+        // Rows without EPSS fall back to KEV first, then the newest.
+        _ => format!("epss_score DESC NULLS LAST, kev DESC, published_at DESC NULLS LAST, {BY_ID}"),
     };
     const WHERE: &str = " FROM cves WHERE ($1::text IS NULL OR id LIKE $1 OR description ILIKE $2) \
         AND ($3::bool IS NULL OR kev = $3) AND ($4::text IS NULL OR severity = $4) \
