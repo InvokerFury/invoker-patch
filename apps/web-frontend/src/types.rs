@@ -572,6 +572,9 @@ impl PatchJob {
             "packages" => format!("Packages: {}", list("names")),
             "advisories" => format!("Advisories: {}", list("ids")),
             "cves" => format!("CVEs: {}", list("ids")),
+            "kernel" => "Kernel".into(),
+            "install" => format!("Install: {}", list("names")),
+            "remove" => format!("Remove: {}", list("names")),
             other => other.to_owned(),
         }
     }

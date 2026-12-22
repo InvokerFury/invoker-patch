@@ -463,3 +463,57 @@ async fn reboot_removals_and_replan(pool: PgPool) {
     assert_eq!(job["targets"][0]["status"], "plan_failed", "{job}");
     assert_eq!(job["targets"][0]["error"], "dnf: repository unreachable");
 }
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn install_remove_and_retry(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let host = enrolled_host(&h).await;
+    let body = |sel: Value, removals: bool| {
+        json!({"name": "Tools", "agent_ids": [host.id], "selection": sel,
+               "allow_removals": removals, "max_failures": 3})
+    };
+    // Removing packages is refused unless the job says so.
+    let remove = json!({"kind": "remove", "names": ["telnet"]});
+    let (s, v) = create_job(&h, body(remove.clone(), false), None).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    let (s, v) = create_job(&h, body(remove, true), None).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_str().expect("id").to_owned();
+    let signed = host.next_job().await.expect("dry-run");
+    let Operation::DryRun {
+        selection: PackageSelection::Remove { names },
+    } = &signed.job.operation
+    else {
+        panic!("{:?}", signed.job.operation);
+    };
+    assert_eq!(names[0].as_str(), "telnet");
+
+    // Not finished: nothing to retry.
+    let retry = format!("/api/v1/patch-jobs/{id}/retry");
+    let (s, _) = h.admin("POST", &retry, None).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    let mut failed = result(signed.job.id, JobOutcome::Failed, None);
+    failed.error = Some("telnet is not installed".into());
+    host.post(paths::JOB_RESULT, &failed).await;
+    let (s, v) = h.admin("POST", &retry, None).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let new_id = v["id"].as_str().expect("id").to_owned();
+    assert_ne!(new_id, id);
+    // The same settings, planned from scratch.
+    assert!(host.next_job().await.is_some());
+    let (_, job) = h
+        .admin("GET", &format!("/api/v1/patch-jobs/{new_id}"), None)
+        .await;
+    assert_eq!(job["name"], "Tools (retry)");
+    assert_eq!(job["selection"]["kind"], "remove");
+    assert_eq!(job["allow_removals"], true);
+    assert_eq!(job["max_failures"], 3);
+    assert!(job["approved_at"].is_null());
+    // A double click does not create a second job.
+    let (s, v) = h.admin("POST", &retry, None).await;
+    assert_eq!(
+        (s, v["id"].as_str()),
+        (StatusCode::OK, Some(new_id.as_str()))
+    );
+}

@@ -185,7 +185,7 @@ fn NewJobForm() -> impl IntoView {
         let k = kind.get();
         let list = split_list(&items.get());
         let selection = match k.as_str() {
-            "packages" => json!({"kind": "packages", "names": list}),
+            "packages" | "install" | "remove" => json!({"kind": k, "names": list}),
             "advisories" => json!({"kind": "advisories", "ids": list}),
             "cves" => json!({"kind": "cves", "ids": list}),
             other => json!({"kind": other}),
@@ -206,7 +206,7 @@ fn NewJobForm() -> impl IntoView {
             "name": name.get().trim(),
             "agent_ids": ids,
             "selection": selection,
-            "allow_removals": removals.get(),
+            "allow_removals": removals.get() || k == "remove",
             "reboot": if reboot.get() { "if_required" } else { "never" },
             "maintenance_window_id": if w.is_empty() { Value::Null } else { Value::String(w) },
             "canary_count": c, "batch_size": b, "max_parallel": p,
@@ -231,24 +231,30 @@ fn NewJobForm() -> impl IntoView {
             <form on:submit=submit class="form-grid">
                 <label>"Name" <input required maxlength="200" placeholder="December security updates"
                     prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/></label>
-                <label>"What to update"
+                <label>"What to do"
                     <select on:change=move |e| kind.set(event_target_value(&e))>
                         <option value="security" selected>"Security updates only"</option>
                         <option value="all">"All available updates"</option>
                         <option value="packages">"Specific packages"</option>
                         <option value="advisories">"Vendor advisories (RHSA, RLSA, ALSA, USN, DSA)"</option>
                         <option value="cves">"Fix specific CVEs"</option>
+                        <option value="kernel">"Kernel only"</option>
+                        <option value="install">"Install packages"</option>
+                        <option value="remove">"Remove packages"</option>
                     </select>
                 </label>
-                <Show when=move || matches!(kind.get().as_str(), "packages" | "advisories" | "cves")>
+                <Show when=move || matches!(kind.get().as_str(), "packages" | "advisories" | "cves" | "install" | "remove")>
                     <label>{move || match kind.get().as_str() {
-                            "packages" => "Package names",
+                            "packages" | "install" | "remove" => "Package names",
                             "advisories" => "Advisory IDs",
                             _ => "CVE IDs",
                         }}
                         <textarea rows="2" placeholder="separated by commas or spaces"
                             prop:value=move || items.get() on:input=move |e| items.set(event_target_value(&e))></textarea>
                     </label>
+                </Show>
+                <Show when=move || kind.get() == "remove">
+                    <p class="notice">"Packages that depend on these are removed too; the plan lists every one. Hosts refuse to remove kernels and packages they need to boot, be reached or be managed. Configuration files stay on Debian and Ubuntu."</p>
                 </Show>
                 <fieldset>
                     <legend>{move || format!("Hosts ({} chosen)", chosen.with(Vec::len))}</legend>
@@ -354,6 +360,18 @@ pub fn PatchJobPage() -> impl IntoView {
             }
         });
     };
+    let navigate = use_navigate();
+    let retry = move |_| {
+        err.set(None);
+        let path = format!("/patch-jobs/{}/retry", api::enc(&id()));
+        let navigate = navigate.clone();
+        spawn_local(async move {
+            match api::post::<CreatedJob, _>(&path, &json!({})).await {
+                Ok(j) => navigate(&format!("/patching/{}", j.id), Default::default()),
+                Err(e) => err.set(Some(e.message)),
+            }
+        });
+    };
     let comment = RwSignal::new(String::new());
     let authorize_reboot = RwSignal::new(false);
     let open_target = RwSignal::new(None::<i64>);
@@ -374,6 +392,12 @@ pub fn PatchJobPage() -> impl IntoView {
                     && matches!(status.as_str(), "planning" | "awaiting_approval" | "approved" | "running");
                 let can_replan = session.can("patches.plan")
                     && matches!(status.as_str(), "awaiting_approval" | "approved" | "rejected" | "failed");
+                let can_retry = session.can("patches.plan")
+                    && !j.is_open()
+                    && d.targets.iter().any(|t| {
+                        t.status == "skipped" || patch_badge(&t.status) == "badge bad"
+                    });
+                let retry = retry.clone();
                 let needs_reboot = j.reboot == "if_required";
                 let removals = j.planned_removals;
                 let rollback = d.rollback.clone();
@@ -438,6 +462,7 @@ pub fn PatchJobPage() -> impl IntoView {
                     <div class="toolbar">
                         {can_start.then(|| view! { <button on:click=move |_| act("start", None)>"Start rollout"</button> })}
                         {can_replan.then(|| view! { <button class="ghost" on:click=move |_| act("replan", None)>"Plan again"</button> })}
+                        {can_retry.then(|| view! { <button on:click=retry title="Creates a new job for the failed and skipped hosts. It is planned and approved again.">"Retry failed hosts"</button> })}
                         {can_cancel.then(|| view! { <button class="ghost" on:click=move |_| act("cancel", None)>"Cancel job"</button> })}
                     </div>
                     <h2>"Hosts"</h2>

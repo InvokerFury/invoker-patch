@@ -30,6 +30,8 @@ impl TryFrom<String> for PackageName {
         let ok = !s.is_empty()
             && s.len() <= 200
             && s.as_bytes()[0].is_ascii_alphanumeric()
+            // APT reads a trailing `-` as "remove this package".
+            && !s.ends_with('-')
             && s.bytes().all(|b| {
                 b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'_' | b'-' | b':')
             });
@@ -94,8 +96,23 @@ impl From<AdvisoryId> for String {
 pub enum PackageSelection {
     All,
     SecurityOnly,
-    Packages { names: Vec<PackageName> },
-    Advisories { ids: Vec<AdvisoryId> },
+    Packages {
+        names: Vec<PackageName>,
+    },
+    Advisories {
+        ids: Vec<AdvisoryId>,
+    },
+    /// The installed kernel packages.
+    Kernel,
+    /// Install packages that may not be present yet (exact names).
+    Install {
+        names: Vec<PackageName>,
+    },
+    /// Remove installed packages. The agent refuses to remove packages the
+    /// host needs to boot, be managed or be reached.
+    Remove {
+        names: Vec<PackageName>,
+    },
 }
 
 /// The complete set of things an agent can be asked to do.

@@ -77,7 +77,9 @@ pub struct CreateJob {
     pub description: Option<String>,
     pub agent_ids: Vec<Uuid>,
     /// `{"kind": "security"}`, `{"kind": "all"}`, `{"kind": "packages", "names": [...]}`,
-    /// `{"kind": "advisories", "ids": [...]}` or `{"kind": "cves", "ids": [...]}`.
+    /// `{"kind": "advisories", "ids": [...]}`, `{"kind": "cves", "ids": [...]}`,
+    /// `{"kind": "kernel"}`, `{"kind": "install", "names": [...]}` or
+    /// `{"kind": "remove", "names": [...]}` (needs `allow_removals`).
     #[schema(value_type = Object)]
     pub selection: Selection,
     #[serde(default)]
@@ -143,6 +145,11 @@ pub async fn create(
     body.selection
         .validate()
         .map_err(|e| ApiError::validation(e.to_string()))?;
+    if matches!(body.selection, Selection::Remove { .. }) && !body.allow_removals {
+        return Err(ApiError::validation(
+            "removing packages needs allow_removals",
+        ));
+    }
     let mut ids = body.agent_ids.clone();
     ids.sort();
     ids.dedup();
@@ -541,6 +548,52 @@ pub async fn replan(
     .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Create a new job for the hosts of a finished job that failed, with the
+/// same settings. It is a normal job: planned from scratch and approved
+/// again, because the hosts may have changed since. Calling it twice returns
+/// the same new job.
+#[utoipa::path(post, path = "/api/v1/patch-jobs/{id}/retry", tag = "patching",
+    responses((status = 201, body = Created), (status = 200, body = Created), (status = 409)))]
+pub async fn retry(
+    state: State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<(StatusCode, Json<Created>)> {
+    principal.require(Permission::PatchesPlan)?;
+    let job = patches::get(&state.pool, id).await?;
+    if job.finished_at.is_none() {
+        return Err(ApiError::Conflict("the job has not finished yet".into()));
+    }
+    let agent_ids = patches::retryable_hosts(&state.pool, id).await?;
+    if agent_ids.is_empty() {
+        return Err(ApiError::Conflict(
+            "no active host of this job failed or was skipped".into(),
+        ));
+    }
+    let selection = serde_json::from_value(job.selection.0)
+        .map_err(|e| ApiError::Internal(anyhow::Error::new(e)))?;
+    let base: String = job.name.chars().take(180).collect();
+    let mut headers = HeaderMap::new();
+    if let Ok(v) = format!("retry-{id}").parse() {
+        headers.insert("idempotency-key", v);
+    }
+    let body = CreateJob {
+        name: format!("{base} (retry)"),
+        description: Some(format!("Retry of the failed hosts of patch job {id}.")),
+        agent_ids,
+        selection,
+        allow_removals: job.allow_removals,
+        reboot: job.reboot,
+        maintenance_window_id: job.maintenance_window_id,
+        canary_count: job.canary_count,
+        batch_size: job.batch_size,
+        max_parallel: job.max_parallel,
+        max_failures: job.max_failures,
+        apply_timeout_minutes: job.apply_timeout_minutes,
+    };
+    create(state, principal, headers, Json(body)).await
 }
 
 // ---------------------------------------------------------------- windows

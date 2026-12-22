@@ -6,7 +6,7 @@ How Invoker Patch applies OS updates, and the safeguards at each step.
 
 | Step | Who | What happens |
 |---|---|---|
-| 1. Create | `patches.plan` | Choose hosts and a selection: all updates, security updates, packages, vendor advisories or CVEs. CVEs (and advisories on Debian/Ubuntu) are resolved per host into the packages that fix them. |
+| 1. Create | `patches.plan` | Choose hosts and a selection: all updates, security updates, kernel, packages, vendor advisories, CVEs, or packages to install or remove. CVEs (and advisories on Debian/Ubuntu) are resolved per host into the packages that fix them. |
 | 2. Plan | agents | Every host runs a **dry-run** (`dnf --assumeno` / `apt-get -s`) and reports the exact transaction plus a SHA-256 digest of it. Nothing is changed. |
 | 3. Review | anyone with `patches.read` | Per-host package changes, removals, failures to plan. |
 | 4. Approve | `patches.approve` | Must be a **different user** from the creator (unless `patching.allow_self_approval`). Plans that remove packages need a job created with `allow_removals`. Jobs that may reboot need an approver with `reboot.authorize` who ticks the authorization. The approval records the digest approved for every host. |
@@ -27,6 +27,16 @@ Every step is written to the audit log (`patch_job.*`, `patch_target.*`, `agent_
 - A dry-run that is collected but never answered fails after its deadline plus 30 minutes.
 - Cancelling withdraws queued work. A host already applying is not interrupted, because breaking a package transaction is unsafe; it finishes and is verified.
 - Re-planning voids the approval.
+- **Installing** needs exact package names; a name that only matches something else fails the plan.
+- **Removing** needs `allow_removals`. Only installed names are accepted, dependents appear in the plan, dependencies that become unused stay, and configuration files are kept on Debian/Ubuntu.
+- The agent refuses any transaction, whatever was approved, that would remove packages a host needs to boot, be reached or be managed (for example `systemd`, `glibc`/`libc6`, `openssh-server`, `sudo`, the package manager, the boot loader). Install and remove jobs also may not remove kernels.
+- Kernel jobs upgrade the installed kernel packages (on Debian/Ubuntu the metapackages such as `linux-image-generic`). The new kernel is used after a reboot.
+
+## Retrying failed hosts
+
+Nothing is retried automatically: a failed package transaction needs a look first. **Retry failed hosts** (`POST /patch-jobs/{id}/retry`) creates a new job with the same settings for the hosts that failed, could not be planned or were skipped. It is planned and approved again.
+
+Kernel, install and remove jobs need an agent of the same release as the server; an older agent cannot read them and its plan times out.
 
 ## Maintenance windows
 

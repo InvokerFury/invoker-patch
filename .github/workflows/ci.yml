@@ -192,6 +192,14 @@ jobs:
                    $A apply --selection security --expected-plan 0000 > /out/mismatch.json || true
                    $A apply --selection security --expected-plan "$D" > /out/apply.json || true
                    $A plan --selection security > /out/replan.json || true
+                   P=tree
+                   for op in install remove; do
+                     X=""; test "$op" = remove && X=--allow-removals
+                     $A plan --selection $op --package $P > /out/$op-plan.json || true
+                     D=$(grep -m1 "\"digest\"" /out/$op-plan.json | sed "s/.*: \"\([0-9a-f]*\)\".*/\1/")
+                     $A apply --selection $op --package $P --expected-plan "$D" $X > /out/$op.json || true
+                   done
+                   $A plan --selection remove --package bash > /out/protected.json || true
                    if command -v rpm >/dev/null; then
                      rpm -qa --qf "%{NAME} %{ARCH} %|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\n" > /out/after.txt
                    else
@@ -217,6 +225,12 @@ jobs:
           assert left == [], f"security updates left after apply: {left}"
           print("applied:", len(apply["transaction"]), "changes; reboot required:", apply.get("reboot_required"),
                 "; nothing left to apply")
+          for op in ("install", "remove"):
+              r = load(op)
+              assert r["outcome"] == "succeeded", (op, r["outcome"], r["error"])
+              assert (op, "tree") in {(c["action"], c["name"]) for c in r["transaction"]}, (op, r["transaction"])
+          assert load("protected")["outcome"] != "succeeded", "removing bash must be refused"
+          print("install and remove of one package work; removing bash is refused")
           PY
 
   intel-live:

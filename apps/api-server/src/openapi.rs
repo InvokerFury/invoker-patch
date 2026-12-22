@@ -28,7 +28,7 @@ use crate::routes;
         routes::vulns::affected_hosts, routes::vulns::set_context,
         routes::patches::list, routes::patches::create, routes::patches::get, routes::patches::target,
         routes::patches::approve, routes::patches::reject, routes::patches::start,
-        routes::patches::cancel, routes::patches::replan,
+        routes::patches::cancel, routes::patches::replan, routes::patches::retry,
         routes::patches::list_windows, routes::patches::create_window,
         routes::patches::update_window, routes::patches::delete_window,
         routes::notifications::list_channels, routes::notifications::get_channel,

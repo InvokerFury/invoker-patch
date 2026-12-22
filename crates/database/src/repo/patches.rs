@@ -638,6 +638,21 @@ pub async fn replan(conn: &mut PgConnection, job_id: Uuid, dry_run_for: Duration
     Ok(rows.len() as u64)
 }
 
+/// Active hosts of a finished job that were not patched: failed, not
+/// plannable, or skipped because the rollout stopped.
+pub async fn retryable_hosts(pool: &PgPool, job_id: Uuid) -> DbResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT t.agent_id FROM patch_job_targets t \
+         JOIN agents a ON a.id = t.agent_id AND a.status = 'active' \
+         WHERE t.job_id = $1 AND (t.status = ANY($2) OR t.status IN ('plan_failed', 'skipped')) \
+         ORDER BY t.id",
+    )
+    .bind(job_id)
+    .bind(FAILED_STATES)
+    .fetch_all(pool)
+    .await?)
+}
+
 // ---------------------------------------------------------------- targets
 
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
