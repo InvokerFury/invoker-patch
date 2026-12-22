@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
+Upgrade the server and the worker before the agents, see "Upgrades" in
+`docs/deployment/README.md`.
+
 ### Added
 - Live updates: open pages reload as soon as hosts, findings, patch jobs,
   alerts, intelligence sources or integrations change (`GET /api/v1/events`,
