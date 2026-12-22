@@ -130,10 +130,10 @@ accepts older agents, while an older server does not know what newer agents repo
   advisories and findings were incomplete. Expect more findings after the first
   synchronisation. An installation made with `install-server.sh` gets the file by itself.
 - **systemd:** install the new `invoker-worker.service`; it keeps downloads in `/var/tmp`.
-- **Agents: run `install-agent.sh` from the 0.3.0 deploy archive on every host.** The signed
-  agent update replaces only the program, but the unit that runs jobs,
+- **Agents: run `install-agent.sh --upgrade --binary ./invoker-agent` on every host**, with the
+  program and the deploy archive of 0.3.0. The host keeps its identity. The signed agent update replaces only the program, but the unit that runs jobs,
   `invoker-agent-exec@.service`, changed as well. With the old unit, kernel updates fail for
-  lack of space on `/usr/lib/modules`. The host stays enrolled.
+  lack of space on `/usr/lib/modules`.
 - Installed RHEL-family machines report their available updates only with the 0.3.0 agent.
 - "Restart needed" on services needs the 0.3.0 agent. Until then the state is unknown.
 
