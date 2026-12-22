@@ -1,3 +1,4 @@
+pub mod agent_releases;
 pub mod agents;
 pub mod alerts;
 pub mod api_tokens;

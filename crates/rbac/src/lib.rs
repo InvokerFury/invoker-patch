@@ -58,6 +58,7 @@ permissions! {
     HostsRead => "hosts.read", "View hosts and agent status";
     HostsWrite => "hosts.write", "Edit host metadata, groups and criticality";
     AgentsEnroll => "agents.enroll", "Create enrollment tokens and revoke agents";
+    AgentsUpdate => "agents.update", "Publish signed agent releases and roll out agent updates";
     InventoryRead => "inventory.read", "View package inventory";
     CvesRead => "cves.read", "View CVE intelligence and source status";
     CvesSync => "cves.sync", "Trigger CVE source synchronization";

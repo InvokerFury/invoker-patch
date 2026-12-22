@@ -8,6 +8,7 @@ pub mod middleware;
 pub mod openapi;
 pub mod principal;
 pub mod rate_limit;
+pub mod release_cli;
 pub mod routes;
 pub mod state;
 

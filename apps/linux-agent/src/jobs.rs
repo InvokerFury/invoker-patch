@@ -236,7 +236,12 @@ pub async fn wait_for_unit(id: Uuid, dir: &Path) -> anyhow::Result<JobResult> {
         )
         .await?;
         let state = active.stdout.trim().to_owned();
-        if !matches!(state.as_str(), "active" | "activating" | "reloading") && !result_path.exists()
+        // A self-update ends its unit without a result and restarts this
+        // service; the restarted agent reports the outcome.
+        let updating = crate::update::Marker::load(dir).is_some_and(|m| m.job_id == id);
+        if !updating
+            && !matches!(state.as_str(), "active" | "activating" | "reloading")
+            && !result_path.exists()
         {
             anyhow::bail!(
                 "exec unit ended ({state}) without a result; check `journalctl -u invoker-agent-exec@{id}`"
@@ -255,6 +260,7 @@ pub async fn wait_for_unit(id: Uuid, dir: &Path) -> anyhow::Result<JobResult> {
 /// separate process with more privileges), refuse a second start, execute,
 /// and write the result for the agent.
 pub async fn exec_unit(
+    cfg: &crate::config::AgentConfigFile,
     dir: &Path,
     id: Uuid,
     key_b64: Option<&str>,
@@ -278,10 +284,86 @@ pub async fn exec_unit(
         .open(jobs_dir(dir)?.join(format!("{id}.started")))
         .context("this job was already started once")?;
     let started = crate::client::now_unix();
+    if let Operation::UpdateAgent {
+        release_id,
+        release,
+    } = &signed.job.operation
+    {
+        return match crate::update::install(cfg, dir, id, *release_id, release, started).await {
+            Ok(marker) => {
+                // No result file: the restarted agent reports the outcome
+                // once it has reached the server (or was rolled back).
+                tracing::info!(from = %marker.from_version, to = %marker.to_version, "agent binary replaced; restarting the agent service");
+                restart_agent_service().await
+            }
+            Err(e) => {
+                let out = Outcome {
+                    outcome: Some(JobOutcome::Failed),
+                    error: Some(format!("{e:#}")),
+                    ..Default::default()
+                };
+                let result = into_result(id, started, crate::client::now_unix(), out, false);
+                write_private(&result_file(dir, id)?, &serde_json::to_vec(&result)?)
+            }
+        };
+    }
     let out = execute(&signed.job.operation, timeout).await;
     let reboot = reboot_required_now(timeout).await;
     let result = into_result(id, started, crate::client::now_unix(), out, reboot);
     write_private(&result_file(dir, id)?, &serde_json::to_vec(&result)?)
+}
+
+/// `systemctl <verb> --no-block <unit>` with literal arguments only.
+async fn systemctl_no_block(verb: &'static str, unit: &'static str) -> anyhow::Result<()> {
+    let out = crate::exec::run_typed(
+        "systemctl",
+        &[
+            crate::exec::Arg::Lit(verb),
+            crate::exec::Arg::Lit("--no-block"),
+            crate::exec::Arg::Lit(unit),
+        ],
+        &[],
+        Some(Duration::from_secs(60)),
+    )
+    .await?;
+    if out.status != 0 {
+        anyhow::bail!(
+            "systemctl {verb} {unit} exited with {}: {}",
+            out.status,
+            out.stderr.trim()
+        );
+    }
+    Ok(())
+}
+
+pub async fn restart_agent_service() -> anyhow::Result<()> {
+    systemctl_no_block("restart", "invoker-agent.service").await
+}
+
+pub async fn start_rollback_unit() -> anyhow::Result<()> {
+    systemctl_no_block("start", "invoker-agent-rollback.service").await
+}
+
+/// After a rollback the service may be in the failed state (start limit).
+pub async fn restart_agent_after_rollback() -> anyhow::Result<()> {
+    let _ = crate::exec::run_typed(
+        "systemctl",
+        &[
+            crate::exec::Arg::Lit("reset-failed"),
+            crate::exec::Arg::Lit("invoker-agent.service"),
+        ],
+        &[],
+        Some(Duration::from_secs(60)),
+    )
+    .await;
+    systemctl_no_block("start", "invoker-agent.service").await
+}
+
+/// Forget a handed-over job whose outcome the update marker now carries.
+pub fn forget_handed_over(dir: &Path, id: Uuid) {
+    if let Ok(p) = job_file(dir, id) {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 /// Remove start markers older than a week.
@@ -337,6 +419,16 @@ pub fn rejected(job_id: Uuid, reason: String, now: i64) -> JobResult {
     }
 }
 
+/// A job that was accepted but could not be carried out.
+pub fn failed(job_id: Uuid, reason: String, started_at: i64, now: i64) -> JobResult {
+    JobResult {
+        outcome: JobOutcome::Failed,
+        started_at,
+        finished_at: now.max(started_at),
+        ..rejected(job_id, reason, now)
+    }
+}
+
 /// Run one verified operation.
 pub async fn execute(op: &Operation, timeout: Duration) -> Outcome {
     let host = match Host::detect() {
@@ -388,6 +480,11 @@ pub async fn execute(op: &Operation, timeout: Duration) -> Outcome {
             allow_removals,
         } => patch::apply(host, selection, expected_plan, *allow_removals, timeout).await,
         Operation::Reboot { delay_secs } => patch::schedule_reboot(*delay_secs).await,
+        Operation::UpdateAgent { .. } => Outcome {
+            outcome: Some(JobOutcome::Rejected),
+            error: Some("self-update runs only through the systemd exec unit".into()),
+            ..Default::default()
+        },
     }
 }
 

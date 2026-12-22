@@ -189,6 +189,10 @@ pub struct AgentChannelConfig {
     /// 5 s, then get 429 and the agent retries later. Keep it well below
     /// `database.max_connections`.
     pub max_concurrent_inventory: usize,
+    /// Base64 Ed25519 public keys whose signatures the server accepts on
+    /// uploaded agent releases. Empty disables release uploads. Agents check
+    /// signatures again against their own configured keys.
+    pub release_keys: Vec<String>,
 }
 
 impl Default for AgentChannelConfig {
@@ -207,6 +211,7 @@ impl Default for AgentChannelConfig {
             max_connections: 4096,
             idle_timeout_secs: 30,
             max_concurrent_inventory: 8,
+            release_keys: Vec::new(),
         }
     }
 }
@@ -656,6 +661,17 @@ impl AppConfig {
         {
             return invalid(
                 "agent.max_concurrent_inventory must be below database.max_connections",
+            );
+        }
+        if self.agent.release_keys.iter().any(|k| {
+            k.len() != 44
+                || !k.ends_with('=')
+                || !k[..43]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+        }) {
+            return invalid(
+                "agent.release_keys must be base64 Ed25519 public keys (44 characters)",
             );
         }
         if let Some(t) = &self.server.metrics_token

@@ -4,6 +4,15 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (signed agent self-update)
+- Agent releases signed with an offline Ed25519 release key; the server and
+  each agent verify the signature with their own configured keys.
+- Upload, list, withdraw and rollout APIs (`agents.update` permission), an
+  **Agent updates** dashboard page, and `invoker-api agent-release keygen|sign`.
+- Agents verify, smoke-test and atomically install a release through the exec
+  unit, confirm it with the first heartbeat, and roll back automatically
+  (`invoker-agent-rollback.service`) after a crash loop or 10 minutes offline.
+
 ### Fixed (assessment at scale)
 - Re-assessing a host no longer rewrites unchanged findings and evidence (was every row, every time); "last
   detected" of open findings now follows the host's last successful assessment.

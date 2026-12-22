@@ -38,6 +38,34 @@ enum Command {
     /// Re-encrypt stored credentials with the current master key. Run after
     /// moving the old key to INVOKER_SECRETS__PREVIOUS_KEYS.
     RotateSecrets,
+    /// Offline signing of agent releases (run where the release key lives).
+    #[command(subcommand)]
+    AgentRelease(ReleaseCommand),
+}
+
+#[derive(Subcommand)]
+enum ReleaseCommand {
+    /// Create a release key file (mode 0600) and print its public key for
+    /// `agent.release_keys` (server) and `release_keys` (agent.toml).
+    Keygen {
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Sign an agent binary and write the upload body for
+    /// `POST /api/v1/agent-releases`.
+    Sign {
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        binary: PathBuf,
+        /// MAJOR.MINOR.PATCH; must be what `<binary> --version` prints.
+        #[arg(long)]
+        version: String,
+        #[arg(long, default_value = "x86_64-linux")]
+        target: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[tokio::main]
@@ -56,6 +84,9 @@ async fn main() -> anyhow::Result<()> {
             invoker_secrets::SecretBox::generate_key().map_err(anyhow::Error::msg)?
         );
         return Ok(());
+    }
+    if let Command::AgentRelease(rc) = command {
+        return agent_release(rc);
     }
     let cfg = AppConfig::load(cli.config.as_deref()).context("loading configuration")?;
     invoker_observability::init_tracing(&cfg.log)?;
@@ -100,7 +131,47 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Serve => serve(cfg).await,
-        Command::Openapi | Command::GenerateKey => unreachable!(),
+        Command::Openapi | Command::GenerateKey | Command::AgentRelease(_) => unreachable!(),
+    }
+}
+
+fn agent_release(cmd: ReleaseCommand) -> anyhow::Result<()> {
+    use invoker_api::release_cli;
+    match cmd {
+        ReleaseCommand::Keygen { out } => {
+            let public = release_cli::keygen(&out)?;
+            println!("{public}");
+            eprintln!(
+                "Private key written to {}. Keep it offline; add the public key above to \
+                 agent.release_keys on the server and release_keys in each agent.toml.",
+                out.display()
+            );
+            Ok(())
+        }
+        ReleaseCommand::Sign {
+            key,
+            binary,
+            version,
+            target,
+            out,
+        } => {
+            let key = release_cli::load_key(&key)?;
+            let bytes =
+                std::fs::read(&binary).with_context(|| format!("reading {}", binary.display()))?;
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            let body = release_cli::sign(&key, &bytes, &version, &target, now)?;
+            std::fs::write(&out, serde_json::to_vec(&body)?)
+                .with_context(|| format!("writing {}", out.display()))?;
+            eprintln!(
+                "Signed {version} for {target} ({} bytes, sha256 {}). Upload {} to POST /api/v1/agent-releases.",
+                bytes.len(),
+                body["release"]["manifest"]["sha256"]
+                    .as_str()
+                    .unwrap_or_default(),
+                out.display()
+            );
+            Ok(())
+        }
     }
 }
 

@@ -46,7 +46,7 @@ jobs:
           install -m 0755 target/x86_64-unknown-linux-musl/release/invoker-agent "out/invoker-agent-$v-x86_64-linux-musl"
           tar -C target/release -czf "out/invoker-server-$v-x86_64-linux-gnu.tar.gz" invoker-api invoker-worker
           tar -C dist -czf "out/invoker-web-$v.tar.gz" web
-          tar -czf "out/invoker-deploy-$v.tar.gz" deploy/systemd deploy/docker deploy/monitoring deploy/scripts deploy/config.example.toml
+          tar -czf "out/invoker-deploy-$v.tar.gz" deploy/systemd deploy/agent deploy/docker deploy/monitoring deploy/scripts deploy/config.example.toml
       - uses: actions/upload-artifact@v4
         with:
           name: binaries
