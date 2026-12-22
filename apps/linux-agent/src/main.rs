@@ -72,7 +72,11 @@ enum Command {
     /// Print the running services that still use replaced files, as JSON.
     /// Started by the agent service in a transient unit; reads /proc only.
     #[command(hide = true)]
-    StaleServices,
+    StaleServices {
+        /// Write the result to this file instead of the standard output.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Restore the previous agent binary after a failed self-update. Run by
     /// `invoker-agent-rollback.service`; does nothing when no update is
     /// pending.
@@ -139,9 +143,15 @@ impl Select {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     // Needs neither configuration nor network.
-    if matches!(cli.command, Command::StaleServices) {
+    if let Command::StaleServices { out } = &cli.command {
         let found = collect::stale::scan(std::path::Path::new("/proc"))?;
-        println!("{}", serde_json::to_string(&found)?);
+        let json = serde_json::to_string(&found)?;
+        match out {
+            Some(path) => {
+                std::fs::write(path, json).with_context(|| format!("writing {}", path.display()))?
+            }
+            None => println!("{json}"),
+        }
         return Ok(());
     }
     tracing_subscriber::fmt()
@@ -201,7 +211,7 @@ fn main() -> anyhow::Result<()> {
                 .await
             }
             Command::Run => daemon::run(cfg).await,
-            Command::StaleServices => unreachable!("handled before the runtime starts"),
+            Command::StaleServices { .. } => unreachable!("handled before the runtime starts"),
             Command::ExecJob { id } => {
                 let st = state::State::load(&cfg.state_dir).context("agent is not enrolled")?;
                 jobs::exec_unit(

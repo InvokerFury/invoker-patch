@@ -23,6 +23,29 @@ pub fn which(program: &str) -> Option<std::path::PathBuf> {
 pub struct Output {
     pub status: i32,
     pub stdout: String,
+    pub stderr: String,
+}
+
+impl Output {
+    /// The exit status with the last line of the error output, for messages.
+    pub fn failure(&self) -> String {
+        match last_line(&self.stderr) {
+            l if l.is_empty() => format!("exited with {}", self.status),
+            l => format!("exited with {}: {l}", self.status),
+        }
+    }
+}
+
+/// Last non-empty line of a command's output, shortened.
+pub fn last_line(s: &str) -> String {
+    s.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(500)
+        .collect()
 }
 
 pub async fn run(
@@ -39,7 +62,7 @@ pub async fn run(
         .env("LANG", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .with_context(|| format!("starting {program}"))?;
@@ -50,6 +73,7 @@ pub async fn run(
     Ok(Output {
         status: out.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     })
 }
 

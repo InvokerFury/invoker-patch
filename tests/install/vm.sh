@@ -34,6 +34,8 @@ want=$(sed -n "s/^SHA256 ($VM_IMAGE) = //p" "$WORK/CHECKSUM")
 echo "$want  $WORK/$VM_IMAGE" | sha256sum --check --quiet
 qemu-img create -q -f qcow2 -b "$WORK/$VM_IMAGE" -F qcow2 "$WORK/disk.qcow2" 40G
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/ssh"
+# GitHub's runners have a default ACL on /opt that makes new files readable.
+chmod 0600 "$WORK/ssh"
 cat > "$WORK/user-data" <<YAML
 #cloud-config
 hostname: patch-vm
@@ -60,22 +62,22 @@ Host vm
   LogLevel ERROR
   ConnectTimeout 5
 CONF
-vm() { ssh -F "$WORK/ssh.conf" vm "$@"; }
-for _ in $(seq 60); do vm true 2>/dev/null && break; sleep 3; done
-vm true || { tail -50 "$WORK/console.log"; exit 1; }
-vm 'cloud-init status --wait >/dev/null; dnf install -y -q firewalld tar audit >/dev/null && systemctl enable -q --now firewalld auditd
+in_vm() { ssh -F "$WORK/ssh.conf" vm "$@"; }
+for _ in $(seq 60); do in_vm true 2>/dev/null && break; sleep 3; done
+in_vm true || { tail -50 "$WORK/console.log"; exit 1; }
+in_vm 'cloud-init status --wait >/dev/null; dnf install -y -q firewalld tar audit >/dev/null && systemctl enable -q --now firewalld auditd
     echo "127.0.0.1 '$NAME'" >> /etc/hosts
     . /etc/os-release; echo "$PRETTY_NAME, kernel $(uname -r), SELinux $(getenforce), firewall $(firewall-cmd --state 2>&1)"
     [ "$(getenforce)" = Enforcing ] && firewall-cmd -q --state'
-tar -C "$ROOT" -czf - deploy | vm 'mkdir -p /opt/src && tar -C /opt/src --no-same-owner -xzf -'
+tar -C "$ROOT" -czf - deploy | in_vm 'mkdir -p /opt/src && tar -C /opt/src --no-same-owner -xzf -'
 
 echo "== install the latest release"
 options=(--domain "$NAME" --open-firewall)
 [ "$METHOD" = systemd ] || options+=(--install-docker)
-vm /opt/src/deploy/scripts/install-server.sh "$METHOD" "${options[@]}"
+in_vm /opt/src/deploy/scripts/install-server.sh "$METHOD" "${options[@]}"
 grep -q " $NAME\$" /etc/hosts || echo "127.0.0.1 $NAME" >> /etc/hosts
-vm cat /etc/invoker/tls/ca.pem > "$WORK/ca.pem"
-vm cat /root/invoker-admin-password.txt | tr -d '\n' > "$WORK/admin.pw"
+in_vm cat /etc/invoker/tls/ca.pem > "$WORK/ca.pem"
+in_vm cat /root/invoker-admin-password.txt | tr -d '\n' > "$WORK/admin.pw"
 # From outside the machine, through its firewall.
 curl -fsS --cacert "$WORK/ca.pem" "https://$NAME/health/ready"; echo
 
@@ -86,22 +88,22 @@ if [ "$METHOD" = systemd ]; then
     tar -C "$ART" -czf "$rel/invoker-server-$VERSION-x86_64-linux-gnu.tar.gz" invoker-api invoker-worker
     tar -C "$ART" -czf "$rel/invoker-web-$VERSION.tar.gz" web
     (cd "$rel" && sha256sum ./*.tar.gz | sed 's# \./# #' > SHA256SUMS)
-    tar -C "$rel" -cf - . | vm 'mkdir -p /opt/release && tar -C /opt/release --no-same-owner -xf -'
-    vm /opt/src/deploy/scripts/install-server.sh systemd --version "$VERSION" --artifacts /opt/release
+    tar -C "$rel" -cf - . | in_vm 'mkdir -p /opt/release && tar -C /opt/release --no-same-owner -xf -'
+    in_vm /opt/src/deploy/scripts/install-server.sh systemd --version "$VERSION" --artifacts /opt/release
 else
     # The runtime stage of the shipped Dockerfile around the files built before.
     sed -n '/ AS runtime$/,$p' "$ROOT/deploy/docker/Dockerfile" | sed -e 's#--from=build /out/invoker-api /out/invoker-worker#invoker-api invoker-worker#' -e 's#--from=build /out/web#web#' > "$WORK/Dockerfile"
     docker build -q -t "$IMAGE:v$VERSION" -f "$WORK/Dockerfile" "$ART"
-    docker save "$IMAGE:v$VERSION" | gzip -1 | vm 'gunzip | docker load'
-    vm /opt/src/deploy/scripts/install-server.sh docker --version "$VERSION"
+    docker save "$IMAGE:v$VERSION" | gzip -1 | in_vm 'gunzip | docker load'
+    in_vm /opt/src/deploy/scripts/install-server.sh docker --version "$VERSION"
 fi
 curl -fsS --cacert "$WORK/ca.pem" "https://$NAME/health/ready"; echo
 
 echo "== a second administrator, who approves"
 openssl rand -base64 24 | tr -d '\n' > "$WORK/approver.pw"
 if [ "$METHOD" = systemd ]; then
-    vm 'set -a; . /etc/invoker/invoker.env; set +a; invoker-api --config /etc/invoker/config.toml create-admin --username approver' < "$WORK/approver.pw"
+    in_vm 'set -a; . /etc/invoker/invoker.env; set +a; invoker-api --config /etc/invoker/config.toml create-admin --username approver' < "$WORK/approver.pw"
 else
-    vm 'cd /opt/invoker-patch/deploy/docker && docker compose exec -T api invoker-api create-admin --username approver' < "$WORK/approver.pw"
+    in_vm 'cd /opt/invoker-patch/deploy/docker && docker compose exec -T api invoker-api create-admin --username approver' < "$WORK/approver.pw"
 fi
-vm 'cat > /root/invoker-agent && chmod +x /root/invoker-agent' < "$ART/invoker-agent"
+in_vm 'cat > /root/invoker-agent && chmod +x /root/invoker-agent' < "$ART/invoker-agent"

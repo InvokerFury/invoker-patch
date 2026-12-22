@@ -26,10 +26,14 @@ pub type Outdated = BTreeMap<String, BTreeSet<String>>;
 const FILE_CHARS: usize = 512;
 const CAP_SYS_PTRACE: u32 = 19;
 
+/// The unit writes its result here. It is not read through a pipe: with
+/// SELinux enforcing, systemd may refuse the agent's file handles and then
+/// closes the connection.
+const RESULT: &str = "/var/lib/invoker-agent/outdated-services.json";
+
 const TRANSIENT_UNIT: &[&str] = &[
     "--quiet",
     "--wait",
-    "--pipe",
     "--collect",
     "--description=Invoker Patch: find services that need a restart",
     "--property=CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH",
@@ -38,6 +42,7 @@ const TRANSIENT_UNIT: &[&str] = &[
     "--property=PrivateTmp=yes",
     "--property=PrivateDevices=yes",
     "--property=ProtectSystem=strict",
+    "--property=ReadWritePaths=/var/lib/invoker-agent",
     "--property=ProtectHome=yes",
     "--property=ProtectKernelModules=yes",
     "--property=MemoryDenyWriteExecute=yes",
@@ -48,6 +53,8 @@ const TRANSIENT_UNIT: &[&str] = &[
     "--property=RuntimeMaxSec=60",
     "/usr/local/bin/invoker-agent",
     "stale-services",
+    "--out",
+    RESULT,
 ];
 
 /// Fill in `outdated_files` of the running services. Left at `None` when the
@@ -86,11 +93,20 @@ async fn check(timeout: Duration) -> anyhow::Result<Outdated> {
     if can_read_all() {
         return scan(Path::new("/proc"));
     }
+    // Never take the result of an earlier check for this one.
+    match std::fs::remove_file(RESULT) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            return Err(e).context("removing the old result");
+        }
+        _ => {}
+    }
     let out = exec::run("systemd-run", TRANSIENT_UNIT, timeout).await?;
     if out.status != 0 {
-        bail!("the check exited with status {}", out.status);
+        bail!("the check {}", out.failure());
     }
-    serde_json::from_str(&out.stdout).context("reading the result of the check")
+    let result = std::fs::read(RESULT).context("reading the result of the check")?;
+    let _ = std::fs::remove_file(RESULT);
+    serde_json::from_slice(&result).context("reading the result of the check")
 }
 
 /// Whether this process may read the maps of any other process.

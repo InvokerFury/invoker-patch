@@ -15,10 +15,11 @@ KillMode=mixed
 Nice=5
 IOSchedulingClass=best-effort
 PrivateTmp=yes
-ProtectHome=read-only
-ProtectKernelModules=yes
+# The package manager installs into the whole system, so these stay off:
+# ProtectKernelModules hides /usr/lib/modules (no kernel update), ProtectClock
+# blocks the disks that dracut and grub look at, and ProtectHome fails
+# packages that own files in /root or /home. Only signed, typed jobs run here.
 ProtectKernelLogs=yes
-ProtectClock=yes
 RestrictRealtime=yes
 LockPersonality=yes
 UMask=0022

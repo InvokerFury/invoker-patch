@@ -152,7 +152,7 @@ pub async fn installed_packages(
 }
 
 /// Debian: the `reboot-required` flag file written by update-notifier and
-/// unattended-upgrades. RPM: `needs-restarting -r` (exit 1 = reboot needed),
+/// unattended-upgrades. RPM: `needs-restarting -r`,
 /// falling back to comparing the running kernel with the newest installed one.
 pub async fn reboot_required(
     pm: PackageManager,
@@ -164,10 +164,17 @@ pub async fn reboot_required(
         PackageManager::Apt => std::path::Path::new("/var/run/reboot-required").exists(),
         PackageManager::Dnf | PackageManager::Yum => {
             if exec::which("needs-restarting").is_some()
-                && let Ok(out) = exec::run("needs-restarting", &["-r"], timeout).await
-                && matches!(out.status, 0 | 1)
+                && let Ok(out) = exec::run(
+                    "needs-restarting",
+                    &["-r", updates::DNF_PRIVATE_LOG, updates::DNF_PRIVATE_STATE],
+                    timeout,
+                )
+                .await
             {
-                return out.status == 1;
+                if let Some(needed) = rpm::needs_restarting_answer(out.status, &out.stdout) {
+                    return needed;
+                }
+                tracing::warn!(error = %out.failure(), "needs-restarting gave no answer, comparing kernels");
             }
             rpm::newer_kernel_installed(packages, kernel)
         }

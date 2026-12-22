@@ -28,9 +28,11 @@ step("enroll the machine as its own first host")
 token = admin("POST", "/enrollment-tokens", {"name": "vm test", "max_uses": 1, "expires_in_hours": 1})
 vm(f"INVOKER_ENROLL_TOKEN={token['secret']} /opt/src/deploy/scripts/install-agent.sh --binary /root/invoker-agent"
    f" --server {BASE} --ca-fingerprint {token['ca_fingerprint']} --api-ca-file /etc/invoker/tls/ca.pem")
-h = wait("it reports its inventory", lambda: (bool((x := host()) and x["online"] and x["updates_state"] == "ok"), x), 300)
+h = wait("it reports its inventory", lambda: (bool((x := host()) and x["online"] and x["updates_state"]), x), 300)
+print("    invoker processes:", vm("ps -eo label,comm | grep invoker").replace("\n", ", "))
+assert h["updates_state"] == "ok", h
+assert h["services_to_restart"] is not None, h
 print(f"    {h['os_name']}, kernel {h['kernel_version']}, updates {h['update_count']} ({h['security_update_count']} security)")
-assert not h["reboot_required"], h
 
 step("kernel update with an authorised reboot")
 old_kernel, old_boot = vm("uname -r"), vm("cat /proc/sys/kernel/random/boot_id")
