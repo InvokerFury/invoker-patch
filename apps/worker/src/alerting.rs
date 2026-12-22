@@ -102,6 +102,7 @@ pub async fn scan(pool: &PgPool, epss_threshold: f64) -> anyhow::Result<ScanStat
         scan_problem(pool, p, epss_threshold, &mut stats).await?;
     }
     scan_reboots(pool, &mut stats).await?;
+    scan_end_of_life(pool, &mut stats).await?;
     scan_facts(pool, &mut stats).await?;
     Ok(stats)
 }
@@ -527,5 +528,98 @@ pub async fn verification_failed(
         },
     )
     .await?;
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct EndOfLife {
+    agent_id: Uuid,
+    hostname: String,
+    /// `os`, or the module stream.
+    item: String,
+    /// Shown to people, e.g. `Rocky Linux 8.10 (Green Obsidian)`.
+    label: String,
+    ended: String,
+    extended_program: Option<String>,
+    extended_ends: Option<String>,
+}
+
+/// One problem per host and expired item, because each is fixed separately:
+/// an upgrade of the OS release or a switch to another module stream.
+async fn scan_end_of_life(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()> {
+    const KIND: &str = "host.end_of_life";
+    let mut tx = pool.begin().await?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
+        .bind(KIND)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !locked {
+        return Ok(());
+    }
+    let rows: Vec<EndOfLife> = sqlx::query_as(
+        "SELECT a.id AS agent_id, a.hostname, 'os' AS item, os.name AS label, \
+           s.support_ends::text AS ended, s.extended_program, s.extended_ends::text AS extended_ends \
+         FROM host_os_support s JOIN agents a ON a.id = s.agent_id AND a.status = 'active' \
+         JOIN operating_systems os ON os.id = a.operating_system_id WHERE s.state = 'ended' \
+         UNION ALL \
+         SELECT a.id, a.hostname, r.module, 'Module stream ' || r.module, r.retired_on::text, NULL, NULL \
+         FROM host_retired_modules r JOIN agents a ON a.id = r.agent_id AND a.status = 'active'",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut now: HashMap<String, EndOfLife> = rows
+        .into_iter()
+        .map(|r| (format!("{KIND}:{}:{}", r.agent_id, r.item), r))
+        .collect();
+    for ev in alerts::open_problems(&mut tx, KIND).await? {
+        if now.remove(&ev.dedup_key).is_some() {
+            continue;
+        }
+        let host = ev.details.0["hostname"].as_str().unwrap_or("host");
+        let label = ev.details.0["label"].as_str().unwrap_or("software");
+        alerts::resolve(
+            &mut tx,
+            &ev.dedup_key,
+            &NewEvent {
+                kind: KIND.into(),
+                title: format!("{host}: {label} is no longer in use past its end of support"),
+                summary: "The host was upgraded, or the vendor's support dates changed.".into(),
+                details: serde_json::json!({ "hostname": host, "label": label }),
+                ..NewEvent::default()
+            },
+        )
+        .await?;
+        stats.resolved += 1;
+    }
+    for (key, r) in now {
+        let mut summary = format!(
+            "Regular security updates for {} ended on {}. New vulnerabilities may get no advisory and no fix, \
+             so a low finding count does not mean the host is safe.",
+            r.label, r.ended
+        );
+        if let (Some(p), Some(until)) = (&r.extended_program, &r.extended_ends) {
+            summary.push_str(&format!(
+                " {p} covers this release until {until} for subscribers; whether this host has it is not known."
+            ));
+        }
+        alerts::emit(
+            &mut tx,
+            &NewEvent {
+                kind: KIND.into(),
+                severity: "high".into(),
+                dedup_key: key,
+                title: format!("{}: {} is past its end of support", r.hostname, r.label),
+                summary,
+                details: serde_json::json!({
+                    "hostname": r.hostname, "label": r.label, "item": r.item, "ended": r.ended,
+                }),
+                agent_id: Some(r.agent_id),
+                ..NewEvent::default()
+            },
+        )
+        .await?;
+        stats.raised += 1;
+    }
+    tx.commit().await?;
     Ok(())
 }

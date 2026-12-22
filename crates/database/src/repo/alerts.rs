@@ -48,6 +48,10 @@ pub const KINDS: &[(&str, &str)] = &[
         "host.reboot_required",
         "A host needs a reboot to finish applying updates",
     ),
+    (
+        "host.end_of_life",
+        "A host's OS release or module stream no longer gets security fixes",
+    ),
     ("patch.started", "A patch job started"),
     (
         "patch.completed",

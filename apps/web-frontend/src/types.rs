@@ -89,6 +89,12 @@ pub struct LoginRequest<'a> {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RetiredModule {
+    pub module: String,
+    pub retired_on: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Host {
     pub id: String,
     pub hostname: String,
@@ -103,6 +109,16 @@ pub struct Host {
     pub architecture: Option<String>,
     pub package_manager: Option<String>,
     pub reboot_required: bool,
+    #[serde(default)]
+    pub os_support: Option<String>,
+    #[serde(default)]
+    pub os_support_ends: Option<String>,
+    #[serde(default)]
+    pub os_extended_program: Option<String>,
+    #[serde(default)]
+    pub os_extended_ends: Option<String>,
+    #[serde(default)]
+    pub retired_modules: Vec<RetiredModule>,
     pub package_count: i32,
     #[serde(default)]
     pub update_count: i32,
@@ -180,6 +196,10 @@ pub struct FleetSummary {
     pub security_updates: i64,
     #[serde(default)]
     pub stale_update_data: i64,
+    #[serde(default)]
+    pub end_of_life: i64,
+    #[serde(default)]
+    pub support_ending_soon: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

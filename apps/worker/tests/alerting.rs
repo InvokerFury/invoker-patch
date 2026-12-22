@@ -241,3 +241,72 @@ async fn reboot_required_until_rebooted(pool: PgPool) {
     assert!(ev[1].recovery);
     assert_eq!(ev[1].title, "web01: rebooted");
 }
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn end_of_life_is_raised_per_item_until_upgraded(pool: PgPool) {
+    use invoker_database::repo::agents::{self, HostFilter};
+    let web = host(&pool, "web01").await;
+    let _ok = host(&pool, "ok01").await;
+    sqlx::query(
+        "INSERT INTO package_inventory (agent_id, name, arch, epoch, version, release, module) VALUES \
+           ($1, 'nodejs', 'x86_64', 1, '18.20.8', '1.module+el9', 'nodejs:18'), \
+           ($1, 'npm', 'x86_64', 1, '10.8.2', '1.module+el9', 'nodejs:18'), \
+           ($1, 'php', 'x86_64', 0, '8.3.1', '1.module+el9', 'php:8.3')",
+    )
+    .bind(web)
+    .execute(&pool)
+    .await
+    .expect("packages");
+    // Dates relative to today, so the test does not expire.
+    sqlx::raw_sql(
+        "UPDATE os_lifecycle SET support_ends = current_date - 1 WHERE distro_id = 'rocky' AND release = '9'; \
+         UPDATE module_lifecycle SET retired_on = current_date - 1 WHERE module = 'nodejs:18'; \
+         UPDATE module_lifecycle SET retired_on = current_date WHERE module = 'php:8.3';",
+    )
+    .execute(&pool)
+    .await
+    .expect("dates");
+    let s = scan(&pool, 0.5).await.expect("scan");
+    assert_eq!(s.raised, 3, "two hosts with an old OS, one old stream");
+    assert_eq!(scan(&pool, 0.5).await.expect("scan").raised, 0);
+    let h = agents::get(&pool, web, 300).await.expect("host").host;
+    assert_eq!(h.os_support.as_deref(), Some("ended"));
+    assert_eq!(h.retired_modules.0.len(), 1);
+    assert_eq!(h.retired_modules.0[0].module, "nodejs:18");
+
+    // The OS is supported for a while longer: only the stream remains.
+    sqlx::query(
+        "UPDATE os_lifecycle SET support_ends = current_date + 10 WHERE distro_id = 'rocky'",
+    )
+    .execute(&pool)
+    .await
+    .expect("dates");
+    assert_eq!(scan(&pool, 0.5).await.expect("scan").resolved, 2);
+    let sum = agents::summary(&pool, 300).await.expect("summary");
+    assert_eq!((sum.end_of_life, sum.support_ending_soon), (1, 2));
+    let only = |v| HostFilter {
+        end_of_life: Some(v),
+        ..HostFilter::default()
+    };
+    for (v, name) in [(true, "web01"), (false, "ok01")] {
+        let page = agents::list(&pool, &only(v), Default::default(), 300)
+            .await
+            .expect("list");
+        assert_eq!((page.total, page.items[0].hostname.as_str()), (1, name));
+    }
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn every_assessed_release_has_support_dates(pool: PgPool) {
+    let missing: Vec<String> = sqlx::query_scalar(
+        "SELECT d || ' ' || r FROM (VALUES ('rhel','8'),('rhel','9'),('rhel','10'),('rocky','8'),('rocky','9'), \
+           ('rocky','10'),('almalinux','8'),('almalinux','9'),('almalinux','10'),('ol','8'),('ol','9'),('ol','10'), \
+           ('centos','9'),('centos','10'),('debian','12'),('debian','13'),('ubuntu','22.04'),('ubuntu','24.04'), \
+           ('ubuntu','26.04')) v(d, r) \
+         WHERE NOT EXISTS (SELECT 1 FROM os_lifecycle l WHERE l.distro_id = d AND l.release = r)",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("query");
+    assert!(missing.is_empty(), "{missing:?}");
+}

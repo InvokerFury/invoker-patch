@@ -4,6 +4,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (end of vendor support)
+- OS releases and Red Hat module streams past the end of vendor support are
+  flagged on the host list, host page and overview, with a filter
+  (`end_of_life`), the `host.end_of_life` alert and the
+  `invoker_hosts_end_of_life` metric. OS releases within 180 days of the end
+  are shown as ending soon.
+
 ### Fixed (module streams)
 - RPM module builds (`nodejs:22`, `php:8.3`, ...) are assessed only against
   advisories for their own stream on RHEL, Rocky, AlmaLinux, Oracle Linux and

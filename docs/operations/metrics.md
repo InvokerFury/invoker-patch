@@ -33,6 +33,8 @@ so the number of series does not grow with the fleet.
 |---|---|---|
 | `invoker_agents` | `state` = online, offline, revoked | Agents by heartbeat state (`agent.offline_after_secs`) |
 | `invoker_hosts_reboot_required` | | Active hosts that report a pending reboot |
+| `invoker_hosts_end_of_life` | | Active hosts whose OS release or a module stream is past the end of vendor support |
+| `invoker_hosts_support_ending_soon` | | Active hosts whose OS support ends within 180 days |
 | `invoker_hosts_with_security_updates` | | Active hosts with at least one security update |
 | `invoker_security_updates_available` | | Security updates available across active hosts |
 | `invoker_hosts_stale_update_data` | | Hosts whose repository metadata is older than 7 days |
