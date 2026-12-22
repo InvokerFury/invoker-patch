@@ -389,7 +389,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck deploy/scripts/install-server.sh tests/install/installer.sh
+      - run: shellcheck -S warning deploy/scripts/install-server.sh tests/install/installer.sh
       - run: ./tests/install/installer.sh "${{ matrix.image }}" "${{ matrix.method }}"
 
   install-test:

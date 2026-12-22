@@ -57,7 +57,7 @@ note() { printf '    %s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
-state() { [ -f "$STATE" ] && sed -n "s/^$1=//p" "$STATE" | tail -1 || true; }
+state() { if [ -f "$STATE" ]; then sed -n "s/^$1=//p" "$STATE" | tail -1; fi; }
 set_state() {
     touch "$STATE"
     sed -i "/^$1=/d" "$STATE"
@@ -403,8 +403,7 @@ local_database() {
         postgresql-setup --initdb >/dev/null
     fi
     systemctl enable -q --now postgresql
-    local i
-    for i in $(seq 30); do as_postgres psql -qtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 1; done
+    for _ in $(seq 30); do as_postgres psql -qtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 1; done
     local v port pw url
     v=$(as_postgres psql -qtAc 'SHOW server_version_num') || die "PostgreSQL does not answer"
     [ "$v" -ge 150000 ] || die "PostgreSQL 15 or newer is needed, this machine runs $(as_postgres psql -qtAc 'SHOW server_version')"
@@ -432,8 +431,7 @@ SQL
 }
 
 wait_ready() {
-    local i
-    for i in $(seq 60); do
+    for _ in $(seq 60); do
         curl -fsS --noproxy '*' -o /dev/null "http://127.0.0.1:$1/health/ready" 2>/dev/null && return 0
         sleep 1
     done
@@ -590,8 +588,7 @@ setup_nginx() {
     nginx -t 2> "$WORK/nginx.err" || { cat "$WORK/nginx.err" >&2; die "nginx refuses the configuration"; }
     systemctl enable -q nginx
     systemctl reload-or-restart nginx
-    local i
-    for i in $(seq 15); do
+    for _ in $(seq 15); do
         curl -fsSk --noproxy '*' --resolve "$DOMAIN:443:127.0.0.1" -o /dev/null "https://$DOMAIN/health/ready" 2>/dev/null && return
         sleep 1
     done
