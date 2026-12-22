@@ -161,6 +161,8 @@ assert new - old
 h = wait("no security update left on rocky-host", lambda: ((x := host("rocky-host"))["security_update_count"] == 0, x), 120)
 after = wait("reassessment lowers the open findings", lambda: ((n := findings("open")) < before, n), 180)
 print(f"    open findings: {before} -> {after}, resolved: {findings('resolved')}")
+for f in admin("GET", f"/hosts/{rocky_id}/vulnerabilities?status=open&limit=20")["items"]:
+    print("    still open:", json.dumps(f)[:700])
 
 step("services after a server restart")
 run(["systemctl", "restart", "invoker-api", "invoker-worker"])
