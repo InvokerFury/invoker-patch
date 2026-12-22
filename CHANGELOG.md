@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.1.0] - not published yet
+
+First release. Set the date when tagging.
+
 ### Added (patch operations)
 - Patch jobs can update only the kernel, install packages and remove
   packages. Agents refuse to remove packages a host needs to boot, be reached
@@ -104,6 +108,26 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - `deploy/monitoring/`: Prometheus scrape config, example alert rules, provisioned Grafana dashboard and a
   Compose overlay. All optional.
 - `docs/operations/metrics.md`: every metric, its labels and meaning.
+
+### Added (Sprint 8: enterprise dashboard)
+- Host groups and environments, also usable in alert rules.
+- Compliance: percentage, SLA violations, vulnerability aging, patch success
+  rate and daily history.
+- CSV and PDF reports for vulnerabilities, compliance and patch history.
+
+### Added (Sprint 7: notifications)
+- Telegram, email and dashboard alerts with rules, suppression, escalation,
+  acknowledgement and recovery messages, delivered through a persistent queue
+  with retries and dead-letter handling.
+- Channel credentials encrypted with a master key from the environment,
+  OpenBao (optional) or an automatically created key file.
+
+### Added (Sprint 6: patch execution)
+- Patch jobs: per-host dry-run, second-person approval of the exact
+  transaction, maintenance windows, canary and batch rollout, separate reboot
+  authorization, verification from a fresh inventory and reassessment.
+- Agents run only signed, typed operations and refuse a transaction that
+  differs from the approved plan.
 
 ### Added (Sprint 5: vulnerability dashboard)
 - Vulnerabilities page: fleet risk tiles, CVEs by published severity, remediation counts and hosts ranked by risk.

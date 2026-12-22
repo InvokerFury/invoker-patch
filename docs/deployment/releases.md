@@ -54,9 +54,9 @@ Do not install an artifact whose checksum or signature does not verify.
 
 ## Not covered yet
 
-- Agent self-update: agents are upgraded by the package or configuration
-  management you already use. The signed agent binary above is what such a
-  tool should verify before rolling it out.
+- The signed agent binary of a release is not yet a self-update release:
+  sign it with your offline release key first
+  ([agent updates](../operations/agent-updates.md)).
 - aarch64 builds.
 - The release workflow has not run yet: GitHub Actions does not start jobs on
   this account until its billing problem is fixed. It passed `actionlint`.
