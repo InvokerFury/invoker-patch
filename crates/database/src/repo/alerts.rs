@@ -52,6 +52,7 @@ pub const KINDS: &[(&str, &str)] = &[
         "host.end_of_life",
         "A host's OS release or module stream no longer gets security fixes",
     ),
+    ("host.service_failed", "A systemd service on a host failed"),
     ("patch.started", "A patch job started"),
     (
         "patch.completed",

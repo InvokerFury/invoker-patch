@@ -220,6 +220,24 @@ assert r["jobs_failed"] == 2, r
 assert set(agent_versions().values()) == {"0.99.0"}, agent_versions()
 wait("agents are online again", back, 60)
 
+step("a failed service raises an alert that closes when it is fixed")
+unit = "[Unit]\\nDescription=Install test service\\n[Service]\\nExecStart=/bin/false\\n"
+run([*ROCKY, "sh", "-c", f"printf '{unit}' > /etc/systemd/system/install-test.service && systemctl daemon-reload"])
+run([*ROCKY, "systemctl", "start", "install-test"], check=False)
+
+
+def alert(state):
+    found = [a for a in admin("GET", f"/alerts?kind=host.service_failed&state={state}")["items"]
+             if a["title"] == "rocky-host: service install-test failed"]
+    return len(found) == 1, [a["title"] for a in found]
+
+
+# Not at the hourly inventory: the agent notices the change at a heartbeat.
+wait("the failure is reported early and raises an alert", lambda: alert("open"), 480)
+run([*ROCKY, "systemctl", "reset-failed", "install-test"])
+run([*ROCKY, "systemctl", "restart", "invoker-agent"])  # reports at once
+wait("the alert closes", lambda: alert("resolved"), 150)
+
 step("service health")
 for unit, cmd in [("invoker-api", []), ("invoker-worker", []), ("invoker-agent", []), ("invoker-agent", ROCKY)]:
     show = run([*cmd, "systemctl", "show", unit, "-p", "ActiveState,NRestarts,MemoryPeak,MemoryMax,Result"]).replace("\n", " ")

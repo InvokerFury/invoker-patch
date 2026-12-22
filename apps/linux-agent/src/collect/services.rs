@@ -1,5 +1,6 @@
 //! Running and failed systemd services, from `systemctl list-units`.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use invoker_agent_protocol::{MAX_SERVICES, Service, ServiceState};
@@ -33,6 +34,14 @@ pub async fn services(timeout: Duration) -> Option<Vec<Service>> {
             None
         }
     }
+}
+
+/// Names of the failed services in a report, to notice a change.
+pub fn failed_names(list: &[Service]) -> BTreeSet<String> {
+    list.iter()
+        .filter(|s| s.state == ServiceState::Failed)
+        .map(|s| s.name.clone())
+        .collect()
 }
 
 /// Lines are `UNIT LOAD ACTIVE SUB DESCRIPTION`. Older systemd versions put a
@@ -109,6 +118,7 @@ dbus.socket                 loaded active running D-Bus socket
                 ("sshd", ServiceState::Running, "OpenSSH server daemon"),
             ]
         );
+        assert_eq!(failed_names(&list), BTreeSet::from(["kdump".to_owned()]));
         assert!(parse("").is_empty());
     }
 }
