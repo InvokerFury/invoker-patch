@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- Custom roles can be created, edited and deleted on the Roles page.
+
 ### Added (deployment)
 - Compose can run a released image: set `INVOKER_IMAGE` and `INVOKER_VERSION`.
 - Example nginx configuration in `deploy/nginx/invoker-patch.conf`.

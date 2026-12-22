@@ -160,6 +160,8 @@ jobs:
           chmod +x invoker-agent
           docker run --rm -v "$PWD/invoker-agent:/usr/local/bin/invoker-agent:ro" "${{ matrix.image }}" \
             sh -c 'test -s /etc/machine-id || echo 0123456789abcdef0123456789abcdef > /etc/machine-id
+                   # Leave a mirror slower than 100 kB/s: dnf keeps one at 1 kB/s by default.
+                   if test -f /etc/dnf/dnf.conf; then printf "minrate=100k\ntimeout=15\n" >> /etc/dnf/dnf.conf; fi
                    if command -v dnf >/dev/null; then dnf -q makecache >/dev/null 2>&1; else apt-get update -qq >/dev/null 2>&1; fi
                    invoker-agent --config /nonexistent collect' > report.json
           python3 - <<'PY'
@@ -185,6 +187,8 @@ jobs:
           mkdir -p out
           docker run --rm -v "$PWD/invoker-agent:/usr/local/bin/invoker-agent:ro" -v "$PWD/out:/out" "${{ matrix.image }}" \
             sh -c 'set -u
+                   # Leave a mirror slower than 100 kB/s: dnf keeps one at 1 kB/s by default.
+                   if test -f /etc/dnf/dnf.conf; then printf "minrate=100k\ntimeout=15\n" >> /etc/dnf/dnf.conf; fi
                    test -s /etc/machine-id || echo 0123456789abcdef0123456789abcdef > /etc/machine-id
                    A="invoker-agent --config /nonexistent"
                    $A plan --selection security > /out/plan.json || true

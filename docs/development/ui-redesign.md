@@ -54,4 +54,3 @@ their own card, so the page never scrolls sideways.
 - Pages refresh on a timer; there is no server push.
 - Grafana and OpenBao are configured on the server, so their cards state that
   instead of showing a connection status the interface cannot know.
-- Custom roles are created through the API; the Roles page shows them.
