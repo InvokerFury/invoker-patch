@@ -98,6 +98,11 @@ pub async fn login(app: &Router, username: &str, password: &str) -> (String, Str
 
 impl Harness {
     pub async fn new(pool: &PgPool) -> Self {
+        Self::new_with(pool, |_| {}).await
+    }
+
+    /// Like [`Harness::new`], with a hook to adjust the configuration.
+    pub async fn new_with(pool: &PgPool, adjust: impl FnOnce(&mut AppConfig)) -> Self {
         let pki = tempfile::tempdir().expect("tmp");
         let mut cfg = AppConfig::default();
         cfg.database.url = "postgres://unused/test".into();
@@ -106,6 +111,7 @@ impl Harness {
         cfg.agent.public_endpoint = "https://localhost:8443".into();
         cfg.agent.server_names = vec!["localhost".into()];
         cfg.agent.pki_dir = pki.path().to_owned();
+        adjust(&mut cfg);
         invoker_api::bootstrap::create_admin(pool, &cfg, "admin", None, ADMIN_PW)
             .await
             .expect("admin");

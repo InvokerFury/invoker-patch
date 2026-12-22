@@ -123,6 +123,15 @@ pub enum Operation {
     Reboot {
         delay_secs: u32,
     },
+    /// Replace the agent binary with a release signed by an operator-held
+    /// release key (see [`crate::release`]). The agent downloads the binary
+    /// from the server and refuses it unless the signature verifies with a
+    /// key from its local configuration, the hash and size match, and the
+    /// version is newer than its own.
+    UpdateAgent {
+        release_id: Uuid,
+        release: crate::release::SignedRelease,
+    },
 }
 
 impl Operation {
@@ -134,6 +143,7 @@ impl Operation {
             Operation::DryRun { .. } => "dry_run",
             Operation::Apply { .. } => "apply",
             Operation::Reboot { .. } => "reboot",
+            Operation::UpdateAgent { .. } => "update_agent",
         }
     }
 }

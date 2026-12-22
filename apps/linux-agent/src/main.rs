@@ -15,6 +15,7 @@ mod exec;
 mod jobs;
 mod patch;
 mod state;
+mod update;
 
 use std::path::PathBuf;
 
@@ -68,6 +69,11 @@ enum Command {
         #[command(flatten)]
         select: Select,
     },
+    /// Restore the previous agent binary after a failed self-update. Run by
+    /// `invoker-agent-rollback.service`; does nothing when no update is
+    /// pending.
+    #[command(hide = true)]
+    Rollback,
     /// Run one signed job handed over by the agent service. Used by the
     /// `invoker-agent-exec@.service` unit; verifies the job again.
     #[command(hide = true)]
@@ -185,6 +191,7 @@ fn main() -> anyhow::Result<()> {
             Command::ExecJob { id } => {
                 let st = state::State::load(&cfg.state_dir).context("agent is not enrolled")?;
                 jobs::exec_unit(
+                    &cfg,
                     &st.dir,
                     id,
                     st.identity.config.job_signing_key.as_deref(),
@@ -192,6 +199,12 @@ fn main() -> anyhow::Result<()> {
                     cfg.command_timeout(),
                 )
                 .await
+            }
+            Command::Rollback => {
+                if update::rollback(&cfg, client::now_unix())? {
+                    jobs::restart_agent_after_rollback().await?;
+                }
+                Ok(())
             }
             Command::Plan { select } => {
                 let op = invoker_agent_protocol::jobs::Operation::DryRun {

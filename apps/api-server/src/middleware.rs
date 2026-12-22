@@ -10,7 +10,6 @@ use axum::response::Response;
 use invoker_observability::names;
 use tower::ServiceBuilder;
 use tower_http::catch_panic::CatchPanicLayer;
-use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::sensitive_headers::SetSensitiveHeadersLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -44,7 +43,7 @@ pub fn apply(router: Router, state: &AppState) -> Router {
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(cfg.request_timeout_secs),
         ))
-        .layer(RequestBodyLimitLayer::new(cfg.max_body_bytes))
+        .layer(middleware::from_fn_with_state(cfg.max_body_bytes, body_limit))
         .layer(header_layer(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         .layer(header_layer(header::X_FRAME_OPTIONS, "DENY"))
         .layer(header_layer(header::REFERRER_POLICY, "no-referrer"))
@@ -57,6 +56,38 @@ pub fn apply(router: Router, state: &AppState) -> Router {
     router
         .layer(middleware::from_fn(no_store_api))
         .layer(layers)
+}
+
+/// The only route that takes a large body: a signed agent release upload
+/// (base64 binary up to [`invoker_agent_protocol::release::MAX_BINARY_BYTES`]).
+pub const RELEASE_UPLOAD_PATH: &str = "/api/v1/agent-releases";
+pub const RELEASE_UPLOAD_MAX_BYTES: usize =
+    (invoker_agent_protocol::release::MAX_BINARY_BYTES as usize) / 3 * 4 + 1024 * 1024;
+
+/// Request body limit: `server.max_body_bytes`, except for release uploads.
+/// Declared sizes are refused up front; streamed bodies stop at the limit.
+async fn body_limit(
+    axum::extract::State(max): axum::extract::State<usize>,
+    req: Request,
+    next: Next,
+) -> Response {
+    use axum::response::IntoResponse;
+    let limit =
+        if req.method() == axum::http::Method::POST && req.uri().path() == RELEASE_UPLOAD_PATH {
+            RELEASE_UPLOAD_MAX_BYTES
+        } else {
+            max
+        };
+    let declared = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > limit as u64) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let req = req.map(|b| axum::body::Body::new(http_body_util::Limited::new(b, limit)));
+    next.run(req).await
 }
 
 fn header_layer(name: HeaderName, value: &'static str) -> SetResponseHeaderLayer<HeaderValue> {

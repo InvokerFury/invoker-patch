@@ -1,4 +1,5 @@
 pub mod account;
+pub mod agent_updates;
 pub mod audit;
 pub mod compliance;
 pub mod enrollment;

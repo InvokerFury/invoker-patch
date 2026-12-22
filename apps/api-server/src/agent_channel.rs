@@ -426,6 +426,28 @@ async fn job_result(
     Ok(Json(ResultAck { accepted: true }))
 }
 
+/// Binary of a signed release, only for an agent with an update job for it.
+/// The agent verifies the bytes against the signed manifest in its job.
+async fn release_binary(
+    State(state): State<AppState>,
+    agent: AgentPrincipal,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+) -> ApiResult<axum::response::Response> {
+    use axum::response::IntoResponse;
+    let Some(bytes) =
+        invoker_database::repo::agent_releases::binary_for_agent(&state.pool, id, agent.agent_id)
+            .await?
+    else {
+        return Err(ApiError::NotFound);
+    };
+    metrics::counter!("invoker_agent_release_downloads_total").increment(1);
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+        bytes,
+    )
+        .into_response())
+}
+
 /// Routes served on the mTLS listener.
 pub fn agent_router(state: AppState) -> Router {
     let max_body = state.cfg.agent.max_body_bytes;
@@ -438,6 +460,10 @@ pub fn agent_router(state: AppState) -> Router {
         .route(invoker_agent_protocol::paths::RENEW, post(renew))
         .route(invoker_agent_protocol::paths::JOBS_NEXT, post(next_job))
         .route(invoker_agent_protocol::paths::JOB_RESULT, post(job_result))
+        .route(
+            invoker_agent_protocol::paths::RELEASE_BINARY,
+            axum::routing::get(release_binary),
+        )
         .fallback(crate::routes::health::not_found)
         .with_state(state)
         // Limit applies to the decompressed body (gzip bombs).

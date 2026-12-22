@@ -3,6 +3,11 @@ Description=Invoker Patch Linux agent
 Documentation=https://github.com/InvokerFury/invoker-patch/blob/develop/docs/deployment/agent.md
 After=network-online.target
 Wants=network-online.target
+# A self-update that keeps crashing hits the start limit; the rollback unit
+# then restores the previous binary (it does nothing without a pending update).
+StartLimitIntervalSec=600
+StartLimitBurst=5
+OnFailure=invoker-agent-rollback.service
 
 [Service]
 Type=exec
@@ -10,7 +15,8 @@ Type=exec
 # filesystem read-only except for the agent's own state directory: this
 # service never changes packages itself. Verified signed jobs (dry-run,
 # apply, metadata refresh, authorized reboot) are handed to the separate
-# invoker-agent-exec@<job id>.service, which re-verifies the job.
+# invoker-agent-exec@<job id>.service, which re-verifies the job. Agent
+# self-updates are installed by that unit too, never by this service.
 Environment=INVOKER_AGENT_JOB_RUNNER=systemd
 ExecStart=/usr/local/bin/invoker-agent --config /etc/invoker-agent/agent.toml run
 Restart=always

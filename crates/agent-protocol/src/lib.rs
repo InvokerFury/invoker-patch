@@ -13,6 +13,7 @@
 pub mod enroll;
 pub mod facts;
 pub mod jobs;
+pub mod release;
 pub mod replay;
 
 pub use enroll::*;
@@ -38,6 +39,12 @@ pub mod paths {
     pub const JOBS_NEXT: &str = "/agent/v1/jobs/next";
     /// POST a [`crate::jobs::JobResult`].
     pub const JOB_RESULT: &str = "/agent/v1/jobs/result";
+    /// GET the binary of a signed agent release (route pattern).
+    pub const RELEASE_BINARY: &str = "/agent/v1/releases/{id}/binary";
+
+    pub fn release_binary(id: uuid::Uuid) -> String {
+        RELEASE_BINARY.replace("{id}", &id.to_string())
+    }
     /// Enrollment happens on the public API (no client certificate yet).
     pub const ENROLL: &str = "/api/v1/agents/enroll";
 }

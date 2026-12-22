@@ -5,8 +5,8 @@ use leptos_router::path;
 
 use crate::api;
 use crate::pages::{
-    account, audit, compliance, enrollment, hosts, integrations, intel, login, notifications,
-    overview, patching, roles, users, vulns,
+    account, agent_updates, audit, compliance, enrollment, hosts, integrations, intel, login,
+    notifications, overview, patching, roles, users, vulns,
 };
 use crate::theme;
 use crate::types::Me;
@@ -130,6 +130,7 @@ fn Shell() -> impl IntoView {
                         </A>
                     </Show>
                     <Show when=move || session.can("agents.enroll")><A href="/enroll">"Enroll hosts"</A></Show>
+                    <Show when=move || session.can("agents.update")><A href="/agent-updates">"Agent updates"</A></Show>
                     <Show when=move || session.can("settings.read")><A href="/integrations">"Integrations"</A></Show>
                     <Show when=move || session.can("users.read")><A href="/users">"Users"</A></Show>
                     <Show when=move || session.can("roles.read")><A href="/roles">"Roles"</A></Show>
@@ -163,6 +164,7 @@ fn Shell() -> impl IntoView {
                             <Route path=path!("/notifications/rules") view=notifications::RulesPage/>
                             <Route path=path!("/notifications/deliveries") view=notifications::DeliveriesPage/>
                             <Route path=path!("/enroll") view=enrollment::EnrollmentPage/>
+                            <Route path=path!("/agent-updates") view=agent_updates::AgentUpdatesPage/>
                             <Route path=path!("/integrations") view=integrations::IntegrationsPage/>
                             <Route path=path!("/users") view=users::UsersPage/>
                             <Route path=path!("/roles") view=roles::RolesPage/>

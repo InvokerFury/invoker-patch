@@ -82,6 +82,56 @@ impl AgentClient {
         self.post_raw(path, gz, true).await
     }
 
+    /// GET a binary body of at most `max` bytes.
+    pub async fn get_bytes(&self, path: &str, max: u64) -> Result<Vec<u8>, SendError> {
+        let mut resp = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .header(headers::PROTOCOL, PROTOCOL_VERSION.to_string())
+            .header(headers::TIMESTAMP, now_unix().to_string())
+            .header(
+                headers::NONCE,
+                nonce().map_err(|e| SendError::Transient(e.to_string()))?,
+            )
+            .send()
+            .await
+            .map_err(|e| SendError::Transient(error_chain(&e)))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let code = status.as_u16();
+            return Err(match code {
+                401 => SendError::Rejected(code),
+                408 | 429 => SendError::Transient(format!("HTTP {code}")),
+                c if c >= 500 => SendError::Transient(format!("HTTP {code}")),
+                _ => SendError::Refused {
+                    status: code,
+                    message: String::new(),
+                },
+            });
+        }
+        if resp.content_length().is_some_and(|n| n > max) {
+            return Err(SendError::Refused {
+                status: status.as_u16(),
+                message: format!("body larger than {max} bytes"),
+            });
+        }
+        let mut out = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| SendError::Transient(error_chain(&e)))?
+        {
+            if out.len() as u64 + chunk.len() as u64 > max {
+                return Err(SendError::Refused {
+                    status: status.as_u16(),
+                    message: format!("body larger than {max} bytes"),
+                });
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
+    }
+
     async fn post_raw<R: DeserializeOwned>(
         &self,
         path: &str,

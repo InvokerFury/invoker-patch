@@ -34,9 +34,12 @@ invoker-secrets.workspace = true
 invoker-vulnerability-engine.workspace = true
 
 anyhow.workspace = true
+base64.workspace = true
 axum.workspace = true
 axum-extra.workspace = true
 clap.workspace = true
+getrandom.workspace = true
+http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 metrics.workspace = true
@@ -57,10 +60,8 @@ utoipa.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-http-body-util.workspace = true
 reqwest.workspace = true
 tempfile.workspace = true
-base64.workspace = true
 ed25519-dalek = "3"
 
 [lints]

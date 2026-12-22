@@ -4,6 +4,7 @@ use tower_http::services::{ServeDir, ServeFile};
 
 use crate::state::AppState;
 
+pub mod agent_releases;
 pub mod alerts;
 pub mod audit;
 pub mod auth;
@@ -56,6 +57,23 @@ pub fn api_v1() -> Router<AppState> {
         .route(
             "/hosts/{id}/context",
             axum::routing::patch(vulns::set_context),
+        )
+        .route(
+            "/agent-releases",
+            get(agent_releases::list)
+                .post(agent_releases::upload)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::middleware::RELEASE_UPLOAD_MAX_BYTES,
+                )),
+        )
+        .route("/agent-releases/keys", get(agent_releases::keys))
+        .route(
+            "/agent-releases/{id}/withdraw",
+            post(agent_releases::withdraw),
+        )
+        .route(
+            "/agent-releases/{id}/rollout",
+            post(agent_releases::rollout),
         )
         .route("/host-groups", get(groups::list).post(groups::create))
         .route(

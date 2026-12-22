@@ -10,6 +10,11 @@ pub struct AgentConfigFile {
     pub state_dir: PathBuf,
     /// Upper bound for a single collector command.
     pub command_timeout_secs: u64,
+    /// Base64 Ed25519 public keys trusted to sign agent releases. Empty
+    /// disables self-update. The server cannot change this list.
+    pub release_keys: Vec<String>,
+    /// The installed agent executable that self-update replaces.
+    pub binary_path: PathBuf,
 }
 
 impl Default for AgentConfigFile {
@@ -17,6 +22,8 @@ impl Default for AgentConfigFile {
         Self {
             state_dir: PathBuf::from("/var/lib/invoker-agent"),
             command_timeout_secs: 300,
+            release_keys: Vec::new(),
+            binary_path: PathBuf::from("/usr/local/bin/invoker-agent"),
         }
     }
 }

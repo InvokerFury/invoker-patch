@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use anyhow::Context;
-use invoker_agent_protocol::jobs::{JobResult, SignedJob};
+use invoker_agent_protocol::jobs::{JobResult, Operation, SignedJob};
 use invoker_agent_protocol::{
     AgentHealth, Heartbeat, HeartbeatResponse, InventoryReport, RenewRequest, RenewResponse, paths,
 };
@@ -19,6 +19,7 @@ use crate::collect;
 use crate::config::AgentConfigFile;
 use crate::jobs;
 use crate::state::{State, spool};
+use crate::update;
 
 /// Renew when less than a third of the validity, and at most ten days, remains.
 const RENEW_BEFORE_MAX: time::Duration = time::Duration::days(10);
@@ -67,6 +68,8 @@ struct Agent {
     running: Option<(Uuid, tokio::task::JoinHandle<JobResult>)>,
     /// A finished job's result not yet accepted by the server.
     pending_result: Option<JobResult>,
+    /// A self-update in progress (see [`crate::update`]).
+    update: Option<update::Marker>,
 }
 
 pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
@@ -85,6 +88,13 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
     let runner = jobs::Runner::from_env();
     tracing::info!(?runner, "job runner");
     jobs::prune(&state.dir);
+    let update = update::Marker::load(&state.dir);
+    if let Some(m) = &update {
+        // The update job's unit ended without a result on purpose; its
+        // outcome is reported from the marker.
+        jobs::forget_handed_over(&state.dir, m.job_id);
+        tracing::info!(job = %m.job_id, from = %m.from_version, to = %m.to_version, state = ?m.state, "self-update in progress");
+    }
     // A job handed to an exec unit before a restart: collect its result.
     let resumed = (runner == jobs::Runner::Systemd)
         .then(|| jobs::handed_over(&state.dir).into_iter().next())
@@ -116,6 +126,7 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         runner,
         running: resumed,
         pending_result,
+        update,
         health: AgentHealth {
             spooled_reports: u32::from(spool::exists(&state.spool_path())),
             ..Default::default()
@@ -130,6 +141,8 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         next_inventory: now,
         next_renew_check: now,
     };
+
+    agent.check_probation().await;
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
@@ -240,9 +253,12 @@ impl Agent {
                 if resp.inventory_requested {
                     self.next_inventory = Instant::now();
                 }
+                if self.pending_result.is_none() {
+                    self.finish_update().await;
+                }
                 if self.pending_result.is_some() {
                     self.deliver_result().await;
-                } else if resp.jobs_pending && self.running.is_none() {
+                } else if resp.jobs_pending && self.running.is_none() && self.update.is_none() {
                     self.fetch_job().await;
                 }
                 if spool::exists(&self.state.spool_path())
@@ -261,6 +277,7 @@ impl Agent {
                 };
                 tracing::warn!(error = %e, retry_in_secs = delay.as_secs(), "heartbeat failed");
                 self.note_error("heartbeat", &e.to_string());
+                self.check_probation().await;
                 self.next_heartbeat = Instant::now() + delay;
             }
         }
@@ -299,6 +316,16 @@ impl Agent {
             self.set_result(jobs::rejected(id, reason, now)).await;
             return;
         }
+        if let Operation::UpdateAgent {
+            release_id,
+            release,
+        } = &signed.job.operation
+            && let Err(result) = self.prepare_update(id, *release_id, release, now).await
+        {
+            tracing::warn!(job = %id, error = ?result.error, "agent update refused");
+            self.set_result(result).await;
+            return;
+        }
         tracing::info!(job = %id, operation = ?signed.job.operation, "job started");
         let handle = tokio::spawn(jobs::run(
             signed,
@@ -332,6 +359,119 @@ impl Agent {
         // Package state may have changed: report it promptly.
         self.next_inventory = Instant::now();
         self.set_result(result).await;
+    }
+
+    /// Download and verify an offered release before handing the job to
+    /// the exec unit, which verifies it again and installs it.
+    async fn prepare_update(
+        &mut self,
+        id: Uuid,
+        release_id: Uuid,
+        release: &invoker_agent_protocol::release::SignedRelease,
+        now: i64,
+    ) -> Result<(), JobResult> {
+        if self.runner != jobs::Runner::Systemd {
+            return Err(jobs::rejected(
+                id,
+                "self-update needs the systemd job runner".into(),
+                now,
+            ));
+        }
+        update::verify_offer(&self.cfg, release).map_err(|r| jobs::rejected(id, r, now))?;
+        let binary = self
+            .client
+            .get_bytes(
+                &paths::release_binary(release_id),
+                invoker_agent_protocol::release::MAX_BINARY_BYTES,
+            )
+            .await
+            .map_err(|e| {
+                jobs::failed(
+                    id,
+                    format!("downloading release: {e}"),
+                    now,
+                    client::now_unix(),
+                )
+            })?;
+        update::stage(&self.state.dir, release_id, release, &binary)
+            .map_err(|r| jobs::rejected(id, r, client::now_unix()))?;
+        Ok(())
+    }
+
+    /// Report a finished self-update (after the first accepted heartbeat).
+    async fn finish_update(&mut self) {
+        let Some(m) = self.update.clone() else {
+            return;
+        };
+        let now = client::now_unix();
+        let running = update::RUNNING_VERSION;
+        let result = match m.state {
+            update::MarkerState::Installed if m.to_version == running => {
+                tracing::info!(from = %m.from_version, to = %m.to_version, "self-update confirmed");
+                let mut r = jobs::into_result(
+                    m.job_id,
+                    m.installed_at,
+                    now,
+                    crate::patch::Outcome {
+                        outcome: Some(invoker_agent_protocol::jobs::JobOutcome::Succeeded),
+                        exit_code: Some(0),
+                        ..Default::default()
+                    },
+                    false,
+                );
+                r.output = format!(
+                    "agent updated from {} to {}; running {running}",
+                    m.from_version, m.to_version
+                );
+                r
+            }
+            // Waiting for the rollback unit.
+            update::MarkerState::RollbackRequested if m.to_version == running => return,
+            _ => {
+                let reason = m.reason.clone().unwrap_or_else(|| {
+                    format!("installed {} but the agent runs {running}", m.to_version)
+                });
+                tracing::warn!(%reason, "self-update failed");
+                jobs::failed(m.job_id, reason, m.installed_at, now)
+            }
+        };
+        update::Marker::clear(&self.state.dir);
+        self.update = None;
+        self.set_result(result).await;
+    }
+
+    /// Roll back when a new binary has not reached the server in time.
+    async fn check_probation(&mut self) {
+        let Some(m) = self.update.as_mut() else {
+            return;
+        };
+        if m.to_version != update::RUNNING_VERSION {
+            return;
+        }
+        let now = client::now_unix();
+        let request = match m.state {
+            update::MarkerState::Installed if m.probation_over(now) => {
+                m.state = update::MarkerState::RollbackRequested;
+                m.reason = Some(format!(
+                    "no accepted heartbeat within {}s of installing {}",
+                    update::PROBATION.as_secs(),
+                    m.to_version
+                ));
+                if let Err(e) = m.save(&self.state.dir) {
+                    tracing::error!(error = %format!("{e:#}"), "cannot record rollback request");
+                }
+                true
+            }
+            // Requested before a restart: ask again.
+            update::MarkerState::RollbackRequested => true,
+            _ => false,
+        };
+        if request {
+            tracing::error!(reason = ?m.reason, "self-update probation failed; requesting rollback");
+            if let Err(e) = jobs::start_rollback_unit().await {
+                tracing::error!(error = %format!("{e:#}"), "could not start the rollback unit");
+            }
+        }
     }
 
     /// Persist a result, then try to deliver it.

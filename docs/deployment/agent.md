@@ -124,3 +124,9 @@ rm -rf /var/lib/invoker-agent /etc/invoker-agent /etc/systemd/system/invoker-age
 ```
 
 Then revoke the host in the dashboard.
+
+## Self-update
+
+Agents can install signed releases and roll back automatically. See
+[agent updates](../operations/agent-updates.md). Pass `--release-key` to
+`install-agent.sh` to enable it; without release keys an agent refuses updates.

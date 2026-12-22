@@ -1031,3 +1031,38 @@ pub fn availability_class(a: &str) -> &'static str {
         _ => "badge",
     }
 }
+
+// ------------------------------------------------------------ agent releases
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AgentRelease {
+    pub id: String,
+    pub version: String,
+    pub target: String,
+    pub sha256: String,
+    pub size_bytes: i64,
+    pub key_id: String,
+    pub uploaded_by: Option<String>,
+    pub uploaded_at: String,
+    pub withdrawn_at: Option<String>,
+    pub hosts_running: i64,
+    pub hosts_older: i64,
+    pub jobs_in_progress: i64,
+    pub jobs_succeeded: i64,
+    pub jobs_failed: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ReleaseKeys {
+    pub key_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Rollout {
+    pub queued: Vec<String>,
+    pub up_to_date: u64,
+    pub other_target: u64,
+    pub busy: u64,
+    pub unknown_version: u64,
+    pub not_active: u64,
+}
