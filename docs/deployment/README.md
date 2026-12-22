@@ -2,7 +2,8 @@
 
 Invoker Patch ships as one API binary (`invoker-api`) that also serves the WASM
 dashboard, plus PostgreSQL 15+. Always terminate TLS in front of it (nginx,
-HAProxy, Caddy, Traefik) and keep port 8080 private.
+HAProxy, Caddy, Traefik) and keep port 8080 private. `deploy/nginx/invoker-patch.conf` is a
+ready example.
 
 ## Docker Compose
 
@@ -13,6 +14,10 @@ docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env
 docker compose -f deploy/docker/docker-compose.yml exec -T api \
   invoker-api create-admin --username admin < /path/to/password-file
 ```
+
+To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
+and `INVOKER_VERSION=v0.1.0` in `.env` and start with `up -d --no-build`. To upgrade, change
+`INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
 a health check on `/health/ready`. Migrations run automatically at start-up.

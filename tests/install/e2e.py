@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""End-to-end check of a real installation prepared by setup.sh.
+
+Enrolls two hosts through install-agent.sh, patches both with a second
+person's approval, then updates the agents and lets a broken agent release
+roll back. Only for throwaway machines.
+"""
+import json, pathlib, re, ssl, subprocess, sys, time
+import http.cookiejar, urllib.error, urllib.request
+
+NAME = "patch.invoker.test"
+BASE = f"https://{NAME}"
+WORK = pathlib.Path("/opt/invoker-install-test")
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+ART = pathlib.Path(sys.argv[1]).resolve()
+ROCKY = ["docker", "exec", "rocky-host"]
+
+
+def run(cmd, check=True, **kw):
+    r = subprocess.run([str(c) for c in cmd], text=True, capture_output=True, **kw)
+    if check and r.returncode:
+        raise SystemExit(f"{cmd} exited {r.returncode}\n{r.stdout}\n{r.stderr}")
+    return r.stdout.strip()
+
+
+class Api:
+    def __init__(self, user):
+        ctx = ssl.create_default_context(cafile=WORK / "ca.pem")
+        self.http = urllib.request.build_opener(
+            urllib.request.HTTPSHandler(context=ctx),
+            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+        )
+        self.csrf = None
+        password = (WORK / f"{user}.pw").read_text()
+        me = self("POST", "/auth/login", {"username": user, "password": password})
+        self.csrf = me["csrf_token"]
+
+    def __call__(self, method, path, body=None, expect=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(f"{BASE}/api/v1{path}", data, method=method)
+        req.add_header("Content-Type", "application/json")
+        if self.csrf:
+            req.add_header("X-CSRF-Token", self.csrf)
+        try:
+            with self.http.open(req, timeout=60) as r:
+                status, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read()
+        ok = status == expect if expect else status < 300
+        assert ok, f"{method} {path}: HTTP {status} {raw[:500]!r}"
+        return json.loads(raw) if raw else None
+
+
+def wait(what, probe, timeout):
+    start, last = time.time(), None
+    while time.time() - start < timeout:
+        done, last = probe()
+        if done:
+            print(f"  ok: {what} ({time.time() - start:.0f} s)", flush=True)
+            return last
+        time.sleep(3)
+    raise SystemExit(f"timed out after {timeout} s waiting for: {what}\nlast state: {json.dumps(last, indent=1, default=str)[:4000]}")
+
+
+def step(text):
+    print(f"== {text}", flush=True)
+
+
+admin, approver = Api("admin"), Api("approver")
+
+
+def host(name):
+    items = admin("GET", "/hosts?limit=50")["items"]
+    return next((h for h in items if h["hostname"] == name), None)
+
+
+step("enroll both hosts with install-agent.sh")
+token = admin("POST", "/enrollment-tokens", {"name": "install test", "max_uses": 2, "expires_in_hours": 1})
+common = ["--server", BASE, "--ca-fingerprint", token["ca_fingerprint"], "--release-key", (WORK / "release.pub").read_text().strip()]
+env = f"INVOKER_ENROLL_TOKEN={token['secret']}"
+run(["env", env, ROOT / "deploy/scripts/install-agent.sh", "--binary", ART / "invoker-agent", "--api-ca-file", WORK / "ca.pem", *common])
+run(["docker", "exec", "-e", env, "rocky-host", "/opt/invoker/deploy/scripts/install-agent.sh",
+     "--binary", "/opt/invoker/invoker-agent", "--api-ca-file", "/opt/invoker/ca.pem", *common])
+UBUNTU = run(["hostname"])
+HOSTS = {UBUNTU: [], "rocky-host": ROCKY}
+
+
+def reported(name):
+    h = host(name)
+    return bool(h and h["online"] and h["updates_state"]), h
+
+
+for name in HOSTS:
+    h = wait(f"{name} reports its inventory", lambda: reported(name), 120)
+    print(f"    {h['os_name']}, agent {h['agent_version']}, updates {h['update_count']} ({h['security_update_count']} security), state {h['updates_state']} {h['updates_error'] or ''}")
+    assert h["updates_state"] == "ok", h
+rocky_id, ubuntu_id = host("rocky-host")["id"], host(UBUNTU)["id"]
+assert host("rocky-host")["security_update_count"] > 0
+
+step("vulnerabilities of the Rocky Linux host from the live advisory feed")
+
+
+def findings(status):
+    return admin("GET", f"/hosts/{rocky_id}/vulnerabilities?status={status}&limit=1")["total"]
+
+
+wait("Rocky advisories are synchronised and assessed", lambda: ((n := findings("open")) > 0, n), 420)
+before = findings("open")
+print(f"    open findings: {before}")
+
+
+def patch(name, agent_id, selection):
+    step(f"patch {name}: {selection}")
+    job = admin("POST", "/patch-jobs", {"name": f"install test {name}", "agent_ids": [agent_id], "selection": selection})
+    path = f"/patch-jobs/{job['id']}"
+
+    def reach(*states):
+        def probe():
+            j = admin("GET", path)
+            slim = {k: j[k] for k in ("status", "status_detail", "targets")}
+            stuck = j["status"] in ("failed", "completed_with_failures", "rejected", "cancelled")
+            if stuck and j["status"] not in states:
+                detail = admin("GET", f"{path}/targets/{j['targets'][0]['id']}")
+                raise SystemExit(f"job ended as {j['status']}: {json.dumps(detail, indent=1)[:6000]}")
+            return j["status"] in states, slim
+        return probe
+
+    j = wait("plan from the host", reach("awaiting_approval"), 240)
+    print(f"    planned changes: {j['targets'][0]['plan_changes']}")
+    admin("POST", f"{path}/approve", {}, expect=403)
+    print("  ok: the creator cannot approve the job")
+    approver("POST", f"{path}/approve", {})
+    admin("POST", f"{path}/start")
+    j = wait("applied and verified from a new inventory", reach("completed"), 900)
+    t = j["targets"][0]
+    assert t["status"] == "verified", t
+    return t
+
+
+def versions(cmd):
+    return dict(line.split(" ", 1) for line in run(cmd).splitlines())
+
+
+dpkg = ["dpkg-query", "-W", "-f", "${Package} ${Version}\n", "jq", "libjq1"]
+old = versions(dpkg)
+patch(UBUNTU, ubuntu_id, {"kind": "packages", "names": ["jq", "libjq1"]})
+new = versions(dpkg)
+print(f"    {old} -> {new}")
+assert all(new[p] != old[p] for p in old)
+
+old = set(run([*ROCKY, "rpm", "-qa"]).splitlines())
+patch("rocky-host", rocky_id, {"kind": "security"})
+new = set(run([*ROCKY, "rpm", "-qa"]).splitlines())
+print(f"    {len(new - old)} new builds installed")
+assert new - old
+h = wait("no security update left on rocky-host", lambda: ((x := host("rocky-host"))["security_update_count"] == 0, x), 120)
+after = wait("reassessment lowers the open findings", lambda: ((n := findings("open")) < before, n), 180)
+print(f"    open findings: {before} -> {after}, resolved: {findings('resolved')}")
+
+step("services after a server restart")
+run(["systemctl", "restart", "invoker-api", "invoker-worker"])
+restarted = time.time()
+
+
+def back():
+    try:
+        seen = {n: run([*c, "systemctl", "is-active", "invoker-agent"], check=False) for n, c in HOSTS.items()}
+        fresh = all(host(n)["online"] for n in HOSTS) and time.time() - restarted > 35
+        return fresh and set(seen.values()) == {"active"}, seen
+    except (AssertionError, urllib.error.URLError) as e:
+        return False, str(e)
+
+
+wait("server is back and agents are online", back, 120)
+
+
+def release(version, binary):
+    out = WORK / f"release-{version}.json"
+    run(["/usr/local/bin/invoker-api", "agent-release", "sign", "--key", WORK / "release.key",
+         "--binary", binary, "--version", version, "--out", out])
+    rel = admin("POST", "/agent-releases", json.loads(out.read_text()))
+    r = admin("POST", f"/agent-releases/{rel['id']}/rollout", {})
+    assert len(r["queued"]) == 2, r
+
+    def finished():
+        x = next(x for x in admin("GET", "/agent-releases") if x["id"] == rel["id"])
+        return x["jobs_succeeded"] + x["jobs_failed"] == 2, x
+    return finished
+
+
+def agent_versions():
+    return {n: run([*c, "/usr/local/bin/invoker-agent", "--version"]).split()[-1] for n, c in HOSTS.items()}
+
+
+step("signed agent update to 0.99.0 on both hosts")
+r = wait("both agents confirm the update", release("0.99.0", ART / "invoker-agent-next"), 240)
+assert r["jobs_succeeded"] == 2, r
+assert set(agent_versions().values()) == {"0.99.0"}, agent_versions()
+
+step("a signed release that crashes is rolled back by systemd")
+broken = WORK / "broken-agent"
+broken.write_text('#!/bin/sh\n[ "$1" = --version ] && { echo "invoker-agent 0.99.1"; exit 0; }\nexit 1\n')
+broken.chmod(0o755)
+r = wait("both agents report the failed update", release("0.99.1", broken), 420)
+assert r["jobs_failed"] == 2, r
+assert set(agent_versions().values()) == {"0.99.0"}, agent_versions()
+wait("agents are online again", back, 60)
+
+step("service health")
+for unit, cmd in [("invoker-api", []), ("invoker-worker", []), ("invoker-agent", []), ("invoker-agent", ROCKY)]:
+    show = run([*cmd, "systemctl", "show", unit, "-p", "ActiveState,NRestarts,MemoryPeak,MemoryMax,Result"]).replace("\n", " ")
+    print(f"  {'rocky ' if cmd else ''}{unit}: {show}")
+    assert "ActiveState=active" in show
+    log = run([*cmd, "journalctl", "-u", unit, "--no-pager", "-o", "cat"])
+    bad = [l for l in log.splitlines() if re.search(r"SIGSYS|oom|Permission denied|Read-only file system|panicked", l, re.I)]
+    assert not bad, "\n".join(bad[:10])
+print("install test passed")

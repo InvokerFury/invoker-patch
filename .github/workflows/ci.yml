@@ -352,6 +352,51 @@ jobs:
           context: .
           file: deploy/docker/Dockerfile
           push: false
+          load: true
           tags: invoker-patch/api:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Start the released image with Compose, then upgrade to this build
+        run: ./tests/install/compose.sh ghcr.io/invokerfury/invoker-patch:v0.1.0 invoker-patch/api:ci
+
+  install-test:
+    # A real installation on this throwaway runner: systemd services, nginx
+    # with TLS, two hosts (this runner and a Rocky Linux container with its own
+    # systemd), patch jobs, agent update and rollback.
+    runs-on: ubuntu-24.04
+    needs: [frontend, agent-build]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: invoker-agent-x86_64-linux-musl
+          path: art
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: art/web
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - name: Build the server and a newer agent version
+        run: |
+          cargo build --locked --release -p invoker-api-server -p invoker-worker
+          cp target/release/invoker-api target/release/invoker-worker art/
+          sed -i '0,/^version = .*/s//version = "0.99.0"/' Cargo.toml
+          cargo build --release -p invoker-agent --target x86_64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/invoker-agent art/invoker-agent-next
+          git checkout Cargo.toml Cargo.lock
+          art/invoker-agent-next --version
+      - name: Install
+        run: sudo env INVOKER_THROWAWAY_MACHINE=yes ART=art ./tests/install/setup.sh
+      - name: Enroll, patch, update and roll back
+        run: sudo python3 -u tests/install/e2e.py art
+      - name: Service logs
+        if: failure()
+        run: |
+          sudo systemctl --no-pager status 'invoker-*' || true
+          sudo journalctl --no-pager -n 400 -u 'invoker-*' || true
+          sudo docker exec rocky-host journalctl --no-pager -n 300 -u 'invoker-*' || true
