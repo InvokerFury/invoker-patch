@@ -32,6 +32,9 @@ pub struct Host {
     pub architecture: Option<String>,
     pub package_manager: Option<String>,
     pub reboot_required: bool,
+    /// Running services that still use files an update replaced; null when
+    /// the agent did not check.
+    pub services_to_restart: Option<i64>,
     pub package_count: i32,
     pub update_count: i32,
     pub security_update_count: i32,
@@ -106,6 +109,8 @@ const HOST_SELECT: &str = "SELECT a.id, a.hostname, a.fqdn, \
     a.vulnerability_count, a.cve_count, a.assessment_state, a.assessment_detail, a.assessed_at, \
     a.criticality, a.internet_exposed, a.max_risk_score, a.risk_critical_count, a.risk_high_count, \
     a.sla_overdue_count, a.environment, \
+    (SELECT count(*) FILTER (WHERE cardinality(s.outdated_files) > 0) FROM host_services s \
+     WHERE s.agent_id = a.id HAVING count(s.outdated_files) > 0) AS services_to_restart, \
     (SELECT s.state FROM host_os_support s WHERE s.agent_id = a.id) AS os_support, \
     (SELECT s.support_ends::text FROM host_os_support s WHERE s.agent_id = a.id) AS os_support_ends, \
     (SELECT s.extended_program FROM host_os_support s WHERE s.agent_id = a.id) AS os_extended_program, \

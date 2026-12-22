@@ -506,6 +506,7 @@ fn target_row(
         }
     });
     let which = (t.id, t.hostname.clone());
+    let restart = (t.status == "verified").then(|| restart_note(&t));
     view! {
         <tr>
             <td><A href=format!("/hosts/{}", t.agent_id)>{t.hostname.clone()}</A>
@@ -520,11 +521,25 @@ fn target_row(
                 Some(true) => badge("badge warn", "Required"),
                 Some(false) => view! { <span class="muted">"No"</span> }.into_any(),
                 None => view! { <span class="muted">"Not known yet"</span> }.into_any(),
-            }}</td>
+            }}
+                {restart}</td>
             <td class="hide-md tnum">{duration(t.dispatched_at.as_deref(), t.finished_at.as_deref())}</td>
             <td class="right"><button type="button" class="ghost small" on:click=move |_| show(which.clone())>"Details"</button></td>
         </tr>
     }
+}
+
+/// Services on a patched host that still run the old code.
+fn restart_note(t: &PatchTarget) -> Option<AnyView> {
+    let n = t.services_to_restart.filter(|n| *n > 0)?;
+    let text = format!(
+        "{n} {} to restart",
+        if n == 1 { "service" } else { "services" }
+    );
+    Some(
+        view! { <div class="small"><A href=format!("/hosts/{}?tab=services", t.agent_id)>{text}</A></div> }
+            .into_any(),
+    )
 }
 
 #[component]

@@ -67,6 +67,10 @@ struct Agent {
     /// Failed services in the last report the server accepted, and when.
     /// `None` before the first report and on hosts without systemd.
     reported_failures: Option<(BTreeSet<String>, Instant)>,
+    /// Services that still used replaced files in that report. Checked again
+    /// so that a restart shows without waiting for the inventory interval.
+    reported_outdated: BTreeSet<String>,
+    next_outdated_check: Instant,
     next_heartbeat: Instant,
     next_inventory: Instant,
     next_renew_check: Instant,
@@ -146,6 +150,8 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         inv_failures: 0,
         reboot_required: false,
         reported_failures: None,
+        reported_outdated: BTreeSet::new(),
+        next_outdated_check: Instant::now(),
         next_heartbeat: now,
         next_inventory: now,
         next_renew_check: now,
@@ -276,7 +282,7 @@ impl Agent {
                     // Connectivity is back: deliver the spooled report soon.
                     self.next_inventory = Instant::now();
                 }
-                self.report_service_failures().await;
+                self.report_service_changes().await;
                 self.next_heartbeat = Instant::now() + self.hb_interval();
             }
             Err(e) => {
@@ -525,8 +531,9 @@ impl Agent {
     }
 
     /// Send the inventory early when a service failed or recovered since the
-    /// last report, so an alert does not wait for the inventory interval.
-    async fn report_service_failures(&mut self) {
+    /// last report, so an alert does not wait for the inventory interval, and
+    /// when a service that needed a restart got one.
+    async fn report_service_changes(&mut self) {
         let Some((reported, at)) = &self.reported_failures else {
             return;
         };
@@ -535,18 +542,27 @@ impl Agent {
         {
             return;
         }
-        let Some(list) = collect::services::services(SERVICE_CHECK_TIMEOUT).await else {
+        let Some(mut list) = collect::services::services(SERVICE_CHECK_TIMEOUT).await else {
             return;
         };
         if collect::services::failed_names(&list) != *reported {
             tracing::info!("failed services changed; sending the inventory now");
             self.next_inventory = Instant::now();
+        } else if !self.reported_outdated.is_empty() && Instant::now() >= self.next_outdated_check {
+            self.next_outdated_check = Instant::now() + SERVICE_REPORT_SPACING;
+            collect::stale::mark(&mut list, SERVICE_CHECK_TIMEOUT).await;
+            let checked = list.iter().any(|s| s.outdated_files.is_some());
+            if checked && collect::stale::names(&list) != self.reported_outdated {
+                tracing::info!("services were restarted; sending the inventory now");
+                self.next_inventory = Instant::now();
+            }
         }
     }
 
     async fn inventory(&mut self) {
         let path = self.state.spool_path();
         let mut failures = None;
+        let mut outdated = BTreeSet::new();
         // A spooled report is delivered only if a fresh collection fails;
         // otherwise the fresh one supersedes it.
         let body = match collect::inventory_report(self.cfg.command_timeout()).await {
@@ -556,6 +572,7 @@ impl Agent {
                     .services
                     .as_deref()
                     .map(collect::services::failed_names);
+                outdated = collect::stale::names(report.services.as_deref().unwrap_or_default());
                 match encode(&report) {
                     Ok(gz) => {
                         tracing::debug!(
@@ -600,6 +617,7 @@ impl Agent {
                 self.health.last_error = None;
                 self.inv_failures = 0;
                 self.reported_failures = failures.map(|f| (f, Instant::now()));
+                self.reported_outdated = outdated;
                 self.next_inventory = Instant::now() + self.inv_interval();
             }
             Err(SendError::Refused { status, message }) => {

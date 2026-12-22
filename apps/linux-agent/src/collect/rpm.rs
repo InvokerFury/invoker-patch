@@ -81,6 +81,16 @@ pub fn source_name(sourcerpm: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// What `needs-restarting -r` said. It exits with 1 both when a reboot is
+/// needed and when it failed, so the text decides; `None` when it failed.
+pub fn needs_restarting_answer(status: i32, stdout: &str) -> Option<bool> {
+    match status {
+        0 => Some(false),
+        1 if stdout.contains("Reboot is required") => Some(true),
+        _ => None,
+    }
+}
+
 const KERNEL_PACKAGES: &[&str] = &[
     "kernel-core",
     "kernel",
@@ -133,6 +143,17 @@ kernel-core\t(none)\t5.14.0\t427.13.1.el9_4\tx86_64\t1715000003\tkernel-5.14.0-4
 kernel-core\t(none)\t5.14.0\t503.14.1.el9_5\tx86_64\t1715000004\tkernel-5.14.0-503.14.1.el9_5.src.rpm\n\
 bad\tx\t1\t1\tx86_64\t0\t(none)\n\
 short\tline\n";
+
+    #[test]
+    fn a_failure_of_needs_restarting_is_not_a_reboot() {
+        let needed = "Core libraries or services have been updated since boot-up:\n  * kernel\n\n\
+                      Reboot is required to fully utilize these updates.\n";
+        assert_eq!(needs_restarting_answer(1, needed), Some(true));
+        let fine = "No core libraries or services have been updated since boot-up.\n\
+                    Reboot should not be necessary.\n";
+        assert_eq!(needs_restarting_answer(0, fine), Some(false));
+        assert_eq!(needs_restarting_answer(1, ""), None);
+    }
 
     #[test]
     fn parses_rpm_qa() {

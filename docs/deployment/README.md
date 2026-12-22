@@ -1,5 +1,8 @@
 # Deployment
 
+New here? The [installation tutorial](install.md) ([Bahasa Indonesia](install.id.md)) installs
+everything with one script. This page is the reference for installing by hand.
+
 Invoker Patch ships as one API binary (`invoker-api`) that also serves the WASM
 dashboard, plus PostgreSQL 15+. Always terminate TLS in front of it (nginx,
 HAProxy, Caddy, Traefik) and keep port 8080 private. `deploy/nginx/invoker-patch.conf` is a
@@ -16,7 +19,7 @@ docker compose -f deploy/docker/docker-compose.yml exec -T api \
 ```
 
 To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
-and `INVOKER_VERSION=v0.2.0` in `.env` and start with `up -d --no-build`. To upgrade, change
+and `INVOKER_VERSION=v0.3.0` in `.env` and start with `up -d --no-build`. To upgrade, change
 `INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
@@ -119,6 +122,20 @@ start-up (set `database.run_migrations = false` to run `invoker-api migrate` man
 
 Upgrade the server and the worker first, then the agents: a newer server
 accepts older agents, while an older server does not know what newer agents report.
+
+### From 0.2.0 to 0.3.0
+
+- **Docker Compose:** take the new `deploy/docker/docker-compose.yml` as well as the new
+  image. The worker of 0.2.0 had no place for temporary files, so it stored no vendor
+  advisories and findings were incomplete. Expect more findings after the first
+  synchronisation. An installation made with `install-server.sh` gets the file by itself.
+- **systemd:** install the new `invoker-worker.service`; it keeps downloads in `/var/tmp`.
+- **Agents: run `install-agent.sh --upgrade --binary ./invoker-agent` on every host**, with the
+  program and the deploy archive of 0.3.0. The host keeps its identity. The signed agent update replaces only the program, but the unit that runs jobs,
+  `invoker-agent-exec@.service`, changed as well. With the old unit, kernel updates fail for
+  lack of space on `/usr/lib/modules`.
+- Installed RHEL-family machines report their available updates only with the 0.3.0 agent.
+- "Restart needed" on services needs the 0.3.0 agent. Until then the state is unknown.
 
 ### From 0.1.0 to 0.2.0
 

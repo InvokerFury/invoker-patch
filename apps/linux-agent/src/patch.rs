@@ -19,7 +19,7 @@ use invoker_package_inventory::diff::{InventoryChange, diff};
 use invoker_package_inventory::{Package, PackageFormat, compare};
 
 use crate::collect::{self, os, updates};
-use crate::exec::{self, Arg};
+use crate::exec::{self, Arg, last_line};
 
 /// Free space required on `/` and `/var` before an apply.
 pub const MIN_FREE_BYTES: u64 = 500 * 1024 * 1024;
@@ -389,17 +389,6 @@ async fn refresh_apt() -> anyhow::Result<String> {
         );
     }
     Ok(out.stdout)
-}
-
-fn last_line(s: &str) -> String {
-    s.lines()
-        .rev()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(500)
-        .collect()
 }
 
 fn installed_index(

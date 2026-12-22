@@ -79,9 +79,19 @@ openssl x509 -req -in "$WORK/tls.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -
     -extfile <(printf 'subjectAltName=DNS:%s\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth' "$NAME") \
     -out /etc/ssl/invoker/fullchain.pem 2>/dev/null
 rm -f /etc/nginx/sites-enabled/default
-sed "s/patch\.example\.com/$NAME/g" "$ROOT/deploy/nginx/invoker-patch.conf" > /etc/nginx/conf.d/invoker-patch.conf
+# GitHub's runners may have a proxy of their own on 127.0.0.2:443, so listen
+# only where this machine and the container connect, not on every address.
+GATEWAY=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')
+sed -e "s/patch\.example\.com/$NAME/g" \
+    -e "s/^    listen 443 ssl http2;/    listen 127.0.0.1:443 ssl http2;\n    listen ${GATEWAY:?no docker bridge}:443 ssl http2;/" \
+    "$ROOT/deploy/nginx/invoker-patch.conf" > /etc/nginx/conf.d/invoker-patch.conf
+grep -c ':443 ssl' /etc/nginx/conf.d/invoker-patch.conf
 nginx -t
-systemctl restart nginx
+systemctl restart nginx || {
+    journalctl -u nginx -n 30 --no-pager
+    ss -ltnp
+    exit 1
+}
 grep -q " $NAME\$" /etc/hosts || echo "127.0.0.1 $NAME" >> /etc/hosts
 
 echo "== second host: Rocky Linux with its own systemd"

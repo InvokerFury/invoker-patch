@@ -696,11 +696,16 @@ pub struct PatchTarget {
     #[serde(with = "time::serde::rfc3339::option")]
     #[schema(value_type = Option<String>)]
     pub verified_at: Option<OffsetDateTime>,
+    /// Services on the host that, as of now, still use files an update
+    /// replaced; null when the agent did not check.
+    pub services_to_restart: Option<i64>,
 }
 
 const TARGET_COLS: &str = "t.id, t.agent_id, a.hostname, os.name AS os_name, os.family AS os_family, a.criticality, t.status, t.batch, \
     t.plan_digest, t.plan_changes, t.plan_removals, t.planned_at, t.dispatched_at, t.started_at, \
-    t.finished_at, t.exit_code, t.reboot_required, t.error, t.verified_at \
+    t.finished_at, t.exit_code, t.reboot_required, t.error, t.verified_at, \
+    (SELECT count(*) FILTER (WHERE cardinality(s.outdated_files) > 0) FROM host_services s \
+     WHERE s.agent_id = a.id HAVING count(s.outdated_files) > 0) AS services_to_restart \
     FROM patch_job_targets t JOIN agents a ON a.id = t.agent_id \
     LEFT JOIN operating_systems os ON os.id = a.operating_system_id";
 

@@ -17,8 +17,8 @@ use crate::pages::integrations::ExternalTab;
 use crate::pages::vulns::{VulnerabilitiesTab, host_risk_cell};
 use crate::pages::{distro_options, short_time};
 use crate::types::{
-    AvailableUpdate, FleetSummary, Host, HostDetail, HostGroup, HostRepository, HostServices,
-    InstalledPackage, PackageChange, Page,
+    AvailableUpdate, FleetSummary, Host, HostDetail, HostGroup, HostRepository, HostService,
+    HostServices, InstalledPackage, PackageChange, Page,
 };
 
 const PAGE: i64 = 50;
@@ -624,6 +624,13 @@ fn OverviewTab(
                     })}
                     <StatCard icon="power" label="Reboot" value=Some(if h.reboot_required { "Required" } else { "Not needed" }.to_owned())
                         tone=if h.reboot_required { "warn" } else { "ok" }/>
+                    <StatCard icon="refresh" label="Services to restart" value=h.services_to_restart.map(|c| c.to_string())
+                        tone={if h.services_to_restart.unwrap_or(0) > 0 { "warn" } else { "ok" }}
+                        hint={match h.services_to_restart {
+                            None => "not checked",
+                            Some(0) => "none",
+                            Some(_) => "running old code",
+                        }}/>
                 </div>
                 <div class="grid">
                     <section class="card">
@@ -889,8 +896,15 @@ fn ServicesTab(id: String) -> impl IntoView {
             }.into_any(),
             Some(Ok(s)) => {
                 let failed = s.services.iter().filter(|x| x.state == "failed").count();
+                let outdated = s.services.iter().filter(|x| !replaced(x).is_empty()).count();
+                let checked = s.services.iter().any(|x| x.outdated_files.is_some());
                 view! {
-                    <p class="muted">{format!("{} running, {failed} failed. Reported ", s.services.len() - failed)}{ago(s.reported_at.as_deref())}"."</p>
+                    <p class="muted">{format!("{} running, {failed} failed. Reported ", s.services.len() - failed)}{ago(s.reported_at.as_deref())}"."
+                        {(!checked).then_some(" Not checked for replaced files: this needs a newer agent.")}</p>
+                    {(outdated > 0).then(|| view! {
+                        <div class="notice warn">{format!("{outdated} running {} still {} files that an update replaced, so the old code stays active. Restart the listed services, or reboot the host.",
+                            if outdated == 1 { "service" } else { "services" }, if outdated == 1 { "uses" } else { "use" })}</div>
+                    })}
                 }.into_any()
             }
             _ => ().into_any(),
@@ -905,8 +919,13 @@ fn ServicesTab(id: String) -> impl IntoView {
                 <tbody>
                     {move || table_rows(rows(), 4, "No services match.", |s| view! {
                         <tr>
-                            <td><strong>{s.name}</strong></td>
-                            <td>{if s.state == "failed" { badge("badge bad", "Failed") } else { badge("badge ok", "Running") }}</td>
+                            <td><strong>{s.name.clone()}</strong>
+                                {(!replaced(&s).is_empty()).then(|| view! {
+                                    <div class="muted small">"Replaced: "{replaced(&s).join(", ")}</div>
+                                })}</td>
+                            <td>{if s.state == "failed" { badge("badge bad", "Failed") }
+                                else if replaced(&s).is_empty() { badge("badge ok", "Running") }
+                                else { badge("badge warn", "Restart needed") }}</td>
                             <td class="desc hide-sm">{s.description}</td>
                             <td class="muted">{ago(Some(&s.since))}</td>
                         </tr>
@@ -915,6 +934,11 @@ fn ServicesTab(id: String) -> impl IntoView {
             </DataTable>
         </Show>
     }
+}
+
+/// Files the service still runs although an update replaced them.
+fn replaced(s: &HostService) -> &[String] {
+    s.outdated_files.as_deref().unwrap_or_default()
 }
 
 /// A used-space bar; red from 90 %, amber from 75 %.

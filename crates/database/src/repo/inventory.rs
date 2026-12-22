@@ -630,24 +630,35 @@ async fn replace_services(
     let names: Vec<&str> = services.iter().map(|s| s.name.as_str()).collect();
     let descriptions: Vec<&str> = services.iter().map(|s| s.description.as_str()).collect();
     let states: Vec<&str> = services.iter().map(|s| s.state.as_str()).collect();
+    // unnest() flattens nested arrays, so each list travels as one text.
+    // Validated paths contain no control characters.
+    let files: Vec<Option<String>> = services
+        .iter()
+        .map(|s| s.outdated_files.as_ref().map(|f| f.join("\n")))
+        .collect();
     sqlx::query("DELETE FROM host_services WHERE agent_id = $1 AND name <> ALL($2::text[])")
         .bind(agent_id)
         .bind(&names)
         .execute(&mut **tx)
         .await?;
     sqlx::query(
-        "INSERT INTO host_services AS h (agent_id, name, description, state) \
-         SELECT DISTINCT ON (s.name) $1, s.name, s.description, s.state \
-         FROM unnest($2::text[], $3::text[], $4::text[]) AS s(name, description, state) \
+        "INSERT INTO host_services AS h (agent_id, name, description, state, outdated_files) \
+         SELECT DISTINCT ON (s.name) $1, s.name, s.description, s.state, \
+           string_to_array(s.files, E'\\n') \
+         FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) \
+           AS s(name, description, state, files) \
          ON CONFLICT (agent_id, name) DO UPDATE SET \
            description = EXCLUDED.description, state = EXCLUDED.state, \
+           outdated_files = EXCLUDED.outdated_files, \
            since = CASE WHEN h.state = EXCLUDED.state THEN h.since ELSE now() END \
-         WHERE (h.description, h.state) IS DISTINCT FROM (EXCLUDED.description, EXCLUDED.state)",
+         WHERE (h.description, h.state, h.outdated_files) \
+           IS DISTINCT FROM (EXCLUDED.description, EXCLUDED.state, EXCLUDED.outdated_files)",
     )
     .bind(agent_id)
     .bind(&names)
     .bind(&descriptions)
     .bind(&states)
+    .bind(&files)
     .execute(&mut **tx)
     .await?;
     sqlx::query("UPDATE agents SET services_reported_at = now() WHERE id = $1")
@@ -668,6 +679,9 @@ pub struct HostService {
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String)]
     pub since: OffsetDateTime,
+    /// Program files the service still runs although an update replaced them:
+    /// it needs a restart. Null when not checked.
+    pub outdated_files: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
@@ -677,7 +691,7 @@ pub struct HostServices {
     #[serde(with = "time::serde::rfc3339::option")]
     #[schema(value_type = Option<String>)]
     pub reported_at: Option<OffsetDateTime>,
-    /// Failed services first.
+    /// Failed services first, then those that need a restart.
     pub services: Vec<HostService>,
 }
 
@@ -688,8 +702,9 @@ pub async fn list_services(pool: &PgPool, agent_id: Uuid) -> DbResult<HostServic
         .await?
         .ok_or(DbError::NotFound)?;
     let services = sqlx::query_as(
-        "SELECT name, description, state, since FROM host_services WHERE agent_id = $1 \
-         ORDER BY state = 'failed' DESC, name",
+        "SELECT name, description, state, since, outdated_files FROM host_services \
+         WHERE agent_id = $1 \
+         ORDER BY state = 'failed' DESC, COALESCE(cardinality(outdated_files), 0) > 0 DESC, name",
     )
     .bind(agent_id)
     .fetch_all(pool)

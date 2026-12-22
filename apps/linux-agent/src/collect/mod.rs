@@ -2,13 +2,15 @@
 //!
 //! Collectors read procfs, os-release and repository files directly and run
 //! only the read-only package query tools (`rpm -qa`, `dpkg-query -W`,
-//! `needs-restarting -r`, `systemctl list-units`) with fixed arguments.
+//! `needs-restarting -r`, `systemctl list-units`) with fixed arguments. [`stale`] starts
+//! this binary again through `systemd-run`.
 
 pub mod deb;
 pub mod os;
 pub mod repos;
 pub mod rpm;
 pub mod services;
+pub mod stale;
 pub mod system;
 pub mod updates;
 
@@ -68,6 +70,10 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
     let kernel = system::kernel_version();
     let reboot_required = reboot_required(pm, &packages, &kernel, timeout).await;
     let hostname = system::hostname();
+    let mut services = services::services(timeout).await;
+    if let Some(list) = &mut services {
+        stale::mark(list, timeout).await;
+    }
     let (mem_total, mem_avail) = system::memory();
 
     let facts = HostFacts {
@@ -95,7 +101,7 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
         repositories,
         updates: detected.updates,
         update_status: Some(detected.status),
-        services: services::services(timeout).await,
+        services,
     };
     report
         .validate()
@@ -146,7 +152,7 @@ pub async fn installed_packages(
 }
 
 /// Debian: the `reboot-required` flag file written by update-notifier and
-/// unattended-upgrades. RPM: `needs-restarting -r` (exit 1 = reboot needed),
+/// unattended-upgrades. RPM: `needs-restarting -r`,
 /// falling back to comparing the running kernel with the newest installed one.
 pub async fn reboot_required(
     pm: PackageManager,
@@ -158,10 +164,17 @@ pub async fn reboot_required(
         PackageManager::Apt => std::path::Path::new("/var/run/reboot-required").exists(),
         PackageManager::Dnf | PackageManager::Yum => {
             if exec::which("needs-restarting").is_some()
-                && let Ok(out) = exec::run("needs-restarting", &["-r"], timeout).await
-                && matches!(out.status, 0 | 1)
+                && let Ok(out) = exec::run(
+                    "needs-restarting",
+                    &["-r", updates::DNF_PRIVATE_LOG, updates::DNF_PRIVATE_STATE],
+                    timeout,
+                )
+                .await
             {
-                return out.status == 1;
+                if let Some(needed) = rpm::needs_restarting_answer(out.status, &out.stdout) {
+                    return needed;
+                }
+                tracing::warn!(error = %out.failure(), "needs-restarting gave no answer, comparing kernels");
             }
             rpm::newer_kernel_installed(packages, kernel)
         }

@@ -8,6 +8,7 @@ use crate::{AgentConfig, ValidationError, check_text, invalid};
 pub const MAX_PACKAGES: usize = 30_000;
 pub const MAX_REPOSITORIES: usize = 500;
 pub const MAX_SERVICES: usize = 1_000;
+pub const MAX_OUTDATED_FILES: usize = 20;
 pub const MAX_DISKS: usize = 128;
 pub const MAX_ADDRESSES: usize = 64;
 pub const MAX_UPDATES: usize = 10_000;
@@ -99,6 +100,10 @@ pub struct Service {
     pub name: String,
     pub description: String,
     pub state: ServiceState,
+    /// Program files the service still runs although an update replaced them.
+    /// `None` when not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outdated_files: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -354,6 +359,14 @@ impl InventoryReport {
             for s in services {
                 check_text("services.name", &s.name, 256)?;
                 check_text("services.description", &s.description, 1024)?;
+                if let Some(files) = &s.outdated_files {
+                    if files.len() > MAX_OUTDATED_FILES {
+                        return Err(invalid("services.outdated_files", "too many entries"));
+                    }
+                    for f in files {
+                        check_text("services.outdated_files", f, 2048)?;
+                    }
+                }
                 if s.name.is_empty() {
                     return Err(invalid("services.name", "empty"));
                 }

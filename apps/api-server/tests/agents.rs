@@ -125,6 +125,7 @@ async fn enrollment_heartbeat_inventory_and_revocation(pool: PgPool) {
         name: name.into(),
         description: format!("{name} daemon"),
         state,
+        outdated_files: None,
     };
     let mut with_services = r2.clone();
     let mut shown = Vec::new();
@@ -174,6 +175,29 @@ async fn enrollment_heartbeat_inventory_and_revocation(pool: PgPool) {
         shown[0]["services"][0]["since"],
         shown[1]["services"][0]["since"]
     );
+
+    // Services that still use replaced files; null means nobody checked.
+    let host_uri = format!("/api/v1/hosts/{id}");
+    assert!(h.admin("GET", &host_uri, None).await.1["services_to_restart"].is_null());
+    let ssl = vec![
+        "/usr/lib64/libssl.so.3".to_owned(),
+        "/usr/sbin/sshd".to_owned(),
+    ];
+    for (files, count) in [(ssl, 1), (Vec::new(), 0)] {
+        let mut old = service("sshd", ServiceState::Running);
+        old.outdated_files = Some(files.clone());
+        with_services.services = Some(vec![service("httpd", ServiceState::Failed), old]);
+        agent_post(&c, port, paths::INVENTORY, &with_services, &nonce())
+            .await
+            .expect("inv")
+            .error_for_status()
+            .expect("accepted");
+        let (_, s) = h.admin("GET", &uri, None).await;
+        assert!(s["services"][0]["outdated_files"].is_null());
+        assert_eq!(s["services"][1]["outdated_files"], json!(files));
+        let (_, host) = h.admin("GET", &host_uri, None).await;
+        assert_eq!(host["services_to_restart"], count);
+    }
 
     // Available updates: one security update with an advisory, one bugfix.
     let mut r3 = r2.clone();

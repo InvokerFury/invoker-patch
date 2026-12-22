@@ -68,6 +68,10 @@ placed on a command line.
    The script installs the binary, `/etc/invoker-agent/agent.toml` and the
    systemd unit, enrolls, and starts the service.
 
+To upgrade a host by hand, run the script of the new version with
+`sudo deploy/scripts/install-agent.sh --upgrade --binary ./invoker-agent`. It
+replaces the program and the systemd units and keeps identity and configuration.
+
 Manual equivalent:
 
 ```sh

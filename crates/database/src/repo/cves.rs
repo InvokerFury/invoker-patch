@@ -222,6 +222,17 @@ pub async fn kev_count(pool: &PgPool) -> DbResult<i64> {
         .await?)
 }
 
+/// Wait until no other transaction writes CVE rows, and keep others out until
+/// this one ends. Every feed updates rows of the same CVEs, in the order its
+/// query plan happens to produce, so two of them could otherwise deadlock.
+/// Call it before the first write to `cves`; readers are not affected.
+pub(crate) async fn lock_catalogue(tx: &mut Transaction<'_, Postgres>) -> DbResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('cves'))")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// Replace the KEV flag set with a complete catalog.
 pub async fn apply_kev(
     tx: &mut Transaction<'_, Postgres>,
@@ -251,6 +262,7 @@ pub async fn apply_kev(
         .execute(&mut **tx)
         .await?;
     }
+    lock_catalogue(tx).await?;
     sqlx::query(
         "INSERT INTO cves (id, description) SELECT cve, description FROM kev_in \
          ON CONFLICT (id) DO NOTHING",
@@ -344,6 +356,7 @@ pub async fn apply_epss(
         .execute(&mut **tx)
         .await?;
     }
+    lock_catalogue(tx).await?;
     let new_cves =
         sqlx::query("INSERT INTO cves (id) SELECT cve FROM epss_in ON CONFLICT (id) DO NOTHING")
             .execute(&mut **tx)
@@ -467,6 +480,7 @@ pub async fn apply_nvd(
     .bind(records.iter().map(|r| json_list(r.cpes)).collect::<Vec<_>>())
     .execute(&mut **tx)
     .await?;
+    lock_catalogue(tx).await?;
     let new_cves =
         sqlx::query("INSERT INTO cves (id) SELECT cve FROM nvd_in ON CONFLICT (id) DO NOTHING")
             .execute(&mut **tx)
@@ -670,6 +684,7 @@ pub async fn apply_osv(
 
     // Advisory-only CVEs (not yet in NVD/KEV) still get a catalogue row so
     // their detail page and history work; NVD fills in the rest later.
+    lock_catalogue(tx).await?;
     sqlx::query(
         "INSERT INTO cves (id, sources) \
          SELECT DISTINCT c, ARRAY[$1] FROM osv_changed x JOIN osv_in i ON i.id = x.id, unnest(i.cve_ids) c \
@@ -708,11 +723,14 @@ pub async fn apply_osv(
         .await?;
     }
 
+    // Sorted like the advisories of an inventory report, which can arrive at
+    // the same time and must lock the rows in the same order.
     sqlx::query(
         "INSERT INTO vendor_advisories (id, kind, severity, source, summary, details, url, published_at, \
            modified_at, withdrawn_at, cve_ids) \
          SELECT i.id, 'security', i.severity, $1, i.summary, i.details, i.url, i.published, i.modified, \
            i.withdrawn, i.cve_ids FROM osv_in i JOIN osv_changed x ON x.id = i.id \
+         ORDER BY i.id COLLATE \"C\" \
          ON CONFLICT (id) DO UPDATE SET \
            kind = CASE WHEN vendor_advisories.kind = 'unknown' THEN 'security' ELSE vendor_advisories.kind END, \
            severity = COALESCE(EXCLUDED.severity, vendor_advisories.severity), source = EXCLUDED.source, \
