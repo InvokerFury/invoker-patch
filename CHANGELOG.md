@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- Custom roles can be created, edited and deleted on the Roles page.
+
 ## [0.1.0] - 2026-12-22
 
 First release.

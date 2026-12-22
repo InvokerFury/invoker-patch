@@ -55,6 +55,12 @@ pub struct Role {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PermissionInfo {
+    pub code: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct AuditRecord {
     pub id: i64,
     pub occurred_at: String,
