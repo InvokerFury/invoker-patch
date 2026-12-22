@@ -6,6 +6,11 @@
 #       --ca-fingerprint <sha256 shown when the token was created> \
 #       [--release-key <base64 public release key>]   # enables self-update
 #
+# Replace the program and the systemd units of an enrolled host, which keeps
+# its identity and configuration:
+#
+#   sudo ./install-agent.sh --upgrade --binary ./invoker-agent
+#
 # The token is read from the environment so it does not show up in `ps`
 # or shell history. Nothing is downloaded by this script.
 set -eu
@@ -15,12 +20,14 @@ SERVER=""
 FINGERPRINT=""
 API_CA=""
 RELEASE_KEYS=""
+UPGRADE=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --binary) BINARY="$2"; shift 2 ;;
         --server) SERVER="$2"; shift 2 ;;
         --ca-fingerprint) FINGERPRINT="$2"; shift 2 ;;
         --api-ca-file) API_CA="$2"; shift 2 ;;
+        --upgrade) UPGRADE=yes; shift ;;
         --release-key) RELEASE_KEYS="$RELEASE_KEYS $2"; shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -29,9 +36,14 @@ done
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 [ -n "$BINARY" ] && [ -x "$BINARY" ] || { echo "--binary must point to the invoker-agent executable" >&2; exit 2; }
 "$BINARY" --version >/dev/null 2>&1 || { echo "$BINARY does not run on this host ($(uname -m)); use the invoker-agent build for this processor" >&2; exit 1; }
-[ -n "$SERVER" ] || { echo "--server is required" >&2; exit 2; }
-[ -n "$FINGERPRINT" ] || { echo "--ca-fingerprint is required" >&2; exit 2; }
-[ -n "${INVOKER_ENROLL_TOKEN:-}" ] || { echo "set INVOKER_ENROLL_TOKEN" >&2; exit 2; }
+if [ -n "$UPGRADE" ]; then
+    [ -z "$SERVER$FINGERPRINT$API_CA" ] || { echo "--upgrade keeps the enrollment; leave out --server, --ca-fingerprint and --api-ca-file" >&2; exit 2; }
+    [ -f /etc/invoker-agent/agent.toml ] || { echo "no agent is installed on this host; run without --upgrade" >&2; exit 2; }
+else
+    [ -n "$SERVER" ] || { echo "--server is required" >&2; exit 2; }
+    [ -n "$FINGERPRINT" ] || { echo "--ca-fingerprint is required" >&2; exit 2; }
+    [ -n "${INVOKER_ENROLL_TOKEN:-}" ] || { echo "set INVOKER_ENROLL_TOKEN" >&2; exit 2; }
+fi
 for k in $RELEASE_KEYS; do
     printf '%s' "$k" | grep -Eq '^[A-Za-z0-9+/]{43}=$' || { echo "--release-key must be a base64 Ed25519 public key" >&2; exit 2; }
 done
@@ -51,6 +63,13 @@ if [ -n "$RELEASE_KEYS" ]; then
     else
         printf 'release_keys = [%s]\n' "$list" >> /etc/invoker-agent/agent.toml
     fi
+fi
+
+if [ -n "$UPGRADE" ]; then
+    systemctl daemon-reload
+    systemctl restart invoker-agent
+    systemctl --no-pager --lines=5 status invoker-agent || true
+    exit 0
 fi
 
 set -- --server "$SERVER" --ca-fingerprint "$FINGERPRINT"
