@@ -47,7 +47,7 @@ impl Scope {
 }
 
 #[component]
-fn ScopeFilters(scope: Scope) -> impl IntoView {
+fn ScopeFilters(scope: Scope, #[prop(optional)] labelled: bool) -> impl IntoView {
     let groups = LocalResource::new(|| async {
         api::get::<Vec<HostGroup>>("/host-groups")
             .await
@@ -80,9 +80,12 @@ fn ScopeFilters(scope: Scope) -> impl IntoView {
         );
         o
     });
-    view! {
-        <FilterDropdown label="Group" value=scope.group options=group_options/>
-        <FilterDropdown label="Environment" value=scope.environment options=environment_options/>
+    let group = view! { <FilterDropdown label="Group" value=scope.group options=group_options/> };
+    let environment = view! { <FilterDropdown label="Environment" value=scope.environment options=environment_options/> };
+    if labelled {
+        view! { <label>"Group"{group}</label><label>"Environment"{environment}</label> }.into_any()
+    } else {
+        view! { {group}{environment} }.into_any()
     }
 }
 
@@ -109,7 +112,7 @@ fn summary_tiles(s: &ComplianceSummary) -> impl IntoView + use<> {
     let when = |n: i64, tone: &'static str| if n > 0 { tone } else { "" };
     let hours = s.mean_days_to_remediate_90d;
     view! {
-        <div class="tiles">
+        <div class="tiles eight">
             <StatCard icon="shield-check" label="Overall compliance" value=s.compliance_percent.map(|p| format!("{p:.1}%")) tone=tone
                 hint=format!("{} of {} assessed hosts", s.hosts_compliant, s.hosts_assessed)
                 title="Assessed hosts with no open finding past its remediation target"/>
@@ -494,7 +497,7 @@ pub fn ReportsPage() -> impl IntoView {
                         ("", "Any result"), ("verified", "Verified"), ("failed", "Failed"),
                         ("verification_failed", "Verification failed"), ("timed_out", "Timed out"), ("cancelled", "Cancelled")])/></label>
                 </Show>
-                <div class="pair"><ScopeFilters scope=scope/></div>
+                <ScopeFilters scope=scope labelled=true/>
             </div>
             <div class="page-actions">
                 <a class="button primary" href=move || href("csv") download=""><Icon name="download" class="icon sm"/>"Export CSV"</a>

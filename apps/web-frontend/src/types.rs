@@ -775,12 +775,6 @@ pub struct AlertEvent {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct OpenCount {
-    pub severity: String,
-    pub count: i64,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Channel {
     pub id: String,
     pub name: String,

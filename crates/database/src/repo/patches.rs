@@ -259,7 +259,7 @@ pub async fn list(
         .map(crate::like_pattern);
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {JOB_COLS} WHERE ($1::text IS NULL OR j.status = $1) \
-           AND ($2::text IS NULL OR j.name ILIKE $2) \
+           AND ($2::text IS NULL OR j.name ILIKE $2 OR j.id::text ILIKE $2) \
          ORDER BY j.created_at DESC LIMIT $3 OFFSET $4"
     )))
     .bind(status)
@@ -270,7 +270,7 @@ pub async fn list(
     .await?;
     let total: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM patch_jobs WHERE ($1::text IS NULL OR status = $1) \
-           AND ($2::text IS NULL OR name ILIKE $2)",
+           AND ($2::text IS NULL OR name ILIKE $2 OR id::text ILIKE $2)",
     )
     .bind(status)
     .bind(&pattern)

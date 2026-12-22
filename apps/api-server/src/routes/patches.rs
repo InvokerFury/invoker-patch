@@ -79,7 +79,13 @@ pub async fn list(
         return Err(ApiError::validation("unknown status"));
     }
     Ok(Json(
-        patches::list(&state.pool, filter.status.as_deref(), filter.search.as_deref(), page).await?,
+        patches::list(
+            &state.pool,
+            filter.status.as_deref(),
+            filter.search.as_deref(),
+            page,
+        )
+        .await?,
     ))
 }
 

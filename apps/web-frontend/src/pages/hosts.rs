@@ -7,10 +7,10 @@ use leptos_router::hooks::{use_navigate, use_params_map, use_query_map};
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
 use crate::components::{
-    ConfirmDialog, DataTable, EmptyState, FilterCheck, FilterDropdown, Icon, Menu, PageHeader,
-    Pager, SearchInput, SortTh, StatCard, TabNavigation, ago, badge, capital, error_box, humanize,
-    loading_block, loading_rows, options, severity_badge, stat_skeletons, table_rows, thousands,
-    use_shell, use_toasts,
+    ConfirmDialog, DataTable, DetailPanel, EmptyState, FilterCheck, FilterDropdown, Icon, Menu,
+    PageHeader, Pager, SearchInput, SortTh, StatCard, TabNavigation, ago, badge, capital,
+    error_box, humanize, loading_block, options, severity_badge, stat_skeletons, table_rows,
+    thousands, use_shell, use_toasts,
 };
 use crate::pages::integrations::ExternalTab;
 use crate::pages::vulns::{VulnerabilitiesTab, host_risk_cell};
@@ -349,8 +349,8 @@ pub fn HostsPage() -> impl IntoView {
                 <SortTh sort=sort offset=offset key="security" label="Security"/>
                 {show_risk.then(|| view! { <SortTh sort=sort offset=offset key="risk" label="Risk" class="hide-md"/> })}
                 <th scope="col" class="hide-md">"Reboot"</th>
-                <SortTh sort=sort offset=offset key="last_seen" label="Last heartbeat"/>
-                <SortTh sort=sort offset=offset key="last_inventory" label="Last inventory" class="hide-lg"/>
+                <SortTh sort=sort offset=offset key="last_seen" label="Heartbeat"/>
+                <SortTh sort=sort offset=offset key="last_inventory" label="Inventory" class="hide-lg"/>
                 <th scope="col"><span class="sr-only">"Actions"</span></th>
             </tr></thead>
             <tbody>
@@ -917,7 +917,11 @@ pub fn HostGroupsPage() -> impl IntoView {
     let session = use_session();
     let can_write = session.can("hosts.write");
     let err = RwSignal::new(None::<String>);
-    let notice = RwSignal::new(None::<String>);
+    let toasts = use_toasts();
+    let adding = RwSignal::new(false);
+    let picking = RwSignal::new(false);
+    let deleting = RwSignal::new(false);
+    let doomed = RwSignal::new(None::<HostGroup>);
     let reload = RwSignal::new(0u32);
     let groups = LocalResource::new(move || {
         reload.track();
@@ -946,7 +950,9 @@ pub fn HostGroupsPage() -> impl IntoView {
             serde_json::json!({"name": name.get().trim(), "description": description.get().trim()});
         spawn_local(async move {
             match api::post::<HostGroup, _>("/host-groups", &body).await {
-                Ok(_) => {
+                Ok(g) => {
+                    toasts.ok(format!("Created {}.", g.name));
+                    adding.set(false);
                     name.set(String::new());
                     description.set(String::new());
                     reload.update(|n| *n += 1);
@@ -956,7 +962,6 @@ pub fn HostGroupsPage() -> impl IntoView {
         });
     };
     let remove = move |g: HostGroup| {
-        err.set(None);
         spawn_local(async move {
             match api::send::<serde_json::Value, ()>(
                 "DELETE",
@@ -974,7 +979,7 @@ pub fn HostGroupsPage() -> impl IntoView {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    notice.set(Some(if disabled.is_empty() {
+                    toasts.ok(if disabled.is_empty() {
                         format!("Deleted group {}.", g.name)
                     } else {
                         format!(
@@ -982,10 +987,10 @@ pub fn HostGroupsPage() -> impl IntoView {
                             g.name,
                             disabled.join(", ")
                         )
-                    }));
+                    });
                     reload.update(|n| *n += 1);
                 }
-                Err(e) => err.set(Some(e.message)),
+                Err(e) => toasts.error(e.message),
             }
         });
     };
@@ -998,7 +1003,9 @@ pub fn HostGroupsPage() -> impl IntoView {
             .map(|h| h.id)
             .collect();
         members.set(ids);
+        filter.set(String::new());
         editing.set(Some(g));
+        picking.set(true);
     };
     let save_members = move |_| {
         let Some(g) = editing.get_untracked() else {
@@ -1014,11 +1021,11 @@ pub fn HostGroupsPage() -> impl IntoView {
             .await
             {
                 Ok(g) => {
-                    notice.set(Some(format!("{} now has {} hosts.", g.name, g.host_count)));
-                    editing.set(None);
+                    toasts.ok(format!("{} now has {} hosts.", g.name, g.host_count));
+                    picking.set(false);
                     reload.update(|n| *n += 1);
                 }
-                Err(e) => err.set(Some(e.message)),
+                Err(e) => toasts.error(e.message),
             }
         });
     };
@@ -1026,78 +1033,67 @@ pub fn HostGroupsPage() -> impl IntoView {
     view! {
         <PageHeader title="Host groups" subtitle="Groups organise hosts for filters, reports and alert routing. A host can be in several groups.">
             <a class="button" href="/hosts">"All hosts"</a>
+            {can_write.then(|| view! { <button type="button" on:click=move |_| adding.set(true)><Icon name="plus" class="icon sm"/>"New group"</button> })}
         </PageHeader>
-        <ErrorBanner err=err/>
-        {move || notice.get().map(|m| view! { <p class="notice" role="status">{m}</p> })}
-        <div class="table-card"><div class="table-scroll"><table>
+        <DataTable label="Host groups">
             <thead><tr><th scope="col">"Group"</th><th scope="col">"Description"</th><th scope="col">"Hosts"</th>
                 <th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
             <tbody>
-                {move || groups.get().map_or_else(|| loading_rows(4), |r| match r {
-                    Err(e) => view! { <tr><td colspan="4">{error_box(&e)}</td></tr> }.into_any(),
-                    Ok(gs) if gs.is_empty() => view! { <tr><td colspan="4"><EmptyState icon="search" title="No groups yet."/></td></tr> }.into_any(),
-                    Ok(gs) => gs.into_iter().map(|g| {
-                        let href = format!("/hosts?group={}", g.id);
-                        let (g1, g2) = (g.clone(), g.clone());
-                        view! {
-                            <tr>
-                                <td><a href=href>{g.name.clone()}</a></td>
-                                <td>{g.description.clone()}</td>
-                                <td>{g.host_count}</td>
-                                <td class="nowrap">{can_write.then(|| view! {
-                                    <button class="ghost small" on:click=move |_| edit(g1.clone())>"Members"</button>
-                                    <button class="ghost small" on:click=move |_| remove(g2.clone())>"Delete"</button>
-                                })}</td>
-                            </tr>
-                        }
-                    }).collect_view().into_any(),
+                {move || table_rows(groups.get(), 4, "No groups yet.", move |g| {
+                    let (g1, g2) = (g.clone(), g.clone());
+                    view! {
+                        <tr>
+                            <td><a href=format!("/hosts?group={}", g.id)>{g.name.clone()}</a></td>
+                            <td class="desc">{g.description.clone()}</td>
+                            <td class="tnum">{g.host_count}</td>
+                            <td class="right"><div class="row-actions">{can_write.then(|| view! {
+                                <button type="button" class="ghost small" on:click=move |_| edit(g1.clone())>"Members"</button>
+                                <button type="button" class="ghost small" on:click=move |_| { doomed.set(Some(g2.clone())); deleting.set(true); }>"Delete"</button>
+                            })}</div></td>
+                        </tr>
+                    }
                 })}
             </tbody>
-        </table></div></div>
-        {move || editing.get().map(|g| view! {
-            <section class="card">
-                <h2>{format!("Members of {}", g.name)}</h2>
-                <div class="toolbar">
-                    <input type="search" placeholder="Filter hosts" aria-label="Filter hosts"
-                        on:input=move |e| filter.set(event_target_value(&e))/>
-                    <span class="muted">{move || format!("{} selected", members.with(Vec::len))}</span>
-                </div>
-                <div class="check-list">
-                    {move || {
-                        let f = filter.get().to_lowercase();
-                        hosts.get().unwrap_or_default().into_iter()
-                            .filter(|h| f.is_empty() || h.hostname.to_lowercase().contains(&f))
-                            .map(|h| {
-                                let (a, b) = (h.id.clone(), h.id.clone());
-                                view! {
-                                    <label class="check"><input type="checkbox"
-                                        prop:checked=move || members.with(|xs| xs.contains(&a))
-                                        on:change=move |_| members.update(|xs| {
-                                            if let Some(i) = xs.iter().position(|x| *x == b) { xs.remove(i); } else { xs.push(b.clone()); }
-                                        })/>{h.hostname.clone()}
-                                        {h.environment.clone().map(|e| view! { <span class="tag env">{e}</span> })}
-                                    </label>
-                                }
-                            }).collect_view()
-                    }}
-                </div>
-                <div class="form-row">
-                    <button on:click=save_members>"Save members"</button>
-                    <button class="ghost" on:click=move |_| editing.set(None)>"Cancel"</button>
-                </div>
-            </section>
-        })}
-        <Show when=move || can_write>
-            <section class="card">
-                <h2>"New group"</h2>
-                <form on:submit=create class="form-row">
-                    <label>"Name" <input required maxlength="64" placeholder="Web tier"
-                        prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/></label>
-                    <label>"Description" <input maxlength="500" placeholder="Optional"
-                        prop:value=move || description.get() on:input=move |e| description.set(event_target_value(&e))/></label>
-                    <button type="submit">"Create group"</button>
-                </form>
-            </section>
-        </Show>
+        </DataTable>
+        <ConfirmDialog open=deleting title="Delete this group?" confirm="Delete group" danger=true
+            on_confirm=move |()| if let Some(g) = doomed.get_untracked() { remove(g) }>
+            <p>{move || doomed.get().map(|g| g.name)}": its hosts stay enrolled. Alert rules limited to this group are disabled."</p>
+        </ConfirmDialog>
+        <DetailPanel open=picking title=Signal::derive(move || editing.get().map(|g| format!("Members of {}", g.name)).unwrap_or_default())>
+            <div class="toolbar">
+                <SearchInput value=filter placeholder="Filter hosts"/>
+                <span class="muted">{move || format!("{} selected", members.with(Vec::len))}</span>
+            </div>
+            <div class="check-list">
+                {move || {
+                    let f = filter.get().to_lowercase();
+                    hosts.get().unwrap_or_default().into_iter()
+                        .filter(|h| f.is_empty() || h.hostname.to_lowercase().contains(&f))
+                        .map(|h| {
+                            let (a, b) = (h.id.clone(), h.id.clone());
+                            view! {
+                                <label class="check"><input type="checkbox"
+                                    prop:checked=move || members.with(|xs| xs.contains(&a))
+                                    on:change=move |_| members.update(|xs| {
+                                        if let Some(i) = xs.iter().position(|x| *x == b) { xs.remove(i); } else { xs.push(b.clone()); }
+                                    })/>{h.hostname.clone()}
+                                    {h.environment.clone().map(|e| view! { <span class="tag env">{e}</span> })}
+                                </label>
+                            }
+                        }).collect_view()
+                }}
+            </div>
+            <button type="button" on:click=save_members>"Save members"</button>
+        </DetailPanel>
+        <DetailPanel open=adding title="New host group">
+            <ErrorBanner err=err/>
+            <form on:submit=create class="form-grid">
+                <label>"Name"<input required maxlength="64" placeholder="Web tier"
+                    prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/></label>
+                <label>"Description"<input maxlength="500" placeholder="Optional"
+                    prop:value=move || description.get() on:input=move |e| description.set(event_target_value(&e))/></label>
+                <div><button type="submit">"Create group"</button></div>
+            </form>
+        </DetailPanel>
     }
 }

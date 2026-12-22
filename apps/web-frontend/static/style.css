@@ -93,7 +93,7 @@ pre { background: var(--bg-deep); border: 1px solid var(--border); border-radius
 .collapsed .nav-item { justify-content: center; padding: .4rem; }
 .collapsed .nav-item .count { position: absolute; top: 1px; right: 1px; height: .95rem; min-width: .95rem; padding: 0 .2rem; font-size: .6rem; }
 .collapsed .collapse .icon { transform: rotate(180deg); }
-.topbar { position: sticky; top: 0; z-index: 30; display: flex; gap: .75rem; align-items: center; height: var(--topbar-h); padding: 0 1.5rem; background: var(--bg-deep); border-bottom: 1px solid var(--border); }
+.topbar { position: sticky; top: 0; z-index: 30; display: flex; gap: .75rem; align-items: center; height: var(--topbar-h); padding: 0 1.5rem 0 1.9rem; background: var(--bg-deep); border-bottom: 1px solid var(--border); }
 .topbar .spacer { flex: 1; }
 .crumbs { display: flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .86rem; min-width: 0; flex: 0 1 auto; }
 .crumbs a { color: var(--muted); } .crumbs a:hover { color: var(--text); }
@@ -179,7 +179,7 @@ td.error { display: table-cell; background: none; border: 0; border-bottom: 1px 
 
 /* ---------------------------------------------------------------- tables */
 .table-card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; margin-bottom: 1.1rem; box-shadow: var(--shadow); }
-.table-scroll { overflow-x: auto; scrollbar-width: thin; }
+.table-scroll { position: relative; overflow-x: auto; scrollbar-width: thin; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: .6rem .9rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
 th { font-weight: 600; font-size: .74rem; letter-spacing: .03em; color: var(--muted); background: var(--raised); white-space: nowrap; }
@@ -231,7 +231,7 @@ ul.refs { padding-left: 1.2rem; overflow-wrap: anywhere; margin: 0; }
 .card-head .more { font-size: .82rem; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--gap); margin-bottom: 1.1rem; }
 .grid > .card { margin-bottom: 0; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(178px, 1fr)); gap: .85rem; margin-bottom: 1.1rem; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(178px, 1fr)); gap: .85rem; margin-bottom: 1.1rem; }
 .tile { display: flex; align-items: center; gap: .85rem; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: .9rem 1rem; min-height: 82px; color: var(--text); box-shadow: var(--shadow); transition: border-color var(--t), background var(--t); min-width: 0; }
 a.tile:hover { border-color: var(--border-strong); background: var(--raised); text-decoration: none; }
 .tile .ic { display: flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 10px; flex: none; background: color-mix(in srgb, var(--c, var(--muted)) 14%, transparent); color: var(--ct, var(--text-2)); }
@@ -473,3 +473,20 @@ td .unread-dot { display: inline-block; margin: 0 .55rem 1px 0; }
 .int-card .top .grow { flex: 1; min-width: 0; } .int-card .top h2 { overflow-wrap: anywhere; }
 .login h1.brand { font-size: 1.15rem; } .login p { margin: 0 0 .5rem; }
 select.small { min-height: 30px; padding: .15rem .4rem; font-size: .8rem; margin-top: .35rem; }
+/* Seven cards sit four and three across, eight sit four and four. */
+@media (min-width: 1001px) {
+  .tiles.seven { grid-template-columns: repeat(12, minmax(0, 1fr)); } .tiles.seven .tile { grid-column: span 3; } .tiles.seven .tile:nth-child(n + 5) { grid-column: span 4; }
+  .tiles.eight { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+.card h3:not(:first-child) { margin-top: 1rem; }
+/* The host list has the most columns, so its cells sit closer together. */
+table[aria-label="Hosts"] th, table[aria-label="Hosts"] td { padding-left: .55rem; padding-right: .55rem; }
+table[aria-label="Hosts"] th:first-child, table[aria-label="Hosts"] td:first-child { padding-left: .9rem; }
+.table-card td:first-child:not(.sel):not([colspan]) { min-width: 8.5rem; }
+@media (max-width: 1000px) { .gsearch kbd { display: none; } }
+@media (min-width: 721px) and (max-width: 1000px) { .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } .report-kinds { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 720px) {
+  .dash { display: flex; flex-direction: column; }
+  .tiles .tile:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .clip2 { min-width: 14rem; }
+}

@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
 use crate::components::{
-    ConfirmDialog, DataTable, DetailPanel, FilterCheck, FilterDropdown, Icon, PageHeader, Pager,
-    SearchInput, StatCard, ago, alert_href, badge, capital, humanize, kev_badge, options,
-    severity_badge, stat_skeletons, table_rows, thousands, use_shell, use_toasts,
+    ConfirmDialog, DataTable, DetailPanel, FilterCheck, FilterDropdown, Icon, Pager, SearchInput,
+    StatCard, ago, alert_href, badge, capital, humanize, kev_badge, options, severity_badge,
+    stat_skeletons, table_rows, thousands, use_shell, use_toasts,
 };
 use crate::pages::short_time;
 use crate::types::{
@@ -46,6 +46,9 @@ fn SubNav(subtitle: &'static str, #[prop(optional)] children: Option<Children>) 
 /// An alert kind such as `host.end_of_life` in words.
 fn kind_label(kind: &str) -> String {
     capital(&humanize(kind).replace('.', ": "))
+        .replace("kev", "KEV")
+        .replace("epss", "EPSS")
+        .replace("sla", "SLA")
 }
 
 fn alert_state(a: &AlertEvent) -> AnyView {

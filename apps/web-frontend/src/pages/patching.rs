@@ -353,6 +353,7 @@ fn NewJobForm() -> impl IntoView {
                                     <input type="checkbox" prop:checked=move || chosen.with(|c| c.contains(&id))
                                         on:change=move |_| toggle(id2.clone())/>
                                     <span class="grow">{h.hostname.clone()}" "<span class="muted small">{h.os_name.clone()}</span></span>
+                                    {(h.updates_state.as_deref() != Some("ok")).then(|| badge("badge", "Updates not reported"))}
                                     {(h.security_update_count > 0).then(|| badge("badge warn", format!("{} security", h.security_update_count)))}
                                 </label>
                             }
@@ -691,7 +692,7 @@ pub fn PatchJobPage() -> impl IntoView {
                             <dl>
                                 <dt>"Order"</dt><dd>{format!("{}, then batches of {}", plural(j.canary_count.into(), "canary host"), j.batch_size)}</dd>
                                 <dt>"Hosts at once"</dt><dd>{j.max_parallel}</dd>
-                                <dt>"Stops after"</dt><dd>{format!("more than {}", plural(j.max_failures.into(), "failure"))}</dd>
+                                <dt>"Stops after"</dt><dd>{match j.max_failures { 0 => "the first failure".to_owned(), n => format!("more than {}", plural(n.into(), "failure")) }}</dd>
                                 <dt>"Time-out"</dt><dd>{format!("{} minutes per host", j.apply_timeout_minutes)}</dd>
                                 <dt>"Reboot"</dt><dd>{if needs_reboot {
                                     match j.reboot_authorized_by_name.clone() {
@@ -756,11 +757,10 @@ fn action_badge(action: &str) -> AnyView {
     badge(class, capital(&humanize(action)))
 }
 
-/// Rows of `(action, package, arch, from, to)`.
-fn change_table(
-    label: &'static str,
-    rows: Vec<(String, String, String, Option<String>, Option<String>)>,
-) -> AnyView {
+/// `(action, package, arch, from, to)`.
+type ChangeRow = (String, String, String, Option<String>, Option<String>);
+
+fn change_table(label: &'static str, rows: Vec<ChangeRow>) -> AnyView {
     view! {
         <DataTable label=label>
             <thead><tr><th scope="col">"Package"</th><th scope="col">"Action"</th><th scope="col">"From"</th><th scope="col">"To"</th></tr></thead>

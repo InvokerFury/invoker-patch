@@ -176,9 +176,10 @@ fn stats(f: &FleetOverview, live: Option<(i64, i64, i64)>) -> AnyView {
         None => (None, None, None),
     };
     let tone = |v: Option<i64>, t: &'static str| if v.unwrap_or(0) > 0 { t } else { "" };
-    let security_hint = (f.update_error + f.update_unknown > 0)
-        .then(|| format!("{} not reporting", f.update_error + f.update_unknown))
-        .unwrap_or_else(|| "across all hosts".into());
+    let security_hint = match f.update_error + f.update_unknown {
+        0 => "across all hosts".to_owned(),
+        n => format!("{n} not reporting"),
+    };
     let vulnerable_hint = if f.never_assessed > 0 {
         format!("{} not assessed", f.never_assessed)
     } else {
@@ -403,7 +404,15 @@ fn RecentCollection(tick: RwSignal<u32>) -> impl IntoView {
             }.into_any(), |h| view! {
                 <div class="grow">
                     <a class="line" href=format!("/hosts/{}", h.id)>{h.hostname.clone()}</a>
-                    <span class="muted small line">{format!("{} packages · {} updates", thousands(h.package_count.into()), thousands(h.update_count.into()))}</span>
+                    <span class="muted small line">{format!(
+                        "{} packages · {}",
+                        thousands(h.package_count.into()),
+                        if h.updates_state.as_deref() == Some("ok") {
+                            format!("{} updates", thousands(h.update_count.into()))
+                        } else {
+                            "updates not reported".to_owned()
+                        },
+                    )}</span>
                 </div>
                 <span class="muted small">{ago(h.last_inventory_at.as_deref())}</span>
             })}

@@ -11,9 +11,8 @@ use crate::api;
 use crate::app::use_session;
 use crate::components::{
     DataTable, EmptyState, FilterCheck, FilterDropdown, Icon, PageHeader, Pager, SearchInput,
-    SortTh, StatCard, ago, badge, capital, error_box, humanize, kev_badge, loading_block,
-    loading_rows, options, relative, severity_badge, stat_skeletons, table_rows, thousands,
-    use_shell, use_toasts,
+    SortTh, StatCard, ago, badge, capital, error_box, humanize, kev_badge, loading_block, options,
+    relative, severity_badge, stat_skeletons, table_rows, thousands, use_shell, use_toasts,
 };
 use crate::pages::short_time;
 use crate::types::{

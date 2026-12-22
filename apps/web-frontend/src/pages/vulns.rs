@@ -13,8 +13,7 @@ use crate::app::use_session;
 use crate::components::{
     DataTable, EmptyState, FilterCheck, FilterDropdown, HBar, HBars, Icon, PageHeader, Pager,
     SearchInput, Segmented, SortTh, StatCard, ago, badge, capital, error_box, humanize, kev_badge,
-    loading_rows, options, severity_badge, stat_skeletons, table_rows, thousands, use_shell,
-    use_toasts,
+    loading_rows, options, severity_badge, stat_skeletons, table_rows, thousands, use_toasts,
 };
 use crate::pages::dashboard::remediation_badge;
 use crate::pages::{distro_options, short_time};
@@ -177,7 +176,7 @@ fn summary_view(s: &VulnSummary) -> AnyView {
         format!("{} assessed", s.hosts_assessed)
     };
     view! {
-        <div class="tiles">
+        <div class="tiles seven">
             <StatCard icon="shield-alert" label="Critical CVEs" value=n(s.critical) tone=tone(s.critical, "bad") href="/vulnerabilities?severity=critical"/>
             <StatCard icon="alert" label="High CVEs" value=n(s.high) tone=tone(s.high, "high") href="/vulnerabilities?severity=high"/>
             <StatCard icon="alert" label="Medium CVEs" value=n(s.medium) tone=tone(s.medium, "warn") href="/vulnerabilities?severity=medium"/>

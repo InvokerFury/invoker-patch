@@ -12,7 +12,6 @@ use crate::components::{
     ConfirmDialog, DataTable, DetailPanel, EmptyState, FilterDropdown, Icon, PageHeader, Pager,
     SearchInput, ago, badge, capital, error_box, loading_block, options, table_rows, use_toasts,
 };
-use crate::pages::short_time;
 use crate::types::{
     Channel, ExternalContext, ExternalEvent, Host, HostLink, Integration, IntegrationHost,
     IntegrationTest, Page, availability_class, severity_class,
@@ -312,7 +311,7 @@ pub fn IntegrationsPage() -> impl IntoView {
                     <button type="button" class="ghost small" on:click=move |_| { selected.set(which.clone()); hosts_open.set(true); }>"Hosts"</button>
                     {can_write().then(|| view! {
                         <button type="button" class="ghost small" on:click=move |_| test(test_id.clone())>"Test"</button>
-                        <button type="button" class="ghost small" on:click=move |_| sync(sync_id.clone())>"Sync now"</button>
+                        <button type="button" class="ghost small" on:click=move |_| sync(sync_id.clone())>"Sync"</button>
                         <button type="button" class="ghost small" on:click=move |_| edit(i2.clone())>"Configure"</button>
                         <button type="button" class="ghost small" on:click=move |_| { doomed.set(which2.clone()); deleting.set(true); }>"Delete"</button>
                     })}

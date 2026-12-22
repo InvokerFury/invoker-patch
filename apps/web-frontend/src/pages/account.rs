@@ -193,7 +193,7 @@ pub fn AccountPage() -> impl IntoView {
                             <td><strong>{t.name.clone()}</strong><div class="muted small"><code>{t.token_prefix.clone()}"…"</code></div></td>
                             <td class="desc"><div class="tags">{t.permissions.iter().map(|p| view! { <span class="tag">{p.clone()}</span> }).collect_view()}</div></td>
                             <td>{if !active { badge("badge bad", "Revoked") } else if expired { badge("badge", "Expired") } else { badge("badge ok", "Active") }}</td>
-                            <td>{t.expires_at.as_deref().map(|e| crate::pages::short_time(e)).unwrap_or_else(|| "Never".into())}</td>
+                            <td>{t.expires_at.as_deref().map(crate::pages::short_time).unwrap_or_else(|| "Never".into())}</td>
                             <td>{ago(t.last_used_at.as_deref())}</td>
                             <td class="right">{active.then(|| view! {
                                 <button type="button" class="ghost small" on:click=move |_| { doomed.set(which.clone()); revoking.set(true); }>"Revoke"</button>
