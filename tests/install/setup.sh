@@ -8,7 +8,7 @@
 #
 # Expects in $ART: invoker-api, invoker-worker, invoker-agent, web/
 set -euo pipefail
-[ "${INVOKER_THROWAWAY_MACHINE:-}" = yes ] || { echo "refusing: set INVOKER_THROWAWAY_MACHINE=yes on a disposable machine" >&2; exit 1; }
+[ "${THROWAWAY_MACHINE:-}" = yes ] || { echo "refusing: set THROWAWAY_MACHINE=yes on a disposable machine" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 ART=$(realpath "${ART:?directory with the built files}")
 ROOT=$(realpath "$(dirname "$0")/../..")

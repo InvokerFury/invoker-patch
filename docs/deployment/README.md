@@ -32,7 +32,13 @@ a health check on `/health/ready`. Migrations run automatically at start-up.
    `INVOKER_DATABASE__URL=postgres://invoker:<password>@localhost/invoker`
 6. Install `deploy/systemd/invoker-api.service` to `/etc/systemd/system/`, then
    `systemctl daemon-reload && systemctl enable --now invoker-api`.
-7. `invoker-api --config /etc/invoker/config.toml create-admin --username admin` (password on stdin).
+7. Create the first administrator. The command needs the database address from `invoker.env`, so run
+   this in a root shell (password on stdin):
+
+   ```sh
+   (set -a; . /etc/invoker/invoker.env; set +a
+    invoker-api --config /etc/invoker/config.toml create-admin --username admin < password-file)
+   ```
 8. Install `deploy/systemd/invoker-worker.service` and `systemctl enable --now invoker-worker`.
    The worker needs outbound HTTPS to the intelligence feeds (or internal mirrors, see
    [CVE intelligence](../operations/cve-intelligence.md)). Set `HTTPS_PROXY` in
