@@ -257,7 +257,7 @@ agent, lihat [agent.md](agent.md#uninstall).
 | Dashboard tidak terbuka dari mesin lain | Periksa namanya dengan `ping`, dan TCP 443 di firewall atau security group. |
 | Agent gagal mendaftar karena sertifikat | Berikan `ca.pem` yang benar lewat `--api-ca-file`, dan pakai nama yang persis sama dengan `--domain`. |
 | Host terdaftar tetapi tetap offline | TCP 8443 terblokir atau lewat proxy TLS. Uji dengan `nc -vz patch.example.com 8443`, lalu baca `journalctl -u invoker-agent`. |
-| Sumber CVE berstatus `failed` | Worker mencoba lagi sendiri, pertama setelah 5 menit. Dua sumber bisa saling mengunci saat pemuatan pertama, jadi satu kegagalan di awal itu wajar. Kalau terus gagal, periksa akses HTTPS ke internet dan log worker. |
+| Sumber CVE berstatus `failed` | Worker mencoba lagi sendiri, pertama setelah 5 menit. Sampai versi 0.2.0 dua sumber bisa saling mengunci saat pemuatan pertama, jadi satu kegagalan di awal itu wajar. Kalau terus gagal, periksa akses HTTPS ke internet dan log worker. |
 | Sumber vendor gagal dengan `Read-only file system` | Instalasi Docker 0.2.0 yang dibuat tanpa script ini. Perbarui `docker-compose.yml` dari repo, supaya worker punya volume sementara. |
 | Lupa password administrator | Administrator lain bisa membuat password baru di **Users**. |
 

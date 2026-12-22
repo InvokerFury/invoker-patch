@@ -948,3 +948,79 @@ async fn oracle_elsa_sync_merges_releases_and_keeps_good_data(pool: PgPool) {
     assert_eq!(s.status, "failed");
     assert_eq!(s.consecutive_failures, 1);
 }
+
+/// Several feeds write the same CVEs at the same time on the first load. Here
+/// the second feed starts between two writes of the first one, in an order
+/// that ends in a deadlock if both may hold CVE rows.
+#[sqlx::test(migrations = "../../migrations")]
+async fn feeds_with_the_same_cves_do_not_block_each_other(pool: PgPool) {
+    async fn write(tx: &mut sqlx::PgTransaction<'_>, feed: &str, cve_ids: &[String]) {
+        let record = cves::OsvRecord {
+            id: &format!("TEST-{feed}"),
+            summary: None,
+            details: None,
+            url: None,
+            severity: None,
+            published: None,
+            modified: time::OffsetDateTime::UNIX_EPOCH,
+            withdrawn: None,
+            cve_ids,
+            packages: Vec::new(),
+        };
+        cves::apply_osv(tx, feed, &[record], false)
+            .await
+            .expect("no feed may fail");
+    }
+    let (low, high) = ("CVE-2026-1000".to_owned(), "CVE-2026-2000".to_owned());
+
+    let mut first = pool.begin().await.expect("begin");
+    write(&mut first, "first", std::slice::from_ref(&high)).await;
+    let second = tokio::spawn({
+        let (pool, both) = (pool.clone(), [low.clone(), high.clone()]);
+        async move {
+            let mut tx = pool.begin().await.expect("begin");
+            write(&mut tx, "second", &both).await;
+            tx.commit().await.expect("commit");
+        }
+    });
+    let mut waiting = false;
+    for _ in 0..200 {
+        waiting = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pid IN \
+               (SELECT pid FROM pg_stat_activity WHERE datname = current_database()))",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("locks");
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(waiting, "the second feed must wait for the first");
+    let score = cves::EpssRecord {
+        cve_id: &low,
+        epss: 0.5,
+        percentile: 0.9,
+    };
+    let day = time::OffsetDateTime::UNIX_EPOCH.date();
+    cves::apply_epss(&mut first, day, &[score], 0.1)
+        .await
+        .expect("no feed may fail");
+    first.commit().await.expect("commit");
+    second.await.expect("second feed");
+
+    let sources: Vec<(String, Vec<String>)> =
+        sqlx::query_as("SELECT id, sources FROM cves ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("cves");
+    let names = |s: &[&str]| s.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        sources,
+        [
+            (low, names(&["first_epss", "second"])),
+            (high, names(&["first", "second"])),
+        ]
+    );
+}
