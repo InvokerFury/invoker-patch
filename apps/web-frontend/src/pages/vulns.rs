@@ -6,15 +6,20 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_router::hooks::use_query_map;
 
 use crate::api;
 use crate::app::use_session;
-use crate::pages::intel::severity_badge;
-use crate::pages::short_time;
-use crate::pages::users::Pager;
+use crate::components::{
+    DataTable, EmptyState, FilterCheck, FilterDropdown, HBar, HBars, Icon, PageHeader, Pager,
+    SearchInput, Segmented, SortTh, StatCard, ago, badge, capital, error_box, humanize, kev_badge,
+    loading_rows, options, severity_badge, stat_skeletons, table_rows, thousands, use_toasts,
+};
+use crate::pages::dashboard::remediation_badge;
+use crate::pages::{distro_options, short_time};
 use crate::types::{
-    AffectedHost, Host, HostContextUpdate, HostDetail, HostGroup, HostVulnerability, Page,
-    VulnSummary,
+    AffectedHost, FleetVulnerability, Host, HostContextUpdate, HostDetail, HostGroup,
+    HostVulnerability, Page, VulnSummary,
 };
 
 const PAGE: i64 = 50;
@@ -34,7 +39,7 @@ pub fn risk_badge(level: Option<&str>, score: Option<i16>) -> AnyView {
         (Some(l), Some(s)) => {
             let cls = format!("badge risk-{l}");
             let title = format!("Platform risk {s}/100 ({l})");
-            view! { <span class=cls title=title>{s}" "{l.to_owned()}</span> }.into_any()
+            view! { <span class=cls title=title>{s}" "{capital(l)}</span> }.into_any()
         }
         _ => view! { <span class="muted" title="Not scored yet">"—"</span> }.into_any(),
     }
@@ -44,12 +49,10 @@ pub fn risk_badge(level: Option<&str>, score: Option<i16>) -> AnyView {
 pub fn host_risk_cell(h: &Host) -> AnyView {
     match h.assessment_state.as_deref() {
         None => {
-            view! { <span class="muted" title="Waiting for the first assessment">"pending"</span> }
+            view! { <span class="muted" title="Waiting for the first assessment">"Pending"</span> }
                 .into_any()
         }
-        Some("ok") if h.vulnerability_count == 0 => {
-            view! { <span class="badge ok">"none found"</span> }.into_any()
-        }
+        Some("ok") if h.vulnerability_count == 0 => badge("badge ok", "None found"),
         Some("ok") => {
             let level = level_for(h.max_risk_score);
             let crit = h.risk_critical_count;
@@ -68,8 +71,7 @@ pub fn host_risk_cell(h: &Host) -> AnyView {
         }
         Some(other) => {
             let title = h.assessment_detail.clone().unwrap_or_default();
-            view! { <span class="badge warn" title=title>{other.replace('_', " ")}</span> }
-                .into_any()
+            view! { <span class="badge warn" title=title>{humanize(other)}</span> }.into_any()
         }
     }
 }
@@ -81,17 +83,17 @@ fn epss(s: Option<f32>) -> String {
 
 fn exposure(e: Option<bool>) -> &'static str {
     match e {
-        Some(true) => "yes",
-        Some(false) => "no",
-        None => "unknown",
+        Some(true) => "Yes",
+        Some(false) => "No",
+        None => "Unknown",
     }
 }
 
 fn state_label(s: &str) -> &'static str {
     match s {
-        "vulnerable" => "vulnerable",
-        "potentially_affected" => "potentially affected",
-        _ => "unknown",
+        "vulnerable" => "Vulnerable",
+        "potentially_affected" => "Potentially affected",
+        _ => "Unknown",
     }
 }
 
@@ -138,133 +140,255 @@ fn js_sys_now_iso() -> String {
 
 // ---------------------------------------------------------------- overview
 
-#[component]
-pub fn VulnTiles() -> impl IntoView {
-    let summary =
-        LocalResource::new(|| async { api::get::<VulnSummary>("/vulnerabilities/summary").await });
-    move || {
-        summary.get().map(|r| match r {
-            Err(e) => view! { <p class="error">{e.message}</p> }.into_any(),
-            Ok(s) => view! {
-                <div class="tiles">
-                    <a class="tile risk-tile-critical" href="/vulnerabilities#hosts" title="Open findings with platform risk 80 or more">
-                        <span class="num">{s.risk_critical}</span><span>"Critical risk findings"</span></a>
-                    <a class="tile risk-tile-high" href="/vulnerabilities#hosts" title="Open findings with platform risk 60 to 79">
-                        <span class="num">{s.risk_high}</span><span>"High risk findings"</span></a>
-                    <a class="tile"><span class="num">{s.risk_medium}</span><span>"Medium risk"</span></a>
-                    <a class="tile"><span class="num">{s.risk_low}</span><span>"Low risk"</span></a>
-                    <a class="tile" title="Open findings past their remediation target">
-                        <span class="num">{s.overdue}</span><span>"Past SLA"</span></a>
-                    <a class="tile" href="/vulnerabilities#hosts">
-                        <span class="num">{s.affected_hosts}</span><span>"Affected hosts"</span></a>
-                    <a class="tile" title="Hosts whose last assessment did not complete, or that have not been assessed yet">
-                        <span class="num">{s.hosts_unassessed}</span><span>"Hosts not assessed"</span></a>
-                    <a class="tile" title="Open findings for which the vendor has released a fix in the public repositories">
-                        <span class="num">{s.fixable}</span><span>"Fix available"</span></a>
-                </div>
-            }
-            .into_any(),
-        })
+fn summary_view(s: &VulnSummary) -> AnyView {
+    let n = |v: i64| Some(thousands(v));
+    let tone = |v: i64, t: &'static str| if v > 0 { t } else { "" };
+    let share = |label: &str, value: i64, tone: &'static str, q: &str| HBar {
+        label: label.to_owned(),
+        value,
+        text: None,
+        tone,
+        href: Some(format!("/vulnerabilities?severity={q}")),
+    };
+    let severity = vec![
+        share("Critical", s.critical, "bad", "critical"),
+        share("High", s.high, "high", "high"),
+        share("Medium", s.medium, "warn", "medium"),
+        share("Low", s.low, "info", "low"),
+        share("Not scored yet", s.unscored, "none", "unscored"),
+    ];
+    let risk = |label: &str, value: i64, tone: &'static str| HBar {
+        label: label.to_owned(),
+        value,
+        text: None,
+        tone,
+        href: None,
+    };
+    let risks = vec![
+        risk("Critical (80–100)", s.risk_critical, "bad"),
+        risk("High (60–79)", s.risk_high, "high"),
+        risk("Medium (35–59)", s.risk_medium, "warn"),
+        risk("Low (0–34)", s.risk_low, "info"),
+    ];
+    let assessed = if s.hosts_unassessed > 0 {
+        format!("{} not assessed", s.hosts_unassessed)
+    } else {
+        format!("{} assessed", s.hosts_assessed)
+    };
+    view! {
+        <div class="tiles seven">
+            <StatCard icon="shield-alert" label="Critical CVEs" value=n(s.critical) tone=tone(s.critical, "bad") href="/vulnerabilities?severity=critical"/>
+            <StatCard icon="alert" label="High CVEs" value=n(s.high) tone=tone(s.high, "high") href="/vulnerabilities?severity=high"/>
+            <StatCard icon="alert" label="Medium CVEs" value=n(s.medium) tone=tone(s.medium, "warn") href="/vulnerabilities?severity=medium"/>
+            <StatCard icon="info" label="Low CVEs" value=n(s.low) tone=tone(s.low, "info") href="/vulnerabilities?severity=low"/>
+            <StatCard icon="flame" label="Known exploited" value=n(s.kev) tone=tone(s.kev, "bad") href="/vulnerabilities?kev=1"/>
+            <StatCard icon="server" label="Affected hosts" value=n(s.affected_hosts) tone=tone(s.affected_hosts, "accent")
+                hint=assessed
+                href="/vulnerabilities?view=hosts"/>
+            <StatCard icon="check-circle" label="Remediated" value=n(s.resolved_30d) tone=tone(s.resolved_30d, "ok") hint="findings, last 30 days"/>
+        </div>
+        <div class="grid">
+            <section class="card">
+                <div class="card-head"><h2>"CVEs by published severity"</h2><span class="muted small">{thousands(s.cves)}" CVEs"</span></div>
+                <HBars bars=severity/>
+            </section>
+            <section class="card">
+                <div class="card-head"><h2>"Findings by platform risk"</h2><span class="muted small">{thousands(s.findings)}" open findings"</span></div>
+                <HBars bars=risks/>
+                <p class="muted small" style:margin=".9rem 0 0">"The platform's own ranking from CVSS, EPSS, KEV and host context. Published scores stay unchanged."</p>
+            </section>
+            <section class="card">
+                <div class="card-head"><h2>"Remediation"</h2></div>
+                <dl>
+                    <dt>"Fix available"</dt><dd>{thousands(s.fixable)}</dd>
+                    <dt>"Fix needs a subscription"</dt><dd>{thousands(s.fixable_with_subscription)}</dd>
+                    <dt>"Past target"</dt><dd>{if s.overdue > 0 { badge("badge bad", thousands(s.overdue)) } else { "0".into_any() }}</dd>
+                    <dt>"Hosts not assessed"</dt><dd>{thousands(s.hosts_unassessed)}</dd>
+                </dl>
+            </section>
+        </div>
     }
+    .into_any()
 }
 
 #[component]
 pub fn VulnerabilitiesPage() -> impl IntoView {
+    let query = use_query_map();
+    let view_as = RwSignal::new("cves".to_owned());
+    let severity = RwSignal::new(String::new());
+    let kev = RwSignal::new(false);
+    Effect::new(move || {
+        query.with(|q| {
+            severity.set(q.get("severity").unwrap_or_default());
+            kev.set(q.get("kev").is_some_and(|v| v == "1"));
+            view_as.set(
+                if q.get("view").is_some_and(|v| v == "hosts") {
+                    "hosts"
+                } else {
+                    "cves"
+                }
+                .to_owned(),
+            );
+        });
+    });
     let summary =
         LocalResource::new(|| async { api::get::<VulnSummary>("/vulnerabilities/summary").await });
+    view! {
+        <PageHeader title="Vulnerabilities"
+            subtitle="Installed packages matched against each distribution's own security data, so vendor backports count as fixed.">
+            <a class="button" href="/intel"><Icon name="globe" class="icon sm"/>"Data freshness"</a>
+        </PageHeader>
+        {move || match summary.get() {
+            None => stat_skeletons(7),
+            Some(Err(e)) => error_box(&e),
+            Some(Ok(s)) => summary_view(&s),
+        }}
+        <div class="card-head section-title">
+            <h2>{move || if view_as.get() == "hosts" { "Hosts by risk" } else { "Open vulnerabilities" }}</h2>
+            <Segmented label="Group by" value=view_as options=&[("cves", "By CVE"), ("hosts", "By host")]/>
+        </div>
+        {move || if view_as.get() == "hosts" {
+            view! { <HostsByRisk/> }.into_any()
+        } else {
+            view! { <CveTable severity=severity kev=kev/> }.into_any()
+        }}
+    }
+}
+
+#[component]
+fn CveTable(severity: RwSignal<String>, kev: RwSignal<bool>) -> impl IntoView {
+    let search = RwSignal::new(String::new());
+    let os = RwSignal::new(String::new());
+    let host = RwSignal::new(String::new());
+    let fixable = RwSignal::new(false);
+    let sort = RwSignal::new("risk".to_owned());
+    let offset = RwSignal::new(0i64);
+    let hosts = LocalResource::new(|| async {
+        api::get::<Page<Host>>("/hosts?vulnerable=true&limit=200")
+            .await
+            .map(|p| p.items)
+            .unwrap_or_default()
+    });
+    let list = LocalResource::new(move || {
+        let mut url = format!(
+            "/vulnerabilities?limit={PAGE}&offset={}&sort={}",
+            offset.get(),
+            api::enc(&sort.get())
+        );
+        for (k, v) in [
+            ("search", search.get()),
+            ("severity", severity.get()),
+            ("os_distro", os.get()),
+            ("agent_id", host.get()),
+        ] {
+            if !v.is_empty() {
+                url.push_str(&format!("&{k}={}", api::enc(&v)));
+            }
+        }
+        if kev.get() {
+            url.push_str("&kev=true");
+        }
+        if fixable.get() {
+            url.push_str("&fix_available=true");
+        }
+        async move { api::get::<Page<FleetVulnerability>>(&url).await }
+    });
+    let total = Signal::derive(move || list.get().and_then(Result::ok).map_or(0, |p| p.total));
+    view! {
+        <div class="toolbar">
+            <SearchInput value=search offset=offset placeholder="Search CVE ID or package"/>
+            <FilterDropdown label="Severity" value=severity offset=offset options=options(&[
+                ("", "Any severity"), ("critical", "Critical"), ("high", "High"), ("medium", "Medium"), ("low", "Low"), ("unscored", "Not scored yet")])/>
+            <FilterDropdown label="Operating system" value=os offset=offset options=distro_options()/>
+            <FilterDropdown label="Host" value=host offset=offset options=Signal::derive(move || {
+                let mut o = options(&[("", "All hosts")]);
+                o.extend(hosts.get().unwrap_or_default().into_iter().map(|h| (h.id, h.hostname)));
+                o
+            })/>
+            <FilterCheck label="Known exploited" value=kev offset=offset/>
+            <FilterCheck label="Fix available" value=fixable offset=offset/>
+        </div>
+        <DataTable label="Open vulnerabilities" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
+            <thead><tr>
+                <SortTh sort=sort offset=offset key="cve" label="CVE"/>
+                <SortTh sort=sort offset=offset key="risk" label="Risk"/>
+                <th scope="col">"Severity"</th>
+                <SortTh sort=sort offset=offset key="cvss" label="CVSS" class="num"/>
+                <SortTh sort=sort offset=offset key="epss" label="EPSS" class="num"/>
+                <SortTh sort=sort offset=offset key="hosts" label="Hosts" class="num"/>
+                <th scope="col">"Package"</th>
+                <th scope="col" class="hide-md">"Fixed version"</th>
+                <th scope="col">"Remediation"</th>
+                <SortTh sort=sort offset=offset key="newest" label="Detected" class="hide-lg"/>
+            </tr></thead>
+            <tbody>
+                {move || table_rows(list.get().map(|r| r.map(|p| p.items)), 10, "No open vulnerabilities match these filters.", |v| {
+                    let more = v.package_count - v.packages.len().min(1) as i64;
+                    let fixes = v.fixed_versions.len();
+                    view! {
+                        <tr>
+                            <td class="nowrap"><a href=format!("/cves/{}", v.cve_id)>{v.cve_id.clone()}</a>{v.kev.then(|| view! { " "{kev_badge()} })}</td>
+                            <td>{risk_badge(v.max_risk_score.map(level_for), v.max_risk_score)}</td>
+                            <td>{severity_badge(v.severity.as_deref())}</td>
+                            <td class="num">{v.cvss_score.map_or_else(|| "—".into(), |s| format!("{s:.1}"))}</td>
+                            <td class="num">{epss(v.epss_score)}</td>
+                            <td class="num">{thousands(v.hosts)}</td>
+                            <td title=v.packages.join(", ")><code>{v.packages.first().cloned().unwrap_or_default()}</code>
+                                {(more > 0).then(|| view! { <span class="muted small">" +"{more}</span> })}</td>
+                            <td class="hide-md" title=v.fixed_versions.join(", ")>{match v.fixed_versions.first() {
+                                Some(f) => view! { <code>{f.clone()}</code>{(fixes > 1).then(|| view! { <span class="muted small">" +"{fixes - 1}</span> })} }.into_any(),
+                                None => view! { <span class="muted">"—"</span> }.into_any(),
+                            }}</td>
+                            <td>{remediation_badge(&v.remediation)}
+                                {(v.overdue > 0).then(|| view! { " "{badge("badge bad", format!("{} past target", v.overdue))} })}</td>
+                            <td class="hide-lg">{ago(Some(&v.first_detected_at))}</td>
+                        </tr>
+                    }
+                })}
+            </tbody>
+        </DataTable>
+    }
+}
+
+#[component]
+fn HostsByRisk() -> impl IntoView {
     let offset = RwSignal::new(0i64);
     let search = RwSignal::new(String::new());
     let hosts = LocalResource::new(move || {
-        let (off, q) = (offset.get(), search.get());
-        async move {
-            let mut url = format!("/hosts?vulnerable=true&sort=risk&limit={PAGE}&offset={off}");
-            if !q.is_empty() {
-                url.push_str(&format!("&search={}", api::enc(&q)));
-            }
-            api::get::<Page<Host>>(&url).await
-        }
+        let url = format!(
+            "/hosts?vulnerable=true&sort=risk&limit={PAGE}&offset={}&search={}",
+            offset.get(),
+            api::enc(&search.get())
+        );
+        async move { api::get::<Page<Host>>(&url).await }
     });
-
+    let total = Signal::derive(move || hosts.get().and_then(Result::ok).map_or(0, |p| p.total));
     view! {
-        <h1>"Vulnerabilities"</h1>
-        <p class="muted desc">
-            "Findings come from matching each host's installed packages against its own "
-            "distribution's security data, so vendor backports count as fixed. The risk score is "
-            "the platform's own ranking; the published CVSS, EPSS and KEV values are shown beside it, "
-            "unchanged. Check "<a href="/intel">"intelligence sources"</a>" for data freshness."
-        </p>
-        <VulnTiles/>
-        {move || summary.get().and_then(|r| r.ok()).map(|s| view! {
-            <div class="grid">
-                <section class="card">
-                    <h2>"CVEs on the fleet, by published severity"</h2>
-                    <dl>
-                        <dt>"Distinct CVEs"</dt><dd>{s.cves}</dd>
-                        <dt>"Critical"</dt><dd>{s.critical}</dd>
-                        <dt>"High"</dt><dd>{s.high}</dd>
-                        <dt>"Medium"</dt><dd>{s.medium}</dd>
-                        <dt>"Low"</dt><dd>{s.low}</dd>
-                        <dt>"Not scored yet"</dt><dd>{s.unscored}</dd>
-                        <dt>"Known exploited (KEV)"</dt><dd>{s.kev}</dd>
-                    </dl>
-                </section>
-                <section class="card">
-                    <h2>"Remediation"</h2>
-                    <dl>
-                        <dt>"Open findings"</dt><dd>{s.findings}</dd>
-                        <dt>"Fix in public repositories"</dt><dd>{s.fixable}</dd>
-                        <dt>"Fix only with a vendor subscription"</dt><dd>{s.fixable_with_subscription}</dd>
-                        <dt>"Resolved in the last 30 days"</dt><dd>{s.resolved_30d}</dd>
-                        <dt>"Hosts assessed"</dt><dd>{s.hosts_assessed}</dd>
-                        <dt>"Hosts not assessed"</dt><dd>{s.hosts_unassessed}</dd>
-                    </dl>
-                </section>
-            </div>
-        })}
-        <h2 id="hosts">"Hosts by risk"</h2>
-        <div class="toolbar">
-            <input type="search" placeholder="Search hostname" aria-label="Search hosts"
-                on:input=move |e| { offset.set(0); search.set(event_target_value(&e)); }/>
-        </div>
-        <table>
+        <div class="toolbar"><SearchInput value=search offset=offset placeholder="Search hostname or IP"/></div>
+        <DataTable label="Hosts by risk" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
             <thead><tr>
-                <th scope="col">"Host"</th><th scope="col">"Operating system"</th>
-                <th scope="col">"Highest risk"</th><th scope="col">"Critical"</th><th scope="col">"High"</th>
-                <th scope="col">"Past SLA"</th><th scope="col">"Findings"</th><th scope="col">"CVEs"</th>
-                <th scope="col">"Criticality"</th><th scope="col">"Internet-exposed"</th>
-                <th scope="col">"Assessed (UTC)"</th>
+                <th scope="col">"Host"</th><th scope="col">"Highest risk"</th><th scope="col" class="num">"Critical"</th>
+                <th scope="col" class="num">"High"</th><th scope="col">"Past target"</th><th scope="col" class="num">"CVEs"</th>
+                <th scope="col" class="hide-md">"Criticality"</th><th scope="col" class="hide-md">"Internet-exposed"</th>
+                <th scope="col" class="hide-lg">"Assessed"</th>
             </tr></thead>
             <tbody>
-                {move || hosts.get().map(|res| match res {
-                    Err(e) => view! { <tr><td colspan="11" class="error">{e.message}</td></tr> }.into_any(),
-                    Ok(page) if page.items.is_empty() => view! {
-                        <tr><td colspan="11" class="muted">"No host has open findings."</td></tr>
-                    }.into_any(),
-                    Ok(page) => page.items.into_iter().map(|h| {
-                        let href = format!("/hosts/{}?tab=vulnerabilities", h.id);
-                        let level = level_for(h.max_risk_score);
-                        view! {
-                            <tr>
-                                <td><a href=href>{h.hostname.clone()}</a></td>
-                                <td>{h.os_name.clone().unwrap_or_else(|| "—".into())}</td>
-                                <td>{risk_badge(Some(level), Some(h.max_risk_score))}</td>
-                                <td>{h.risk_critical_count}</td>
-                                <td>{h.risk_high_count}</td>
-                                <td>{if h.sla_overdue_count > 0 {
-                                    view! { <span class="badge bad">{h.sla_overdue_count}</span> }.into_any()
-                                } else { "0".into_any() }}</td>
-                                <td>{h.vulnerability_count}</td>
-                                <td>{h.cve_count}</td>
-                                <td>{h.criticality.clone()}</td>
-                                <td>{exposure(h.internet_exposed)}</td>
-                                <td>{h.assessed_at.as_deref().map(short_time).unwrap_or_else(|| "—".into())}</td>
-                            </tr>
-                        }
-                    }).collect_view().into_any(),
+                {move || table_rows(hosts.get().map(|r| r.map(|p| p.items)), 9, "No host has open findings.", |h| view! {
+                    <tr>
+                        <td><a href=format!("/hosts/{}?tab=vulnerabilities", h.id)>{h.hostname.clone()}</a>
+                            <div class="muted small">{h.os_name.clone().unwrap_or_default()}</div></td>
+                        <td>{risk_badge(Some(level_for(h.max_risk_score)), Some(h.max_risk_score))}</td>
+                        <td class="num">{h.risk_critical_count}</td>
+                        <td class="num">{h.risk_high_count}</td>
+                        <td>{if h.sla_overdue_count > 0 { badge("badge bad", h.sla_overdue_count.to_string()) } else { "0".into_any() }}</td>
+                        <td class="num">{thousands(h.cve_count.into())}</td>
+                        <td class="hide-md">{capital(&h.criticality)}</td>
+                        <td class="hide-md">{exposure(h.internet_exposed)}</td>
+                        <td class="hide-lg">{ago(h.assessed_at.as_deref())}</td>
+                    </tr>
                 })}
             </tbody>
-        </table>
-        <Pager total=Signal::derive(move || hosts.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/>
+        </DataTable>
     }
 }
 
@@ -272,14 +396,9 @@ pub fn VulnerabilitiesPage() -> impl IntoView {
 
 /// Assessment status and the business context that feeds the risk score.
 #[component]
-fn RiskContext(
-    host: Host,
-    reload: RwSignal<u32>,
-    refresh: RwSignal<u32>,
-    // Owned by the tab so a status line survives the header reloading.
-    msg: RwSignal<Option<(bool, String)>>,
-) -> impl IntoView {
+fn RiskContext(host: Host, reload: RwSignal<u32>, refresh: RwSignal<u32>) -> impl IntoView {
     let session = use_session();
+    let toasts = use_toasts();
     let can_edit = session.can("hosts.write");
     let id = StoredValue::new(host.id.clone());
     let criticality = RwSignal::new(host.criticality.clone());
@@ -319,11 +438,11 @@ fn RiskContext(
             busy.set(false);
             match r {
                 Ok(()) => {
-                    msg.set(Some((true, "Saved. Findings were rescored.".into())));
+                    toasts.ok("Saved. Findings were rescored.");
                     reload.update(|n| *n += 1);
                     refresh.update(|n| *n += 1);
                 }
-                Err(e) => msg.set(Some((false, e.message))),
+                Err(e) => toasts.error(e.message),
             }
         });
     };
@@ -333,26 +452,23 @@ fn RiskContext(
         spawn_local(async move {
             let r = api::send::<(), ()>("POST", &format!("/hosts/{id}/assess"), None).await;
             busy.set(false);
-            msg.set(Some(match r {
-                Ok(()) => (
-                    true,
-                    "Reassessment queued. Results appear within a minute.".into(),
-                ),
-                Err(e) => (false, e.message),
-            }));
+            match r {
+                Ok(()) => toasts.ok("Reassessment queued. Results appear within a minute."),
+                Err(e) => toasts.error(e.message),
+            }
         });
     };
 
     let status = match host.assessment_state.as_deref() {
-        None => view! { <span class="badge warn">"not assessed yet"</span> }.into_any(),
-        Some("ok") => view! { <span class="badge ok">"assessed"</span> }.into_any(),
-        Some(s) => view! { <span class="badge warn">{s.replace('_', " ")}</span> }.into_any(),
+        None => view! { <span class="badge warn">"Not assessed yet"</span> }.into_any(),
+        Some("ok") => view! { <span class="badge ok">"Assessed"</span> }.into_any(),
+        Some(s) => view! { <span class="badge warn">{humanize(s)}</span> }.into_any(),
     };
 
     view! {
         <div class="grid">
             <section class="card">
-                <h2>"Assessment"</h2>
+                <div class="card-head"><h2><Icon name="shield-check"/>"Assessment"</h2></div>
                 <dl>
                     <dt>"Status"</dt><dd>{status}</dd>
                     {host.assessment_detail.clone().map(|d| view! { <dt>"Detail"</dt><dd>{d}</dd> })}
@@ -363,11 +479,11 @@ fn RiskContext(
                     <dd>{if host.vulnerability_count > 0 {
                         risk_badge(Some(level_for(host.max_risk_score)), Some(host.max_risk_score))
                     } else { "—".into_any() }}</dd>
-                    <dt>"Past SLA"</dt><dd>{host.sla_overdue_count}</dd>
+                    <dt>"Past target"</dt><dd>{host.sla_overdue_count}</dd>
                 </dl>
             </section>
             <section class="card">
-                <h2>"Host context"</h2>
+                <div class="card-head"><h2><Icon name="layers"/>"Host context"</h2></div>
                 <p class="muted">"Criticality and exposure feed the platform risk score (never hiding a finding). Environment and groups are used for filters, reports and alert routing."</p>
                 <div class="form-row">
                     <label>"Business criticality"
@@ -422,11 +538,6 @@ fn RiskContext(
                             title="Match the last reported inventory against current advisory data">"Reassess now"</button>
                     </Show>
                 </div>
-                {move || msg.get().map(|(ok, m)| if ok {
-                    view! { <p class="notice" role="status">{m}</p> }.into_any()
-                } else {
-                    view! { <p class="error" role="alert">{m}</p> }.into_any()
-                })}
             </section>
         </div>
     }
@@ -440,7 +551,6 @@ pub fn VulnerabilitiesTab(
 ) -> impl IntoView {
     let id = StoredValue::new(id);
     let refresh = RwSignal::new(0u32);
-    let msg = RwSignal::new(None::<(bool, String)>);
     let search = RwSignal::new(String::new());
     let status = RwSignal::new("open".to_owned());
     let risk = RwSignal::new(String::new());
@@ -496,64 +606,40 @@ pub fn VulnerabilitiesTab(
             filters()
         )
     };
-    let reset = move || offset.set(0);
 
     view! {
         {move || detail.get().and_then(|r| r.ok()).map(|d| view! {
-            <RiskContext host=d.host reload=reload refresh=refresh msg=msg/>
+            <RiskContext host=d.host reload=reload refresh=refresh/>
         })}
-        <div class="toolbar wrap">
-            <input type="search" placeholder="CVE, package or text" aria-label="Search findings"
-                on:input=move |e| { reset(); search.set(event_target_value(&e)); }/>
-            <select aria-label="Status" prop:value=move || status.get()
-                on:change=move |e| { reset(); status.set(event_target_value(&e)); }>
-                <option value="open">"Open"</option>
-                <option value="resolved">"Resolved"</option>
-                <option value="all">"All"</option>
-            </select>
-            <select aria-label="Risk level" prop:value=move || risk.get()
-                on:change=move |e| { reset(); risk.set(event_target_value(&e)); }>
-                <option value="">"Any risk"</option>
-                <option value="critical">"Critical risk"</option>
-                <option value="high">"High risk"</option>
-                <option value="medium">"Medium risk"</option>
-                <option value="low">"Low risk"</option>
-            </select>
-            <select aria-label="Sort by" prop:value=move || sort.get()
-                on:change=move |e| { reset(); sort.set(event_target_value(&e)); }>
-                <option value="risk">"Sort: risk"</option>
-                <option value="due">"Sort: SLA due"</option>
-                <option value="severity">"Sort: CVSS"</option>
-                <option value="epss">"Sort: EPSS"</option>
-                <option value="detected">"Sort: newest"</option>
-                <option value="cve">"Sort: CVE"</option>
-                <option value="package">"Sort: package"</option>
-            </select>
-            <label class="check"><input type="checkbox" prop:checked=move || kev.get()
-                on:change=move |e| { reset(); kev.set(event_target_checked(&e)); }/>" Known exploited"</label>
-            <label class="check"><input type="checkbox" prop:checked=move || fixable.get()
-                on:change=move |e| { reset(); fixable.set(event_target_checked(&e)); }/>
-                <span title="The vendor has released a fixed build, including fixes only in subscription repositories">" Fix released"</span></label>
-            <label class="check"><input type="checkbox" prop:checked=move || overdue.get()
-                on:change=move |e| { reset(); overdue.set(event_target_checked(&e)); }/>" Past SLA"</label>
-            <a class="button ghost" href=export_href download="">"Export CSV"</a>
+        <div class="toolbar">
+            <SearchInput value=search offset=offset placeholder="CVE, package or text"/>
+            <FilterDropdown label="Status" value=status offset=offset options=options(&[("open", "Open"), ("resolved", "Resolved"), ("all", "All")])/>
+            <FilterDropdown label="Risk level" value=risk offset=offset options=options(&[
+                ("", "Any risk"), ("critical", "Critical risk"), ("high", "High risk"), ("medium", "Medium risk"), ("low", "Low risk")])/>
+            <FilterDropdown label="Sort by" value=sort offset=offset options=options(&[
+                ("risk", "Sort: risk"), ("due", "Sort: due date"), ("severity", "Sort: CVSS"), ("epss", "Sort: EPSS"),
+                ("detected", "Sort: newest"), ("cve", "Sort: CVE"), ("package", "Sort: package")])/>
+            <FilterCheck label="Known exploited" value=kev offset=offset/>
+            <FilterCheck label="Fix released" value=fixable offset=offset/>
+            <FilterCheck label="Past target" value=overdue offset=offset/>
+            <span class="grow"></span><a class="button" href=export_href download=""><Icon name="download" class="icon sm"/>"Export CSV"</a>
         </div>
-        <table>
+        <div class="table-card"><div class="table-scroll"><table>
             <thead><tr>
                 <th scope="col">"Risk"</th><th scope="col">"CVE"</th><th scope="col">"Package"</th>
                 <th scope="col">"Installed → fixed"</th><th scope="col">"CVSS"</th><th scope="col">"EPSS"</th>
-                <th scope="col">"Status"</th><th scope="col">"SLA due (UTC)"</th><th scope="col">"First seen (UTC)"</th>
+                <th scope="col">"Status"</th><th scope="col">"Due (UTC)"</th><th scope="col">"First seen"</th>
                 <th scope="col"><span class="sr-only">"Details"</span></th>
             </tr></thead>
-            {move || findings.get().map(|res| match res {
-                Err(e) => view! { <tbody><tr><td colspan="10" class="error">{e.message}</td></tr></tbody> }.into_any(),
+            {move || findings.get().map_or_else(|| view! { <tbody>{loading_rows(10)}</tbody> }.into_any(), |res| match res {
+                Err(e) => view! { <tbody><tr><td colspan="10">{error_box(&e)}</td></tr></tbody> }.into_any(),
                 Ok(page) if page.items.is_empty() => view! {
-                    <tbody><tr><td colspan="10" class="muted">"No findings match these filters."</td></tr></tbody>
+                    <tbody><tr><td colspan="10"><EmptyState icon="search" title="No findings match these filters."/></td></tr></tbody>
                 }.into_any(),
                 Ok(page) => page.items.into_iter().map(|v| view! { <FindingRow v=v/> }).collect_view().into_any(),
             })}
-        </table>
-        <Pager total=Signal::derive(move || findings.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/>
+        </table></div>
+        <Pager total=Signal::derive(move || findings.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/></div>
     }
 }
 
@@ -565,26 +651,26 @@ fn FindingRow(v: HostVulnerability) -> impl IntoView {
     let cve_href = format!("/cves/{}", api::enc(&v.cve_id));
     let fixed = match (&v.fixed_version, v.fix_requires_subscription) {
         (Some(f), true) => view! {
-            <code>{f.clone()}</code>" "<span class="badge" title="The fix is only published in the vendor's subscription repositories (for example Ubuntu Pro)">"subscription"</span>
+            <code>{f.clone()}</code>" "<span class="badge" title="The fix is only published in the vendor's subscription repositories (for example Ubuntu Pro)">"Subscription"</span>
         }.into_any(),
         (Some(f), false) => view! { <code>{f.clone()}</code> }.into_any(),
-        (None, _) => view! { <span class="muted">"no fix yet"</span> }.into_any(),
+        (None, _) => view! { <span class="muted">"No fix yet"</span> }.into_any(),
     };
     let cvss = view! {
         {v.cvss_score.map(|s| format!("{s:.1} "))}
         {severity_badge(v.severity.as_deref())}
     };
     let status = view! {
-        {v.kev.then(|| view! { <span class="badge bad" title="CISA Known Exploited Vulnerabilities">"KEV"</span>" " })}
+        {v.kev.then(|| view! { {kev_badge()}" " })}
         <span class=format!("badge conf-{}", v.confidence) title=format!("Confidence: {}", v.confidence)>
             {state_label(&v.state)}</span>
         {v.resolved_at.clone().map(|r| view! {
             " "<span class="badge ok" title=format!("Resolved {}", short_time(&r))>
-                {v.resolution.clone().unwrap_or_else(|| "resolved".into()).replace('_', " ")}</span>
+                {v.resolution.clone().map_or_else(|| "Resolved".into(), |r| humanize(&r))}</span>
         })}
     };
     let due = due_cell(&v);
-    let first = short_time(&v.first_detected_at);
+    let first = ago(Some(&v.first_detected_at));
     let label = format!("Details for {} in {}", v.cve_id, v.package);
     let details = StoredValue::new(v.clone());
 
@@ -649,7 +735,7 @@ fn finding_details(v: HostVulnerability) -> impl IntoView {
                             <tbody>
                                 {v.risk_factors.iter().map(|f| view! {
                                     <tr>
-                                        <td>{f.factor.replace('_', " ")}</td>
+                                        <td>{humanize(&f.factor)}</td>
                                         <td>{if f.points == 0 { "×".to_owned() } else { format!("{:+}", f.points) }}</td>
                                         <td>{f.detail.clone()}</td>
                                     </tr>
@@ -685,18 +771,18 @@ pub fn AffectedHosts(cve: String) -> impl IntoView {
     });
     view! {
         <section class="card">
-            <h2>"Affected hosts"</h2>
+            <div class="card-head"><h2><Icon name="server"/>"Affected hosts"</h2></div>
             {move || hosts.get().map(|res| match res {
-                Err(e) => view! { <p class="error">{e.message}</p> }.into_any(),
+                Err(e) => error_box(&e),
                 Ok(page) if page.items.is_empty() => view! {
-                    <p class="muted">"No monitored host has an open finding for this CVE."</p>
+                    <EmptyState icon="shield-check" title="No affected host" text="No monitored host has an open finding for this CVE."/>
                 }.into_any(),
                 Ok(page) => view! {
-                    <table>
+                    <div class="table-scroll"><table>
                         <thead><tr>
                             <th scope="col">"Host"</th><th scope="col">"Risk"</th><th scope="col">"Package"</th>
                             <th scope="col">"Installed → fixed"</th><th scope="col">"Status"</th>
-                            <th scope="col">"Criticality"</th><th scope="col">"First seen (UTC)"</th>
+                            <th scope="col">"Criticality"</th><th scope="col">"First seen"</th>
                         </tr></thead>
                         <tbody>
                             {page.items.into_iter().map(|h| {
@@ -704,7 +790,7 @@ pub fn AffectedHosts(cve: String) -> impl IntoView {
                                 let fixed = match (&h.fixed_version, h.fix_requires_subscription) {
                                     (Some(f), true) => format!("{f} (subscription)"),
                                     (Some(f), false) => f.clone(),
-                                    (None, _) => "no fix yet".into(),
+                                    (None, _) => "No fix yet".into(),
                                 };
                                 view! {
                                     <tr>
@@ -714,13 +800,13 @@ pub fn AffectedHosts(cve: String) -> impl IntoView {
                                         <td><code>{h.package.clone()}</code><span class="muted">" "{h.arch.clone()}</span></td>
                                         <td><code>{h.installed_version.clone()}</code>" → "<code>{fixed}</code></td>
                                         <td><span class=format!("badge conf-{}", h.confidence)>{state_label(&h.state)}</span></td>
-                                        <td>{h.criticality.clone()}</td>
-                                        <td class="nowrap">{short_time(&h.first_detected_at)}</td>
+                                        <td>{capital(&h.criticality)}</td>
+                                        <td>{ago(Some(&h.first_detected_at))}</td>
                                     </tr>
                                 }
                             }).collect_view()}
                         </tbody>
-                    </table>
+                    </table></div>
                 }.into_any(),
             })}
             <Pager total=Signal::derive(move || hosts.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/>

@@ -7,8 +7,10 @@ use leptos::task::spawn_local;
 use serde_json::json;
 
 use crate::api;
-use crate::app::{ErrorBanner, use_session};
-use crate::pages::short_time;
+use crate::app::use_session;
+use crate::components::{
+    ConfirmDialog, DataTable, PageHeader, ago, badge, loading_block, table_rows, use_toasts,
+};
 use crate::types::{AgentRelease, ReleaseKeys, Rollout};
 
 fn mib(bytes: i64) -> String {
@@ -36,10 +38,10 @@ pub fn AgentUpdatesPage() -> impl IntoView {
     let session = use_session();
     let can_update = move || session.can("agents.update");
     let reload = RwSignal::new(0u32);
-    let err = RwSignal::new(None::<String>);
-    let notice = RwSignal::new(None::<String>);
-    // Release id awaiting a second click to confirm the rollout.
-    let arming = RwSignal::new(None::<String>);
+    let toasts = use_toasts();
+    let rolling = RwSignal::new(false);
+    let withdrawing = RwSignal::new(false);
+    let chosen = RwSignal::new(None::<AgentRelease>);
     let releases = LocalResource::new(move || {
         reload.track();
         async { api::get::<Vec<AgentRelease>>("/agent-releases").await }
@@ -48,22 +50,19 @@ pub fn AgentUpdatesPage() -> impl IntoView {
         LocalResource::new(|| async { api::get::<ReleaseKeys>("/agent-releases/keys").await });
 
     let rollout = move |id: String| {
-        err.set(None);
-        arming.set(None);
         spawn_local(async move {
             match api::post::<Rollout, _>(&format!("/agent-releases/{id}/rollout"), &json!({}))
                 .await
             {
                 Ok(r) => {
-                    notice.set(Some(format!("Rollout started: {}.", rollout_summary(&r))));
+                    toasts.ok(format!("Rollout started: {}.", rollout_summary(&r)));
                     reload.update(|n| *n += 1);
                 }
-                Err(e) => err.set(Some(e.message)),
+                Err(e) => toasts.error(e.message),
             }
         });
     };
     let withdraw = move |id: String| {
-        err.set(None);
         spawn_local(async move {
             match api::post::<serde_json::Value, _>(
                 &format!("/agent-releases/{id}/withdraw"),
@@ -72,100 +71,86 @@ pub fn AgentUpdatesPage() -> impl IntoView {
             .await
             {
                 Ok(v) => {
-                    notice.set(Some(format!(
+                    toasts.ok(format!(
                         "Release withdrawn; {} queued update(s) cancelled.",
                         v["cancelled_jobs"].as_u64().unwrap_or(0)
-                    )));
+                    ));
                     reload.update(|n| *n += 1);
                 }
-                Err(e) => err.set(Some(e.message)),
+                Err(e) => toasts.error(e.message),
             }
         });
     };
 
+    let id = move || chosen.get_untracked().map(|r| r.id);
+    let what = move || {
+        chosen.with(|r| {
+            r.as_ref()
+                .map(|r| format!("{} for {}", r.version, r.target))
+                .unwrap_or_default()
+        })
+    };
     view! {
-        <h1>"Agent updates"</h1>
-        <ErrorBanner err=err/>
-        {move || notice.get().map(|n| view! { <p class="notice" role="status">{n}</p> })}
+        <PageHeader title="Agent updates" subtitle="Signed agent releases, where each one runs, and rollout to older hosts."/>
         <section class="card">
-            <h2>"How agent updates are trusted"</h2>
-            <p>"Releases are signed offline with a release key. The server only accepts releases signed by a configured key, "
+            <div class="card-head"><h2>"How agent updates are trusted"</h2></div>
+            <p class="lead">"Releases are signed offline with a release key. The server only accepts releases signed by a configured key, "
                "and each agent checks the signature again against the keys in its own agent.toml before installing. "
                "A new version must reach the server within 10 minutes, or the agent restores the previous binary."</p>
             <p>"Release keys accepted by this server: "
-                {move || keys.get().map(|r| match r {
-                    Ok(k) if k.key_ids.is_empty() => view! { <strong>"none (uploads are disabled)"</strong> }.into_any(),
-                    Ok(k) => view! { <code>{k.key_ids.join(", ")}</code> }.into_any(),
-                    Err(e) => view! { <span class="error">{e.message}</span> }.into_any(),
-                })}
+                {move || match keys.get() {
+                    None => loading_block(),
+                    Some(Ok(k)) if k.key_ids.is_empty() => view! { <strong>"none (uploads are disabled)"</strong> }.into_any(),
+                    Some(Ok(k)) => view! { <code>{k.key_ids.join(", ")}</code> }.into_any(),
+                    Some(Err(e)) => view! { <span class="t-bad">{e.message}</span> }.into_any(),
+                }}
             </p>
             <details>
                 <summary>"Publish a release"</summary>
                 <pre><code>{"invoker-api agent-release sign --key release.key \\\n    --binary ./invoker-agent --version 0.2.0 --out release.json\ncurl -H \"Authorization: Bearer $INVOKER_API_TOKEN\" -H 'Content-Type: application/json' \\\n    --data-binary @release.json https://patch.example.com/api/v1/agent-releases"}</code></pre>
             </details>
         </section>
-        <table>
-            <caption class="sr-only">"Agent releases"</caption>
+        <DataTable label="Agent releases">
             <thead><tr>
-                <th scope="col">"Version"</th><th scope="col">"Target"</th><th scope="col">"Size"</th>
-                <th scope="col">"Signed by"</th><th scope="col">"Uploaded (UTC)"</th>
+                <th scope="col">"Version"</th><th scope="col" class="hide-md">"Signed by"</th><th scope="col">"Uploaded"</th>
                 <th scope="col">"Hosts on it"</th><th scope="col">"Older hosts"</th>
                 <th scope="col">"Updates"</th><th scope="col"><span class="sr-only">"Actions"</span></th>
             </tr></thead>
             <tbody>
-                {move || releases.get().map(|res| match res {
-                    Err(e) => view! { <tr><td colspan="9" class="error">{e.message}</td></tr> }.into_any(),
-                    Ok(list) if list.is_empty() => view! { <tr><td colspan="9" class="muted">"No releases uploaded yet."</td></tr> }.into_any(),
-                    Ok(list) => list.into_iter().map(|r| {
-                        let withdrawn = r.withdrawn_at.is_some();
-                        let id_roll = r.id.clone();
-                        let id_arm = r.id.clone();
-                        let id_check = r.id.clone();
-                        let id_wd = r.id.clone();
-                        let older = r.hosts_older;
-                        view! {
-                            <tr>
-                                <td><strong>{r.version.clone()}</strong>
-                                    {withdrawn.then(|| view! { " " <span class="badge">"withdrawn"</span> })}</td>
-                                <td>{r.target.clone()}</td>
-                                <td title=r.sha256.clone()>{mib(r.size_bytes)}</td>
-                                <td><code>{r.key_id.clone()}</code></td>
-                                <td>{short_time(&r.uploaded_at)} {r.uploaded_by.clone().map(|u| format!(" by {u}"))}</td>
-                                <td>{r.hosts_running}</td>
-                                <td>{r.hosts_older}</td>
-                                <td>{format!("{} running, {} done, {} failed", r.jobs_in_progress, r.jobs_succeeded, r.jobs_failed)}</td>
-                                <td>
-                                    <Show when=move || can_update() && !withdrawn>
-                                        {
-                                            let id_roll = id_roll.clone();
-                                            let id_arm = id_arm.clone();
-                                            let id_check = id_check.clone();
-                                            let id_wd = id_wd.clone();
-                                            view! {
-                                                {move || if arming.get().as_deref() == Some(id_check.as_str()) {
-                                                    let id = id_roll.clone();
-                                                    view! {
-                                                        <button on:click=move |_| rollout(id.clone())>
-                                                            {format!("Confirm: update {older} host(s)")}
-                                                        </button>
-                                                        <button class="ghost" on:click=move |_| arming.set(None)>"Cancel"</button>
-                                                    }.into_any()
-                                                } else {
-                                                    let id = id_arm.clone();
-                                                    view! {
-                                                        <button disabled=older == 0 on:click=move |_| arming.set(Some(id.clone()))>"Roll out"</button>
-                                                    }.into_any()
-                                                }}
-                                                <button class="ghost" on:click=move |_| withdraw(id_wd.clone())>"Withdraw"</button>
-                                            }
-                                        }
-                                    </Show>
-                                </td>
-                            </tr>
-                        }
-                    }).collect_view().into_any(),
+                {move || table_rows(releases.get(), 7, "No releases uploaded yet.", move |r| {
+                    let withdrawn = r.withdrawn_at.is_some();
+                    let sv = StoredValue::new(r.clone());
+                    let older = r.hosts_older;
+                    view! {
+                        <tr>
+                            <td><strong>{r.version.clone()}</strong>{withdrawn.then(|| view! { " "{badge("badge", "Withdrawn")} })}
+                                <div class="muted small" title=r.sha256.clone()>{format!("{}, {}", r.target, mib(r.size_bytes))}</div></td>
+                            <td class="hide-md"><code>{r.key_id.clone()}</code></td>
+                            <td>{ago(Some(&r.uploaded_at))}{r.uploaded_by.clone().map(|u| view! { <div class="muted small">{format!("by {u}")}</div> })}</td>
+                            <td class="tnum">{r.hosts_running}</td>
+                            <td class="tnum">{older}</td>
+                            <td>{format!("{} running, {} done", r.jobs_in_progress, r.jobs_succeeded)}
+                                {(r.jobs_failed > 0).then(|| view! { " "{badge("badge bad", format!("{} failed", r.jobs_failed))} })}</td>
+                            <td class="right"><Show when=move || can_update() && !withdrawn>
+                                <div class="row-actions">
+                                    <button type="button" class="small" disabled=older == 0
+                                        on:click=move |_| { chosen.set(Some(sv.get_value())); rolling.set(true); }>"Roll out"</button>
+                                    <button type="button" class="ghost small"
+                                        on:click=move |_| { chosen.set(Some(sv.get_value())); withdrawing.set(true); }>"Withdraw"</button>
+                                </div>
+                            </Show></td>
+                        </tr>
+                    }
                 })}
             </tbody>
-        </table>
+        </DataTable>
+        <ConfirmDialog open=rolling title="Roll out this release?" confirm="Roll out"
+            on_confirm=move |()| if let Some(i) = id() { rollout(i) }>
+            <p>{what}" is offered to "{move || chosen.get().map(|r| r.hosts_older)}" host(s) on an older version. Each agent verifies it and goes back to its previous version if the new one fails."</p>
+        </ConfirmDialog>
+        <ConfirmDialog open=withdrawing title="Withdraw this release?" confirm="Withdraw" danger=true
+            on_confirm=move |()| if let Some(i) = id() { withdraw(i) }>
+            <p>{what}" is no longer offered and queued updates are cancelled. Hosts already running it keep it."</p>
+        </ConfirmDialog>
     }
 }

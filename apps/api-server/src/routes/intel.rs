@@ -19,7 +19,8 @@ use crate::state::AppState;
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct SourcesResponse {
     pub sources: Vec<cves::SourceStatus>,
-    /// True when every enabled source has synchronised recently. When false,
+    /// True when at least one source is enabled and every enabled source has
+    /// synchronised recently. When false,
     /// the dashboard must not present the intelligence as current.
     pub current: bool,
 }
@@ -32,7 +33,8 @@ pub async fn sources(
 ) -> ApiResult<Json<SourcesResponse>> {
     principal.require(Permission::CvesRead)?;
     let sources = cves::list_sources(&state.pool, state.cfg.intel.stale_after_intervals).await?;
-    let current = !sources.is_empty() && sources.iter().all(|s| !s.enabled || !s.stale);
+    let current =
+        sources.iter().any(|s| s.enabled) && sources.iter().all(|s| !s.enabled || !s.stale);
     Ok(Json(SourcesResponse { sources, current }))
 }
 

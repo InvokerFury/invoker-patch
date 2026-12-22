@@ -1,0 +1,807 @@
+//! Application frame: sidebar, top bar, global search, notification center
+//! and user menu.
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::hooks::{use_location, use_navigate};
+
+use super::icon::{BrandMark, Icon};
+use super::overlay::{Menu, use_toasts};
+use super::ui::{EmptyState, ago, error_box, humanize, thousands};
+use crate::app::{Session, use_session};
+use crate::types::{
+    AlertEvent, AlertOverview, CveRow, FleetPackage, FleetSummary, FleetVulnerability, Host,
+    JobSummary, Page, PatchJob, severity_class,
+};
+use crate::{api, theme};
+
+/// Counts the frame and the dashboard both show, loaded once and refreshed
+/// every minute.
+#[derive(Clone, Copy)]
+pub struct ShellData {
+    pub hosts: RwSignal<Option<FleetSummary>>,
+    pub alerts: RwSignal<Option<AlertOverview>>,
+    pub jobs: RwSignal<Option<JobSummary>>,
+    /// Last breadcrumb of a detail page (host name, CVE id, job name).
+    pub crumb: RwSignal<Option<String>>,
+    session: Session,
+}
+
+impl ShellData {
+    pub fn refresh(&self) {
+        let s = *self;
+        if s.session.can("hosts.read") {
+            spawn_local(async move {
+                if let Ok(v) = api::get("/hosts/summary").await {
+                    let _ = s.hosts.try_set(Some(v));
+                }
+            });
+        }
+        if s.session.can("patches.read") {
+            spawn_local(async move {
+                if let Ok(v) = api::get("/patch-jobs/summary").await {
+                    let _ = s.jobs.try_set(Some(v));
+                }
+            });
+        }
+        s.refresh_alerts();
+    }
+
+    pub fn refresh_alerts(&self) {
+        let s = *self;
+        if s.session.can("notifications.read") {
+            spawn_local(async move {
+                if let Ok(v) = api::get("/alerts/overview").await {
+                    let _ = s.alerts.try_set(Some(v));
+                }
+            });
+        }
+    }
+}
+
+pub fn use_shell() -> ShellData {
+    expect_context::<ShellData>()
+}
+
+struct NavItem {
+    href: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    /// Permission needed; empty for everyone.
+    needs: &'static str,
+    /// Other path prefixes that belong to this entry.
+    also: &'static [&'static str],
+}
+
+const fn item(
+    href: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    needs: &'static str,
+    also: &'static [&'static str],
+) -> NavItem {
+    NavItem {
+        href,
+        icon,
+        label,
+        needs,
+        also,
+    }
+}
+
+const NAV: &[(&str, &[NavItem])] = &[
+    ("OVERVIEW", &[item("/", "dashboard", "Dashboard", "", &[])]),
+    (
+        "ASSETS",
+        &[
+            item("/hosts", "server", "Hosts", "hosts.read", &["/host-groups"]),
+            item(
+                "/repositories",
+                "repo",
+                "Repositories",
+                "inventory.read",
+                &[],
+            ),
+            item("/packages", "package", "Packages", "inventory.read", &[]),
+        ],
+    ),
+    (
+        "SECURITY",
+        &[
+            item(
+                "/vulnerabilities",
+                "shield-alert",
+                "Vulnerabilities",
+                "vulnerabilities.read",
+                &[],
+            ),
+            item(
+                "/intel",
+                "globe",
+                "CVE Intelligence",
+                "cves.read",
+                &["/cves"],
+            ),
+        ],
+    ),
+    (
+        "OPERATIONS",
+        &[
+            item(
+                "/patching",
+                "wrench",
+                "Patch Jobs",
+                "patches.read",
+                &["/maintenance-windows"],
+            ),
+            item(
+                "/compliance",
+                "shield-check",
+                "Compliance",
+                "reports.read",
+                &[],
+            ),
+            item("/reports", "report", "Reports", "reports.read", &[]),
+        ],
+    ),
+    (
+        "SYSTEM",
+        &[
+            item(
+                "/notifications",
+                "bell",
+                "Notifications",
+                "notifications.read",
+                &[],
+            ),
+            item(
+                "/enroll",
+                "plus-server",
+                "Enroll Hosts",
+                "agents.enroll",
+                &[],
+            ),
+            item(
+                "/agent-updates",
+                "download",
+                "Agent Updates",
+                "agents.update",
+                &[],
+            ),
+            item(
+                "/integrations",
+                "plug",
+                "Integrations",
+                "settings.read",
+                &[],
+            ),
+            item("/users", "users", "Users", "users.read", &[]),
+            item("/roles", "key", "Roles", "roles.read", &[]),
+            item("/audit", "log", "Audit Log", "audit.read", &[]),
+            item("/account", "user", "My Account", "", &[]),
+            item("/settings", "settings", "Settings", "", &[]),
+        ],
+    ),
+];
+
+fn under(path: &str, prefix: &str) -> bool {
+    path == prefix
+        || (prefix != "/" && path.starts_with(prefix) && path[prefix.len()..].starts_with('/'))
+}
+
+fn is_active(i: &NavItem, path: &str) -> bool {
+    under(path, i.href) || i.also.iter().any(|p| under(path, p))
+}
+
+/// Pages below a navigation entry, for breadcrumbs.
+fn child_title(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "/host-groups" => "Host groups",
+        "/maintenance-windows" => "Maintenance windows",
+        "/notifications/channels" => "Channels",
+        "/notifications/rules" => "Alert rules",
+        "/notifications/deliveries" => "Delivery history",
+        _ => return None,
+    })
+}
+
+const COLLAPSED: &str = "invoker-sidebar-collapsed";
+
+#[component]
+pub fn Shell(children: Children) -> impl IntoView {
+    let session = use_session();
+    let data = ShellData {
+        hosts: RwSignal::new(None),
+        alerts: RwSignal::new(None),
+        jobs: RwSignal::new(None),
+        crumb: RwSignal::new(None),
+        session,
+    };
+    provide_context(data);
+    data.refresh();
+    let timer =
+        set_interval_with_handle(move || data.refresh(), std::time::Duration::from_secs(60)).ok();
+    on_cleanup(move || {
+        if let Some(h) = timer {
+            h.clear();
+        }
+    });
+    let path = use_location().pathname;
+    let nav_open = RwSignal::new(false);
+    let collapsed = RwSignal::new(theme::load(COLLAPSED).as_deref() == Some("1"));
+    // Following a link closes the mobile menu.
+    Effect::new(move || {
+        path.track();
+        nav_open.set(false);
+    });
+    let class = move || {
+        format!(
+            "layout{}{}",
+            if collapsed.get() { " collapsed" } else { "" },
+            if nav_open.get() { " nav-open" } else { "" }
+        )
+    };
+    view! {
+        <a class="skip" href="#content" rel="external">"Skip to content"</a>
+        <div class=class>
+            <AppSidebar collapsed=collapsed/>
+            <button type="button" class="scrim" aria-label="Close menu" on:click=move |_| nav_open.set(false)></button>
+            <TopNavbar nav_open=nav_open/>
+            <main id="content" tabindex="-1">{children()}</main>
+        </div>
+    }
+}
+
+fn sign_out(session: Session) {
+    spawn_local(async move {
+        let _ = api::send::<(), ()>("POST", "/auth/logout", None).await;
+        session.set(None);
+    });
+}
+
+fn display_name(session: Session) -> String {
+    session.0.with(|m| {
+        m.as_ref()
+            .map(|m| {
+                m.user
+                    .display_name
+                    .clone()
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| m.user.username.clone())
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn role_text(session: Session) -> String {
+    session.0.with(|m| {
+        m.as_ref()
+            .map(|m| {
+                m.roles
+                    .iter()
+                    .map(|r| humanize(r))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| "No role".into())
+    })
+}
+
+fn initials(name: &str) -> String {
+    name.split([' ', '.', '-', '_'])
+        .filter_map(|p| p.chars().next())
+        .take(2)
+        .collect()
+}
+
+#[component]
+fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
+    let session = use_session();
+    let data = use_shell();
+    let path = use_location().pathname;
+    // Badges beside entries that have something to look at.
+    let counts = move |href: &str| -> AnyView {
+        match href {
+            "/hosts" => data
+                .hosts
+                .get()
+                .map(|h| view! {
+                    <span class="count ok" title="Online hosts">{thousands(h.online)}</span>
+                    {(h.offline > 0).then(|| view! { <span class="count bad" title="Offline hosts">{thousands(h.offline)}</span> })}
+                })
+                .into_any(),
+            "/patching" => data
+                .jobs
+                .get()
+                .filter(|j| j.awaiting_approval > 0)
+                .map(|j| view! { <span class="count warn" title="Jobs awaiting approval">{thousands(j.awaiting_approval)}</span> })
+                .into_any(),
+            "/notifications" => data
+                .alerts
+                .get()
+                .filter(|a| a.unread > 0)
+                .map(|a| view! { <span class="count bad" title="Unread open alerts">{thousands(a.unread)}</span> })
+                .into_any(),
+            _ => ().into_any(),
+        }
+    };
+    let groups = NAV
+        .iter()
+        .map(|(label, items)| {
+            let visible = move || {
+                items
+                    .iter()
+                    .filter(|i| i.needs.is_empty() || session.can(i.needs))
+                    .collect::<Vec<_>>()
+            };
+            view! {
+                {move || {
+                    let items = visible();
+                    (!items.is_empty()).then(|| view! {
+                        <div class="nav-group">
+                            <span class="nav-label">{*label}</span>
+                            {items.into_iter().map(|i| view! {
+                                <a class="nav-item" href=i.href title=move || collapsed.get().then_some(i.label)
+                                    aria-label=i.label
+                                    aria-current=move || is_active(i, &path.get()).then_some("page")>
+                                    <Icon name=i.icon/>
+                                    <span class="text">{i.label}</span>
+                                    {move || counts(i.href)}
+                                </a>
+                            }).collect_view()}
+                        </div>
+                    })
+                }}
+            }
+        })
+        .collect_view();
+    view! {
+        <aside class="sidebar">
+            <a class="brand" href="/" aria-label="Invoker Patch dashboard">
+                <BrandMark/><span class="word">"INVOKER " <span class="thin">"PATCH"</span></span>
+            </a>
+            <button type="button" class="collapse"
+                aria-label=move || if collapsed.get() { "Expand sidebar" } else { "Collapse sidebar" }
+                on:click=move |_| {
+                    collapsed.update(|c| *c = !*c);
+                    theme::store(COLLAPSED, if collapsed.get_untracked() { "1" } else { "0" });
+                }><Icon name="chevron-left" class="icon sm"/></button>
+            <nav class="nav-scroll" aria-label="Main">{groups}</nav>
+            <div class="side-user">
+                <span class="avatar" aria-hidden="true">{move || initials(&display_name(session))}</span>
+                <span class="who"><strong>{move || display_name(session)}</strong>
+                    <span class="muted small">{move || role_text(session)}</span></span>
+                <button type="button" class="icon-btn" aria-label="Sign out" title="Sign out"
+                    on:click=move |_| sign_out(session)><Icon name="logout"/></button>
+            </div>
+        </aside>
+    }
+}
+
+#[component]
+fn TopNavbar(nav_open: RwSignal<bool>) -> impl IntoView {
+    let session = use_session();
+    let mode = RwSignal::new(theme::current());
+    provide_context(mode);
+    let toggle = move |_| {
+        let next = if mode.get_untracked() == "dark" {
+            "light"
+        } else {
+            "dark"
+        };
+        theme::apply(next);
+        mode.set(next.to_owned());
+    };
+    view! {
+        <header class="topbar">
+            <button type="button" class="icon-btn only-mobile" aria-label="Open menu" on:click=move |_| nav_open.set(true)><Icon name="menu"/></button>
+            <Breadcrumbs/>
+            <span class="spacer hide-sm"></span>
+            <GlobalSearch/>
+            <Show when=move || session.can("notifications.read")><NotificationDropdown/></Show>
+            <button type="button" class="icon-btn" on:click=toggle
+                aria-label=move || if mode.get() == "dark" { "Use light theme" } else { "Use dark theme" }
+                title=move || if mode.get() == "dark" { "Use light theme" } else { "Use dark theme" }>
+                {move || view! { <Icon name=if mode.get() == "dark" { "sun" } else { "moon" }/> }}
+            </button>
+            <UserMenu/>
+        </header>
+    }
+}
+
+#[component]
+fn Breadcrumbs() -> impl IntoView {
+    let path = use_location().pathname;
+    let data = use_shell();
+    // (label, link) from the navigation, then the open record.
+    let trail = Memo::new(move |_| {
+        let p = path.get();
+        let mut out: Vec<(String, Option<String>)> = Vec::new();
+        for (group, items) in NAV {
+            if let Some(i) = items.iter().find(|i| is_active(i, &p)) {
+                if i.href != "/" {
+                    out.push((super::ui::capital(&group.to_lowercase()), None));
+                }
+                out.push((i.label.to_owned(), Some(i.href.to_owned())));
+                if let Some(t) = child_title(&p) {
+                    out.push((t.to_owned(), None));
+                } else if p != i.href
+                    && let Some(c) = data.crumb.get()
+                {
+                    out.push((c, None));
+                }
+                break;
+            }
+        }
+        out
+    });
+    Effect::new(move || {
+        let title = trail.with(|t| t.last().map(|(l, _)| l.clone()));
+        if let Some(d) = web_sys::window().and_then(|w| w.document()) {
+            d.set_title(&match title {
+                Some(t) => format!("{t} · Invoker Patch"),
+                None => "Invoker Patch".into(),
+            });
+        }
+    });
+    view! {
+        <nav aria-label="Breadcrumb"><ol class="crumbs">
+            {move || {
+                let t = trail.get();
+                let n = t.len();
+                t.into_iter().enumerate().map(|(i, (label, href))| {
+                    let last = i + 1 == n;
+                    view! {
+                        <li aria-current=last.then_some("page")>
+                            {(i > 0).then(|| view! { <Icon name="chevron-right" class="icon sm"/> })}
+                            {match href {
+                                Some(h) if !last => view! { <a href=h>{label}</a> }.into_any(),
+                                _ => view! { <span class="c" title=label.clone()>{label.clone()}</span> }.into_any(),
+                            }}
+                        </li>
+                    }
+                }).collect_view()
+            }}
+        </ol></nav>
+    }
+}
+
+// ----------------------------------------------------------- notifications
+
+/// Where an alert is best looked at.
+pub fn alert_href(a: &AlertEvent) -> String {
+    match (&a.patch_job_id, &a.agent_id, &a.cve_id) {
+        (Some(j), _, _) => format!("/patching/{j}"),
+        (_, Some(h), _) => format!("/hosts/{h}"),
+        (_, _, Some(c)) => format!("/cves/{c}"),
+        _ => "/notifications".into(),
+    }
+}
+
+#[component]
+fn NotificationDropdown() -> impl IntoView {
+    let data = use_shell();
+    let toasts = use_toasts();
+    let list = RwSignal::new(None::<Result<Vec<AlertEvent>, api::ApiError>>);
+    let load = move || {
+        spawn_local(async move {
+            let r = api::get::<Page<AlertEvent>>("/alerts?limit=8").await;
+            let _ = list.try_set(Some(r.map(|p| p.items)));
+        });
+    };
+    let unread = move || data.alerts.get().map_or(0, |a| a.unread);
+    let label = Signal::derive(move || match unread() {
+        0 => "Notifications".to_owned(),
+        n => format!("Notifications, {n} unread"),
+    });
+    let read_all = move |_| {
+        let newest = list.with_untracked(|l| {
+            l.as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .and_then(|l| l.iter().map(|a| a.id).max())
+        });
+        let Some(id) = newest else { return };
+        spawn_local(async move {
+            match api::post::<(), _>("/alerts/read-all", &serde_json::json!({"through_id": id}))
+                .await
+            {
+                Ok(()) => {
+                    load();
+                    data.refresh_alerts();
+                }
+                Err(e) => toasts.error(e.message),
+            }
+        });
+    };
+    view! {
+        <Menu label=label button_class="icon-btn" panel_class="menu-panel wide" on_open=Callback::new(move |()| load())
+            trigger=ViewFn::from(move || view! {
+                <Icon name="bell"/>
+                {move || (unread() > 0).then(|| view! {
+                    <span class="dot-count" aria-hidden="true">{if unread() > 99 { "99+".into() } else { unread().to_string() }}</span>
+                })}
+            })>
+            <div class="notif-head">
+                <strong>"Notifications"</strong>
+                <button type="button" class="link small" disabled=move || unread() == 0 on:click=read_all>"Mark all as read"</button>
+            </div>
+            <div class="notif-list">
+                {move || match list.get() {
+                    None => view! { <div class="notif"><span class="grow"><span class="sk"></span></span></div> }.into_any(),
+                    Some(Err(e)) => error_box(&e),
+                    Some(Ok(l)) if l.is_empty() => view! {
+                        <EmptyState icon="bell" title="No alerts yet" text="Alerts about vulnerabilities, hosts and patch jobs appear here."/>
+                    }.into_any(),
+                    Some(Ok(l)) => l.into_iter().map(|a| {
+                        let id = a.id;
+                        let read = a.read;
+                        view! {
+                            <a class=if read { "notif" } else { "notif unread" } href=alert_href(&a) on:click=move |_| {
+                                if !read {
+                                    spawn_local(async move {
+                                        let _ = api::send::<(), ()>("POST", &format!("/alerts/{id}/read"), None).await;
+                                        data.refresh_alerts();
+                                    });
+                                }
+                            }>
+                                <span class=if read { "unread-dot read" } else { "unread-dot" }>
+                                    {(!read).then(|| view! { <span class="sr-only">"Unread"</span> })}</span>
+                                <span class="grow">
+                                    <strong>{a.title.clone()}</strong>
+                                    <span class="muted small">{ago(Some(&a.created_at))}" · "{humanize(&a.state)}</span>
+                                </span>
+                                <span><span class=severity_class(&a.severity)>{humanize(&a.severity)}</span></span>
+                            </a>
+                        }
+                    }).collect_view().into_any(),
+                }}
+            </div>
+            <div class="notif-foot"><a href="/notifications">"Open notification center"</a></div>
+        </Menu>
+    }
+}
+
+#[component]
+fn UserMenu() -> impl IntoView {
+    let session = use_session();
+    view! {
+        <Menu label=Signal::derive(|| "User menu".to_owned()) button_class="user-btn"
+            trigger=ViewFn::from(move || view! {
+                <span class="avatar" aria-hidden="true">{move || initials(&display_name(session))}</span>
+                <span class="user-name">{move || display_name(session)}</span>
+                <Icon name="chevron-down" class="icon sm"/>
+            })>
+            <div class="menu-head">
+                <strong>{move || display_name(session)}</strong>
+                <div class="muted small">{move || role_text(session)}</div>
+            </div>
+            <div class="menu-sep"></div>
+            <a class="menu-item" href="/account"><Icon name="user"/>"My account"</a>
+            <a class="menu-item" href="/settings"><Icon name="settings"/>"Settings"</a>
+            <div class="menu-sep"></div>
+            <button type="button" class="menu-item danger" on:click=move |_| sign_out(session)><Icon name="logout"/>"Sign out"</button>
+        </Menu>
+    }
+}
+
+// ----------------------------------------------------------- global search
+
+#[derive(Clone, PartialEq)]
+struct Hit {
+    group: &'static str,
+    icon: &'static str,
+    text: String,
+    sub: String,
+    href: String,
+}
+
+async fn page<T: serde::de::DeserializeOwned>(allowed: bool, url: String) -> Vec<T> {
+    if !allowed {
+        return Vec::new();
+    }
+    api::get::<Page<T>>(&url)
+        .await
+        .map(|p| p.items)
+        .unwrap_or_default()
+}
+
+/// Search every kind of record the user may read, four hits each.
+async fn search_all(session: Session, term: String) -> Vec<Hit> {
+    let q = format!("?limit=4&search={}", api::enc(&term));
+    let can = |p: &str| {
+        session
+            .0
+            .with_untracked(|m| m.as_ref().is_some_and(|m| m.can(p)))
+    };
+    let (hosts, vulns, cves, packages, jobs) = futures::join!(
+        page::<Host>(can("hosts.read"), format!("/hosts{q}")),
+        page::<FleetVulnerability>(can("vulnerabilities.read"), format!("/vulnerabilities{q}")),
+        page::<CveRow>(can("cves.read"), format!("/cves{q}")),
+        page::<FleetPackage>(can("inventory.read"), format!("/packages{q}")),
+        page::<PatchJob>(can("patches.read"), format!("/patch-jobs{q}")),
+    );
+    let mut out = Vec::new();
+    out.extend(hosts.into_iter().map(|h| Hit {
+        group: "HOSTS",
+        icon: "server",
+        sub: h.os_name.clone().unwrap_or_default(),
+        href: format!("/hosts/{}", h.id),
+        text: h.hostname,
+    }));
+    let affecting: Vec<String> = vulns.iter().map(|v| v.cve_id.clone()).collect();
+    out.extend(vulns.into_iter().map(|v| Hit {
+        group: "VULNERABILITIES ON YOUR HOSTS",
+        icon: "shield-alert",
+        sub: format!(
+            "{} · {} host{}",
+            v.packages.join(", "),
+            v.hosts,
+            if v.hosts == 1 { "" } else { "s" }
+        ),
+        href: format!("/cves/{}", v.cve_id),
+        text: v.cve_id,
+    }));
+    out.extend(
+        cves.into_iter()
+            .filter(|c| !affecting.contains(&c.id))
+            .map(|c| Hit {
+                group: "CVE CATALOGUE",
+                icon: "globe",
+                sub: c.description.unwrap_or_default().chars().take(60).collect(),
+                href: format!("/cves/{}", c.id),
+                text: c.id,
+            }),
+    );
+    out.extend(packages.into_iter().map(|p| Hit {
+        group: "PACKAGES",
+        icon: "package",
+        sub: format!("{} host{}", p.hosts, if p.hosts == 1 { "" } else { "s" }),
+        href: format!("/packages?name={}", api::enc(&p.name)),
+        text: p.name,
+    }));
+    out.extend(jobs.into_iter().map(|j| Hit {
+        group: "PATCH JOBS",
+        icon: "wrench",
+        sub: humanize(&j.status),
+        href: format!("/patching/{}", j.id),
+        text: j.name,
+    }));
+    out
+}
+
+#[component]
+fn GlobalSearch() -> impl IntoView {
+    let session = use_session();
+    let navigate = use_navigate();
+    let term = RwSignal::new(String::new());
+    let hits = RwSignal::new(None::<Vec<Hit>>);
+    let open = RwSignal::new(false);
+    let picked = RwSignal::new(0usize);
+    let input = NodeRef::<leptos::html::Input>::new();
+    let root = NodeRef::<leptos::html::Div>::new();
+    let pending = StoredValue::new(None::<TimeoutHandle>);
+
+    let run = move || {
+        let text = term.get_untracked().trim().to_owned();
+        if text.chars().count() < 2 {
+            hits.set(None);
+            open.set(false);
+            return;
+        }
+        spawn_local(async move {
+            let found = search_all(session, text.clone()).await;
+            // A slower answer to an older term is dropped.
+            if term.try_get_untracked().is_some_and(|t| t.trim() == text) {
+                picked.set(0);
+                hits.set(Some(found));
+            }
+        });
+    };
+    let on_input = move |e| {
+        term.set(event_target_value(&e));
+        hits.set(None);
+        open.set(term.with_untracked(|t| t.trim().chars().count() >= 2));
+        if let Some(h) = pending.get_value() {
+            h.clear();
+        }
+        pending.set_value(set_timeout_with_handle(run, std::time::Duration::from_millis(250)).ok());
+    };
+    let close = move || {
+        open.set(false);
+        if let Some(i) = input.get_untracked() {
+            let _ = i.blur();
+        }
+    };
+    let on_key = move |e: leptos::ev::KeyboardEvent| {
+        let n = hits.with_untracked(|h| h.as_ref().map_or(0, Vec::len));
+        match e.key().as_str() {
+            "Escape" => close(),
+            "ArrowDown" if n > 0 => {
+                e.prevent_default();
+                picked.update(|p| *p = (*p + 1) % n);
+            }
+            "ArrowUp" if n > 0 => {
+                e.prevent_default();
+                picked.update(|p| *p = (*p + n - 1) % n);
+            }
+            "Enter" => {
+                let href = hits.with_untracked(|h| {
+                    h.as_ref()
+                        .and_then(|h| h.get(picked.get_untracked()))
+                        .map(|h| h.href.clone())
+                });
+                if let Some(h) = href {
+                    close();
+                    navigate(&h, Default::default());
+                }
+            }
+            _ => {}
+        }
+    };
+    // Ctrl+K or Cmd+K focuses the box from anywhere.
+    let key = window_event_listener(leptos::ev::keydown, move |e| {
+        if (e.ctrl_key() || e.meta_key()) && e.key() == "k" {
+            e.prevent_default();
+            if let Some(i) = input.get_untracked() {
+                let _ = i.focus();
+                i.select();
+            }
+        }
+    });
+    let click = window_event_listener(leptos::ev::click, move |e| {
+        use wasm_bindgen::JsCast;
+        let t = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+        let inside = root
+            .get_untracked()
+            .is_some_and(|r| r.contains(t.as_deref()));
+        let link = t.is_some_and(|t| t.closest("a[href]").ok().flatten().is_some());
+        if open.get_untracked() && (!inside || link) {
+            open.set(false);
+        }
+    });
+    on_cleanup(move || {
+        key.remove();
+        click.remove();
+    });
+    view! {
+        <div class="gsearch" node_ref=root role="search">
+            <div class="search">
+                <Icon name="search" class="icon sm"/>
+                <input node_ref=input type="search" autocomplete="off" spellcheck="false"
+                    placeholder="Search hosts, packages, CVEs, jobs" aria-label="Search hosts, packages, CVEs and patch jobs"
+                    role="combobox" aria-expanded=move || open.get().to_string() aria-controls="gsearch-list" aria-autocomplete="list"
+                    prop:value=move || term.get() on:input=on_input on:keydown=on_key
+                    on:focus=move |_| if hits.with_untracked(Option::is_some) { open.set(true) }/>
+                <kbd aria-hidden="true">"Ctrl K"</kbd>
+            </div>
+            {move || open.get().then(|| view! {
+                <div class="gsearch-panel" id="gsearch-list" role="listbox" aria-label="Search results">
+                    {move || match hits.get() {
+                        None => view! { <div class="empty"><p>"Searching…"</p></div> }.into_any(),
+                        Some(h) if h.is_empty() => view! {
+                            <div class="empty"><p>"Nothing found for “"{term.get_untracked()}"”."</p></div>
+                        }.into_any(),
+                        Some(h) => {
+                            let mut group = "";
+                            h.into_iter().enumerate().map(|(i, x)| {
+                                let head = (x.group != group).then(|| view! { <div class="gsearch-group">{x.group}</div> });
+                                group = x.group;
+                                view! {
+                                    {head}
+                                    <a class="gsearch-item" role="option" href=x.href
+                                        aria-selected=move || (picked.get() == i).to_string()
+                                        on:pointerenter=move |_| picked.set(i)>
+                                        <Icon name=x.icon class="icon sm"/><span class="nowrap">{x.text}</span><span class="sub">{x.sub}</span>
+                                    </a>
+                                }
+                            }).collect_view().into_any()
+                        }
+                    }}
+                </div>
+            })}
+        </div>
+    }
+}

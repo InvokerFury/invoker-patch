@@ -568,6 +568,17 @@ async fn cve_intelligence_endpoints(pool: PgPool) {
     }
     let (_, body) = c.get("/api/v1/intel/sources").await;
     assert_eq!(body["current"], true, "{body}");
+    // With every source switched off nothing keeps the data current.
+    sqlx::query("UPDATE cve_sources SET enabled = false")
+        .execute(&pool)
+        .await
+        .expect("disable");
+    let (_, off) = c.get("/api/v1/intel/sources").await;
+    assert_eq!(off["current"], false, "{off}");
+    sqlx::query("UPDATE cve_sources SET enabled = true")
+        .execute(&pool)
+        .await
+        .expect("enable");
     assert!(body["sources"][0]["last_success_at"].is_string(), "{body}");
     assert!(body["sources"][0]["next_run_at"].is_string());
     assert_eq!(body["sources"].as_array().map(Vec::len), Some(2));

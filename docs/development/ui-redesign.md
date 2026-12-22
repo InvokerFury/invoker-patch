@@ -1,0 +1,57 @@
+# Interface design system
+
+The web interface is Leptos compiled to WASM (`apps/web-frontend`). PatchMon's
+dashboard was the visual reference for density and hierarchy only. No code,
+logo or asset from it is used.
+
+## Rules
+
+- Every number comes from the API. Where a value is unknown the page says so
+  ("Not reported", "No trend recorded yet"); it never shows a zero instead.
+- Every control does something. Actions the user lacks permission for are not
+  shown, and the API checks the permission again.
+- Destructive actions go through `ConfirmDialog`.
+- Status and severity always have text or an icon next to the colour.
+- No inline styles or scripts: the content security policy forbids them.
+  `style:prop=` in Leptos is allowed because it uses the DOM.
+- No UI or chart library. Charts are SVG components in `components/charts.rs`.
+
+## Tokens
+
+`static/style.css` starts with the colour, radius, spacing and motion tokens for
+the dark (default) and light themes. Use the tokens, not literal colours. Text
+is Inter, served from the same origin (licence in `static/`), with tabular
+figures for metrics.
+
+## Components (`src/components/`)
+
+| File | Contents |
+|---|---|
+| `shell.rs` | Sidebar, top bar, breadcrumbs, global search, notification and user menus |
+| `ui.rs` | `PageHeader`, `StatCard`, badges, `DataTable`, `SortTh`, `Pager`, `SearchInput`, `FilterDropdown`, `FilterCheck`, `DateRangePicker`, `Segmented`, `TabNavigation`, empty, loading and error states |
+| `overlay.rs` | `ConfirmDialog`, `DetailPanel` (side drawer), `Menu`, toasts |
+| `charts.rs` | `Donut`, `HBars`, `LineChart` (tooltip and table view) |
+| `icon.rs` | Icon set and brand mark |
+
+## Pages
+
+| Group | Routes |
+|---|---|
+| Overview | `/` |
+| Assets | `/hosts`, `/hosts/{id}?tab=`, `/host-groups`, `/repositories`, `/packages` |
+| Security | `/vulnerabilities`, `/intel`, `/cves/{id}` |
+| Operations | `/patching`, `/patching/{id}`, `/maintenance-windows`, `/compliance`, `/reports` |
+| System | `/notifications` (alerts, channels, rules, deliveries), `/enroll`, `/agent-updates`, `/integrations`, `/users`, `/roles`, `/audit`, `/account`, `/settings` |
+
+## Breakpoints
+
+Above 1000px the sidebar is fixed and can be collapsed. Below 1000px it opens
+from the menu button. Below 720px cards stack and wide tables scroll inside
+their own card, so the page never scrolls sideways.
+
+## Limits
+
+- Pages refresh on a timer; there is no server push.
+- Grafana and OpenBao are configured on the server, so their cards state that
+  instead of showing a connection status the interface cannot know.
+- Custom roles are created through the API; the Roles page shows them.

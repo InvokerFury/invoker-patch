@@ -190,6 +190,18 @@ async fn plan_approve_start_cancel(pool: PgPool) {
     assert_eq!(job["status"], "planning", "{job}");
     assert_eq!(job["target_count"], 1);
     assert_eq!(job["targets"][0]["status"], "planning");
+    // The list is searched by name or ID; `%` is a literal, not a wildcard.
+    for (term, hits) in [
+        ("SECURITY", 1),
+        (&job_id[..8], 1),
+        ("kernel", 0),
+        ("%25", 0),
+    ] {
+        let (_, found) = h
+            .admin("GET", &format!("/api/v1/patch-jobs?search={term}"), None)
+            .await;
+        assert_eq!(found["total"], hits, "{term}: {found}");
+    }
 
     // The host collects a signed dry-run.
     assert!(host.jobs_pending().await);

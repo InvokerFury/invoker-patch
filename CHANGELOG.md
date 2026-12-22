@@ -4,6 +4,20 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Changed (interface)
+- The web interface is redesigned: dark navy theme by default with a light
+  theme, grouped collapsible sidebar, top bar with search across hosts,
+  packages, CVEs and patch jobs, notification and user menus, a new dashboard
+  with charts, and every page rebuilt on shared components. Layouts work on
+  desktop, tablet and phone. See `docs/development/ui-redesign.md`.
+- New pages: Packages, Repositories and Settings.
+- `/patch-jobs` accepts `search` (job name or ID).
+- The web bundle no longer carries debug names and is served gzip-compressed.
+
+### Fixed (interface)
+- `/intel/sources` no longer reports the intelligence as current when every
+  source is switched off.
+
 ### Added (dashboard data)
 - Read endpoints for the redesigned dashboard: `/fleet/overview`,
   `/fleet/package-trend`, `/packages`, `/packages/hosts`, `/repositories`,

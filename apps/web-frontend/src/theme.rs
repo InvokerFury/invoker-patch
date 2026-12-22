@@ -6,9 +6,20 @@ fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
+/// Read an interface preference kept in this browser.
+pub fn load(key: &str) -> Option<String> {
+    storage()?.get_item(key).ok()?
+}
+
+/// Keep an interface preference in this browser.
+pub fn store(key: &str, value: &str) {
+    if let Some(s) = storage() {
+        let _ = s.set_item(key, value);
+    }
+}
+
 pub fn current() -> String {
-    storage()
-        .and_then(|s| s.get_item(KEY).ok().flatten())
+    load(KEY)
         .filter(|t| t == "light" || t == "dark")
         .unwrap_or_else(|| "dark".into())
 }
@@ -20,7 +31,5 @@ pub fn apply(theme: &str) {
     {
         let _ = el.set_attribute("data-theme", theme);
     }
-    if let Some(s) = storage() {
-        let _ = s.set_item(KEY, theme);
-    }
+    store(KEY, theme);
 }

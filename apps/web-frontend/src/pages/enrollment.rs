@@ -4,6 +4,9 @@ use serde_json::json;
 
 use crate::api;
 use crate::app::ErrorBanner;
+use crate::components::{
+    ConfirmDialog, DataTable, Icon, PageHeader, ago, badge, capital, table_rows, use_toasts,
+};
 use crate::pages::short_time;
 use crate::types::{CreatedEnrollmentToken, EnrollmentToken};
 
@@ -19,6 +22,9 @@ fn now_iso() -> String {
 
 #[component]
 pub fn EnrollmentPage() -> impl IntoView {
+    let toasts = use_toasts();
+    let revoking = RwSignal::new(false);
+    let doomed = RwSignal::new((String::new(), String::new()));
     let reload = RwSignal::new(0u32);
     let err = RwSignal::new(None::<String>);
     let created = RwSignal::new(None::<CreatedEnrollmentToken>);
@@ -55,27 +61,41 @@ pub fn EnrollmentPage() -> impl IntoView {
     let revoke = move |id: String| {
         spawn_local(async move {
             match api::delete(&format!("/enrollment-tokens/{id}")).await {
-                Ok(()) => reload.update(|n| *n += 1),
-                Err(e) => err.set(Some(e.message)),
+                Ok(()) => {
+                    toasts.ok("Token revoked.");
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => toasts.error(e.message),
             }
         });
     };
 
     view! {
-        <h1>"Enroll hosts"</h1>
+        <PageHeader title="Enroll hosts" subtitle="Create a token, then run the installer on each Linux host. The agent reports its packages within a minute."/>
         <ErrorBanner err=err/>
-        <section class="card">
-            <h2>"New enrollment token"</h2>
-            <form on:submit=submit class="form-row">
-                <label>"Name" <input required maxlength="128" placeholder="web servers, rollout 1"
-                    prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/></label>
-                <label>"Hosts allowed" <input type="number" min="1" max="10000" required
-                    prop:value=move || max_uses.get() on:input=move |e| max_uses.set(event_target_value(&e))/></label>
-                <label>"Valid for (hours)" <input type="number" min="1" max="720" required
-                    prop:value=move || hours.get() on:input=move |e| hours.set(event_target_value(&e))/></label>
-                <button type="submit">"Create token"</button>
-            </form>
-        </section>
+        <div class="grid">
+            <section class="card">
+                <div class="card-head"><h2><Icon name="plus-server"/>"New enrollment token"</h2></div>
+                <form on:submit=submit class="form-grid">
+                    <label>"Name"<input required maxlength="128" placeholder="Web servers, rollout 1"
+                        prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/></label>
+                    <label>"Hosts allowed"<input type="number" min="1" max="10000" required
+                        prop:value=move || max_uses.get() on:input=move |e| max_uses.set(event_target_value(&e))/></label>
+                    <label>"Valid for (hours)"<input type="number" min="1" max="720" required
+                        prop:value=move || hours.get() on:input=move |e| hours.set(event_target_value(&e))/></label>
+                    <div><button type="submit">"Create token"</button></div>
+                </form>
+            </section>
+            <section class="card">
+                <div class="card-head"><h2>"How it works"</h2></div>
+                <ol class="timeline">
+                    <li><strong>"Create a token"</strong><span class="muted">"It limits how many hosts may join and for how long. The secret is shown once."</span></li>
+                    <li><strong>"Install the agent"</strong><span class="muted">"Run the command shown here on each host, from the agent release bundle."</span></li>
+                    <li><strong>"The host appears"</strong><span class="muted">"Each host gets its own certificate, so it can be revoked on its own."</span></li>
+                </ol>
+                <a class="button" href="/hosts">"View hosts"</a>
+            </section>
+        </div>
         {move || created.get().map(|t| {
             let cmd = format!(
                 "sudo INVOKER_ENROLL_TOKEN='{}' ./install-agent.sh \\\n    --binary ./invoker-agent \\\n    --server {} \\\n    --ca-fingerprint {}",
@@ -83,56 +103,57 @@ pub fn EnrollmentPage() -> impl IntoView {
             );
             view! {
                 <section class="card notice" role="status">
-                    <h2>"Token created: " {t.token.name.clone()}</h2>
+                    <h2>"Token created: "{t.token.name.clone()}</h2>
                     <p><strong>"Copy it now. The secret is shown only once."</strong></p>
-                    <p>"Secret: " <code class="secret">{t.secret.clone()}</code></p>
-                    <p>"Agent CA fingerprint (SHA-256): " <code class="secret">{t.ca_fingerprint.clone()}</code></p>
-                    <p>"Agents report to " <code>{t.agent_endpoint.clone()}</code></p>
-                    <p>"On each host, from the agent release bundle:"</p>
-                    <pre><code>{cmd}</code></pre>
-                    <button class="ghost" on:click=move |_| created.set(None)>"Done, hide the secret"</button>
+                    <pre class="log" tabindex="0"><code>{cmd}</code></pre>
+                    <dl>
+                        <dt>"Secret"</dt><dd><code class="secret">{t.secret.clone()}</code></dd>
+                        <dt>"Agent CA fingerprint"</dt><dd><code class="secret">{t.ca_fingerprint.clone()}</code></dd>
+                        <dt>"Agents report to"</dt><dd><code>{t.agent_endpoint.clone()}</code></dd>
+                    </dl>
+                    <button type="button" class="ghost" on:click=move |_| created.set(None)>"Done, hide the secret"</button>
                 </section>
             }
         })}
-        <h2>"Tokens"</h2>
-        <table>
+        <h2 class="section-title">"Tokens"</h2>
+        <DataTable label="Enrollment tokens">
             <thead><tr>
-                <th scope="col">"Name"</th><th scope="col">"Used"</th><th scope="col">"Expires (UTC)"</th>
-                <th scope="col">"Created (UTC)"</th><th scope="col">"State"</th><th scope="col"><span class="sr-only">"Actions"</span></th>
+                <th scope="col">"Name"</th><th scope="col">"State"</th><th scope="col">"Hosts enrolled"</th>
+                <th scope="col">"Expires (UTC)"</th><th scope="col" class="hide-md">"Created"</th><th scope="col"><span class="sr-only">"Actions"</span></th>
             </tr></thead>
             <tbody>
-                {move || tokens.get().map(|res| match res {
-                    Err(e) => view! { <tr><td colspan="6" class="error">{e.message}</td></tr> }.into_any(),
-                    Ok(list) if list.is_empty() => view! { <tr><td colspan="6" class="muted">"No tokens yet."</td></tr> }.into_any(),
-                    Ok(list) => list.into_iter().map(|t| {
-                        // Both sides are UTC RFC 3339, so string order is time order.
-                        let expired = t.expires_at.as_str() <= now_iso().as_str();
-                        let state = if t.revoked_at.is_some() {
-                            "revoked"
-                        } else if t.uses >= t.max_uses {
-                            "used up"
-                        } else if expired {
-                            "expired"
-                        } else {
-                            "active"
-                        };
-                        let usable = state == "active";
-                        let id = t.id.clone();
-                        view! {
-                            <tr>
-                                <td>{t.name.clone()}</td>
-                                <td>{format!("{} / {}", t.uses, t.max_uses)}</td>
-                                <td>{short_time(&t.expires_at)}</td>
-                                <td>{short_time(&t.created_at)}</td>
-                                <td><span class=if usable { "badge ok" } else { "badge" }>{state}</span></td>
-                                <td>{usable.then(|| view! {
-                                    <button class="ghost" on:click=move |_| revoke(id.clone())>"Revoke"</button>
-                                })}</td>
-                            </tr>
-                        }
-                    }).collect_view().into_any(),
+                {move || table_rows(tokens.get(), 6, "No tokens yet.", move |t| {
+                    // Both sides are UTC RFC 3339, so string order is time order.
+                    let expired = t.expires_at.as_str() <= now_iso().as_str();
+                    let state = if t.revoked_at.is_some() {
+                        "revoked"
+                    } else if t.uses >= t.max_uses {
+                        "used up"
+                    } else if expired {
+                        "expired"
+                    } else {
+                        "active"
+                    };
+                    let usable = state == "active";
+                    let which = (t.id.clone(), t.name.clone());
+                    view! {
+                        <tr>
+                            <td><strong>{t.name.clone()}</strong></td>
+                            <td>{badge(if usable { "badge ok" } else { "badge" }, capital(state))}</td>
+                            <td class="tnum">{format!("{} of {}", t.uses, t.max_uses)}</td>
+                            <td>{short_time(&t.expires_at)}</td>
+                            <td class="hide-md">{ago(Some(&t.created_at))}</td>
+                            <td class="right">{usable.then(|| view! {
+                                <button type="button" class="ghost small" on:click=move |_| { doomed.set(which.clone()); revoking.set(true); }>"Revoke"</button>
+                            })}</td>
+                        </tr>
+                    }
                 })}
             </tbody>
-        </table>
+        </DataTable>
+        <ConfirmDialog open=revoking title="Revoke this token?" confirm="Revoke token" danger=true
+            on_confirm=move |()| revoke(doomed.get_untracked().0)>
+            <p>"No more hosts can enroll with "{move || doomed.get().1}". Hosts that already enrolled are not affected."</p>
+        </ConfirmDialog>
     }
 }
