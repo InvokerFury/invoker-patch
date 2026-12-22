@@ -5,6 +5,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- Hosts report their running and failed systemd services, shown on the new
+  Services tab of a host and at `/hosts/{id}/services`. Needs the new agent.
 - Custom roles can be created, edited and deleted on the Roles page.
 
 ### Added (deployment)

@@ -95,6 +95,11 @@ for name in HOSTS:
     print(f"    {h['os_name']}, agent {h['agent_version']}, updates {h['update_count']} ({h['security_update_count']} security), state {h['updates_state']} {h['updates_error'] or ''}")
     assert h["updates_state"] == "ok", h
 rocky_id, ubuntu_id = host("rocky-host")["id"], host(UBUNTU)["id"]
+for name, expected in ((UBUNTU, {"nginx", "invoker-api", "invoker-agent"}), ("rocky-host", {"invoker-agent"})):
+    listed = admin("GET", f"/hosts/{host(name)['id']}/services")["services"]
+    running = {s["name"] for s in listed if s["state"] == "running"}
+    print(f"    {name}: {len(running)} running services, failed: {[s['name'] for s in listed if s['state'] == 'failed']}")
+    assert expected <= running, running
 assert host("rocky-host")["security_update_count"] > 0
 
 step("vulnerabilities of the Rocky Linux host from the live advisory feed")

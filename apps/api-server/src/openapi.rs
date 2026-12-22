@@ -19,7 +19,7 @@ use crate::routes;
         routes::roles::update, routes::roles::delete,
         routes::audit::list,
         routes::hosts::summary, routes::hosts::list, routes::hosts::get, routes::hosts::packages, routes::hosts::updates,
-        routes::hosts::package_changes, routes::hosts::repositories, routes::hosts::revoke,
+        routes::hosts::package_changes, routes::hosts::repositories, routes::hosts::services, routes::hosts::revoke,
         routes::hosts::create_token, routes::hosts::list_tokens, routes::hosts::revoke_token,
         routes::intel::sources, routes::intel::request_sync, routes::intel::summary,
         routes::intel::list, routes::intel::get, routes::intel::changes,

@@ -103,6 +103,7 @@ pub fn api_v1() -> Router<AppState> {
         .route("/hosts/{id}/updates", get(hosts::updates))
         .route("/hosts/{id}/package-changes", get(hosts::package_changes))
         .route("/hosts/{id}/repositories", get(hosts::repositories))
+        .route("/hosts/{id}/services", get(hosts::services))
         .route("/hosts/{id}/revoke", post(hosts::revoke))
         .route(
             "/enrollment-tokens",
