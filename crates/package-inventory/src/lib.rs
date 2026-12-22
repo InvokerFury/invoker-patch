@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod diff;
 pub mod dpkg;
+pub mod modularity;
 pub mod rpm;
 
 pub use diff::{InventoryChange, diff};
@@ -57,6 +58,9 @@ pub struct Package {
     /// Distribution advisories list fixed *source* versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_version: Option<String>,
+    /// RPM module stream the build belongs to, e.g. `nodejs:22`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
 }
 
 impl Package {
@@ -131,6 +135,7 @@ mod tests {
             installed_at: None,
             source_name: None,
             source_version: None,
+            module: None,
         }
     }
 

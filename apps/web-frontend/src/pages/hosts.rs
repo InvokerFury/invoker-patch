@@ -521,7 +521,10 @@ fn PackagesTab(id: String) -> impl IntoView {
                             <td>{p.name.clone()}</td>
                             <td><code>{p.evr()}</code></td>
                             <td>{p.arch.clone()}</td>
-                            <td>{p.source_name.clone().unwrap_or_default()}</td>
+                            <td>
+                                {p.source_name.clone().unwrap_or_default()}
+                                {p.module.clone().map(|m| view! { <span class="muted">" module "{m}</span> })}
+                            </td>
                             <td>{p.installed_at.as_deref().map(short_time).unwrap_or_else(|| "—".into())}</td>
                             <td>{short_time(&p.first_seen_at)}</td>
                         </tr>

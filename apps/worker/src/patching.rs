@@ -287,6 +287,7 @@ async fn verify_hosts(
                             installed_at: None,
                             source_name: None,
                             source_version: None,
+                            module: None,
                         }
                         .evr(format);
                         Installed { name, arch, evr }

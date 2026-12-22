@@ -204,6 +204,7 @@ pub struct InstalledPackage {
     pub release: String,
     pub repository: Option<String>,
     pub source_name: Option<String>,
+    pub module: Option<String>,
     pub installed_at: Option<String>,
     pub first_seen_at: String,
 }
