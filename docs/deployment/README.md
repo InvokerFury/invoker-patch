@@ -1,5 +1,8 @@
 # Deployment
 
+New here? The [installation tutorial](install.md) ([Bahasa Indonesia](install.id.md)) installs
+everything with one script. This page is the reference for installing by hand.
+
 Invoker Patch ships as one API binary (`invoker-api`) that also serves the WASM
 dashboard, plus PostgreSQL 15+. Always terminate TLS in front of it (nginx,
 HAProxy, Caddy, Traefik) and keep port 8080 private. `deploy/nginx/invoker-patch.conf` is a

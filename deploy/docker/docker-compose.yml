@@ -82,6 +82,9 @@ services:
       HTTPS_PROXY: ${HTTPS_PROXY:-}
     volumes:
       - secrets:/var/lib/invoker/secrets
+      # Vendor advisory archives (Ubuntu's is about 1 GB) are unpacked from a
+      # temporary file; the root filesystem is read-only.
+      - worker-tmp:/tmp
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9091/health/ready"]
       interval: 30s
@@ -99,6 +102,7 @@ volumes:
   # Master key file for notification credentials (unless set in .env or
   # read from OpenBao). Back it up with the database.
   secrets:
+  worker-tmp:
 
 networks:
   backend:
