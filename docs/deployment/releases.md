@@ -18,7 +18,7 @@
 | `invoker-server-X.Y.Z-x86_64-linux-gnu.tar.gz` | `invoker-api`, `invoker-worker` (glibc 2.34 or newer) |
 | `invoker-web-X.Y.Z.tar.gz` | Built dashboard (for `server.frontend_dir`) |
 | `invoker-agent-X.Y.Z-x86_64-linux-musl` | Static Linux agent for x86_64 hosts |
-| `invoker-agent-X.Y.Z-aarch64-linux-musl` | Static Linux agent for 64-bit ARM hosts (releases after 0.1.0) |
+| `invoker-agent-X.Y.Z-aarch64-linux-musl` | Static Linux agent for 64-bit ARM hosts (from 0.2.0) |
 | `invoker-deploy-X.Y.Z.tar.gz` | systemd units, Compose files, monitoring examples, scripts, example config |
 | `invoker-sbom-X.Y.Z.cdx.tar.gz` | CycloneDX SBOM for every crate |
 | `SHA256SUMS` | Checksums of all of the above |

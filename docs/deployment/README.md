@@ -16,7 +16,7 @@ docker compose -f deploy/docker/docker-compose.yml exec -T api \
 ```
 
 To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
-and `INVOKER_VERSION=v0.1.0` in `.env` and start with `up -d --no-build`. To upgrade, change
+and `INVOKER_VERSION=v0.2.0` in `.env` and start with `up -d --no-build`. To upgrade, change
 `INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
@@ -116,3 +116,14 @@ existing data. See [disaster recovery](../operations/disaster-recovery.md) for t
 
 Back up, replace the binary or image, restart. Migrations are forward-only and run at
 start-up (set `database.run_migrations = false` to run `invoker-api migrate` manually).
+
+Upgrade the server and the worker first, then the agents: a newer server
+accepts older agents, while an older server does not know what newer agents report.
+
+### From 0.1.0 to 0.2.0
+
+- Agents keep working before their own update, but the Services tab and the alert for failed
+  services need the 0.2.0 agent. Services that are already failed then raise one alert each;
+  list the ones to leave out in `notifications.ignored_services`.
+- Behind nginx, compare your configuration with `deploy/nginx/invoker-patch.conf`: HTTP/2 is
+  now recommended, see [Live updates behind a proxy](#live-updates-behind-a-proxy).
