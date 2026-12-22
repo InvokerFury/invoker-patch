@@ -26,6 +26,7 @@ pub type Outdated = BTreeMap<String, BTreeSet<String>>;
 const FILE_CHARS: usize = 512;
 const CAP_SYS_PTRACE: u32 = 19;
 
+// No `NoNewPrivileges`: see invoker-agent.service.
 const TRANSIENT_UNIT: &[&str] = &[
     "--quiet",
     "--wait",
@@ -33,7 +34,6 @@ const TRANSIENT_UNIT: &[&str] = &[
     "--collect",
     "--description=Invoker Patch: find services that need a restart",
     "--property=CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH",
-    "--property=NoNewPrivileges=yes",
     "--property=PrivateNetwork=yes",
     "--property=PrivateTmp=yes",
     "--property=PrivateDevices=yes",
@@ -88,7 +88,7 @@ async fn check(timeout: Duration) -> anyhow::Result<Outdated> {
     }
     let out = exec::run("systemd-run", TRANSIENT_UNIT, timeout).await?;
     if out.status != 0 {
-        bail!("the check exited with status {}", out.status);
+        bail!("the check {}", out.failure());
     }
     serde_json::from_str(&out.stdout).context("reading the result of the check")
 }

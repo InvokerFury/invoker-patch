@@ -199,7 +199,7 @@ async fn dnf(pm: PackageManager, installed: &[Package], timeout: Duration) -> De
                 status: status(
                     "error",
                     refreshed,
-                    Some(format!("{prog} check-update exited with {}", o.status)),
+                    Some(format!("{prog} check-update {}", o.failure())),
                 ),
             };
         }
@@ -228,8 +228,8 @@ async fn dnf(pm: PackageManager, installed: &[Package], timeout: Duration) -> De
             }
             Ok(o) => {
                 note = Some(format!(
-                    "{prog} updateinfo exited with {}; security classification unavailable",
-                    o.status
+                    "{prog} updateinfo {}; security classification unavailable",
+                    o.failure()
                 ))
             }
             Err(e) => note = Some(format!("updateinfo: {e:#}")),

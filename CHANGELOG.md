@@ -15,6 +15,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Installation tutorial in English and Indonesian with minimum requirements.
 
 ### Fixed
+- On hosts with SELinux enforcing (the default of RHEL, Rocky, AlmaLinux and
+  Oracle Linux) the agent could not check for updates or for services that need
+  a restart. Install the new `invoker-agent.service`; updating only the agent
+  program is not enough.
+- When the package manager fails, the host page shows its error message instead
+  of only an exit status.
 - Two CVE sources could block each other while they loaded for the first time, so
   that one of them failed and was only repeated after 5 minutes. They now write
   one after the other.
