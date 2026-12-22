@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
+use crate::components::{EmptyState, Pager, error_box, loading_rows};
 use crate::pages::short_time;
-use crate::pages::users::Pager;
 use crate::types::{
     AlertEvent, AlertKind, AlertRule, Channel, Delivery, HostGroup, Page, TestResult,
     severity_class,
@@ -110,16 +110,16 @@ pub fn AlertsPage() -> impl IntoView {
                 {SEVERITIES.iter().rev().map(|s| view! { <option value=*s>{format!("{s} and above")}</option> }).collect_view()}
             </select>
         </div>
-        <table>
+        <div class="table-card"><div class="table-scroll"><table>
             <thead><tr>
                 <th scope="col">"Severity"</th><th scope="col">"Alert"</th><th scope="col">"About"</th>
                 <th scope="col">"Raised (UTC)"</th><th scope="col">"State"</th><th scope="col">"Sent"</th>
                 <th scope="col"><span class="sr-only">"Actions"</span></th>
             </tr></thead>
             <tbody>
-                {move || alerts.get().map(|r| match r {
-                    Err(e) => view! { <tr><td colspan="7" class="error">{e.message}</td></tr> }.into_any(),
-                    Ok(p) if p.items.is_empty() => view! { <tr><td colspan="7" class="muted">"No alerts."</td></tr> }.into_any(),
+                {move || alerts.get().map_or_else(|| loading_rows(7), |r| match r {
+                    Err(e) => view! { <tr><td colspan="7">{error_box(&e)}</td></tr> }.into_any(),
+                    Ok(p) if p.items.is_empty() => view! { <tr><td colspan="7"><EmptyState icon="search" title="No alerts."/></td></tr> }.into_any(),
                     Ok(p) => p.items.into_iter().map(|a| {
                         let id = a.id;
                         let open = a.state == "open" && a.recovery_of.is_none();
@@ -134,7 +134,7 @@ pub fn AlertsPage() -> impl IntoView {
                         view! {
                             <tr>
                                 <td><span class=severity_class(&a.severity)>{a.severity.clone()}</span>
-                                    {a.kev.then(|| view! { " " <span class="badge bad">"KEV"</span> })}</td>
+                                    {a.kev.then(|| view! { " " <span class="badge kev" title="CISA Known Exploited Vulnerabilities">"KEV"</span> })}</td>
                                 <td>
                                     <strong>{a.title.clone()}</strong>
                                     <div class="muted small">{a.summary.clone()}</div>
@@ -155,8 +155,8 @@ pub fn AlertsPage() -> impl IntoView {
                     }).collect_view().into_any(),
                 })}
             </tbody>
-        </table>
-        <Pager total=Signal::derive(move || alerts.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/>
+        </table></div>
+        <Pager total=Signal::derive(move || alerts.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/></div>
     }
 }
 
@@ -353,14 +353,14 @@ pub fn ChannelsPage() -> impl IntoView {
         <p class="muted desc">"Where alerts are sent. Credentials are encrypted on the server and never shown again; only the last characters are displayed."</p>
         <ErrorBanner err=err/>
         {move || info.get().map(|m| view! { <div class="notice" role="status">{m}</div> })}
-        <table>
+        <div class="table-card"><div class="table-scroll"><table>
             <thead><tr><th scope="col">"Name"</th><th scope="col">"Kind"</th><th scope="col">"Sends to"</th>
                 <th scope="col">"Credential"</th><th scope="col">"Last result"</th><th scope="col">"Queue"</th>
                 <th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
             <tbody>
-                {move || channels.get().map(|r| match r {
-                    Err(e) => view! { <tr><td colspan="7" class="error">{e.message}</td></tr> }.into_any(),
-                    Ok(cs) if cs.is_empty() => view! { <tr><td colspan="7" class="muted">"No channels yet."</td></tr> }.into_any(),
+                {move || channels.get().map_or_else(|| loading_rows(7), |r| match r {
+                    Err(e) => view! { <tr><td colspan="7">{error_box(&e)}</td></tr> }.into_any(),
+                    Ok(cs) if cs.is_empty() => view! { <tr><td colspan="7"><EmptyState icon="search" title="No channels yet."/></td></tr> }.into_any(),
                     Ok(cs) => cs.into_iter().map(|c| {
                         let (id1, id2) = (c.id.clone(), c.id.clone());
                         let c2 = c.clone();
@@ -391,7 +391,7 @@ pub fn ChannelsPage() -> impl IntoView {
                     }).collect_view().into_any(),
                 })}
             </tbody>
-        </table>
+        </table></div></div>
         <Show when=can_write>
             <section class="card">
                 <h2>{move || if editing.get().is_some() { "Edit channel" } else { "New channel" }}</h2>
@@ -597,14 +597,14 @@ pub fn RulesPage() -> impl IntoView {
         <SubNav/>
         <p class="muted desc">"A rule sends matching alerts to its channels. An alert matching several rules reaches each channel once. Muting a rule (for maintenance) still records its alerts."</p>
         <ErrorBanner err=err/>
-        <table>
+        <div class="table-card"><div class="table-scroll"><table>
             <thead><tr><th scope="col">"Rule"</th><th scope="col">"Sends"</th><th scope="col">"To"</th>
                 <th scope="col">"Escalation"</th><th scope="col">"State"</th>
                 <th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
             <tbody>
-                {move || rules.get().map(|r| match r {
-                    Err(e) => view! { <tr><td colspan="6" class="error">{e.message}</td></tr> }.into_any(),
-                    Ok(rs) if rs.is_empty() => view! { <tr><td colspan="6" class="muted">"No rules yet: alerts are recorded but not sent."</td></tr> }.into_any(),
+                {move || rules.get().map_or_else(|| loading_rows(6), |r| match r {
+                    Err(e) => view! { <tr><td colspan="6">{error_box(&e)}</td></tr> }.into_any(),
+                    Ok(rs) if rs.is_empty() => view! { <tr><td colspan="6"><EmptyState icon="search" title="No rules yet: alerts are recorded but not sent."/></td></tr> }.into_any(),
                     Ok(rs) => rs.into_iter().map(|r| {
                         let group_label = {
                             let all = host_groups.get().unwrap_or_default();
@@ -655,7 +655,7 @@ pub fn RulesPage() -> impl IntoView {
                     }).collect_view().into_any(),
                 })}
             </tbody>
-        </table>
+        </table></div></div>
         <Show when=can_write>
             <section class="card">
                 <h2>"New rule"</h2>
@@ -775,14 +775,14 @@ pub fn DeliveriesPage() -> impl IntoView {
                 {["pending", "failed", "dead", "sent", "suppressed"].into_iter().map(|s| view! { <option value=s>{s}</option> }).collect_view()}
             </select>
         </div>
-        <table>
+        <div class="table-card"><div class="table-scroll"><table>
             <thead><tr><th scope="col">"Created (UTC)"</th><th scope="col">"Alert"</th><th scope="col">"Channel"</th>
                 <th scope="col">"Rule"</th><th scope="col">"Status"</th><th scope="col">"Attempts"</th>
                 <th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
             <tbody>
-                {move || rows.get().map(|r| match r {
-                    Err(e) => view! { <tr><td colspan="7" class="error">{e.message}</td></tr> }.into_any(),
-                    Ok(p) if p.items.is_empty() => view! { <tr><td colspan="7" class="muted">"Nothing here."</td></tr> }.into_any(),
+                {move || rows.get().map_or_else(|| loading_rows(7), |r| match r {
+                    Err(e) => view! { <tr><td colspan="7">{error_box(&e)}</td></tr> }.into_any(),
+                    Ok(p) if p.items.is_empty() => view! { <tr><td colspan="7"><EmptyState icon="search" title="Nothing here."/></td></tr> }.into_any(),
                     Ok(p) => p.items.into_iter().map(|d| {
                         let id = d.id;
                         let kind = if d.recovery { "recovery" } else if d.purpose == "escalation" { "escalation" } else { "" };
@@ -806,7 +806,7 @@ pub fn DeliveriesPage() -> impl IntoView {
                     }).collect_view().into_any(),
                 })}
             </tbody>
-        </table>
-        <Pager total=Signal::derive(move || rows.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/>
+        </table></div>
+        <Pager total=Signal::derive(move || rows.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/></div>
     }
 }

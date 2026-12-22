@@ -4,6 +4,7 @@ use serde_json::json;
 
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
+use crate::components::{error_box, loading_rows};
 use crate::pages::short_time;
 use crate::types::{ApiToken, CreatedToken, Me};
 
@@ -152,12 +153,12 @@ pub fn AccountPage() -> impl IntoView {
                 </fieldset>
                 <button type="submit">"Create token"</button>
             </form>
-            <table>
+            <div class="table-scroll"><table>
                 <thead><tr><th scope="col">"Name"</th><th scope="col">"Prefix"</th><th scope="col">"Permissions"</th>
                     <th scope="col">"Expires"</th><th scope="col">"Last used"</th><th scope="col">""</th></tr></thead>
                 <tbody>
-                    {move || tokens.get().map(|res| match res {
-                        Err(e) => view! { <tr><td colspan="6" class="error">{e.message}</td></tr> }.into_any(),
+                    {move || tokens.get().map_or_else(|| loading_rows(6), |res| match res {
+                        Err(e) => view! { <tr><td colspan="6">{error_box(&e)}</td></tr> }.into_any(),
                         Ok(list) => list.into_iter().map(|t| {
                             let id = t.id.clone();
                             let active = t.revoked_at.is_none();
@@ -178,7 +179,7 @@ pub fn AccountPage() -> impl IntoView {
                         }).collect_view().into_any(),
                     })}
                 </tbody>
-            </table>
+            </table></div>
         </section>
     }
 }

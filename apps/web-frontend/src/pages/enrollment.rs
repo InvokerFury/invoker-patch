@@ -4,6 +4,7 @@ use serde_json::json;
 
 use crate::api;
 use crate::app::ErrorBanner;
+use crate::components::{EmptyState, error_box, loading_rows};
 use crate::pages::short_time;
 use crate::types::{CreatedEnrollmentToken, EnrollmentToken};
 
@@ -95,15 +96,15 @@ pub fn EnrollmentPage() -> impl IntoView {
             }
         })}
         <h2>"Tokens"</h2>
-        <table>
+        <div class="table-card"><div class="table-scroll"><table>
             <thead><tr>
                 <th scope="col">"Name"</th><th scope="col">"Used"</th><th scope="col">"Expires (UTC)"</th>
                 <th scope="col">"Created (UTC)"</th><th scope="col">"State"</th><th scope="col"><span class="sr-only">"Actions"</span></th>
             </tr></thead>
             <tbody>
-                {move || tokens.get().map(|res| match res {
-                    Err(e) => view! { <tr><td colspan="6" class="error">{e.message}</td></tr> }.into_any(),
-                    Ok(list) if list.is_empty() => view! { <tr><td colspan="6" class="muted">"No tokens yet."</td></tr> }.into_any(),
+                {move || tokens.get().map_or_else(|| loading_rows(6), |res| match res {
+                    Err(e) => view! { <tr><td colspan="6">{error_box(&e)}</td></tr> }.into_any(),
+                    Ok(list) if list.is_empty() => view! { <tr><td colspan="6"><EmptyState icon="search" title="No tokens yet."/></td></tr> }.into_any(),
                     Ok(list) => list.into_iter().map(|t| {
                         // Both sides are UTC RFC 3339, so string order is time order.
                         let expired = t.expires_at.as_str() <= now_iso().as_str();
@@ -133,6 +134,6 @@ pub fn EnrollmentPage() -> impl IntoView {
                     }).collect_view().into_any(),
                 })}
             </tbody>
-        </table>
+        </table></div></div>
     }
 }

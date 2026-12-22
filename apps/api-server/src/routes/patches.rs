@@ -36,6 +36,8 @@ pub struct JobFilter {
     /// planning, awaiting_approval, approved, rejected, running, completed,
     /// completed_with_failures, failed or cancelled.
     pub status: Option<String>,
+    /// Match on the job name.
+    pub search: Option<String>,
 }
 
 const STATUSES: &[&str] = &[
@@ -77,7 +79,7 @@ pub async fn list(
         return Err(ApiError::validation("unknown status"));
     }
     Ok(Json(
-        patches::list(&state.pool, filter.status.as_deref(), page).await?,
+        patches::list(&state.pool, filter.status.as_deref(), filter.search.as_deref(), page).await?,
     ))
 }
 

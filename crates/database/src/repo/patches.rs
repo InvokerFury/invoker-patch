@@ -249,22 +249,31 @@ pub async fn get<'e>(db: impl PgExecutor<'e>, id: Uuid) -> DbResult<PatchJob> {
 pub async fn list(
     pool: &PgPool,
     status: Option<&str>,
+    search: Option<&str>,
     page: PageRequest,
 ) -> DbResult<Page<PatchJob>> {
     let page = page.clamped();
+    let pattern = search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(crate::like_pattern);
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {JOB_COLS} WHERE ($1::text IS NULL OR j.status = $1) \
-         ORDER BY j.created_at DESC LIMIT $2 OFFSET $3"
+           AND ($2::text IS NULL OR j.name ILIKE $2) \
+         ORDER BY j.created_at DESC LIMIT $3 OFFSET $4"
     )))
     .bind(status)
+    .bind(&pattern)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
     .await?;
     let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM patch_jobs WHERE ($1::text IS NULL OR status = $1)",
+        "SELECT count(*) FROM patch_jobs WHERE ($1::text IS NULL OR status = $1) \
+           AND ($2::text IS NULL OR name ILIKE $2)",
     )
     .bind(status)
+    .bind(&pattern)
     .fetch_one(pool)
     .await?;
     Ok(Page {

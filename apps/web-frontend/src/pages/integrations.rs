@@ -8,11 +8,14 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
+use crate::components::{
+    EmptyState, FilterDropdown, Icon, Pager, ago, badge, capital, error_box, loading_block,
+    loading_rows, options,
+};
 use crate::pages::short_time;
-use crate::pages::users::Pager;
 use crate::types::{
-    ExternalContext, Host, Integration, IntegrationHost, IntegrationTest, Page, availability_class,
-    severity_class,
+    ExternalContext, ExternalEvent, Host, HostLink, Integration, IntegrationHost, IntegrationTest,
+    Page, availability_class, severity_class,
 };
 
 const PAGE: i64 = 50;
@@ -282,14 +285,14 @@ pub fn IntegrationsPage() -> impl IntoView {
         <p class="muted desc">"Optional, read-only links to Zabbix and Wazuh. They add availability, problems and security alerts to your hosts; Invoker Patch works the same without them and never changes anything in those systems."</p>
         <ErrorBanner err=err/>
         {move || info.get().map(|m| view! { <div class="notice" role="status">{m}</div> })}
-        <table>
+        <div class="table-card"><div class="table-scroll"><table>
             <thead><tr><th scope="col">"Name"</th><th scope="col">"Kind"</th><th scope="col">"Status"</th>
                 <th scope="col">"Last poll"</th><th scope="col">"Hosts linked"</th><th scope="col">"Open problems"</th>
                 <th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
             <tbody>
-                {move || list.get().map(|r| match r {
-                    Err(e) => view! { <tr><td colspan="7" class="error">{e.message}</td></tr> }.into_any(),
-                    Ok(v) if v.is_empty() => view! { <tr><td colspan="7" class="muted">"No integrations configured."</td></tr> }.into_any(),
+                {move || list.get().map_or_else(|| loading_rows(7), |r| match r {
+                    Err(e) => view! { <tr><td colspan="7">{error_box(&e)}</td></tr> }.into_any(),
+                    Ok(v) if v.is_empty() => view! { <tr><td colspan="7"><EmptyState icon="search" title="No integrations configured."/></td></tr> }.into_any(),
                     Ok(v) => v.into_iter().map(|i| {
                         let (a, b, c, d, e) = (i.id.clone(), i.id.clone(), i.id.clone(), i.id.clone(), i.clone());
                         view! {
@@ -315,7 +318,7 @@ pub fn IntegrationsPage() -> impl IntoView {
                     }).collect_view().into_any(),
                 })}
             </tbody>
-        </table>
+        </table></div></div>
         {move || selected.get().map(|id| view! { <ExternalHosts id=id can_write=Signal::derive(can_write)/> })}
         <Show when=can_write>
             <section class="card">
@@ -445,14 +448,14 @@ fn ExternalHosts(id: String, can_write: Signal<bool>) -> impl IntoView {
                 <label>"Search" <input type="search" prop:value=move || q.get()
                     on:change=move |e| { q.set(event_target_value(&e)); offset.set(0); }/></label>
             </div>
-            <table>
+            <div class="table-card"><div class="table-scroll"><table>
                 <thead><tr><th scope="col">"External host"</th><th scope="col">"Addresses"</th><th scope="col">"Availability"</th>
                     <th scope="col">"Open problems"</th><th scope="col">"Linked to"</th><th scope="col">"How"</th>
                     <th scope="col"><span class="sr-only">"Change link"</span></th></tr></thead>
                 <tbody>
-                    {move || hosts.get().map(|r| match r {
-                        Err(e) => view! { <tr><td colspan="7" class="error">{e.message}</td></tr> }.into_any(),
-                        Ok(p) if p.items.is_empty() => view! { <tr><td colspan="7" class="muted">"No external hosts yet. They appear after the first successful poll."</td></tr> }.into_any(),
+                    {move || hosts.get().map_or_else(|| loading_rows(7), |r| match r {
+                        Err(e) => view! { <tr><td colspan="7">{error_box(&e)}</td></tr> }.into_any(),
+                        Ok(p) if p.items.is_empty() => view! { <tr><td colspan="7"><EmptyState icon="search" title="No external hosts yet. They appear after the first successful poll."/></td></tr> }.into_any(),
                         Ok(p) => p.items.into_iter().map(|h| {
                             let (e1, e2, e3) = (h.external_id.clone(), h.external_id.clone(), h.external_id.clone());
                             let how = match h.link_method.as_deref() {
@@ -497,8 +500,8 @@ fn ExternalHosts(id: String, can_write: Signal<bool>) -> impl IntoView {
                         }).collect_view().into_any(),
                     })}
                 </tbody>
-            </table>
-            <Pager total=Signal::derive(move || hosts.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/>
+            </table></div>
+            <Pager total=Signal::derive(move || hosts.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/></div>
         </section>
     }
 }
@@ -512,67 +515,118 @@ pub fn ExternalTab(id: String) -> impl IntoView {
             api::get::<ExternalContext>(&format!("/hosts/{}/external-context", api::enc(&id))).await
         }
     });
+    move || {
+        match ctx.get() {
+        None => loading_block(),
+        Some(Err(e)) => error_box(&e),
+        Some(Ok(c)) if c.links.is_empty() && c.events.is_empty() => view! {
+            <section class="card"><EmptyState icon="plug" title="Not linked to an integration"
+                text="Wazuh and Zabbix are optional. Once an integration knows this host, its availability, problems and security alerts appear here.">
+                <a class="button" href="/integrations">"Open integrations"</a>
+            </EmptyState></section>
+        }
+        .into_any(),
+        Some(Ok(c)) => view! {
+            <div class="link-cards">{c.links.into_iter().map(link_card).collect_view()}</div>
+            <EventList events=c.events/>
+        }
+        .into_any(),
+    }
+    }
+}
+
+fn link_card(l: HostLink) -> impl IntoView {
+    let (icon, kind) = if l.kind == "zabbix" {
+        ("activity", "Zabbix")
+    } else {
+        ("shield", "Wazuh")
+    };
     view! {
-        {move || ctx.get().map(|r| match r {
-            Err(e) => view! { <div class="error" role="alert">{e.message}</div> }.into_any(),
-            Ok(c) if c.links.is_empty() && c.events.is_empty() => view! {
-                <p class="muted">"This host is not linked to any integration. Integrations (Zabbix, Wazuh) are optional; an administrator can set them up under Integrations."</p>
-            }.into_any(),
-            Ok(c) => view! {
-                <table>
-                    <thead><tr><th scope="col">"Integration"</th><th scope="col">"Known there as"</th>
-                        <th scope="col">"Availability"</th><th scope="col">"Linked by"</th><th scope="col">"Data from"</th></tr></thead>
-                    <tbody>
-                        {c.links.into_iter().map(|l| view! {
-                            <tr>
-                                <td>{l.integration_name.clone()} " " <span class="muted small">{if l.kind == "zabbix" { "Zabbix" } else { "Wazuh" }}</span></td>
-                                <td>{l.name.clone()}</td>
-                                <td><span class=availability_class(&l.availability)>{l.availability.clone()}</span>
-                                    {l.external_status.clone().map(|s| view! { " " <span class="muted small">{s}</span> })}</td>
-                                <td>{match l.link_method.as_str() { "hostname" => "host name", "ip" => "IP address", _ => "manual" }}</td>
-                                <td class="nowrap">{l.integration_last_success_at.as_deref().map(short_time).unwrap_or_else(|| "never".into())}
-                                    {(l.integration_status == "failed").then(|| view! { " " <span class="badge bad">"stale"</span> })}</td>
-                            </tr>
-                        }).collect_view()}
-                    </tbody>
-                </table>
-                <h3>"Problems and security alerts"</h3>
-                <table>
-                    <thead><tr><th scope="col">"Severity"</th><th scope="col">"What"</th><th scope="col">"Source"</th>
-                        <th scope="col">"When"</th><th scope="col">"State"</th></tr></thead>
-                    <tbody>
-                        {if c.events.is_empty() {
-                            view! { <tr><td colspan="5" class="muted">"None recorded."</td></tr> }.into_any()
-                        } else {
-                            c.events.into_iter().map(|e| {
-                                let state = if e.is_alert() {
-                                    view! { <span class="muted">"alert"</span> }.into_any()
-                                } else if e.resolved_at.is_some() {
-                                    view! { <span class="badge ok">"resolved"</span> }.into_any()
-                                } else if e.acknowledged {
-                                    view! { <span class="badge warn">"open, acknowledged"</span> }.into_any()
-                                } else {
-                                    view! { <span class="badge bad">"open"</span> }.into_any()
-                                };
-                                let mitre: Vec<String> = e.data["mitre"].as_array()
-                                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-                                    .unwrap_or_default();
-                                view! {
-                                    <tr>
-                                        <td><span class=severity_class(&e.severity)>{e.severity.clone()}</span></td>
-                                        <td>{e.title.clone()}
-                                            {e.rule_id.clone().map(|r| view! { <div class="muted small">{format!("rule {r}")}
-                                                {(!mitre.is_empty()).then(|| format!(" · MITRE {}", mitre.join(", ")))}</div> })}</td>
-                                        <td>{e.integration_name.clone()}</td>
-                                        <td class="nowrap">{short_time(&e.occurred_at)}</td>
-                                        <td>{state}</td>
-                                    </tr>
-                                }
-                            }).collect_view().into_any()
-                        }}
-                    </tbody>
-                </table>
-            }.into_any(),
-        })}
+        <section class="card">
+            <div class="card-head"><h2><Icon name=icon/>{l.integration_name.clone()}</h2>
+                <span class=availability_class(&l.availability)>{capital(&l.availability)}</span></div>
+            <dl>
+                <dt>"Type"</dt><dd>{kind}</dd>
+                <dt>"Mapped to"</dt><dd>{l.name.clone()}
+                    <span class="muted small">{match l.link_method.as_str() { "hostname" => " by host name", "ip" => " by IP address", _ => " by hand" }}</span></dd>
+                <dt>"Reported state"</dt><dd>{l.external_status.clone().unwrap_or_else(|| "—".into())}</dd>
+                <dt>"Last data"</dt><dd>{ago(l.integration_last_success_at.as_deref())}</dd>
+                <dt>"Integration"</dt><dd>{if l.integration_status == "failed" { badge("badge bad", "Sync failing") }
+                    else if l.integration_last_success_at.is_none() { badge("badge warn", "Not synced yet") }
+                    else { badge("badge ok", "Working") }}</dd>
+            </dl>
+        </section>
+    }
+}
+
+#[component]
+fn EventList(events: Vec<ExternalEvent>) -> impl IntoView {
+    let severity = RwSignal::new(String::new());
+    let kind = RwSignal::new(String::new());
+    let count = events.len();
+    let events = StoredValue::new(events);
+    let mut names: Vec<String> =
+        events.with_value(|l| l.iter().map(|e| e.severity.clone()).collect());
+    names.sort();
+    names.dedup();
+    let mut choices = options(&[("", "Any severity")]);
+    choices.extend(names.into_iter().map(|n| (n.clone(), capital(&n))));
+    view! {
+        <section class="card">
+            <div class="card-head">
+                <h2><Icon name="shield-alert"/>"Problems and security alerts"<span class="count">{count}</span></h2>
+                <div class="page-actions">
+                    <FilterDropdown label="Kind" value=kind options=options(&[("", "Problems and alerts"), ("problem", "Problems"), ("alert", "Security alerts")])/>
+                    <FilterDropdown label="Severity" value=severity options=choices/>
+                </div>
+            </div>
+            {move || {
+                let (sv, k) = (severity.get(), kind.get());
+                let shown: Vec<ExternalEvent> = events.with_value(|l| l.iter()
+                    .filter(|e| (sv.is_empty() || e.severity == sv) && (k.is_empty() || e.is_alert() == (k == "alert")))
+                    .cloned().collect());
+                if shown.is_empty() {
+                    view! { <EmptyState icon="shield-check" title="Nothing to show" text="No problem or alert is recorded for these filters."/> }.into_any()
+                } else {
+                    view! { <ul class="list alert-list">{shown.into_iter().map(event_row).collect_view()}</ul> }.into_any()
+                }
+            }}
+        </section>
+    }
+}
+
+fn event_row(e: ExternalEvent) -> impl IntoView {
+    let state = if e.is_alert() {
+        badge("badge info", "Alert")
+    } else if e.resolved_at.is_some() {
+        badge("badge ok", "Resolved")
+    } else if e.acknowledged {
+        badge("badge warn", "Acknowledged")
+    } else {
+        badge("badge bad", "Open")
+    };
+    let mitre: Vec<String> = e.data["mitre"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    view! {
+        <li>
+            <span class=severity_class(&e.severity)>{capital(&e.severity)}</span>
+            <div class="grow">
+                <strong>{e.title.clone()}</strong>
+                <div class="facts-line small">
+                    <span>{e.integration_name.clone()}</span>
+                    <span>{ago(Some(&e.occurred_at))}</span>
+                    {e.rule_id.clone().map(|r| view! { <span>"Rule "{r}</span> })}
+                    {(!mitre.is_empty()).then(|| view! { <span title="MITRE ATT&CK technique">"MITRE ATT&CK "{mitre.join(", ")}</span> })}
+                </div>
+            </div>
+            {state}
+        </li>
     }
 }

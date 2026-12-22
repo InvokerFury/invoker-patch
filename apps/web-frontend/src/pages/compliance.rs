@@ -3,8 +3,8 @@
 use leptos::prelude::*;
 
 use crate::api;
+use crate::components::{EmptyState, Pager, error_box, loading_rows};
 use crate::pages::short_time;
-use crate::pages::users::Pager;
 use crate::types::{ComplianceSummary, HistoryPoint, HostCompliance, HostGroup, Page};
 
 const PAGE: i64 = 25;
@@ -286,7 +286,7 @@ pub fn CompliancePage() -> impl IntoView {
                         <TrendChart points=p/>
                         <details class="table-view">
                             <summary>"Show as table"</summary>
-                            <table>
+                            <div class="table-scroll"><table>
                                 <thead><tr><th scope="col">"Day (UTC)"</th><th scope="col">"Compliant"</th>
                                     <th scope="col">"Compliant / assessed"</th><th scope="col">"Hosts"</th>
                                     <th scope="col">"Past SLA"</th><th scope="col">"Open findings"</th><th scope="col">"KEV"</th></tr></thead>
@@ -298,7 +298,7 @@ pub fn CompliancePage() -> impl IntoView {
                                             <td>{d.open_findings}</td><td>{d.kev_findings}</td></tr>
                                     }).collect_view()}
                                 </tbody>
-                            </table>
+                            </table></div>
                         </details>
                     }.into_any()
                 }
@@ -319,14 +319,14 @@ pub fn CompliancePage() -> impl IntoView {
         </section>
 
         <h2>"Hosts, least compliant first"</h2>
-        <table>
+        <div class="table-card"><div class="table-scroll"><table>
             <thead><tr><th scope="col">"Host"</th><th scope="col">"Environment"</th><th scope="col">"Criticality"</th>
                 <th scope="col">"Compliant"</th><th scope="col">"Past SLA"</th><th scope="col">"Oldest missed target (UTC)"</th>
                 <th scope="col">"Critical / high risk"</th><th scope="col">"Open findings"</th><th scope="col">"Reboot"</th></tr></thead>
             <tbody>
-                {move || hosts.get().map(|r| match r {
-                    Err(e) => view! { <tr><td colspan="9" class="error">{e.message}</td></tr> }.into_any(),
-                    Ok(p) if p.items.is_empty() => view! { <tr><td colspan="9" class="muted">"No hosts in this scope."</td></tr> }.into_any(),
+                {move || hosts.get().map_or_else(|| loading_rows(9), |r| match r {
+                    Err(e) => view! { <tr><td colspan="9">{error_box(&e)}</td></tr> }.into_any(),
+                    Ok(p) if p.items.is_empty() => view! { <tr><td colspan="9"><EmptyState icon="search" title="No hosts in this scope."/></td></tr> }.into_any(),
                     Ok(p) => p.items.into_iter().map(|h| view! {
                         <tr>
                             <td><a href=format!("/hosts/{}", h.id)>{h.hostname.clone()}</a></td>
@@ -346,8 +346,8 @@ pub fn CompliancePage() -> impl IntoView {
                     }).collect_view().into_any(),
                 })}
             </tbody>
-        </table>
-        <Pager total=Signal::derive(move || hosts.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/>
+        </table></div>
+        <Pager total=Signal::derive(move || hosts.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/></div>
     }
 }
 

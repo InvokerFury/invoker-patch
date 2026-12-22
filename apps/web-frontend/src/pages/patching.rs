@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
+use crate::components::{EmptyState, error_box, loading_rows};
 use crate::pages::short_time;
 use crate::types::{
     CreatedJob, Host, MaintenanceWindow, Page, PatchJob, PatchJobDetail, TargetDetail, patch_badge,
@@ -79,16 +80,16 @@ pub fn PatchJobsPage() -> impl IntoView {
         <Show when=move || creating.get()>
             <NewJobForm/>
         </Show>
-        <table>
+        <div class="table-card"><div class="table-scroll"><table>
             <thead><tr>
                 <th scope="col">"Job"</th><th scope="col">"Updates"</th><th scope="col">"Status"</th>
                 <th scope="col">"Hosts"</th><th scope="col">"Verified"</th><th scope="col">"Failed"</th>
                 <th scope="col">"Window"</th><th scope="col">"Created (UTC)"</th>
             </tr></thead>
             <tbody>
-                {move || jobs.get().map(|res| match res {
-                    Err(e) => view! { <tr><td colspan="8" class="error">{e.message}</td></tr> }.into_any(),
-                    Ok(p) if p.items.is_empty() => view! { <tr><td colspan="8" class="muted">"No patch jobs."</td></tr> }.into_any(),
+                {move || jobs.get().map_or_else(|| loading_rows(8), |res| match res {
+                    Err(e) => view! { <tr><td colspan="8">{error_box(&e)}</td></tr> }.into_any(),
+                    Ok(p) if p.items.is_empty() => view! { <tr><td colspan="8"><EmptyState icon="search" title="No patch jobs."/></td></tr> }.into_any(),
                     Ok(p) => p.items.into_iter().map(|j| {
                         let href = format!("/patching/{}", j.id);
                         let sel = j.selection_label();
@@ -107,7 +108,7 @@ pub fn PatchJobsPage() -> impl IntoView {
                     }).collect_view().into_any(),
                 })}
             </tbody>
-        </table>
+        </table></div></div>
         {move || jobs.get().and_then(|r| r.ok()).map(|p| {
             let total = p.total;
             view! {
@@ -466,7 +467,7 @@ pub fn PatchJobPage() -> impl IntoView {
                         {can_cancel.then(|| view! { <button class="ghost" on:click=move |_| act("cancel", None)>"Cancel job"</button> })}
                     </div>
                     <h2>"Hosts"</h2>
-                    <table>
+                    <div class="table-scroll"><table>
                         <thead><tr>
                             <th scope="col">"Host"</th><th scope="col">"OS"</th><th scope="col">"Criticality"</th>
                             <th scope="col">"Batch"</th><th scope="col">"Status"</th><th scope="col">"Changes"</th>
@@ -498,7 +499,7 @@ pub fn PatchJobPage() -> impl IntoView {
                                 }
                             }).collect_view()}
                         </tbody>
-                    </table>
+                    </table></div>
                     {(!d.approvals.is_empty()).then(|| view! {
                         <h2>"Decisions"</h2>
                         <ul>{d.approvals.into_iter().map(|a| view! {
@@ -533,7 +534,7 @@ fn TargetPanel(job: String, target: i64) -> impl IntoView {
                     Some(p) if p.changes.is_empty() => view! { <p class="muted">"Nothing to change."</p> }.into_any(),
                     Some(p) => view! {
                         <p class="muted">"Plan digest " <code class="secret">{p.digest.clone()}</code></p>
-                        <table>
+                        <div class="table-scroll"><table>
                             <thead><tr><th scope="col">"Action"</th><th scope="col">"Package"</th><th scope="col">"Arch"</th>
                                 <th scope="col">"From"</th><th scope="col">"To"</th></tr></thead>
                             <tbody>{p.changes.into_iter().map(|c| {
@@ -543,19 +544,19 @@ fn TargetPanel(job: String, target: i64) -> impl IntoView {
                                         <td>{c.from.unwrap_or_default()}</td><td>{c.to.unwrap_or_default()}</td></tr>
                                 }
                             }).collect_view()}</tbody>
-                        </table>
+                        </table></div>
                     }.into_any(),
                 }}
                 {(!d.transaction.is_empty()).then(|| view! {
                     <h3>"Recorded transaction (package database before and after)"</h3>
-                    <table>
+                    <div class="table-scroll"><table>
                         <thead><tr><th scope="col">"Action"</th><th scope="col">"Package"</th><th scope="col">"Arch"</th>
                             <th scope="col">"From"</th><th scope="col">"To"</th></tr></thead>
                         <tbody>{d.transaction.into_iter().map(|c| view! {
                             <tr><td>{c.action}</td><td>{c.package}</td><td>{c.arch}</td>
                                 <td>{c.from_version.unwrap_or_default()}</td><td>{c.to_version.unwrap_or_default()}</td></tr>
                         }).collect_view()}</tbody>
-                    </table>
+                    </table></div>
                 })}
                 {d.verification.filter(|v| v.checked.is_some()).map(|v| view! {
                     <h3>"Verification"</h3>
@@ -660,13 +661,13 @@ pub fn WindowsPage() -> impl IntoView {
                 </form>
             </section>
         </Show>
-        <table>
+        <div class="table-card"><div class="table-scroll"><table>
             <thead><tr><th scope="col">"Name"</th><th scope="col">"When"</th><th scope="col">"State"</th>
                 <th scope="col">"Jobs"</th><th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
             <tbody>
-                {move || windows.get().map(|r| match r {
-                    Err(e) => view! { <tr><td colspan="5" class="error">{e.message}</td></tr> }.into_any(),
-                    Ok(ws) if ws.is_empty() => view! { <tr><td colspan="5" class="muted">"No maintenance windows."</td></tr> }.into_any(),
+                {move || windows.get().map_or_else(|| loading_rows(5), |r| match r {
+                    Err(e) => view! { <tr><td colspan="5">{error_box(&e)}</td></tr> }.into_any(),
+                    Ok(ws) if ws.is_empty() => view! { <tr><td colspan="5"><EmptyState icon="search" title="No maintenance windows."/></td></tr> }.into_any(),
                     Ok(ws) => ws.into_iter().map(|w| {
                         let id = w.id.clone();
                         let deletable = w.jobs_using == 0 && session.can("maintenance.write");
@@ -684,6 +685,6 @@ pub fn WindowsPage() -> impl IntoView {
                     }).collect_view().into_any(),
                 })}
             </tbody>
-        </table>
+        </table></div></div>
     }
 }

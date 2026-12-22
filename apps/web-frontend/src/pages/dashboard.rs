@@ -1,0 +1,474 @@
+//! Dashboard: the state of the fleet at a glance. Every figure comes from
+//! the API; a panel without data says so.
+
+use leptos::prelude::*;
+
+use crate::api;
+use crate::app::use_session;
+use crate::components::{
+    Donut, EmptyState, HBar, HBars, Icon, LineChart, Menu, PageHeader, Segmented, Series, Slice,
+    StatCard, ago, badge, duration, epoch_ms, error_box, humanize, kev_badge, loading_block,
+    severity_badge, stat_skeletons, thousands, use_shell,
+};
+use crate::pages::{distro_name, short_time};
+use crate::theme;
+use crate::types::{
+    AuditRecord, FleetOverview, FleetVulnerability, Host, PackageTrendPoint, Page, PatchJob,
+    patch_badge,
+};
+
+const HIDDEN: &str = "invoker-dashboard-hidden";
+
+/// Panels that can be switched off, with the permission each one needs.
+const PANELS: &[(&str, &str, &str)] = &[
+    ("update", "Update status", "hosts.read"),
+    ("os", "OS distribution", "hosts.read"),
+    ("trend", "Package trends", "hosts.read"),
+    ("compliance", "Host compliance", "hosts.read"),
+    ("jobs", "Recent patch jobs", "patches.read"),
+    ("collection", "Recent collection", "hosts.read"),
+    ("security", "Recent security events", "vulnerabilities.read"),
+    ("activity", "Recent activity", "audit.read"),
+];
+
+type Loaded<T> = LocalResource<Result<T, api::ApiError>>;
+
+/// Reload `path` whenever `tick` changes.
+fn load<T: serde::de::DeserializeOwned + Clone + 'static>(
+    tick: RwSignal<u32>,
+    path: &'static str,
+) -> Loaded<T> {
+    LocalResource::new(move || {
+        tick.track();
+        async move { api::get::<T>(path).await }
+    })
+}
+
+#[component]
+pub fn DashboardPage() -> impl IntoView {
+    let session = use_session();
+    let shell = use_shell();
+    let tick = RwSignal::new(0u32);
+    let hidden = RwSignal::new(
+        theme::load(HIDDEN)
+            .unwrap_or_default()
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>(),
+    );
+    let shown = move |key: &'static str| {
+        let needs = PANELS
+            .iter()
+            .find(|(k, _, _)| *k == key)
+            .map_or("", |(_, _, p)| *p);
+        session.can(needs) && !hidden.with(|h| h.iter().any(|x| x == key))
+    };
+    let fleet = LocalResource::new(move || {
+        tick.track();
+        let allowed = session.can("hosts.read");
+        async move {
+            if allowed {
+                Some(api::get::<FleetOverview>("/fleet/overview").await)
+            } else {
+                None
+            }
+        }
+    });
+    let name = move || {
+        session.0.with(|m| {
+            m.as_ref()
+                .map(|m| {
+                    m.user
+                        .display_name
+                        .clone()
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| m.user.username.clone())
+                })
+                .unwrap_or_default()
+        })
+    };
+
+    view! {
+        <PageHeader title=Signal::derive(move || format!("Welcome back, {}", name()))
+            subtitle="Overview of your Linux patch infrastructure.">
+            {move || fleet.get().flatten().and_then(Result::ok).map(|f| view! {
+                <span class="muted small">"Last inventory received "{ago(f.last_inventory_at.as_deref())}</span>
+            })}
+            <Menu label=Signal::derive(|| "Choose dashboard panels".to_owned()) button_class="ghost"
+                trigger=ViewFn::from(|| view! { <Icon name="columns" class="icon sm"/>"Customize" })>
+                <div class="menu-head muted small">"Panels shown in this browser"</div>
+                {PANELS.iter().filter(|(_, _, p)| session.can(p)).map(|(key, label, _)| view! {
+                    <label class="menu-item check">
+                        <input type="checkbox" prop:checked=move || !hidden.with(|h| h.iter().any(|x| x == key))
+                            on:change=move |_| {
+                                hidden.update(|h| match h.iter().position(|x| x == key) {
+                                    Some(i) => { h.remove(i); }
+                                    None => h.push((*key).to_owned()),
+                                });
+                                theme::store(HIDDEN, &hidden.with_untracked(|h| h.join(",")));
+                            }/>
+                        {*label}
+                    </label>
+                }).collect_view()}
+            </Menu>
+            <button type="button" class="ghost" on:click=move |_| { tick.update(|n| *n += 1); shell.refresh(); }>
+                <Icon name="refresh" class="icon sm"/>"Refresh"</button>
+        </PageHeader>
+
+        {move || match fleet.get() {
+            None => stat_skeletons(9),
+            Some(None) => view! {
+                <EmptyState icon="shield" title="No fleet data for your role"
+                    text="Your role does not include access to hosts. Use the menu for the pages you can open."/>
+            }.into_any(),
+            Some(Some(Err(e))) => error_box(&e),
+            Some(Some(Ok(f))) => stats(&f, shell.hosts.get().map(|h| (h.online, h.offline, h.reboot_required))),
+        }}
+
+        <div class="dash">
+            {move || shown("update").then(|| view! {
+                <section class="card c4"><div class="card-head"><h2>"Update status"</h2></div>
+                    {move || panel(fleet.get(), update_status)}</section>
+            })}
+            {move || shown("os").then(|| view! {
+                <section class="card c3"><div class="card-head"><h2>"OS distribution"</h2></div>
+                    {move || panel(fleet.get(), os_distribution)}</section>
+            })}
+            {move || shown("trend").then(|| view! { <PackageTrends tick=tick/> })}
+            {move || shown("compliance").then(|| view! {
+                <section class="card c4"><div class="card-head"><h2>"Host compliance"</h2>
+                    <Show when=move || session.can("reports.read")><a class="more" href="/compliance">"View compliance"</a></Show></div>
+                    {move || panel(fleet.get(), compliance)}</section>
+            })}
+            {move || shown("jobs").then(|| view! { <RecentJobs tick=tick/> })}
+            {move || shown("collection").then(|| view! { <RecentCollection tick=tick/> })}
+            {move || shown("security").then(|| view! { <SecurityEvents tick=tick/> })}
+            {move || shown("activity").then(|| view! { <RecentActivity tick=tick/> })}
+        </div>
+    }
+}
+
+/// Loading, error and data states of a panel fed by the fleet overview.
+fn panel(
+    data: Option<Option<Result<FleetOverview, api::ApiError>>>,
+    f: impl Fn(&FleetOverview) -> AnyView,
+) -> AnyView {
+    match data {
+        None => loading_block(),
+        Some(None) => ().into_any(),
+        Some(Some(Err(e))) => error_box(&e),
+        Some(Some(Ok(o))) if o.hosts == 0 => view! {
+            <EmptyState icon="server" title="No hosts yet" text="Enroll a host to see data here."/>
+        }
+        .into_any(),
+        Some(Some(Ok(o))) => f(&o),
+    }
+}
+
+fn stats(f: &FleetOverview, live: Option<(i64, i64, i64)>) -> AnyView {
+    let n = |v: i64| Some(thousands(v));
+    let of = |v: i64| {
+        (f.hosts > 0).then(|| format!("{:.0}% of hosts", v as f64 * 100.0 / f.hosts as f64))
+    };
+    let (online, offline, reboot) = match live {
+        Some((a, b, c)) => (Some(a), Some(b), Some(c)),
+        None => (None, None, None),
+    };
+    let tone = |v: Option<i64>, t: &'static str| if v.unwrap_or(0) > 0 { t } else { "" };
+    let security_hint = (f.update_error + f.update_unknown > 0)
+        .then(|| format!("{} not reporting", f.update_error + f.update_unknown))
+        .unwrap_or_else(|| "across all hosts".into());
+    let vulnerable_hint = if f.never_assessed > 0 {
+        format!("{} not assessed", f.never_assessed)
+    } else {
+        of(f.vulnerable_hosts).unwrap_or_default()
+    };
+    view! {
+        <div class="tiles nine">
+            <StatCard icon="server" label="Total hosts" value=n(f.hosts) tone="accent" hint="active agents" href="/hosts"/>
+            <StatCard icon="wifi" label="Online hosts" value=online.map(thousands) tone=tone(online, "ok")
+                hint=online.and_then(of).unwrap_or_default() href="/hosts?state=online"/>
+            <StatCard icon="wifi-off" label="Offline hosts" value=offline.map(thousands) tone=tone(offline, "bad")
+                hint=offline.and_then(of).unwrap_or_default() href="/hosts?state=offline"/>
+            <StatCard icon="check-circle" label="Up to date" value=n(f.up_to_date) tone="ok"
+                hint=of(f.up_to_date).unwrap_or_default() href="/hosts?updates=current"/>
+            <StatCard icon="alert" label="Needs updating" value=n(f.needs_updates) tone=tone(Some(f.needs_updates), "warn")
+                hint=of(f.needs_updates).unwrap_or_default() href="/hosts?updates=pending"/>
+            <StatCard icon="power" label="Needs reboots" value=reboot.map(thousands) tone=tone(reboot, "high")
+                hint=reboot.and_then(of).unwrap_or_default() href="/hosts?reboot=1"/>
+            <StatCard icon="package" label="Outdated packages" value=n(f.outdated_packages) tone="info"
+                hint=security_hint.clone() href="/packages?status=outdated"/>
+            <StatCard icon="shield-alert" label="Security updates" value=n(f.security_updates) tone=tone(Some(f.security_updates), "bad")
+                hint=security_hint href="/packages?status=security"/>
+            <StatCard icon="bug" label="Vulnerable hosts" value=n(f.vulnerable_hosts) tone=tone(Some(f.vulnerable_hosts), "bad")
+                hint=vulnerable_hint
+                href="/hosts?vulnerable=1&sort=risk"/>
+        </div>
+    }
+    .into_any()
+}
+
+fn update_status(f: &FleetOverview) -> AnyView {
+    let slice = |label, value, tone, href: &str| Slice {
+        label,
+        value,
+        tone,
+        href: Some(href.to_owned()),
+    };
+    let mut s = vec![
+        slice("Up to date", f.up_to_date, "ok", "/hosts?updates=current"),
+        slice(
+            "Needs updates",
+            f.needs_updates,
+            "warn",
+            "/hosts?updates=pending",
+        ),
+        slice("Error", f.update_error, "bad", "/hosts?updates=problem"),
+    ];
+    if f.update_unknown > 0 {
+        s.push(Slice {
+            label: "No report yet",
+            value: f.update_unknown,
+            tone: "none",
+            href: None,
+        });
+    }
+    view! { <Donut slices=s center="hosts"/> }.into_any()
+}
+
+fn os_distribution(f: &FleetOverview) -> AnyView {
+    const SHOWN: usize = 7;
+    let mut bars: Vec<HBar> =
+        f.os.iter()
+            .map(|o| HBar {
+                label: match &o.distro {
+                    Some(d) => distro_name(d),
+                    None => "Not reported yet".into(),
+                },
+                value: o.hosts,
+                text: None,
+                tone: "",
+                href: o
+                    .distro
+                    .as_ref()
+                    .map(|d| format!("/hosts?os={}", api::enc(d))),
+            })
+            .collect();
+    if bars.len() > SHOWN {
+        let rest: i64 = bars.split_off(SHOWN - 1).iter().map(|b| b.value).sum();
+        bars.push(HBar {
+            label: "Other".into(),
+            value: rest,
+            text: None,
+            tone: "",
+            href: None,
+        });
+    }
+    view! { <HBars bars=bars/> }.into_any()
+}
+
+fn compliance(f: &FleetOverview) -> AnyView {
+    let n = |v: i64| Some(thousands(v));
+    view! {
+        <div class="mini">
+            <StatCard icon="shield-check" label="Compliant" value=n(f.compliant) tone="ok"
+                title="Assessed, and no open finding is past its remediation target"/>
+            <StatCard icon="alert" label="Warning" value=n(f.warning) tone="warn"
+                title="Only medium or low risk findings are past their target"/>
+            <StatCard icon="shield-alert" label="Critical" value=n(f.critical) tone="bad"
+                title="A critical or high risk finding is past its target"/>
+            <StatCard icon="shield-off" label="Never assessed" value=n(f.never_assessed)
+                title="No completed vulnerability assessment yet"/>
+        </div>
+        <p class="muted small" style:margin="1rem 0 0">"Based on the remediation targets in your compliance policy."</p>
+    }
+    .into_any()
+}
+
+#[component]
+fn PackageTrends(tick: RwSignal<u32>) -> impl IntoView {
+    let days = RwSignal::new("30".to_owned());
+    // Installed packages are counted in thousands and updates in tens, so
+    // they are separate views instead of two scales in one plot.
+    let what = RwSignal::new("updates".to_owned());
+    let data = LocalResource::new(move || {
+        tick.track();
+        let d = days.get();
+        async move {
+            api::get::<Vec<PackageTrendPoint>>(&format!("/fleet/package-trend?days={d}")).await
+        }
+    });
+    view! {
+        <section class="card c5">
+            <div class="card-head">
+                <h2>"Package trends"</h2>
+                <div class="page-actions">
+                    <Segmented label="Show" value=what options=&[("updates", "Updates"), ("total", "All packages")]/>
+                    <Segmented label="Period" value=days options=&[("1", "24h"), ("7", "7d"), ("30", "30d"), ("90", "90d")]/>
+                </div>
+            </div>
+            {move || match data.get() {
+                None => loading_block(),
+                Some(Err(e)) => error_box(&e),
+                Some(Ok(p)) if p.is_empty() => view! {
+                    <EmptyState icon="activity" title="No trend recorded yet"
+                        text="The worker records package totals every hour. The first points appear within an hour."/>
+                }.into_any(),
+                Some(Ok(p)) => {
+                    let hourly = days.get_untracked().parse::<i32>().unwrap_or(30) <= 7;
+                    let label = |t: &str| {
+                        let s = short_time(t);
+                        if hourly { s.get(5..).unwrap_or(&s).to_owned() } else { s.get(5..10).unwrap_or(&s).to_owned() }
+                    };
+                    let col = |f: fn(&PackageTrendPoint) -> i64| p.iter().map(|x| Some(f(x) as f64)).collect::<Vec<_>>();
+                    let series = if what.get() == "total" {
+                        vec![Series { name: "Installed packages", slot: 1, values: col(|x| x.total_packages) }]
+                    } else {
+                        vec![
+                            Series { name: "Outdated", slot: 1, values: col(|x| x.outdated_packages) },
+                            Series { name: "Security", slot: 3, values: col(|x| x.security_updates) },
+                        ]
+                    };
+                    let few = p.len() < 3;
+                    view! {
+                        <LineChart label="Fleet package totals over time"
+                            x=p.iter().map(|x| epoch_ms(&x.captured_hour).unwrap_or(0.0)).collect()
+                            x_labels=p.iter().map(|x| label(&x.captured_hour)).collect()
+                            notes=p.iter().map(|x| format!("{} of {} hosts reporting", x.hosts_reporting, x.hosts)).collect()
+                            series=series/>
+                        {few.then(|| view! { <p class="muted small">"Recording started recently; the line fills in as hourly totals arrive."</p> })}
+                    }.into_any()
+                }
+            }}
+        </section>
+    }
+}
+
+/// A panel holding a list, with shared loading, error and empty states.
+fn list_panel<T: Clone + 'static, V: IntoView + 'static>(
+    data: Option<Result<Page<T>, api::ApiError>>,
+    empty: impl Fn() -> AnyView,
+    row: impl Fn(T) -> V,
+) -> AnyView {
+    match data {
+        None => loading_block(),
+        Some(Err(e)) => error_box(&e),
+        Some(Ok(p)) if p.items.is_empty() => empty(),
+        Some(Ok(p)) => view! {
+            <ul class="list">{p.items.into_iter().map(|t| view! { <li>{row(t)}</li> }).collect_view()}</ul>
+        }
+        .into_any(),
+    }
+}
+
+#[component]
+fn RecentJobs(tick: RwSignal<u32>) -> impl IntoView {
+    let shell = use_shell();
+    let jobs = load::<Page<PatchJob>>(tick, "/patch-jobs?limit=6");
+    view! {
+        <section class="card c4">
+            <div class="card-head"><h2>"Recent patch jobs"
+                {move || shell.jobs.get().filter(|j| j.running > 0).map(|j| view! { <span class="count">{j.running}" running"</span> })}</h2>
+                <a class="more" href="/patching">"View all"</a></div>
+            {move || list_panel(jobs.get(), || view! {
+                <EmptyState icon="wrench" title="No patch jobs yet" text="Plan a job to update hosts under approval."/>
+            }.into_any(), |j| {
+                let hosts = if j.target_count == 1 { "1 host".to_owned() } else { format!("{} hosts", j.target_count) };
+                let time = match &j.started_at {
+                    Some(s) => format!("started {}, {}", crate::components::relative(s),
+                        duration(Some(s), j.finished_at.as_deref())),
+                    None => format!("created {}", crate::components::relative(&j.created_at)),
+                };
+                view! {
+                    <div class="grow">
+                        <a class="line" href=format!("/patching/{}", j.id)>{j.name.clone()}</a>
+                        <span class="muted small line">{format!("{hosts} · {} packages · {time}", j.planned_changes)}</span>
+                    </div>
+                    {badge(patch_badge(&j.status), humanize(&j.status))}
+                }
+            })}
+        </section>
+    }
+}
+
+#[component]
+fn RecentCollection(tick: RwSignal<u32>) -> impl IntoView {
+    let hosts = load::<Page<Host>>(tick, "/hosts?sort=last_inventory&limit=6");
+    view! {
+        <section class="card c4 last">
+            <div class="card-head"><h2>"Recent collection"</h2><a class="more" href="/hosts?sort=last_inventory">"View hosts"</a></div>
+            {move || list_panel(hosts.get(), || view! {
+                <EmptyState icon="server" title="No inventory received yet"/>
+            }.into_any(), |h| view! {
+                <div class="grow">
+                    <a class="line" href=format!("/hosts/{}", h.id)>{h.hostname.clone()}</a>
+                    <span class="muted small line">{format!("{} packages · {} updates", thousands(h.package_count.into()), thousands(h.update_count.into()))}</span>
+                </div>
+                <span class="muted small">{ago(h.last_inventory_at.as_deref())}</span>
+            })}
+        </section>
+    }
+}
+
+/// How far a CVE can be fixed on the affected hosts.
+pub fn remediation_badge(r: &str) -> AnyView {
+    match r {
+        "available" => badge("badge ok", "Fix available"),
+        "partial" => badge("badge warn", "Fix for some hosts"),
+        "subscription" => badge("badge warn", "Subscription fix"),
+        _ => badge("badge", "No fix yet"),
+    }
+}
+
+#[component]
+fn SecurityEvents(tick: RwSignal<u32>) -> impl IntoView {
+    let vulns = load::<Page<FleetVulnerability>>(tick, "/vulnerabilities?sort=newest&limit=6");
+    view! {
+        <section class="card c7">
+            <div class="card-head"><h2>"Recent security events"</h2><a class="more" href="/vulnerabilities">"View vulnerabilities"</a></div>
+            {move || match vulns.get() {
+                None => loading_block(),
+                Some(Err(e)) => error_box(&e),
+                Some(Ok(p)) if p.items.is_empty() => view! {
+                    <EmptyState icon="shield-check" title="No open vulnerabilities" text="Assessed hosts have no open findings."/>
+                }.into_any(),
+                Some(Ok(p)) => view! {
+                    <div class="table-scroll"><table>
+                        <thead><tr><th scope="col">"CVE"</th><th scope="col">"Severity"</th><th scope="col" class="num">"Hosts"</th>
+                            <th scope="col">"Detected"</th><th scope="col">"Status"</th></tr></thead>
+                        <tbody>{p.items.into_iter().map(|v| view! {
+                            <tr>
+                                <td class="nowrap"><a href=format!("/cves/{}", v.cve_id)>{v.cve_id.clone()}</a>" "{v.kev.then(kev_badge)}</td>
+                                <td>{severity_badge(v.severity.as_deref())}</td>
+                                <td class="num">{thousands(v.hosts)}</td>
+                                <td class="muted">{ago(Some(&v.first_detected_at))}</td>
+                                <td>{remediation_badge(&v.remediation)}</td>
+                            </tr>
+                        }).collect_view()}</tbody>
+                    </table></div>
+                }.into_any(),
+            }}
+        </section>
+    }
+}
+
+#[component]
+fn RecentActivity(tick: RwSignal<u32>) -> impl IntoView {
+    let log = load::<Page<AuditRecord>>(tick, "/audit-logs?limit=6");
+    view! {
+        <section class="card c5">
+            <div class="card-head"><h2>"Recent activity"</h2><a class="more" href="/audit">"View audit log"</a></div>
+            {move || list_panel(log.get(), || view! {
+                <EmptyState icon="log" title="No activity recorded yet"/>
+            }.into_any(), |r| view! {
+                <div class="grow">
+                    <span class="line">{crate::pages::audit::action_text(&r.action)}</span>
+                    <span class="muted small line">{r.actor_name.clone().unwrap_or_else(|| humanize(&r.actor_type))}</span>
+                </div>
+                {(r.outcome != "success").then(|| badge("badge bad", humanize(&r.outcome)))}
+                <span class="muted small">{ago(Some(&r.occurred_at))}</span>
+            })}
+        </section>
+    }
+}

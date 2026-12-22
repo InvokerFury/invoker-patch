@@ -28,6 +28,14 @@ impl Me {
     }
 }
 
+/// A user as listed, with role names.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct UserRow {
+    #[serde(flatten)]
+    pub user: User,
+    pub roles: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Page<T> {
     pub items: Vec<T>,
@@ -43,6 +51,7 @@ pub struct Role {
     pub description: String,
     pub is_builtin: bool,
     pub permissions: Vec<String>,
+    pub user_count: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -99,6 +108,7 @@ pub struct Host {
     pub id: String,
     pub hostname: String,
     pub fqdn: Option<String>,
+    pub ip_addresses: Vec<String>,
     pub status: String,
     pub online: bool,
     pub agent_version: String,
@@ -761,6 +771,7 @@ pub struct AlertEvent {
     pub escalated_at: Option<String>,
     pub deliveries_sent: i64,
     pub deliveries_failed: i64,
+    pub read: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -894,6 +905,10 @@ pub struct ComplianceSummary {
     pub compliance_percent: Option<f64>,
     pub open_findings: i64,
     pub kev_open: i64,
+    pub open_critical: i64,
+    pub open_high: i64,
+    pub open_medium: i64,
+    pub open_low: i64,
     pub overdue: i64,
     pub overdue_critical: i64,
     pub overdue_high: i64,
@@ -1089,4 +1104,144 @@ pub struct Rollout {
     pub busy: u64,
     pub unknown_version: u64,
     pub not_active: u64,
+}
+
+// ------------------------------------------------------- fleet and dashboard
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct OsCount {
+    pub distro: Option<String>,
+    pub name: Option<String>,
+    pub hosts: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FleetOverview {
+    pub hosts: i64,
+    pub up_to_date: i64,
+    pub needs_updates: i64,
+    pub update_error: i64,
+    pub update_unknown: i64,
+    pub outdated_packages: i64,
+    pub security_updates: i64,
+    pub vulnerable_hosts: i64,
+    pub compliant: i64,
+    pub warning: i64,
+    pub critical: i64,
+    pub never_assessed: i64,
+    pub last_inventory_at: Option<String>,
+    pub os: Vec<OsCount>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PackageTrendPoint {
+    pub captured_hour: String,
+    pub hosts: i64,
+    pub hosts_reporting: i64,
+    pub total_packages: i64,
+    pub outdated_packages: i64,
+    pub security_updates: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FleetPackage {
+    pub name: String,
+    pub hosts: i64,
+    pub versions: i64,
+    pub outdated_hosts: i64,
+    pub security_hosts: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PackageHost {
+    pub agent_id: String,
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub arch: String,
+    pub installed_version: String,
+    pub available_version: Option<String>,
+    pub is_security: bool,
+    pub repository: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FleetRepository {
+    pub repo_id: String,
+    pub name: String,
+    pub url: Option<String>,
+    pub hosts: i64,
+    pub enabled_hosts: i64,
+    pub last_seen_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FleetVulnerability {
+    pub cve_id: String,
+    pub severity: Option<String>,
+    pub cvss_score: Option<f64>,
+    pub epss_score: Option<f32>,
+    pub kev: bool,
+    pub hosts: i64,
+    pub findings: i64,
+    pub max_risk_score: Option<i16>,
+    pub remediation: String,
+    pub overdue: i64,
+    pub first_detected_at: String,
+    pub packages: Vec<String>,
+    pub package_count: i64,
+    pub fixed_versions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AlertOverview {
+    pub unread: i64,
+    pub open: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub vulnerability: i64,
+    pub patch: i64,
+    pub host: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct JobSummary {
+    pub total: i64,
+    pub planning: i64,
+    pub awaiting_approval: i64,
+    pub approved: i64,
+    pub running: i64,
+    pub completed: i64,
+    pub completed_with_failures: i64,
+    pub failed: i64,
+    pub cancelled: i64,
+    pub scheduled: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SlaViolation {
+    pub agent_id: String,
+    pub hostname: String,
+    pub cve_id: String,
+    pub package: String,
+    pub risk_level: Option<String>,
+    pub risk_score: Option<i16>,
+    pub kev: bool,
+    pub fix_available: bool,
+    pub first_detected_at: String,
+    pub sla_due_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SlaPolicy {
+    pub critical_days: u32,
+    pub high_days: u32,
+    pub medium_days: u32,
+    pub low_days: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RecentChange {
+    pub cve_id: String,
+    #[serde(flatten)]
+    pub change: CveChange,
 }

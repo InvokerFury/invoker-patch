@@ -8,6 +8,7 @@ use serde_json::json;
 
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
+use crate::components::{EmptyState, error_box, loading_rows};
 use crate::pages::short_time;
 use crate::types::{AgentRelease, ReleaseKeys, Rollout};
 
@@ -104,7 +105,7 @@ pub fn AgentUpdatesPage() -> impl IntoView {
                 <pre><code>{"invoker-api agent-release sign --key release.key \\\n    --binary ./invoker-agent --version 0.2.0 --out release.json\ncurl -H \"Authorization: Bearer $INVOKER_API_TOKEN\" -H 'Content-Type: application/json' \\\n    --data-binary @release.json https://patch.example.com/api/v1/agent-releases"}</code></pre>
             </details>
         </section>
-        <table>
+        <div class="table-card"><div class="table-scroll"><table>
             <caption class="sr-only">"Agent releases"</caption>
             <thead><tr>
                 <th scope="col">"Version"</th><th scope="col">"Target"</th><th scope="col">"Size"</th>
@@ -113,9 +114,9 @@ pub fn AgentUpdatesPage() -> impl IntoView {
                 <th scope="col">"Updates"</th><th scope="col"><span class="sr-only">"Actions"</span></th>
             </tr></thead>
             <tbody>
-                {move || releases.get().map(|res| match res {
-                    Err(e) => view! { <tr><td colspan="9" class="error">{e.message}</td></tr> }.into_any(),
-                    Ok(list) if list.is_empty() => view! { <tr><td colspan="9" class="muted">"No releases uploaded yet."</td></tr> }.into_any(),
+                {move || releases.get().map_or_else(|| loading_rows(9), |res| match res {
+                    Err(e) => view! { <tr><td colspan="9">{error_box(&e)}</td></tr> }.into_any(),
+                    Ok(list) if list.is_empty() => view! { <tr><td colspan="9"><EmptyState icon="search" title="No releases uploaded yet."/></td></tr> }.into_any(),
                     Ok(list) => list.into_iter().map(|r| {
                         let withdrawn = r.withdrawn_at.is_some();
                         let id_roll = r.id.clone();
@@ -166,6 +167,6 @@ pub fn AgentUpdatesPage() -> impl IntoView {
                     }).collect_view().into_any(),
                 })}
             </tbody>
-        </table>
+        </table></div></div>
     }
 }
