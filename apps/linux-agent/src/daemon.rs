@@ -4,6 +4,7 @@
 //! The loop is single-threaded and does one thing at a time, which keeps CPU
 //! and memory use predictable on busy production hosts.
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -37,6 +38,10 @@ const RENEW_CHECK_EVERY: Duration = Duration::from_secs(3600);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
 /// A revoked agent keeps checking slowly so an operator sees it, but never hammers the server.
 const REJECTED_RETRY: Duration = Duration::from_secs(900);
+/// Least time between inventories sent early because a service failed, so a
+/// service that keeps failing and recovering does not cause constant scans.
+const SERVICE_REPORT_SPACING: Duration = Duration::from_secs(300);
+const SERVICE_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, serde::Deserialize)]
 struct InventoryAck {
@@ -59,6 +64,9 @@ struct Agent {
     inv_failures: u32,
     /// From the last successful collection (RPM needs the package list to know).
     reboot_required: bool,
+    /// Failed services in the last report the server accepted, and when.
+    /// `None` before the first report and on hosts without systemd.
+    reported_failures: Option<(BTreeSet<String>, Instant)>,
     next_heartbeat: Instant,
     next_inventory: Instant,
     next_renew_check: Instant,
@@ -137,6 +145,7 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         hb_failures: 0,
         inv_failures: 0,
         reboot_required: false,
+        reported_failures: None,
         next_heartbeat: now,
         next_inventory: now,
         next_renew_check: now,
@@ -267,6 +276,7 @@ impl Agent {
                     // Connectivity is back: deliver the spooled report soon.
                     self.next_inventory = Instant::now();
                 }
+                self.report_service_failures().await;
                 self.next_heartbeat = Instant::now() + self.hb_interval();
             }
             Err(e) => {
@@ -514,13 +524,38 @@ impl Agent {
         self.reboot_required || std::path::Path::new("/var/run/reboot-required").exists()
     }
 
+    /// Send the inventory early when a service failed or recovered since the
+    /// last report, so an alert does not wait for the inventory interval.
+    async fn report_service_failures(&mut self) {
+        let Some((reported, at)) = &self.reported_failures else {
+            return;
+        };
+        // A patch job restarts services and is followed by a report anyway.
+        if at.elapsed() < SERVICE_REPORT_SPACING || self.running.is_some() || self.inv_failures > 0
+        {
+            return;
+        }
+        let Some(list) = collect::services::services(SERVICE_CHECK_TIMEOUT).await else {
+            return;
+        };
+        if collect::services::failed_names(&list) != *reported {
+            tracing::info!("failed services changed; sending the inventory now");
+            self.next_inventory = Instant::now();
+        }
+    }
+
     async fn inventory(&mut self) {
         let path = self.state.spool_path();
+        let mut failures = None;
         // A spooled report is delivered only if a fresh collection fails;
         // otherwise the fresh one supersedes it.
         let body = match collect::inventory_report(self.cfg.command_timeout()).await {
             Ok(report) => {
                 self.reboot_required = report.facts.reboot_required;
+                failures = report
+                    .services
+                    .as_deref()
+                    .map(collect::services::failed_names);
                 match encode(&report) {
                     Ok(gz) => {
                         tracing::debug!(
@@ -564,6 +599,7 @@ impl Agent {
                 self.health.last_inventory_at = Some(client::now_unix());
                 self.health.last_error = None;
                 self.inv_failures = 0;
+                self.reported_failures = failures.map(|f| (f, Instant::now()));
                 self.next_inventory = Instant::now() + self.inv_interval();
             }
             Err(SendError::Refused { status, message }) => {

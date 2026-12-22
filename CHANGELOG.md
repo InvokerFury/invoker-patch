@@ -5,6 +5,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- Alert `host.service_failed` when a systemd service fails on a host, closed
+  when it runs again. `notifications.ignored_services` leaves services out.
+  After the upgrade, services that are already failed raise an alert.
 - Agent for 64-bit ARM servers (aarch64), tested on ARM machines in CI.
 - `agent-release sign` reads the processor type from the binary, and
   `install-agent.sh` refuses a binary that does not run on the host.
