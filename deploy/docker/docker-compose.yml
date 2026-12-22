@@ -1,0 +1,104 @@
+# Invoker Patch: API + worker + PostgreSQL.
+# Usage:
+#   cp deploy/docker/.env.example deploy/docker/.env   # then set strong secrets
+#   docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env up -d
+#   docker compose -f deploy/docker/docker-compose.yml exec -T api invoker-api create-admin --username admin < admin-password.txt
+# Put a TLS-terminating reverse proxy in front of port 8080 in production.
+name: invoker-patch
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: invoker
+      POSTGRES_USER: invoker
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U invoker -d invoker"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [backend]
+
+  api:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    image: invoker-patch/api:${INVOKER_VERSION:-dev}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      INVOKER_DATABASE__URL: postgres://invoker:${POSTGRES_PASSWORD}@db:5432/invoker
+      INVOKER_AUTH__COOKIE_SECURE: ${INVOKER_COOKIE_SECURE:-true}
+      INVOKER_SERVER__TRUSTED_PROXY_HOPS: ${INVOKER_TRUSTED_PROXY_HOPS:-0}
+      INVOKER_AGENT__ENABLED: "true"
+      INVOKER_AGENT__PUBLIC_ENDPOINT: ${INVOKER_AGENT_ENDPOINT:?set INVOKER_AGENT_ENDPOINT in .env}
+      INVOKER_AGENT__SERVER_NAMES: ${INVOKER_AGENT_SERVER_NAMES:-[localhost]}
+      INVOKER_AGENT__PKI_DIR: /var/lib/invoker/pki
+      # Encrypts notification credentials. Optional: when empty (and OpenBao is
+      # not configured) a key is created in the `secrets` volume on first
+      # start, shared with the worker.
+      INVOKER_SECRETS__MASTER_KEY: ${INVOKER_SECRETS_MASTER_KEY:-}
+      INVOKER_SECRETS__PREVIOUS_KEYS: ${INVOKER_SECRETS_PREVIOUS_KEYS:-[]}
+      INVOKER_NOTIFICATIONS__PUBLIC_URL: ${INVOKER_PUBLIC_URL:-}
+    ports:
+      - "${INVOKER_HTTP_BIND:-127.0.0.1:8080}:8080"
+      # mTLS agent channel: expose directly (TCP), never through a TLS-terminating proxy.
+      - "${INVOKER_AGENT_BIND:-0.0.0.0:8443}:8443"
+    volumes:
+      - pki:/var/lib/invoker/pki
+      - secrets:/var/lib/invoker/secrets
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
+
+  worker:
+    image: invoker-patch/api:${INVOKER_VERSION:-dev}
+    entrypoint: ["/usr/local/bin/invoker-worker"]
+    command: ["run"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_started
+    environment:
+      INVOKER_DATABASE__URL: postgres://invoker:${POSTGRES_PASSWORD}@db:5432/invoker
+      # The API applies migrations; the worker waits for them.
+      INVOKER_DATABASE__RUN_MIGRATIONS: "false"
+      INVOKER_INTEL__WORKER_BIND: 0.0.0.0:9091
+      INVOKER_SECRETS__MASTER_KEY: ${INVOKER_SECRETS_MASTER_KEY:-}
+      INVOKER_SECRETS__PREVIOUS_KEYS: ${INVOKER_SECRETS_PREVIOUS_KEYS:-[]}
+      INVOKER_NOTIFICATIONS__PUBLIC_URL: ${INVOKER_PUBLIC_URL:-}
+      # Optional internal mirrors for restricted networks:
+      # INVOKER_INTEL__KEV__URL: https://mirror.example/kev.json
+      # INVOKER_INTEL__EPSS__URL: https://mirror.example/epss_scores-current.csv.gz
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+    volumes:
+      - secrets:/var/lib/invoker/secrets
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9091/health/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Needs outbound HTTPS to the intelligence feeds.
+    networks: [backend]
+
+volumes:
+  pgdata:
+  pki:
+  # Master key file for notification credentials (unless set in .env or
+  # read from OpenBao). Back it up with the database.
+  secrets:
+
+networks:
+  backend:

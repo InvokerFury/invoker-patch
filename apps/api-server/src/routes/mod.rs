@@ -1,0 +1,219 @@
+use axum::Router;
+use axum::routing::{get, post, put};
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::state::AppState;
+
+pub mod agent_releases;
+pub mod alerts;
+pub mod audit;
+pub mod auth;
+pub mod compliance;
+pub mod fleet;
+pub mod groups;
+pub mod health;
+pub mod hosts;
+pub mod integrations;
+pub mod intel;
+pub mod notifications;
+pub mod patches;
+pub mod reports;
+pub mod roles;
+pub mod tokens;
+pub mod users;
+pub mod vulns;
+
+pub fn api_v1() -> Router<AppState> {
+    Router::new()
+        .route("/auth/login", post(auth::login))
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/me", get(auth::me))
+        .route("/auth/password", post(auth::change_password))
+        .route("/auth/tokens", get(tokens::list).post(tokens::create))
+        .route("/auth/tokens/{id}", axum::routing::delete(tokens::revoke))
+        .route("/users", get(users::list).post(users::create))
+        .route("/users/{id}", get(users::get).patch(users::update))
+        .route("/users/{id}/roles", put(users::set_roles))
+        .route("/users/{id}/reset-password", post(users::reset_password))
+        .route("/roles", get(roles::list).post(roles::create))
+        .route(
+            "/roles/{id}",
+            get(roles::get).patch(roles::update).delete(roles::delete),
+        )
+        .route("/permissions", get(roles::permissions))
+        .route("/audit-logs", get(audit::list))
+        .route("/intel/sources", get(intel::sources))
+        .route("/intel/sources/{provider}/sync", post(intel::request_sync))
+        .route("/cves", get(intel::list))
+        .route("/cves/summary", get(intel::summary))
+        .route("/cves/changes", get(intel::changes))
+        .route("/cves/{id}", get(intel::get))
+        .route("/cves/{id}/hosts", get(vulns::affected_hosts))
+        .route("/vulnerabilities", get(vulns::list))
+        .route("/vulnerabilities/summary", get(vulns::summary))
+        .route("/hosts/{id}/vulnerabilities", get(vulns::host_findings))
+        .route(
+            "/hosts/{id}/vulnerabilities/export",
+            get(vulns::export_host_findings),
+        )
+        .route("/hosts/{id}/assess", post(vulns::request_assessment))
+        .route(
+            "/hosts/{id}/context",
+            axum::routing::patch(vulns::set_context),
+        )
+        .route(
+            "/agent-releases",
+            get(agent_releases::list)
+                .post(agent_releases::upload)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::middleware::RELEASE_UPLOAD_MAX_BYTES,
+                )),
+        )
+        .route("/agent-releases/keys", get(agent_releases::keys))
+        .route(
+            "/agent-releases/{id}/withdraw",
+            post(agent_releases::withdraw),
+        )
+        .route(
+            "/agent-releases/{id}/rollout",
+            post(agent_releases::rollout),
+        )
+        .route("/host-groups", get(groups::list).post(groups::create))
+        .route(
+            "/host-groups/{id}",
+            put(groups::update).delete(groups::delete),
+        )
+        .route("/host-groups/{id}/members", put(groups::set_members))
+        .route("/host-environments", get(groups::environments))
+        .route("/compliance/summary", get(compliance::summary))
+        .route("/compliance/hosts", get(compliance::hosts))
+        .route("/compliance/history", get(compliance::history))
+        .route("/compliance/violations", get(compliance::violations))
+        .route("/compliance/policy", get(compliance::policy))
+        .route("/fleet/overview", get(fleet::overview))
+        .route("/fleet/package-trend", get(fleet::package_trend))
+        .route("/packages", get(fleet::packages))
+        .route("/packages/hosts", get(fleet::package_hosts))
+        .route("/repositories", get(fleet::repositories))
+        .route("/reports/{kind}", get(reports::export))
+        .route("/hosts", get(hosts::list))
+        .route("/hosts/summary", get(hosts::summary))
+        .route("/hosts/{id}", get(hosts::get))
+        .route("/hosts/{id}/packages", get(hosts::packages))
+        .route("/hosts/{id}/updates", get(hosts::updates))
+        .route("/hosts/{id}/package-changes", get(hosts::package_changes))
+        .route("/hosts/{id}/repositories", get(hosts::repositories))
+        .route("/hosts/{id}/revoke", post(hosts::revoke))
+        .route(
+            "/enrollment-tokens",
+            get(hosts::list_tokens).post(hosts::create_token),
+        )
+        .route(
+            "/enrollment-tokens/{id}",
+            axum::routing::delete(hosts::revoke_token),
+        )
+        .route("/patch-jobs", get(patches::list).post(patches::create))
+        .route("/patch-jobs/summary", get(patches::summary))
+        .route("/patch-jobs/{id}", get(patches::get))
+        .route("/patch-jobs/{id}/targets/{target_id}", get(patches::target))
+        .route("/patch-jobs/{id}/approve", post(patches::approve))
+        .route("/patch-jobs/{id}/reject", post(patches::reject))
+        .route("/patch-jobs/{id}/start", post(patches::start))
+        .route("/patch-jobs/{id}/cancel", post(patches::cancel))
+        .route("/patch-jobs/{id}/replan", post(patches::replan))
+        .route("/patch-jobs/{id}/retry", post(patches::retry))
+        .route(
+            "/maintenance-windows",
+            get(patches::list_windows).post(patches::create_window),
+        )
+        .route(
+            "/maintenance-windows/{id}",
+            put(patches::update_window).delete(patches::delete_window),
+        )
+        .route("/alert-kinds", get(alerts::kinds))
+        .route(
+            "/alert-rules",
+            get(alerts::list_rules).post(alerts::create_rule),
+        )
+        .route(
+            "/alert-rules/{id}",
+            put(alerts::update_rule).delete(alerts::delete_rule),
+        )
+        .route("/alerts", get(alerts::list_alerts))
+        .route("/alerts/summary", get(alerts::alert_summary))
+        .route("/alerts/overview", get(alerts::overview))
+        .route("/alerts/read-all", post(alerts::mark_all_read))
+        .route("/alerts/{id}/read", post(alerts::mark_read))
+        .route("/alerts/{id}/acknowledge", post(alerts::acknowledge))
+        .route(
+            "/integrations",
+            get(integrations::list).post(integrations::create),
+        )
+        .route(
+            "/integrations/{id}",
+            get(integrations::get)
+                .put(integrations::update)
+                .delete(integrations::delete),
+        )
+        .route("/integrations/{id}/test", post(integrations::test))
+        .route("/integrations/{id}/sync", post(integrations::sync))
+        .route("/integrations/{id}/hosts", get(integrations::hosts))
+        .route(
+            "/integrations/{id}/hosts/{external_id}/link",
+            put(integrations::set_link),
+        )
+        .route(
+            "/hosts/{id}/external-context",
+            get(integrations::host_context),
+        )
+        .route(
+            "/notification-channels",
+            get(notifications::list_channels).post(notifications::create_channel),
+        )
+        .route(
+            "/notification-channels/{id}",
+            get(notifications::get_channel)
+                .put(notifications::update_channel)
+                .delete(notifications::delete_channel),
+        )
+        .route(
+            "/notification-channels/{id}/test",
+            post(notifications::test_channel),
+        )
+        .route(
+            "/notification-deliveries",
+            get(notifications::list_deliveries),
+        )
+        .route(
+            "/notification-deliveries/summary",
+            get(notifications::delivery_summary),
+        )
+        .route(
+            "/notification-deliveries/{id}/retry",
+            post(notifications::retry_delivery),
+        )
+        .route("/agents/enroll", post(crate::agent_channel::enroll))
+        .route("/openapi.json", get(crate::openapi::serve))
+        // Unknown API paths must return JSON 404, never the SPA index.
+        .fallback(health::not_found)
+}
+
+pub fn router(state: AppState) -> Router {
+    let mut app = Router::new()
+        .nest("/api/v1", api_v1())
+        .route("/health/live", get(health::live))
+        .route("/health/ready", get(health::ready))
+        .route("/metrics", get(health::metrics))
+        .route_layer(axum::middleware::from_fn(crate::middleware::record_metrics))
+        .fallback(health::not_found);
+
+    if let Some(dir) = state.cfg.server.frontend_dir.clone() {
+        let index = dir.join("index.html");
+        app = app.fallback_service(
+            ServeDir::new(dir)
+                .precompressed_gzip()
+                .fallback(ServeFile::new(index)),
+        );
+    }
+    crate::middleware::apply(app.with_state(state.clone()), &state)
+}

@@ -1,0 +1,8 @@
+/target
+/dist
+/apps/web-frontend/dist
+.env
+*.env.local
+config.local.toml
+*.pem
+*.key

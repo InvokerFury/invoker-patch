@@ -1,0 +1,113 @@
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::components::{Route, Router, Routes};
+use leptos_router::path;
+
+use crate::api;
+use crate::components::{EmptyState, Shell, ToastHost, Toasts};
+use crate::pages::{
+    account, agent_updates, audit, compliance, dashboard, enrollment, hosts, integrations, intel,
+    inventory, login, notifications, patching, roles, settings, users, vulns,
+};
+use crate::theme;
+use crate::types::Me;
+
+/// Session state shared through context.
+#[derive(Clone, Copy)]
+pub struct Session(pub RwSignal<Option<Me>>);
+
+impl Session {
+    pub fn can(&self, permission: &str) -> bool {
+        self.0
+            .with_untracked(|m| m.as_ref().is_some_and(|m| m.can(permission)))
+    }
+
+    pub fn set(&self, me: Option<Me>) {
+        api::set_csrf(me.as_ref().and_then(|m| m.csrf_token.clone()));
+        self.0.set(me);
+    }
+}
+
+pub fn use_session() -> Session {
+    expect_context::<Session>()
+}
+
+#[component]
+pub fn App() -> impl IntoView {
+    theme::apply(&theme::current());
+    let session = Session(RwSignal::new(None));
+    provide_context(session);
+    provide_context(Toasts::new());
+    let loaded = RwSignal::new(false);
+    spawn_local(async move {
+        if let Ok(me) = api::get::<Me>("/auth/me").await {
+            session.set(Some(me));
+        }
+        loaded.set(true);
+    });
+
+    let page = move || {
+        if !loaded.get() {
+            return view! { <p class="center muted" role="status">"Loading…"</p> }.into_any();
+        }
+        match session.0.get() {
+            None => view! { <login::LoginPage/> }.into_any(),
+            Some(me) if me.user.must_change_password => {
+                view! { <account::ForcedPasswordChange/> }.into_any()
+            }
+            Some(_) => view! { <Frame/> }.into_any(),
+        }
+    };
+    view! { {page} <ToastHost/> }
+}
+
+#[component]
+fn Frame() -> impl IntoView {
+    view! {
+        <Router>
+            <Shell>
+                <Routes fallback=|| view! {
+                    <EmptyState icon="search" title="Page not found" text="The address does not match any page.">
+                        <a class="button" href="/">"Go to the dashboard"</a>
+                    </EmptyState>
+                }>
+                    <Route path=path!("/") view=dashboard::DashboardPage/>
+                    <Route path=path!("/hosts") view=hosts::HostsPage/>
+                    <Route path=path!("/hosts/:id") view=hosts::HostDetailPage/>
+                    <Route path=path!("/host-groups") view=hosts::HostGroupsPage/>
+                    <Route path=path!("/repositories") view=inventory::RepositoriesPage/>
+                    <Route path=path!("/packages") view=inventory::PackagesPage/>
+                    <Route path=path!("/compliance") view=compliance::CompliancePage/>
+                    <Route path=path!("/reports") view=compliance::ReportsPage/>
+                    <Route path=path!("/vulnerabilities") view=vulns::VulnerabilitiesPage/>
+                    <Route path=path!("/intel") view=intel::IntelPage/>
+                    <Route path=path!("/cves/:id") view=intel::CveDetailPage/>
+                    <Route path=path!("/patching") view=patching::PatchJobsPage/>
+                    <Route path=path!("/patching/:id") view=patching::PatchJobPage/>
+                    <Route path=path!("/maintenance-windows") view=patching::WindowsPage/>
+                    <Route path=path!("/notifications") view=notifications::AlertsPage/>
+                    <Route path=path!("/notifications/channels") view=notifications::ChannelsPage/>
+                    <Route path=path!("/notifications/rules") view=notifications::RulesPage/>
+                    <Route path=path!("/notifications/deliveries") view=notifications::DeliveriesPage/>
+                    <Route path=path!("/enroll") view=enrollment::EnrollmentPage/>
+                    <Route path=path!("/agent-updates") view=agent_updates::AgentUpdatesPage/>
+                    <Route path=path!("/integrations") view=integrations::IntegrationsPage/>
+                    <Route path=path!("/users") view=users::UsersPage/>
+                    <Route path=path!("/roles") view=roles::RolesPage/>
+                    <Route path=path!("/audit") view=audit::AuditPage/>
+                    <Route path=path!("/account") view=account::AccountPage/>
+                    <Route path=path!("/settings") view=settings::SettingsPage/>
+                </Routes>
+            </Shell>
+        </Router>
+    }
+}
+
+/// Renders an error banner when `err` holds a message.
+#[component]
+pub fn ErrorBanner(err: RwSignal<Option<String>>) -> impl IntoView {
+    move || {
+        err.get()
+            .map(|e| view! { <div class="error" role="alert">{e}</div> })
+    }
+}

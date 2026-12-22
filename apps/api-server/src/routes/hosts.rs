@@ -1,0 +1,301 @@
+//! Dashboard APIs for hosts, inventory and agent enrollment tokens.
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use invoker_audit::AuditEvent;
+use invoker_auth::token::{self, TokenKind};
+use invoker_database::repo::{agents, enrollment_tokens, inventory};
+use invoker_database::{Page, PageRequest};
+use invoker_rbac::Permission;
+use serde::{Deserialize, Serialize};
+use time::{Duration, OffsetDateTime};
+use uuid::Uuid;
+
+use crate::error::{ApiError, ApiResult};
+use crate::principal::Principal;
+use crate::state::AppState;
+
+fn offline_after(state: &AppState) -> i64 {
+    state.cfg.agent.offline_after_secs
+}
+
+/// Fleet counts for the overview.
+#[utoipa::path(get, path = "/api/v1/hosts/summary", tag = "hosts", responses((status = 200, body = agents::FleetSummary)))]
+pub async fn summary(
+    State(state): State<AppState>,
+    principal: Principal,
+) -> ApiResult<Json<agents::FleetSummary>> {
+    principal.require(Permission::HostsRead)?;
+    Ok(Json(
+        agents::summary(&state.pool, offline_after(&state)).await?,
+    ))
+}
+
+/// List hosts.
+#[utoipa::path(get, path = "/api/v1/hosts", tag = "hosts", params(agents::HostFilter, PageRequest),
+    responses((status = 200, body = Page<agents::Host>)))]
+pub async fn list(
+    State(state): State<AppState>,
+    principal: Principal,
+    Query(filter): Query<agents::HostFilter>,
+    Query(page): Query<PageRequest>,
+) -> ApiResult<Json<Page<agents::Host>>> {
+    principal.require(Permission::HostsRead)?;
+    if filter.search.as_deref().is_some_and(|s| s.len() > 253) {
+        return Err(ApiError::validation("search term too long"));
+    }
+    if let Some(s) = filter.state.as_deref()
+        && !matches!(s, "online" | "offline" | "revoked")
+    {
+        return Err(ApiError::validation(
+            "state must be online, offline or revoked",
+        ));
+    }
+    if let Some(s) = filter.sort.as_deref()
+        && !agents::HOST_SORTS.contains(&s)
+    {
+        return Err(ApiError::validation(format!(
+            "sort must be one of: {}",
+            agents::HOST_SORTS.join(", ")
+        )));
+    }
+    if let Some(s) = filter.updates.as_deref()
+        && !matches!(s, "current" | "pending" | "problem")
+    {
+        return Err(ApiError::validation(
+            "updates must be current, pending or problem",
+        ));
+    }
+    Ok(Json(
+        agents::list(&state.pool, &filter, page, offline_after(&state)).await?,
+    ))
+}
+
+/// Host detail including collected facts and agent health.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}", tag = "hosts", responses((status = 200, body = agents::HostDetail)))]
+pub async fn get(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<agents::HostDetail>> {
+    principal.require(Permission::HostsRead)?;
+    Ok(Json(
+        agents::get(&state.pool, id, offline_after(&state)).await?,
+    ))
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+pub struct PackageQuery {
+    /// Case-insensitive match on package name.
+    pub search: Option<String>,
+}
+
+/// Installed packages of a host.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/packages", tag = "hosts", params(PackageQuery, PageRequest),
+    responses((status = 200, body = Page<inventory::InstalledPackage>)))]
+pub async fn packages(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Query(q): Query<PackageQuery>,
+    Query(page): Query<PageRequest>,
+) -> ApiResult<Json<Page<inventory::InstalledPackage>>> {
+    principal.require(Permission::InventoryRead)?;
+    if q.search.as_deref().is_some_and(|s| s.len() > 256) {
+        return Err(ApiError::validation("search term too long"));
+    }
+    Ok(Json(
+        inventory::list_packages(&state.pool, id, q.search.as_deref(), page).await?,
+    ))
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct UpdateQuery {
+    /// Case-insensitive match on package name.
+    pub search: Option<String>,
+    /// Only security updates.
+    #[serde(default)]
+    pub security: bool,
+}
+
+/// Updates available to a host, security updates first.
+///
+/// Detection reads the host's cached repository metadata; check the host's
+/// `updates_refreshed_at` for freshness.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/updates", tag = "hosts", params(UpdateQuery, PageRequest),
+    responses((status = 200, body = Page<inventory::AvailableUpdateRow>)))]
+pub async fn updates(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Query(q): Query<UpdateQuery>,
+    Query(page): Query<PageRequest>,
+) -> ApiResult<Json<Page<inventory::AvailableUpdateRow>>> {
+    principal.require(Permission::InventoryRead)?;
+    if q.search.as_deref().is_some_and(|s| s.len() > 256) {
+        return Err(ApiError::validation("search term too long"));
+    }
+    Ok(Json(
+        inventory::list_updates(&state.pool, id, q.search.as_deref(), q.security, page).await?,
+    ))
+}
+
+/// Package change history of a host.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/package-changes", tag = "hosts", params(PageRequest),
+    responses((status = 200, body = Page<inventory::PackageChange>)))]
+pub async fn package_changes(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Query(page): Query<PageRequest>,
+) -> ApiResult<Json<Page<inventory::PackageChange>>> {
+    principal.require(Permission::InventoryRead)?;
+    Ok(Json(inventory::list_changes(&state.pool, id, page).await?))
+}
+
+/// Configured package repositories of a host.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/repositories", tag = "hosts",
+    responses((status = 200, body = Vec<inventory::HostRepository>)))]
+pub async fn repositories(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<inventory::HostRepository>>> {
+    principal.require(Permission::InventoryRead)?;
+    Ok(Json(inventory::list_repositories(&state.pool, id).await?))
+}
+
+/// Revoke a host's agent: its certificates stop working immediately.
+#[utoipa::path(post, path = "/api/v1/hosts/{id}/revoke", tag = "hosts", responses((status = 204)))]
+pub async fn revoke(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    principal.require(Permission::AgentsEnroll)?;
+    let mut tx = state.pool.begin().await?;
+    let certs = agents::revoke_agent(&mut tx, id).await?;
+    invoker_audit::record(
+        &mut *tx,
+        &principal.actor(),
+        &AuditEvent::new("agents.revoke")
+            .target("agent", id)
+            .details(serde_json::json!({ "certificates_revoked": certs })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct CreateEnrollmentTokenRequest {
+    pub name: String,
+    /// How many hosts may enroll with this token (1-10000). Default 1.
+    pub max_uses: Option<i32>,
+    /// Lifetime in hours (1-720). Default 24.
+    pub expires_in_hours: Option<i64>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct CreatedEnrollmentToken {
+    pub token: enrollment_tokens::EnrollmentToken,
+    /// The secret token. Shown once.
+    pub secret: String,
+    /// SHA-256 fingerprint of the agent CA; pass to the agent to pin it.
+    pub ca_fingerprint: String,
+    /// Public URL agents enroll against (this API) and the mTLS endpoint.
+    pub agent_endpoint: String,
+}
+
+fn runtime(state: &AppState) -> ApiResult<&crate::state::AgentRuntime> {
+    state
+        .agents
+        .as_deref()
+        .ok_or_else(|| ApiError::Unavailable("agent channel is disabled on this server".into()))
+}
+
+/// Create a one-time (or limited-use) enrollment token.
+#[utoipa::path(post, path = "/api/v1/enrollment-tokens", tag = "hosts", request_body = CreateEnrollmentTokenRequest,
+    responses((status = 201, body = CreatedEnrollmentToken)))]
+pub async fn create_token(
+    State(state): State<AppState>,
+    principal: Principal,
+    Json(req): Json<CreateEnrollmentTokenRequest>,
+) -> ApiResult<(StatusCode, Json<CreatedEnrollmentToken>)> {
+    principal.require(Permission::AgentsEnroll)?;
+    let rt = runtime(&state)?;
+    let name = req.name.trim();
+    if name.is_empty() || name.chars().count() > 100 {
+        return Err(ApiError::validation("name must be 1-100 characters"));
+    }
+    let max_uses = req.max_uses.unwrap_or(1);
+    if !(1..=10_000).contains(&max_uses) {
+        return Err(ApiError::validation("max_uses must be between 1 and 10000"));
+    }
+    let hours = req.expires_in_hours.unwrap_or(24);
+    if !(1..=720).contains(&hours) {
+        return Err(ApiError::validation(
+            "expires_in_hours must be between 1 and 720",
+        ));
+    }
+    let generated =
+        token::generate(TokenKind::Enrollment).map_err(|e| ApiError::Internal(e.into()))?;
+    let mut tx = state.pool.begin().await?;
+    let tok = enrollment_tokens::create(
+        &mut *tx,
+        name,
+        &generated.hash,
+        max_uses,
+        OffsetDateTime::now_utc() + Duration::hours(hours),
+        principal.user.id,
+    )
+    .await?;
+    invoker_audit::record(
+        &mut *tx,
+        &principal.actor(),
+        &AuditEvent::new("agents.enrollment_token_create")
+            .target("enrollment_token", tok.id)
+            .details(serde_json::json!({ "name": name, "max_uses": max_uses, "expires_in_hours": hours })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(CreatedEnrollmentToken {
+            token: tok,
+            secret: generated.plaintext,
+            ca_fingerprint: rt.ca.fingerprint(),
+            agent_endpoint: state.cfg.agent.public_endpoint.clone(),
+        }),
+    ))
+}
+
+#[utoipa::path(get, path = "/api/v1/enrollment-tokens", tag = "hosts",
+    responses((status = 200, body = Vec<enrollment_tokens::EnrollmentToken>)))]
+pub async fn list_tokens(
+    State(state): State<AppState>,
+    principal: Principal,
+) -> ApiResult<Json<Vec<enrollment_tokens::EnrollmentToken>>> {
+    principal.require(Permission::AgentsEnroll)?;
+    Ok(Json(enrollment_tokens::list(&state.pool).await?))
+}
+
+#[utoipa::path(delete, path = "/api/v1/enrollment-tokens/{id}", tag = "hosts", responses((status = 204)))]
+pub async fn revoke_token(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    principal.require(Permission::AgentsEnroll)?;
+    let mut tx = state.pool.begin().await?;
+    enrollment_tokens::revoke(&mut *tx, id).await?;
+    invoker_audit::record(
+        &mut *tx,
+        &principal.actor(),
+        &AuditEvent::new("agents.enrollment_token_revoke").target("enrollment_token", id),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}

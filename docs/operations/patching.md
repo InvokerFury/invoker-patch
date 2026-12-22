@@ -1,0 +1,63 @@
+# Patch jobs
+
+How Invoker Patch applies OS updates, and the safeguards at each step.
+
+## Lifecycle
+
+| Step | Who | What happens |
+|---|---|---|
+| 1. Create | `patches.plan` | Choose hosts and a selection: all updates, security updates, kernel, packages, vendor advisories, CVEs, or packages to install or remove. CVEs (and advisories on Debian/Ubuntu) are resolved per host into the packages that fix them. |
+| 2. Plan | agents | Every host runs a **dry-run** (`dnf --assumeno` / `apt-get -s`) and reports the exact transaction plus a SHA-256 digest of it. Nothing is changed. |
+| 3. Review | anyone with `patches.read` | Per-host package changes, removals, failures to plan. |
+| 4. Approve | `patches.approve` | Must be a **different user** from the creator (unless `patching.allow_self_approval`). Plans that remove packages need a job created with `allow_removals`. Jobs that may reboot need an approver with `reboot.authorize` who ticks the authorization. The approval records the digest approved for every host. |
+| 5. Start | `patches.execute` | Hosts are ordered by criticality (lowest first) and split into a canary batch and batches. |
+| 6. Roll out | worker | Inside the maintenance window, the worker hands each host a signed **apply** job carrying its approved digest. The canary batch must be verified before the next batch starts; no more than `max_parallel` hosts run at once. |
+| 7. Apply | agent | The agent re-simulates first and refuses (`plan_changed`) if the transaction differs from the approved digest, would remove packages that were not allowed, or `/` or `/var` has less than 500 MiB free. It records the package database before and after. |
+| 8. Verify | worker | After a fresh inventory, every planned build must be installed (and removals gone). Exit code 0 alone never verifies a host. |
+| 9. Reassess | worker | Verified hosts are queued for a new vulnerability assessment; findings are marked fixed only by that assessment. |
+| 10. Reboot | worker | Only when the job allows reboots, the approver authorised them, the host is verified and reports that it needs one. |
+
+Every step is written to the audit log (`patch_job.*`, `patch_target.*`, `agent_job.*`).
+
+## Safety limits
+
+- Hosts accept only typed, Ed25519-signed operations addressed to them, signed with the key pinned at enrollment. There is no remote shell.
+- `max_failures` (default 0): once more hosts than this fail, hosts not yet started are skipped and the job stops.
+- `apply_timeout_minutes` (default 120): a host that does not report in time is marked `timed_out`. If its result arrives later it is still recorded and verified, and the job's final status is recomputed.
+- A dry-run that is collected but never answered fails after its deadline plus 30 minutes.
+- Cancelling withdraws queued work. A host already applying is not interrupted, because breaking a package transaction is unsafe; it finishes and is verified.
+- Re-planning voids the approval.
+- **Installing** needs exact package names; a name that only matches something else fails the plan.
+- **Removing** needs `allow_removals`. Only installed names are accepted, dependents appear in the plan, dependencies that become unused stay, and configuration files are kept on Debian/Ubuntu.
+- The agent refuses any transaction, whatever was approved, that would remove packages a host needs to boot, be reached or be managed (for example `systemd`, `glibc`/`libc6`, `openssh-server`, `sudo`, the package manager, the boot loader). Install and remove jobs also may not remove kernels.
+- Kernel jobs upgrade the installed kernel packages (on Debian/Ubuntu the metapackages such as `linux-image-generic`). The new kernel is used after a reboot.
+
+## Retrying failed hosts
+
+Nothing is retried automatically: a failed package transaction needs a look first. **Retry failed hosts** (`POST /patch-jobs/{id}/retry`) creates a new job with the same settings for the hosts that failed, could not be planned or were skipped. It is planned and approved again.
+
+Kernel, install and remove jobs need an agent of the same release as the server; an older agent cannot read them and its plan times out.
+
+## Maintenance windows
+
+Weekly windows: days (ISO 1 = Monday … 7 = Sunday), local start time, duration (15 minutes to 24 hours) and UTC offset (e.g. +420 for WIB). Windows may cross midnight. Hosts are only handed an apply job while the window is open, and must collect it before the window closes. A disabled window pauses its jobs.
+
+## Rollback: what is and is not possible
+
+Rollback is **not** universally supported, and Invoker Patch does not attempt it automatically.
+
+- **DNF/YUM (RHEL family):** `dnf history undo` can revert a transaction only if the previous package builds are still available in the enabled repositories (or the local cache). Vendor repositories often keep older builds, but not always. Kernels are installed side by side, so the previous kernel stays bootable.
+- **APT (Debian/Ubuntu):** there is no transaction undo. Downgrading needs the old versions in the archive or `/var/cache/apt/archives`, and maintainer scripts (database migrations, configuration changes) are not reversed.
+- **Neither** reverts configuration file changes, data migrations made by package scripts, or services restarted during the update.
+
+Recommended: snapshot VMs or file systems before patching critical hosts, use a canary batch, and keep `max_failures` at 0 for production.
+
+## Configuration
+
+```toml
+[patching]
+# Allow the creator of a job to approve it (not recommended).
+allow_self_approval = false
+# How long hosts have to collect and answer a dry-run.
+dry_run_deadline_minutes = 60
+```

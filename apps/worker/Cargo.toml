@@ -1,0 +1,54 @@
+[package]
+name = "invoker-worker"
+description = "Invoker Patch background worker: CVE intelligence synchronisation and vulnerability assessment"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "invoker-worker"
+path = "src/main.rs"
+
+[lib]
+name = "invoker_worker"
+path = "src/lib.rs"
+
+[dependencies]
+invoker-audit.workspace = true
+invoker-config.workspace = true
+invoker-cve-intelligence.workspace = true
+invoker-database.workspace = true
+invoker-integrations.workspace = true
+invoker-notification.workspace = true
+invoker-observability.workspace = true
+invoker-package-inventory.workspace = true
+invoker-patch-engine.workspace = true
+invoker-secrets.workspace = true
+invoker-vulnerability-engine.workspace = true
+
+anyhow.workspace = true
+axum.workspace = true
+clap.workspace = true
+hex.workspace = true
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tempfile.workspace = true
+time.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+invoker-agent-protocol.workspace = true
+flate2.workspace = true
+bzip2.workspace = true
+zip = { workspace = true, features = ["deflate-flate2"] }
+
+[lints]
+workspace = true

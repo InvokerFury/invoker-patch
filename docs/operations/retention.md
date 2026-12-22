@@ -1,0 +1,50 @@
+# Data retention
+
+| Data | Retention | Mechanism |
+|---|---|---|
+| Sessions | Deleted 7 days after expiry or revocation | API maintenance task every 5 minutes |
+| Audit log | `retention.audit_days` (default 400, minimum 90, 0 = keep) | Worker retention pass every `retention.interval_secs` (6 h); BRIN index on `occurred_at` |
+| Package inventory history | `retention.inventory_history_days` (default 365, 0 = keep) | Worker retention pass; BRIN index on `observed_at`; first inventory of a host is a baseline and writes no history |
+| CVE history | `retention.cve_history_days` (default 730, 0 = keep) | Worker retention pass; only material changes are written (KEV added/removed, EPSS moves of at least 0.1, NVD severity/CVSS changes and newly published CVEs) |
+| CVE records (`cves`) | Kept | One row per CVE (about 320k with EPSS); updated in place, never deleted when a feed fails |
+| Package inventory (current) | Replaced in place on each changed inventory | Rows only for currently installed packages |
+| Heartbeats | Not stored as rows | Only `agents.last_seen_at` and `health` are updated |
+| Fleet package trend (`fleet_package_history`) | `retention.compliance_days` (default 730, 0 = keep) | One row per hour for the whole fleet, written by the worker |
+| Compliance history (`host_compliance_daily`) | `retention.compliance_days` (default 730, 0 = keep) | One row per active host per UTC day, refreshed hourly by the worker (about 365k rows a year for 1,000 hosts) |
+| Integration events (`integration_events`) | `retention.integration_events_days` (default 90, 0 = keep) | Resolved Zabbix problems and Wazuh alerts older than the period |
+
+The audit table blocks `UPDATE` with a trigger; only retention deletes rows.
+New high-frequency tables must document their retention here before they merge.
+
+## Available updates
+
+- `package_updates` holds only the current set per host and is replaced on
+  every changed report, so it does not grow over time.
+- `vendor_advisories` keeps one row per advisory id ever seen (small);
+  `last_seen_at` shows whether any host still references it.
+
+## CVE intelligence
+
+- `cves` is a current-state table: each sync updates rows in place. A daily
+  EPSS snapshot touches every scored CVE (about 320k rows, roughly 9 s on a
+  laptop-class database); autovacuum handles the dead tuples.
+- `cve_history` grows only with material changes, so its volume is small
+  (KEV adds a few entries a week; large EPSS moves are rare).
+- `cve_sources` has one row per provider.
+- `vendor_advisories` and `advisory_packages` mirror the vendors' current
+  data (about 180k advisories and 4M package rows with all five ecosystems
+  enabled). Rows are replaced in place when a vendor changes an advisory and
+  are not purged; disable unused ecosystems with `intel.osv.ecosystems` to
+  save space (Ubuntu alone is about 3.5M rows).
+- `cve_references` holds at most 100 rows per CVE and is replaced when NVD
+  modifies the CVE (roughly 1 to 2 million rows in total).
+
+## Vulnerability assessment
+
+- `vulnerability_assessments` holds one row per host, CVE and package. Open
+  rows are updated in place by each assessment; resolved rows are deleted
+  after `retention.inventory_history_days` (default 365, 0 = keep).
+- `vulnerability_evidence` is replaced for open findings on every
+  assessment and deleted with its finding.
+- A typical Ubuntu host has several thousand open rows (most of them CVEs
+  without a fix yet); RPM hosts have far fewer.

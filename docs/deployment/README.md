@@ -1,0 +1,97 @@
+# Deployment
+
+Invoker Patch ships as one API binary (`invoker-api`) that also serves the WASM
+dashboard, plus PostgreSQL 15+. Always terminate TLS in front of it (nginx,
+HAProxy, Caddy, Traefik) and keep port 8080 private.
+
+## Docker Compose
+
+```bash
+cp deploy/docker/.env.example deploy/docker/.env    # set POSTGRES_PASSWORD (long, random)
+docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env up -d --build
+# create the first administrator (password read from stdin)
+docker compose -f deploy/docker/docker-compose.yml exec -T api \
+  invoker-api create-admin --username admin < /path/to/password-file
+```
+
+The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
+a health check on `/health/ready`. Migrations run automatically at start-up.
+
+## Native (systemd)
+
+1. Build: `cargo build --release -p invoker-api-server -p invoker-worker` and `deploy/scripts/build-frontend.sh /usr/share/invoker/web`.
+2. Install `target/release/invoker-api` and `target/release/invoker-worker` to `/usr/local/bin/`.
+3. `useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin invoker`
+4. Copy `deploy/config.example.toml` to `/etc/invoker/config.toml`.
+5. Create `/etc/invoker/invoker.env` (owner root, mode 0600):
+   `INVOKER_DATABASE__URL=postgres://invoker:<password>@localhost/invoker`
+6. Install `deploy/systemd/invoker-api.service` to `/etc/systemd/system/`, then
+   `systemctl daemon-reload && systemctl enable --now invoker-api`.
+7. `invoker-api --config /etc/invoker/config.toml create-admin --username admin` (password on stdin).
+8. Install `deploy/systemd/invoker-worker.service` and `systemctl enable --now invoker-worker`.
+   The worker needs outbound HTTPS to the intelligence feeds (or internal mirrors, see
+   [CVE intelligence](../operations/cve-intelligence.md)). Set `HTTPS_PROXY` in
+   `/etc/invoker/invoker.env` if egress goes through a proxy, and optionally
+   `INVOKER_INTEL__NVD__API_KEY` for a higher NVD rate limit.
+
+## Agent channel
+
+Agents enroll over the normal API and then use a separate mTLS listener
+(default port 8443, see [ADR-0007](../architecture/adr/0007-internal-agent-ca.md)).
+
+1. Set `[agent] enabled = true`, `public_endpoint` and `server_names` (or the
+   `INVOKER_AGENT_*` variables in Compose).
+2. Open TCP 8443 from managed hosts to the server. If a load balancer sits in
+   between, it must pass TCP through, not terminate TLS.
+3. Back up `agent.pki_dir` (agent CA and job-signing keys) together with the
+   database. Losing it forces every agent to re-enroll.
+4. In the dashboard, create an enrollment token (Hosts → Enrollment tokens or
+   `POST /api/v1/enrollment-tokens`). The response shows the secret once and the
+   CA fingerprint to pin on the agent.
+
+5. Install the agent on each host: see [agent.md](agent.md).
+
+Revoking a host (`POST /api/v1/hosts/{id}/revoke`) invalidates its certificates
+immediately. A host can re-enroll with a new token; its history is kept.
+
+## Configuration
+
+All keys in `deploy/config.example.toml` can be overridden with environment variables:
+`INVOKER_<SECTION>__<KEY>`, e.g. `INVOKER_AUTH__SESSION_IDLE_MINUTES=15`.
+Unknown keys are rejected at start-up. `invoker-api check-config` validates without starting.
+
+Behind a reverse proxy set `server.trusted_proxy_hops = 1` so client IPs in the
+audit log and rate limiter come from `X-Forwarded-For`. Leave it at 0 otherwise,
+or clients can spoof their address.
+
+## Health and metrics
+
+| Endpoint | Use |
+|---|---|
+| `/health/live` | Liveness (process up) |
+| `/health/ready` | Readiness (database reachable) |
+| `/metrics` | Prometheus. Not authenticated: block it at the proxy or restrict by network |
+
+The worker serves the same three endpoints on `intel.worker_bind` (default
+`127.0.0.1:9091`), including fleet gauges for agents, vulnerabilities,
+compliance, CVE source freshness and patch jobs. See
+[metrics.md](../operations/metrics.md) for the full list, example alert rules
+and the optional Prometheus and Grafana stack in `deploy/monitoring/`.
+
+## Backup and restore
+
+```bash
+DATABASE_URL=postgres://... deploy/scripts/backup.sh --state /var/lib/invoker /var/backups/invoker
+DATABASE_URL=postgres://.../empty_db deploy/scripts/restore.sh /var/backups/invoker/invoker-<ts>.dump
+deploy/scripts/restore.sh --state /var/lib/invoker /var/backups/invoker/invoker-state-<ts>.tar.gz
+```
+
+`--state` also archives the agent PKI and the secrets key file, without which agents must enroll again
+and stored credentials cannot be opened. Both restores verify the SHA-256 checksum and refuse to overwrite
+existing data. See [disaster recovery](../operations/disaster-recovery.md) for the full runbook and
+[releases](releases.md) for verifying downloaded artifacts.
+
+## Upgrades
+
+Back up, replace the binary or image, restart. Migrations are forward-only and run at
+start-up (set `database.run_migrations = false` to run `invoker-api migrate` manually).

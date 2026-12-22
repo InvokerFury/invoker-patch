@@ -1,0 +1,18 @@
+# /etc/invoker-agent/agent.toml
+# Heartbeat and inventory intervals are set by the server, not here.
+
+# Keys, certificates and the offline spool (created with mode 0700).
+state_dir = "/var/lib/invoker-agent"
+
+# Upper bound for one package query (rpm -qa, dpkg-query), in seconds.
+command_timeout_secs = 300
+
+# Self-update. Public Ed25519 keys (base64) allowed to sign agent releases,
+# from `invoker-api agent-release keygen`. Leave empty to disable
+# self-update. The server cannot change this list: it can only offer
+# releases that one of these keys signed.
+release_keys = []
+
+# The executable that self-update replaces (the previous one is kept as
+# <binary_path>.previous for automatic rollback).
+binary_path = "/usr/local/bin/invoker-agent"

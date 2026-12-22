@@ -1,0 +1,207 @@
+<div align="center">
+
+<img src="docs/images/logo.svg" width="88" alt="">
+
+# Invoker Patch
+
+**Linux patch management and vulnerability intelligence, written in Rust.**
+
+See which servers are exposed, why, and fix them with approved, verified patching.
+
+[![CI](https://github.com/InvokerFury/invoker-patch/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/InvokerFury/invoker-patch/actions/workflows/ci.yml)
+![Version](https://img.shields.io/badge/version-0.1.0-2563eb)
+![Rust](https://img.shields.io/badge/Rust-1.97-b7410e?logo=rust&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15%2B-336791?logo=postgresql&logoColor=white)
+![Agent](https://img.shields.io/badge/agent-x86__64%20Linux-171f2b?logo=linux&logoColor=white)
+![License](https://img.shields.io/badge/license-proprietary-687789)
+
+[Features](#features) ·
+[Screenshots](#screenshots) ·
+[Quick start](#quick-start) ·
+[Architecture](#architecture) ·
+[Documentation](#documentation) ·
+[Changelog](CHANGELOG.md)
+
+<img src="docs/images/dashboard.png" alt="Dashboard with host counts, update status, operating systems and package trends">
+
+</div>
+
+## Features
+
+| | |
+|---|---|
+| 🖥️ **Host inventory** | A small Rust agent reports packages, repositories, pending updates and reboot state over mTLS. |
+| 🛡️ **CVE intelligence** | NVD, CISA KEV, FIRST EPSS and vendor advisories, collected centrally. Stale sources are flagged, never hidden. |
+| 🎯 **Accurate assessment** | Matches each distribution's own advisories, so vendor backports count as fixed. Every finding shows its evidence and risk score. |
+| 📦 **Controlled patching** | Dry-run on every host, approval by a second person, maintenance windows, canary and batches, then verification from a fresh inventory. |
+| 📊 **Compliance and reports** | Remediation targets per severity, trends, and CSV or PDF export. |
+| 🔔 **Notifications** | Telegram and email with alert rules, retries, escalation and recovery messages. |
+| 🔌 **Optional integrations** | Prometheus and Grafana, Zabbix, Wazuh and OpenBao. Nothing depends on them. |
+| 🔐 **Security by design** | Typed and signed agent jobs with no remote shell, role-based access, an audit log that cannot be edited, and signed agent updates with automatic rollback. |
+
+### Supported systems
+
+| Family | Distributions | Advisory source |
+|---|---|---|
+| RPM | RHEL, Rocky Linux, AlmaLinux 8, 9, 10 | Vendor advisories through OSV |
+| RPM | Oracle Linux 8, 9, 10 | Oracle ELSA |
+| RPM | CentOS Stream | Red Hat data, shown as "potentially affected" |
+| Debian | Debian, Ubuntu LTS | Vendor advisories through OSV |
+
+CI runs the agent on Rocky 9, AlmaLinux 8 and 10, Oracle Linux 9, CentOS
+Stream 9, Debian 12, and Ubuntu 22.04 and 24.04.
+
+## Screenshots
+
+Taken from a demo environment.
+
+| Patch job, from dry-run to verification | Host vulnerabilities |
+|---|---|
+| ![Patch job with timeline, rollout settings, rollback limits and approval](docs/images/patch-job.png) | ![Vulnerabilities of one host with risk, installed and fixed versions](docs/images/host-vulnerabilities.png) |
+
+| Compliance, light theme | On a phone |
+|---|---|
+| ![Compliance page with remediation targets](docs/images/compliance-light.png) | <img src="docs/images/mobile.png" width="220" alt="Dashboard on a phone"> |
+
+## Quick start
+
+### Docker Compose
+
+```bash
+git clone https://github.com/InvokerFury/invoker-patch.git && cd invoker-patch
+cp deploy/docker/.env.example deploy/docker/.env      # set POSTGRES_PASSWORD
+docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env up -d --build
+
+# Create the first administrator (password read from a file)
+docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env exec -T api \
+  invoker-api create-admin --username admin < /path/to/password-file
+```
+
+The dashboard listens on `127.0.0.1:8080`. Sign-in needs HTTPS, so put a
+TLS-terminating proxy in front. For a local test without TLS, set
+`INVOKER_COOKIE_SECURE=false` in `.env`.
+
+Then open **Enroll Hosts** in the dashboard and follow the steps to add a server.
+Native systemd installs, TLS, backups and upgrades are in the
+[deployment guide](docs/deployment/README.md).
+
+> [!IMPORTANT]
+> Try it on a few non-production servers first. See [Known limits](#known-limits).
+
+### Development
+
+Requires Rust 1.97 (pinned in `rust-toolchain.toml`), PostgreSQL 15+ and the
+`wasm-bindgen-cli` version in `Cargo.lock`.
+
+```bash
+createdb invoker_dev
+export INVOKER_DATABASE__URL=postgres://localhost/invoker_dev
+export INVOKER_AUTH__COOKIE_SECURE=false        # local HTTP only
+export INVOKER_LOG__FORMAT=pretty
+
+./deploy/scripts/build-frontend.sh               # builds dist/web
+export INVOKER_SERVER__FRONTEND_DIR=$PWD/dist/web
+
+cargo run -p invoker-api-server -- create-admin --username admin   # password on stdin
+cargo run -p invoker-api-server                                    # http://127.0.0.1:8080
+cargo run -p invoker-worker                                        # feeds, assessment, rollouts
+```
+
+<details>
+<summary>Run the checks</summary>
+
+```bash
+export DATABASE_URL=postgres://localhost/invoker_dev   # tests create throwaway databases
+cargo fmt --all --check
+cargo clippy --workspace --exclude invoker-web --all-targets -- -D warnings
+cargo clippy -p invoker-web --target wasm32-unknown-unknown -- -D warnings
+cargo test --workspace --exclude invoker-web
+```
+
+</details>
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph hosts[Managed Linux hosts]
+    A1[invoker-agent]
+    A2[invoker-agent]
+  end
+  subgraph server[Invoker Patch server]
+    API[invoker-api<br/>REST API and dashboard]
+    W[invoker-worker<br/>feeds, assessment, rollouts, alerts]
+    DB[(PostgreSQL)]
+  end
+  A1 & A2 -- mTLS 8443 --> API
+  U([Browser]) -- HTTPS --> API
+  API <--> DB
+  W <--> DB
+  F[NVD, KEV, EPSS,<br/>vendor advisories] --> W
+  W --> N[Telegram, email]
+  I[Zabbix, Wazuh] -. optional .-> W
+```
+
+Agents always connect out to the server. Jobs are typed and signed, and an
+agent refuses to apply a transaction that differs from the approved plan.
+
+<details>
+<summary>Repository layout</summary>
+
+| Path | Purpose |
+|---|---|
+| `apps/api-server` | Axum HTTP API (`/api/v1`), serves the dashboard, `invoker-api` CLI |
+| `apps/web-frontend` | Leptos (Rust to WASM) dashboard |
+| `apps/worker` | Feed synchronisation, assessment, patch rollouts, alerts, retention |
+| `apps/linux-agent` | The Linux agent |
+| `apps/loadgen` | Simulated agents for load tests |
+| `crates/config`, `crates/observability` | Configuration; logs and metrics |
+| `crates/database` | PostgreSQL pool, migrations and queries |
+| `crates/auth`, `crates/rbac`, `crates/audit` | Passwords and tokens; permissions; audit trail |
+| `crates/pki`, `crates/agent-protocol` | Agent CA and signing keys; wire protocol and signed jobs |
+| `crates/package-inventory` | Package model, RPM and dpkg version comparison |
+| `crates/cve-intelligence` | Feed adapters |
+| `crates/vulnerability-engine` | Distribution-aware matching and risk score |
+| `crates/patch-engine` | Patch selection, windows and rollout rules |
+| `crates/notification`, `crates/secrets` | Alert channels; encrypted credentials and key sources |
+| `crates/reporting`, `crates/integrations` | CSV and PDF reports; Zabbix and Wazuh clients |
+| `migrations/` | SQL migrations, applied on start |
+| `deploy/` | Docker, systemd units, monitoring examples, scripts |
+
+</details>
+
+## Documentation
+
+| Topic | Guides |
+|---|---|
+| Install | [Deployment](docs/deployment/README.md) · [Agent](docs/deployment/agent.md) · [Releases and verification](docs/deployment/releases.md) |
+| Vulnerabilities | [CVE intelligence](docs/operations/cve-intelligence.md) · [Assessment](docs/operations/vulnerability-assessment.md) · [Risk score](docs/operations/risk-scoring.md) |
+| Operate | [Patching](docs/operations/patching.md) · [Compliance](docs/operations/compliance.md) · [Notifications](docs/operations/notifications.md) · [Agent updates](docs/operations/agent-updates.md) |
+| Integrate | [Integrations](docs/operations/integrations.md) · [Metrics](docs/operations/metrics.md) · API reference at `/api/v1/openapi.json` |
+| Run at scale | [Capacity](docs/operations/capacity.md) · [Disaster recovery](docs/operations/disaster-recovery.md) · [Retention](docs/operations/retention.md) |
+| Develop | [Development](docs/development/README.md) · [Design system](docs/development/ui-redesign.md) · [Decisions](docs/architecture/adr) · [Threat model](docs/security/threat-model.md) |
+
+## Known limits
+
+- The developers have not yet run it against real Zabbix, Wazuh, Telegram or
+  SMTP servers, or under systemd.
+- The agent is built for x86_64 only.
+- The prebuilt server and worker need glibc 2.34 or newer (RHEL 9, Debian 12,
+  Ubuntu 22.04 and later). On RHEL 8 use the container image. The agent is
+  static and runs on all supported systems.
+- Rollback is not automatic. Each job shows what can and cannot be undone
+  before approval.
+- CVE.org is covered through NVD, which republishes its records.
+- The dashboard refreshes by polling; there is no push channel.
+
+## Security
+
+Please report vulnerabilities as described in [SECURITY.md](SECURITY.md), not in a
+public issue.
+
+## License
+
+Proprietary. All rights reserved by the repository owner until a license is chosen.
+
+Invoker Patch is an independent product inspired by the concept of
+[PatchMon](https://github.com/PatchMon/PatchMon). It contains no PatchMon source code.

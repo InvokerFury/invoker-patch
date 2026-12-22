@@ -1,0 +1,1241 @@
+//! Mirrors of API response types (kept minimal; the API is the contract).
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct User {
+    pub id: String,
+    pub username: String,
+    pub email: Option<String>,
+    pub display_name: Option<String>,
+    pub is_active: bool,
+    pub must_change_password: bool,
+    pub last_login_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Me {
+    pub user: User,
+    pub roles: Vec<String>,
+    pub permissions: Vec<String>,
+    pub csrf_token: Option<String>,
+}
+
+impl Me {
+    pub fn can(&self, permission: &str) -> bool {
+        self.permissions.iter().any(|p| p == permission)
+    }
+}
+
+/// A user as listed, with role names.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct UserRow {
+    #[serde(flatten)]
+    pub user: User,
+    pub roles: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Role {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub is_builtin: bool,
+    pub permissions: Vec<String>,
+    pub user_count: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AuditRecord {
+    pub id: i64,
+    pub occurred_at: String,
+    pub actor_type: String,
+    pub actor_name: Option<String>,
+    pub action: String,
+    pub target_type: Option<String>,
+    pub target_id: Option<String>,
+    pub outcome: String,
+    pub client_ip: Option<String>,
+    pub details: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ApiToken {
+    pub id: String,
+    pub name: String,
+    pub token_prefix: String,
+    pub permissions: Vec<String>,
+    pub expires_at: Option<String>,
+    pub last_used_at: Option<String>,
+    pub created_at: String,
+    pub revoked_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CreatedToken {
+    pub secret: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Health {
+    pub status: String,
+    pub version: String,
+}
+
+#[derive(Serialize)]
+pub struct LoginRequest<'a> {
+    pub username: &'a str,
+    pub password: &'a str,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RetiredModule {
+    pub module: String,
+    pub retired_on: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Host {
+    pub id: String,
+    pub hostname: String,
+    pub fqdn: Option<String>,
+    pub ip_addresses: Vec<String>,
+    pub status: String,
+    pub online: bool,
+    pub agent_version: String,
+    pub os_distro: Option<String>,
+    pub os_version: Option<String>,
+    pub os_name: Option<String>,
+    pub kernel_version: Option<String>,
+    pub architecture: Option<String>,
+    pub package_manager: Option<String>,
+    pub reboot_required: bool,
+    #[serde(default)]
+    pub os_support: Option<String>,
+    #[serde(default)]
+    pub os_support_ends: Option<String>,
+    #[serde(default)]
+    pub os_extended_program: Option<String>,
+    #[serde(default)]
+    pub os_extended_ends: Option<String>,
+    #[serde(default)]
+    pub retired_modules: Vec<RetiredModule>,
+    pub package_count: i32,
+    #[serde(default)]
+    pub update_count: i32,
+    #[serde(default)]
+    pub security_update_count: i32,
+    #[serde(default)]
+    pub updates_state: Option<String>,
+    #[serde(default)]
+    pub updates_refreshed_at: Option<String>,
+    #[serde(default)]
+    pub updates_error: Option<String>,
+    #[serde(default)]
+    pub vulnerability_count: i32,
+    #[serde(default)]
+    pub cve_count: i32,
+    #[serde(default)]
+    pub assessment_state: Option<String>,
+    #[serde(default)]
+    pub assessment_detail: Option<String>,
+    #[serde(default)]
+    pub assessed_at: Option<String>,
+    #[serde(default)]
+    pub criticality: String,
+    #[serde(default)]
+    pub internet_exposed: Option<bool>,
+    #[serde(default)]
+    pub max_risk_score: i16,
+    #[serde(default)]
+    pub risk_critical_count: i32,
+    #[serde(default)]
+    pub risk_high_count: i32,
+    #[serde(default)]
+    pub sla_overdue_count: i32,
+    #[serde(default)]
+    pub environment: Option<String>,
+    #[serde(default)]
+    pub group_ids: Vec<String>,
+    #[serde(default)]
+    pub group_names: Vec<String>,
+    pub enrolled_at: String,
+    pub last_seen_at: Option<String>,
+    pub last_inventory_at: Option<String>,
+}
+
+impl Host {
+    /// `online`, `offline` or `revoked`, as the API filters use them.
+    pub fn state(&self) -> &'static str {
+        match (self.status.as_str(), self.online) {
+            ("revoked", _) => "revoked",
+            (_, true) => "online",
+            _ => "offline",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostDetail {
+    #[serde(flatten)]
+    pub host: Host,
+    pub machine_id: String,
+    pub facts: serde_json::Value,
+    pub health: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FleetSummary {
+    pub total: i64,
+    pub online: i64,
+    pub offline: i64,
+    pub revoked: i64,
+    pub reboot_required: i64,
+    #[serde(default)]
+    pub with_security_updates: i64,
+    #[serde(default)]
+    pub security_updates: i64,
+    #[serde(default)]
+    pub stale_update_data: i64,
+    #[serde(default)]
+    pub end_of_life: i64,
+    #[serde(default)]
+    pub support_ending_soon: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AvailableUpdate {
+    pub name: String,
+    pub arch: String,
+    pub version: String,
+    pub installed_version: Option<String>,
+    pub repository: Option<String>,
+    pub is_security: bool,
+    pub advisory_ids: Vec<String>,
+    pub severity: Option<String>,
+    pub first_seen_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct InstalledPackage {
+    pub name: String,
+    pub arch: String,
+    pub epoch: i32,
+    pub version: String,
+    pub release: String,
+    pub repository: Option<String>,
+    pub source_name: Option<String>,
+    pub module: Option<String>,
+    pub installed_at: Option<String>,
+    pub first_seen_at: String,
+}
+
+impl InstalledPackage {
+    pub fn evr(&self) -> String {
+        let mut s = String::new();
+        if self.epoch > 0 {
+            s.push_str(&format!("{}:", self.epoch));
+        }
+        s.push_str(&self.version);
+        if !self.release.is_empty() {
+            s.push('-');
+            s.push_str(&self.release);
+        }
+        s
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PackageChange {
+    pub id: i64,
+    pub observed_at: String,
+    pub change: String,
+    pub name: String,
+    pub arch: String,
+    pub from_evr: Option<String>,
+    pub to_evr: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostRepository {
+    pub repo_id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct EnrollmentToken {
+    pub id: String,
+    pub name: String,
+    pub max_uses: i32,
+    pub uses: i32,
+    pub expires_at: String,
+    pub created_at: String,
+    pub revoked_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CreatedEnrollmentToken {
+    pub token: EnrollmentToken,
+    pub secret: String,
+    pub ca_fingerprint: String,
+    pub agent_endpoint: String,
+}
+
+// ---------------------------------------------------------------- CVE intelligence
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SourceStatus {
+    pub provider: String,
+    pub display_name: String,
+    pub enabled: bool,
+    pub interval_secs: i64,
+    pub status: String,
+    pub last_attempt_at: Option<String>,
+    pub last_success_at: Option<String>,
+    pub last_duration_ms: Option<i64>,
+    pub last_records: Option<i64>,
+    pub consecutive_failures: i64,
+    pub last_error: Option<String>,
+    pub data_version: Option<String>,
+    pub next_run_at: String,
+    pub stale: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SourcesResponse {
+    pub sources: Vec<SourceStatus>,
+    pub current: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IntelSummary {
+    pub total: i64,
+    pub kev: i64,
+    pub kev_recent: i64,
+    pub kev_ransomware: i64,
+    pub with_epss: i64,
+    pub epss_high: i64,
+    pub with_nvd: i64,
+    pub published_recent: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub medium: i64,
+    pub low: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CveRow {
+    pub id: String,
+    pub description: Option<String>,
+    pub published_at: Option<String>,
+    pub cvss_score: Option<f64>,
+    pub severity: Option<String>,
+    pub epss_score: Option<f32>,
+    pub epss_percentile: Option<f32>,
+    pub kev: bool,
+    pub kev_date_added: Option<String>,
+    pub kev_ransomware: Option<bool>,
+    pub sources: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CveReference {
+    pub url: String,
+    pub source: Option<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AdvisoryPackage {
+    pub distro: String,
+    pub distro_version: String,
+    pub package: String,
+    pub fixed_version: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CveAdvisory {
+    pub id: String,
+    pub source: String,
+    pub summary: Option<String>,
+    pub severity: Option<String>,
+    pub url: Option<String>,
+    pub published_at: Option<String>,
+    pub withdrawn_at: Option<String>,
+    pub packages: Vec<AdvisoryPackage>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CveChange {
+    pub changed_at: String,
+    pub source: String,
+    pub field: String,
+    pub old_value: Option<String>,
+    pub new_value: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CveDetail {
+    pub id: String,
+    pub description: Option<String>,
+    pub published_at: Option<String>,
+    pub modified_at: Option<String>,
+    pub cvss_version: Option<String>,
+    pub cvss_score: Option<f64>,
+    pub cvss_vector: Option<String>,
+    pub cvss_source: Option<String>,
+    pub severity: Option<String>,
+    pub epss_score: Option<f32>,
+    pub epss_percentile: Option<f32>,
+    pub epss_date: Option<String>,
+    pub kev: bool,
+    pub kev_date_added: Option<String>,
+    pub kev_due_date: Option<String>,
+    pub kev_ransomware: Option<bool>,
+    pub kev_vendor: Option<String>,
+    pub kev_product: Option<String>,
+    pub kev_name: Option<String>,
+    pub kev_required_action: Option<String>,
+    pub nvd_status: Option<String>,
+    pub sources: Vec<String>,
+    pub cwes: Vec<String>,
+    pub cpes: Vec<String>,
+    pub references: Vec<CveReference>,
+    pub advisories: Vec<CveAdvisory>,
+    pub history: Vec<CveChange>,
+}
+
+/// One finding: a package on a host affected by a CVE.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostVulnerability {
+    pub id: i64,
+    pub cve_id: String,
+    pub package: String,
+    pub arch: String,
+    pub installed_version: String,
+    pub fixed_version: Option<String>,
+    pub fix_available: bool,
+    pub fix_requires_subscription: bool,
+    pub state: String,
+    pub confidence: String,
+    pub distro: String,
+    pub distro_version: String,
+    pub notes: Vec<String>,
+    pub risk_score: Option<i16>,
+    pub risk_level: Option<String>,
+    pub risk_factors: Vec<RiskFactor>,
+    pub sla_due_at: Option<String>,
+    pub first_detected_at: String,
+    pub last_detected_at: String,
+    pub resolved_at: Option<String>,
+    pub resolution: Option<String>,
+    pub description: Option<String>,
+    pub cvss_score: Option<f64>,
+    pub severity: Option<String>,
+    pub epss_score: Option<f32>,
+    pub kev: bool,
+    pub evidence: Vec<Evidence>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RiskFactor {
+    pub factor: String,
+    pub points: i32,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Evidence {
+    pub advisory_id: String,
+    pub source: String,
+    pub advisory_package: String,
+    pub fixed_version: Option<String>,
+    pub verdict: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AffectedHost {
+    pub agent_id: String,
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub package: String,
+    pub arch: String,
+    pub installed_version: String,
+    pub fixed_version: Option<String>,
+    pub fix_available: bool,
+    pub fix_requires_subscription: bool,
+    pub state: String,
+    pub confidence: String,
+    pub risk_score: Option<i16>,
+    pub risk_level: Option<String>,
+    pub criticality: String,
+    pub first_detected_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct VulnSummary {
+    pub cves: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub medium: i64,
+    pub low: i64,
+    pub unscored: i64,
+    pub kev: i64,
+    pub fixable: i64,
+    pub fixable_with_subscription: i64,
+    pub findings: i64,
+    pub affected_hosts: i64,
+    pub resolved_30d: i64,
+    pub hosts_assessed: i64,
+    pub risk_critical: i64,
+    pub risk_high: i64,
+    pub risk_medium: i64,
+    pub risk_low: i64,
+    pub overdue: i64,
+    pub hosts_unassessed: i64,
+}
+
+#[derive(Serialize)]
+pub struct HostContextUpdate {
+    pub criticality: String,
+    pub internet_exposed: Option<bool>,
+    /// null clears it.
+    pub environment: Option<String>,
+    pub group_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostGroup {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub host_count: i64,
+}
+
+// ---------------------------------------------------------------- patching
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PatchJob {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub selection: serde_json::Value,
+    pub allow_removals: bool,
+    pub reboot: String,
+    pub status: String,
+    pub status_detail: Option<String>,
+    pub maintenance_window: Option<String>,
+    pub canary_count: i32,
+    pub batch_size: i32,
+    pub max_parallel: i32,
+    pub max_failures: i32,
+    pub apply_timeout_minutes: i32,
+    pub created_by: String,
+    pub created_by_name: Option<String>,
+    pub created_at: String,
+    pub approved_by_name: Option<String>,
+    pub approved_at: Option<String>,
+    pub reboot_authorized_by_name: Option<String>,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub target_count: i64,
+    pub planning: i64,
+    pub planned: i64,
+    pub nothing_to_do: i64,
+    pub plan_failed: i64,
+    pub in_progress: i64,
+    pub verified: i64,
+    pub failed: i64,
+    pub cancelled: i64,
+    pub planned_changes: i64,
+    pub planned_removals: i64,
+}
+
+impl PatchJob {
+    /// Short human description of what the job updates.
+    pub fn selection_label(&self) -> String {
+        let s = &self.selection;
+        let list = |k: &str| {
+            s[k].as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default()
+        };
+        match s["kind"].as_str().unwrap_or("") {
+            "all" => "All available updates".into(),
+            "security" => "Security updates".into(),
+            "packages" => format!("Packages: {}", list("names")),
+            "advisories" => format!("Advisories: {}", list("ids")),
+            "cves" => format!("CVEs: {}", list("ids")),
+            "kernel" => "Kernel".into(),
+            "install" => format!("Install: {}", list("names")),
+            "remove" => format!("Remove: {}", list("names")),
+            other => other.to_owned(),
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "planning" | "awaiting_approval" | "approved" | "running"
+        ) || (self.status == "cancelled" && self.finished_at.is_none())
+    }
+}
+
+/// Badge class for job and host states.
+pub fn patch_badge(status: &str) -> &'static str {
+    match status {
+        "completed" | "verified" | "approved" | "nothing_to_do" => "badge ok",
+        "failed"
+        | "plan_failed"
+        | "rejected"
+        | "timed_out"
+        | "plan_changed"
+        | "verification_failed" => "badge bad",
+        "completed_with_failures" | "awaiting_approval" | "skipped" => "badge warn",
+        _ => "badge",
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PatchTarget {
+    pub id: i64,
+    pub agent_id: String,
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub criticality: String,
+    pub status: String,
+    pub batch: Option<i32>,
+    pub plan_changes: Option<i32>,
+    pub plan_removals: Option<i32>,
+    pub planned_at: Option<String>,
+    pub dispatched_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub exit_code: Option<i32>,
+    pub reboot_required: Option<bool>,
+    pub error: Option<String>,
+    pub verified_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Approval {
+    pub username: Option<String>,
+    pub decision: String,
+    pub comment: Option<String>,
+    pub reboot_authorized: bool,
+    pub decided_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Rollback {
+    pub feasibility: String,
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PatchJobDetail {
+    #[serde(flatten)]
+    pub job: PatchJob,
+    pub targets: Vec<PatchTarget>,
+    pub approvals: Vec<Approval>,
+    pub rollback: Rollback,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PlannedChange {
+    pub action: String,
+    pub name: String,
+    pub arch: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct StoredPlan {
+    pub changes: Vec<PlannedChange>,
+    pub digest: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Transaction {
+    pub action: String,
+    pub package: String,
+    pub arch: String,
+    pub from_version: Option<String>,
+    pub to_version: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Mismatch {
+    pub name: String,
+    pub arch: String,
+    pub expected: Option<String>,
+    pub found: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct VerificationResult {
+    #[serde(default)]
+    pub checked: Option<usize>,
+    #[serde(default)]
+    pub confirmed: Option<usize>,
+    #[serde(default)]
+    pub mismatches: Vec<Mismatch>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TargetDetail {
+    #[serde(flatten)]
+    pub target: PatchTarget,
+    pub plan: Option<StoredPlan>,
+    pub output: Option<String>,
+    pub verification: Option<VerificationResult>,
+    pub transaction: Vec<Transaction>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MaintenanceWindow {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub days_of_week: Vec<i16>,
+    pub start_time: String,
+    pub duration_minutes: i32,
+    pub utc_offset_minutes: i32,
+    pub enabled: bool,
+    pub jobs_using: i64,
+}
+
+impl MaintenanceWindow {
+    pub fn summary(&self) -> String {
+        const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+        let days: Vec<&str> = self
+            .days_of_week
+            .iter()
+            .filter_map(|d| DAYS.get((*d as usize).wrapping_sub(1)).copied())
+            .collect();
+        let off = self.utc_offset_minutes;
+        let sign = if off < 0 { '-' } else { '+' };
+        format!(
+            "{} {} for {} h {:02} min (UTC{sign}{:02}:{:02})",
+            days.join(", "),
+            self.start_time,
+            self.duration_minutes / 60,
+            self.duration_minutes % 60,
+            off.abs() / 60,
+            off.abs() % 60
+        )
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CreatedJob {
+    pub id: String,
+}
+
+// ------------------------------------------------------------ notifications
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AlertEvent {
+    pub id: i64,
+    pub kind: String,
+    pub severity: String,
+    pub title: String,
+    pub summary: String,
+    pub agent_id: Option<String>,
+    pub hostname: Option<String>,
+    pub cve_id: Option<String>,
+    pub patch_job_id: Option<String>,
+    pub kev: bool,
+    pub state: String,
+    pub recovery_of: Option<i64>,
+    pub occurrences: i32,
+    pub created_at: String,
+    pub acknowledged_by_name: Option<String>,
+    pub acknowledged_at: Option<String>,
+    pub escalated_at: Option<String>,
+    pub deliveries_sent: i64,
+    pub deliveries_failed: i64,
+    pub read: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub enabled: bool,
+    pub settings: serde_json::Value,
+    pub has_secret: bool,
+    pub secret_hint: Option<String>,
+    pub last_success_at: Option<String>,
+    pub last_failure_at: Option<String>,
+    pub last_error: Option<String>,
+    pub pending: i64,
+    pub dead: i64,
+}
+
+impl Channel {
+    /// Where messages go, for display.
+    pub fn target(&self) -> String {
+        let s = &self.settings;
+        match self.kind.as_str() {
+            "telegram" => format!("chat {}", s["chat_id"].as_str().unwrap_or("?")),
+            _ => {
+                let to: Vec<&str> = s["to"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+                    .unwrap_or_default();
+                format!(
+                    "{} via {}:{}",
+                    to.join(", "),
+                    s["host"].as_str().unwrap_or("?"),
+                    s["port"].as_u64().unwrap_or(0)
+                )
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TestResult {
+    pub sent: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AlertKind {
+    pub kind: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AlertRule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub event_kinds: Vec<String>,
+    pub min_severity: String,
+    pub criticalities: Vec<String>,
+    pub agent_ids: Vec<String>,
+    #[serde(default)]
+    pub group_ids: Vec<String>,
+    #[serde(default)]
+    pub environments: Vec<String>,
+    pub kev_only: bool,
+    pub channel_ids: Vec<String>,
+    pub notify_recovery: bool,
+    pub escalate_after_minutes: Option<i32>,
+    pub escalation_channel_ids: Vec<String>,
+    pub muted_until: Option<String>,
+}
+
+impl AlertRule {
+    /// The rule as an update body, with `muted_until` replaced.
+    pub fn body_with_mute(&self, muted_until: Option<String>) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name, "enabled": self.enabled, "event_kinds": self.event_kinds,
+            "min_severity": self.min_severity, "criticalities": self.criticalities,
+            "agent_ids": self.agent_ids, "group_ids": self.group_ids,
+            "environments": self.environments, "kev_only": self.kev_only, "channel_ids": self.channel_ids,
+            "notify_recovery": self.notify_recovery,
+            "escalate_after_minutes": self.escalate_after_minutes,
+            "escalation_channel_ids": self.escalation_channel_ids, "muted_until": muted_until,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Delivery {
+    pub id: i64,
+    pub event_id: i64,
+    pub event_title: String,
+    pub severity: String,
+    pub channel_name: String,
+    pub rule_name: Option<String>,
+    pub purpose: String,
+    pub recovery: bool,
+    pub status: String,
+    pub attempts: i32,
+    pub next_attempt_at: String,
+    pub last_error: Option<String>,
+    pub sent_at: Option<String>,
+    pub created_at: String,
+}
+
+/// Badge class for an alert severity.
+pub fn severity_class(sev: &str) -> &'static str {
+    match sev {
+        "critical" => "badge risk-critical",
+        "high" => "badge risk-high",
+        "medium" => "badge risk-medium",
+        "low" => "badge risk-low",
+        _ => "badge",
+    }
+}
+
+// -------------------------------------------------------------- compliance
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ComplianceSummary {
+    pub hosts: i64,
+    pub hosts_assessed: i64,
+    pub hosts_compliant: i64,
+    pub compliance_percent: Option<f64>,
+    pub open_findings: i64,
+    pub kev_open: i64,
+    pub open_critical: i64,
+    pub open_high: i64,
+    pub open_medium: i64,
+    pub open_low: i64,
+    pub overdue: i64,
+    pub overdue_critical: i64,
+    pub overdue_high: i64,
+    pub overdue_medium: i64,
+    pub overdue_low: i64,
+    pub age_0_7: i64,
+    pub age_8_30: i64,
+    pub age_31_90: i64,
+    pub age_over_90: i64,
+    pub unpatched_critical_assets: i64,
+    pub reboot_pending: i64,
+    pub remediated_30d: i64,
+    pub remediated_within_sla_30d: i64,
+    pub mean_days_to_remediate_90d: Option<f64>,
+    pub patch_targets_30d: i64,
+    pub patch_targets_succeeded_30d: i64,
+    pub patch_targets_failed_30d: i64,
+    pub patch_success_percent_30d: Option<f64>,
+    pub patch_jobs_failed_30d: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostCompliance {
+    pub id: String,
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub environment: Option<String>,
+    pub criticality: String,
+    pub assessed: bool,
+    pub compliant: Option<bool>,
+    pub open_findings: i64,
+    pub overdue: i64,
+    pub risk_critical: i64,
+    pub risk_high: i64,
+    pub oldest_overdue_since: Option<String>,
+    pub reboot_required: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HistoryPoint {
+    pub day: String,
+    pub hosts: i64,
+    pub hosts_assessed: i64,
+    pub hosts_compliant: i64,
+    pub compliance_percent: Option<f64>,
+    pub open_findings: i64,
+    pub overdue_findings: i64,
+    pub risk_critical: i64,
+    pub risk_high: i64,
+    pub kev_findings: i64,
+}
+
+// ------------------------------------------------------------ integrations
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Integration {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub enabled: bool,
+    pub settings: serde_json::Value,
+    pub has_secret: bool,
+    pub secret_hint: Option<String>,
+    pub status: String,
+    pub last_attempt_at: Option<String>,
+    pub last_success_at: Option<String>,
+    pub last_duration_ms: Option<i64>,
+    pub last_error: Option<String>,
+    pub consecutive_failures: i32,
+    pub next_run_at: String,
+    pub hosts: i64,
+    pub linked_hosts: i64,
+    pub open_events: i64,
+}
+
+impl Integration {
+    pub fn kind_label(&self) -> &'static str {
+        match self.kind.as_str() {
+            "zabbix" => "Zabbix",
+            "wazuh" => "Wazuh",
+            _ => "Other",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IntegrationHost {
+    pub external_id: String,
+    pub name: String,
+    pub display_name: Option<String>,
+    pub ips: Vec<String>,
+    pub availability: String,
+    pub external_status: Option<String>,
+    pub disabled: bool,
+    pub agent_id: Option<String>,
+    pub agent_hostname: Option<String>,
+    pub link_method: Option<String>,
+    pub open_events: i64,
+    pub last_seen_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IntegrationTest {
+    pub ok: bool,
+    pub version: Option<String>,
+    pub hosts: usize,
+    pub events: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostLink {
+    pub integration_id: String,
+    pub integration_name: String,
+    pub kind: String,
+    pub integration_status: String,
+    pub integration_last_success_at: Option<String>,
+    pub external_id: String,
+    pub name: String,
+    pub availability: String,
+    pub external_status: Option<String>,
+    pub disabled: bool,
+    pub link_method: String,
+    pub last_seen_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ExternalEvent {
+    pub id: i64,
+    pub integration_id: String,
+    pub integration_name: String,
+    pub kind: String,
+    pub severity: String,
+    pub title: String,
+    pub rule_id: Option<String>,
+    pub acknowledged: bool,
+    pub data: serde_json::Value,
+    pub occurred_at: String,
+    pub resolved_at: Option<String>,
+}
+
+impl ExternalEvent {
+    /// Wazuh alerts are point-in-time; Zabbix problems stay open until they clear.
+    pub fn is_alert(&self) -> bool {
+        self.data["kind"] == "alert"
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ExternalContext {
+    pub links: Vec<HostLink>,
+    pub events: Vec<ExternalEvent>,
+}
+
+pub fn availability_class(a: &str) -> &'static str {
+    match a {
+        "available" => "badge ok",
+        "unavailable" => "badge bad",
+        _ => "badge",
+    }
+}
+
+// ------------------------------------------------------------ agent releases
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AgentRelease {
+    pub id: String,
+    pub version: String,
+    pub target: String,
+    pub sha256: String,
+    pub size_bytes: i64,
+    pub key_id: String,
+    pub uploaded_by: Option<String>,
+    pub uploaded_at: String,
+    pub withdrawn_at: Option<String>,
+    pub hosts_running: i64,
+    pub hosts_older: i64,
+    pub jobs_in_progress: i64,
+    pub jobs_succeeded: i64,
+    pub jobs_failed: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ReleaseKeys {
+    pub key_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Rollout {
+    pub queued: Vec<String>,
+    pub up_to_date: u64,
+    pub other_target: u64,
+    pub busy: u64,
+    pub unknown_version: u64,
+    pub not_active: u64,
+}
+
+// ------------------------------------------------------- fleet and dashboard
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct OsCount {
+    pub distro: Option<String>,
+    pub name: Option<String>,
+    pub hosts: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FleetOverview {
+    pub hosts: i64,
+    pub up_to_date: i64,
+    pub needs_updates: i64,
+    pub update_error: i64,
+    pub update_unknown: i64,
+    pub outdated_packages: i64,
+    pub security_updates: i64,
+    pub vulnerable_hosts: i64,
+    pub compliant: i64,
+    pub warning: i64,
+    pub critical: i64,
+    pub never_assessed: i64,
+    pub last_inventory_at: Option<String>,
+    pub os: Vec<OsCount>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PackageTrendPoint {
+    pub captured_hour: String,
+    pub hosts: i64,
+    pub hosts_reporting: i64,
+    pub total_packages: i64,
+    pub outdated_packages: i64,
+    pub security_updates: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FleetPackage {
+    pub name: String,
+    pub hosts: i64,
+    pub versions: i64,
+    pub outdated_hosts: i64,
+    pub security_hosts: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PackageHost {
+    pub agent_id: String,
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub arch: String,
+    pub installed_version: String,
+    pub available_version: Option<String>,
+    pub is_security: bool,
+    pub repository: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FleetRepository {
+    pub repo_id: String,
+    pub name: String,
+    pub url: Option<String>,
+    pub hosts: i64,
+    pub enabled_hosts: i64,
+    pub last_seen_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FleetVulnerability {
+    pub cve_id: String,
+    pub severity: Option<String>,
+    pub cvss_score: Option<f64>,
+    pub epss_score: Option<f32>,
+    pub kev: bool,
+    pub hosts: i64,
+    pub findings: i64,
+    pub max_risk_score: Option<i16>,
+    pub remediation: String,
+    pub overdue: i64,
+    pub first_detected_at: String,
+    pub packages: Vec<String>,
+    pub package_count: i64,
+    pub fixed_versions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AlertOverview {
+    pub unread: i64,
+    pub open: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub vulnerability: i64,
+    pub patch: i64,
+    pub host: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct JobSummary {
+    pub total: i64,
+    pub planning: i64,
+    pub awaiting_approval: i64,
+    pub approved: i64,
+    pub running: i64,
+    pub completed: i64,
+    pub completed_with_failures: i64,
+    pub failed: i64,
+    pub cancelled: i64,
+    pub scheduled: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SlaViolation {
+    pub agent_id: String,
+    pub hostname: String,
+    pub cve_id: String,
+    pub package: String,
+    pub risk_level: Option<String>,
+    pub risk_score: Option<i16>,
+    pub kev: bool,
+    pub fix_available: bool,
+    pub first_detected_at: String,
+    pub sla_due_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SlaPolicy {
+    pub critical_days: u32,
+    pub high_days: u32,
+    pub medium_days: u32,
+    pub low_days: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RecentChange {
+    pub cve_id: String,
+    #[serde(flatten)]
+    pub change: CveChange,
+}

@@ -1,0 +1,33 @@
+[package]
+name = "invoker-loadgen"
+description = "Synthetic agent load generator for capacity testing (never point it at production)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "invoker-loadgen"
+path = "src/main.rs"
+
+[dependencies]
+invoker-agent-protocol.workspace = true
+invoker-package-inventory.workspace = true
+invoker-pki.workspace = true
+
+anyhow.workspace = true
+clap.workspace = true
+flate2.workspace = true
+hex.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
+uuid.workspace = true
+
+[lints]
+workspace = true

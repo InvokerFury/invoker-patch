@@ -1,0 +1,24 @@
+//! Background worker: scheduled CVE intelligence synchronisation.
+//!
+//! Each provider is claimed atomically in `cve_sources`, so several worker
+//! replicas can run without double-processing. A run downloads the feed,
+//! validates it, and applies it in one transaction; any failure leaves the
+//! previously synchronised data in place and is recorded on the source.
+//!
+//! The worker also assesses hosts against the synchronised advisories
+//! ([`assess`]), rolls out approved patch jobs ([`patching`]), records the
+//! daily compliance history ([`compliance`]) and applies data retention to
+//! historical tables.
+
+pub mod alerting;
+pub mod assess;
+pub mod compliance;
+pub mod fleet_metrics;
+pub mod health;
+pub mod integrations;
+pub mod notify;
+pub mod patching;
+pub mod retention;
+pub mod sync;
+
+pub use sync::{Feed, RunOutcome, Syncer};

@@ -1,0 +1,625 @@
+//! Alert scanning: turn the state of the fleet into alert events.
+//!
+//! Two kinds of events come from here:
+//!
+//! - **Problems**, one open event per host and kind, listing the CVEs that
+//!   meet the condition (KEV, critical risk, high EPSS, past SLA) or the
+//!   host's pending reboot. An unchanged scan sends nothing. When the set
+//!   grows (a CVE added to KEV, a new critical finding) the event is
+//!   replaced by a new one, which is notified; when it shrinks it is updated
+//!   in place; when it empties the problem is resolved and a recovery is
+//!   sent. One message per host per change, never one per CVE, so a newly
+//!   enrolled host does not flood a channel.
+//! - **Facts** over a time window (new findings, new fixes, remediations),
+//!   one informational event per host per window. A watermark in
+//!   `alert_scan_state` makes each window processed once, by one worker.
+//!
+//! Everything a scan writes for a window is committed in one transaction
+//! with the watermark, so a crash repeats a window rather than losing it.
+
+use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
+
+use invoker_database::repo::alerts::{self, Emitted, NewEvent};
+use sha2::{Digest, Sha256};
+use sqlx::{PgConnection, PgPool};
+use time::OffsetDateTime;
+use tokio::sync::watch;
+use uuid::Uuid;
+
+pub const TICK: Duration = Duration::from_secs(60);
+/// Facts are scanned this far behind now, so findings written by an
+/// assessment transaction that started earlier are not missed.
+const WINDOW_LAG_SECS: i64 = 120;
+/// CVE ids listed in a message; the rest are counted.
+const LIST_MAX: usize = 10;
+
+/// Severity rank used in SQL (platform risk level first, else CVE severity).
+const RANK: &str = "max(CASE COALESCE(v.risk_level, c.severity) WHEN 'critical' THEN 4 WHEN 'high' THEN 3 \
+    WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END)";
+/// Findings that count as exposure.
+const OPEN: &str = "v.resolved_at IS NULL AND v.state IN ('vulnerable', 'potentially_affected')";
+
+fn severity(rank: i32) -> &'static str {
+    match rank {
+        4.. => "critical",
+        3 => "high",
+        2 => "medium",
+        1 => "low",
+        _ => "info",
+    }
+}
+
+struct Problem {
+    kind: &'static str,
+    /// SQL condition on `v` (finding) and `c` (CVE); `$1` is the EPSS threshold.
+    condition: &'static str,
+    /// Plural description, e.g. "actively exploited vulnerabilities (CISA KEV)".
+    what: &'static str,
+    /// Fixed severity, or `None` for the highest severity among the CVEs.
+    severity: Option<&'static str>,
+}
+
+const PROBLEMS: &[Problem] = &[
+    Problem {
+        kind: "vulnerability.kev",
+        condition: "c.kev",
+        what: "actively exploited vulnerabilities (CISA KEV)",
+        severity: Some("critical"),
+    },
+    Problem {
+        kind: "vulnerability.critical",
+        condition: "v.risk_level = 'critical'",
+        what: "critical-risk vulnerabilities",
+        severity: Some("critical"),
+    },
+    Problem {
+        kind: "vulnerability.epss",
+        condition: "c.epss_score >= $1",
+        what: "vulnerabilities likely to be exploited (high EPSS)",
+        severity: Some("high"),
+    },
+    Problem {
+        kind: "vulnerability.sla_overdue",
+        condition: "v.sla_due_at < now()",
+        what: "vulnerabilities past their remediation target",
+        severity: None,
+    },
+];
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ScanStats {
+    pub raised: usize,
+    pub updated: usize,
+    pub resolved: usize,
+    pub facts: usize,
+}
+
+/// One scan of everything. `epss_threshold` is in 0..1.
+pub async fn scan(pool: &PgPool, epss_threshold: f64) -> anyhow::Result<ScanStats> {
+    let mut stats = ScanStats::default();
+    for p in PROBLEMS {
+        scan_problem(pool, p, epss_threshold, &mut stats).await?;
+    }
+    scan_reboots(pool, &mut stats).await?;
+    scan_end_of_life(pool, &mut stats).await?;
+    scan_facts(pool, &mut stats).await?;
+    Ok(stats)
+}
+
+#[derive(sqlx::FromRow)]
+struct Exposure {
+    agent_id: Uuid,
+    hostname: String,
+    cves: Vec<String>,
+    rank: i32,
+}
+
+fn key(kind: &str, agent: Uuid, cves: &BTreeSet<String>) -> String {
+    let mut h = Sha256::new();
+    for c in cves {
+        h.update(c.as_bytes());
+        h.update(b",");
+    }
+    format!("{kind}:{agent}:{}", &hex::encode(h.finalize())[..16])
+}
+
+fn listing(cves: &BTreeSet<String>) -> String {
+    let shown: Vec<&str> = cves.iter().take(LIST_MAX).map(String::as_str).collect();
+    let more = cves.len().saturating_sub(LIST_MAX);
+    let mut out = shown.join(", ");
+    if more > 0 {
+        out.push_str(&format!(" and {more} more"));
+    }
+    out
+}
+
+/// "1 vulnerability", "3 vulnerabilities".
+fn counted(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 {}", what.replacen("vulnerabilities", "vulnerability", 1))
+    } else {
+        format!("{n} {what}")
+    }
+}
+
+fn stored_cves(details: &serde_json::Value) -> BTreeSet<String> {
+    details["cves"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn scan_problem(
+    pool: &PgPool,
+    p: &Problem,
+    epss: f64,
+    stats: &mut ScanStats,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    // One scanner per kind at a time.
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
+        .bind(p.kind)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !locked {
+        return Ok(());
+    }
+    let rows: Vec<Exposure> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT v.agent_id, a.hostname, array_agg(DISTINCT v.cve_id ORDER BY v.cve_id) AS cves, {RANK} AS rank \
+         FROM vulnerability_assessments v JOIN agents a ON a.id = v.agent_id AND a.status = 'active' \
+         JOIN cves c ON c.id = v.cve_id \
+         WHERE {OPEN} AND ($1::float8 IS NOT NULL) AND {} GROUP BY v.agent_id, a.hostname",
+        p.condition
+    )))
+    .bind(epss)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut now: HashMap<Uuid, Exposure> = rows.into_iter().map(|r| (r.agent_id, r)).collect();
+    let open = alerts::open_problems(&mut tx, p.kind).await?;
+    let mut seen = BTreeSet::new();
+    for ev in open {
+        let Some(agent) = ev.agent_id else { continue };
+        if !seen.insert(agent) {
+            // A duplicate open event for the host (should not happen):
+            // close it quietly.
+            alerts::supersede(&mut tx, ev.id, ev.id).await?;
+            continue;
+        }
+        let before = stored_cves(&ev.details.0);
+        match now.remove(&agent) {
+            None => {
+                let host = ev.details.0["hostname"]
+                    .as_str()
+                    .unwrap_or("host")
+                    .to_owned();
+                let rec = NewEvent {
+                    kind: p.kind.into(),
+                    title: format!("{host}: no {} remain", p.what),
+                    summary: format!(
+                        "The {} listed earlier ({}) were remediated or are no longer detected.",
+                        p.what,
+                        listing(&before)
+                    ),
+                    details: serde_json::json!({ "hostname": host, "cves": [] }),
+                    ..NewEvent::default()
+                };
+                alerts::resolve(&mut tx, &ev.dedup_key, &rec).await?;
+                stats.resolved += 1;
+            }
+            Some(x) => {
+                let cves: BTreeSet<String> = x.cves.iter().cloned().collect();
+                if cves == before {
+                    continue;
+                }
+                let added: BTreeSet<String> = cves.difference(&before).cloned().collect();
+                if added.is_empty() {
+                    let e = event(p, &x, &cves, &added);
+                    alerts::refresh(
+                        &mut tx,
+                        ev.id,
+                        &e.severity,
+                        &e.title,
+                        &e.summary,
+                        &e.details,
+                    )
+                    .await?;
+                    stats.updated += 1;
+                } else {
+                    let new = alerts::emit(&mut tx, &event(p, &x, &cves, &added)).await?;
+                    if let Emitted::New(id) = new {
+                        alerts::supersede(&mut tx, ev.id, id).await?;
+                        stats.raised += 1;
+                    }
+                }
+            }
+        }
+    }
+    for x in now.into_values() {
+        let cves: BTreeSet<String> = x.cves.iter().cloned().collect();
+        if let Emitted::New(_) = alerts::emit(&mut tx, &event(p, &x, &cves, &cves)).await? {
+            stats.raised += 1;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+fn event(p: &Problem, x: &Exposure, cves: &BTreeSet<String>, added: &BTreeSet<String>) -> NewEvent {
+    let n = cves.len();
+    let summary = if added.len() == n {
+        format!("{}: {}.", counted(n, p.what), listing(cves))
+    } else {
+        format!(
+            "New: {}. {} in total: {}.",
+            listing(added),
+            counted(n, p.what),
+            listing(cves)
+        )
+    };
+    NewEvent {
+        kind: p.kind.into(),
+        severity: p.severity.unwrap_or_else(|| severity(x.rank)).into(),
+        dedup_key: key(p.kind, x.agent_id, cves),
+        title: format!("{}: {}", x.hostname, counted(n, p.what)),
+        summary,
+        details: serde_json::json!({
+            "hostname": x.hostname,
+            "cves": cves,
+            "added": added,
+        }),
+        agent_id: Some(x.agent_id),
+        cve_id: (n == 1).then(|| cves.iter().next().cloned()).flatten(),
+        kev: p.kind == "vulnerability.kev",
+        ..NewEvent::default()
+    }
+}
+
+async fn scan_reboots(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()> {
+    const KIND: &str = "host.reboot_required";
+    let mut tx = pool.begin().await?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
+        .bind(KIND)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !locked {
+        return Ok(());
+    }
+    let pending: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, hostname FROM agents WHERE status = 'active' AND reboot_required",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut pending: HashMap<Uuid, String> = pending.into_iter().collect();
+    for ev in alerts::open_problems(&mut tx, KIND).await? {
+        let Some(agent) = ev.agent_id else { continue };
+        if pending.remove(&agent).is_none() {
+            let host = ev.details.0["hostname"]
+                .as_str()
+                .unwrap_or("host")
+                .to_owned();
+            alerts::resolve(
+                &mut tx,
+                &ev.dedup_key,
+                &NewEvent {
+                    kind: KIND.into(),
+                    title: format!("{host}: rebooted"),
+                    summary: "The host no longer reports a pending reboot.".into(),
+                    details: serde_json::json!({ "hostname": host }),
+                    ..NewEvent::default()
+                },
+            )
+            .await?;
+            stats.resolved += 1;
+        }
+    }
+    for (agent, host) in pending {
+        alerts::emit(
+            &mut tx,
+            &NewEvent {
+                kind: KIND.into(),
+                severity: "medium".into(),
+                dedup_key: format!("{KIND}:{agent}"),
+                title: format!("{host}: reboot required"),
+                summary: "Updates were installed that only take effect after a reboot (for example a new kernel). \
+                          Reboots are never done automatically without an authorised patch job."
+                    .into(),
+                details: serde_json::json!({ "hostname": host }),
+                agent_id: Some(agent),
+                ..NewEvent::default()
+            },
+        )
+        .await?;
+        stats.raised += 1;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct Fact {
+    agent_id: Uuid,
+    hostname: String,
+    cves: Vec<String>,
+    findings: i64,
+    rank: i32,
+    kev: bool,
+}
+
+async fn facts(
+    conn: &mut PgConnection,
+    condition: &str,
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+) -> anyhow::Result<Vec<Fact>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT v.agent_id, a.hostname, array_agg(DISTINCT v.cve_id ORDER BY v.cve_id) AS cves, \
+           count(*) AS findings, {RANK} AS rank, bool_or(c.kev) AS kev \
+         FROM vulnerability_assessments v JOIN agents a ON a.id = v.agent_id \
+         JOIN cves c ON c.id = v.cve_id \
+         WHERE {condition} GROUP BY v.agent_id, a.hostname"
+    )))
+    .bind(from)
+    .bind(to)
+    .fetch_all(conn)
+    .await?)
+}
+
+async fn scan_facts(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let Some((from, to)) = alerts::scan_window(&mut tx, "vulnerability", WINDOW_LAG_SECS).await?
+    else {
+        return Ok(());
+    };
+    if to <= from {
+        return Ok(());
+    }
+    let kinds: [(&str, String, &str); 3] = [
+        (
+            "vulnerability.new",
+            format!("{OPEN} AND v.first_detected_at > $1 AND v.first_detected_at <= $2"),
+            "newly detected vulnerabilities",
+        ),
+        (
+            "vulnerability.fix_available",
+            format!(
+                "{OPEN} AND v.fix_available_at > $1 AND v.fix_available_at <= $2 \
+                 AND v.first_detected_at <= $1"
+            ),
+            "vulnerabilities with a newly available fix",
+        ),
+        (
+            "vulnerability.remediated",
+            "v.resolved_at > $1 AND v.resolved_at <= $2 AND v.resolution = 'package_updated'"
+                .into(),
+            "vulnerabilities remediated (confirmed by a new assessment)",
+        ),
+    ];
+    for (kind, condition, what) in kinds {
+        for f in facts(&mut tx, &condition, from, to).await? {
+            let cves: BTreeSet<String> = f.cves.into_iter().collect();
+            let n = cves.len();
+            alerts::emit(
+                &mut tx,
+                &NewEvent {
+                    kind: kind.into(),
+                    severity: severity(f.rank).into(),
+                    dedup_key: format!("{kind}:{}:{}", f.agent_id, to.unix_timestamp()),
+                    title: format!("{}: {}", f.hostname, counted(n, what)),
+                    summary: format!(
+                        "{}{} ({} package finding(s)).",
+                        if f.kev && kind != "vulnerability.remediated" {
+                            "Includes actively exploited (CISA KEV) CVEs. "
+                        } else {
+                            ""
+                        },
+                        listing(&cves),
+                        f.findings
+                    ),
+                    details: serde_json::json!({ "hostname": f.hostname, "cves": cves }),
+                    agent_id: Some(f.agent_id),
+                    cve_id: (n == 1).then(|| cves.iter().next().cloned()).flatten(),
+                    kev: f.kev,
+                    informational: true,
+                    ..NewEvent::default()
+                },
+            )
+            .await?;
+            stats.facts += 1;
+        }
+    }
+    alerts::advance_window(&mut tx, "vulnerability", to).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn run_loop(pool: PgPool, epss_threshold: f64, mut stop: watch::Receiver<bool>) {
+    loop {
+        match scan(&pool, epss_threshold).await {
+            Ok(s) if s != ScanStats::default() => tracing::info!(?s, "alert scan"),
+            Ok(_) => {}
+            Err(e) => tracing::error!(error = %format!("{e:#}"), "alert scan failed"),
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(TICK) => {}
+            _ = stop.changed() => break,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- patching
+
+/// Record a patch job's final status as an alert, in the caller's
+/// transaction (the one that closed the job).
+pub async fn patch_finished(
+    conn: &mut PgConnection,
+    job_id: Uuid,
+    status: &str,
+) -> anyhow::Result<()> {
+    let (name, detail): (String, Option<String>) =
+        sqlx::query_as("SELECT name, status_detail FROM patch_jobs WHERE id = $1")
+            .bind(job_id)
+            .fetch_one(&mut *conn)
+            .await?;
+    let (kind, severity, verb) = match status {
+        "completed" => ("patch.completed", "info", "completed"),
+        "completed_with_failures" => ("patch.failed", "high", "completed with failures"),
+        "failed" => ("patch.failed", "high", "failed"),
+        "cancelled" => ("patch.cancelled", "low", "was cancelled"),
+        _ => return Ok(()),
+    };
+    alerts::emit(
+        conn,
+        &NewEvent {
+            kind: kind.into(),
+            severity: severity.into(),
+            dedup_key: format!("{kind}:{job_id}:{status}"),
+            title: format!("Patch job \"{name}\" {verb}"),
+            summary: detail.unwrap_or_default(),
+            details: serde_json::json!({ "job": name, "status": status }),
+            patch_job_id: Some(job_id),
+            informational: true,
+            ..NewEvent::default()
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// A host's packages did not match the approved plan after patching. Open
+/// until acknowledged.
+pub async fn verification_failed(
+    conn: &mut PgConnection,
+    job_id: Uuid,
+    target_id: i64,
+    agent_id: Uuid,
+    mismatches: usize,
+    error: Option<&str>,
+) -> anyhow::Result<()> {
+    let (host, job): (String, String) = sqlx::query_as(
+        "SELECT a.hostname, j.name FROM agents a, patch_jobs j WHERE a.id = $1 AND j.id = $2",
+    )
+    .bind(agent_id)
+    .bind(job_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    alerts::emit(
+        conn,
+        &NewEvent {
+            kind: "patch.verification_failed".into(),
+            severity: "high".into(),
+            dedup_key: format!("patch.verification_failed:{target_id}"),
+            title: format!("{host}: post-patch verification failed"),
+            summary: match error {
+                Some(e) => format!("Patch job \"{job}\": {e}"),
+                None => format!(
+                    "Patch job \"{job}\": {mismatches} planned package change(s) are not installed. \
+                     The host's findings stay open until a new assessment confirms the fix."
+                ),
+            },
+            details: serde_json::json!({ "hostname": host, "job": job, "target": target_id }),
+            agent_id: Some(agent_id),
+            patch_job_id: Some(job_id),
+            ..NewEvent::default()
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct EndOfLife {
+    agent_id: Uuid,
+    hostname: String,
+    /// `os`, or the module stream.
+    item: String,
+    /// Shown to people, e.g. `Rocky Linux 8.10 (Green Obsidian)`.
+    label: String,
+    ended: String,
+    extended_program: Option<String>,
+    extended_ends: Option<String>,
+}
+
+/// One problem per host and expired item, because each is fixed separately:
+/// an upgrade of the OS release or a switch to another module stream.
+async fn scan_end_of_life(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()> {
+    const KIND: &str = "host.end_of_life";
+    let mut tx = pool.begin().await?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
+        .bind(KIND)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !locked {
+        return Ok(());
+    }
+    let rows: Vec<EndOfLife> = sqlx::query_as(
+        "SELECT a.id AS agent_id, a.hostname, 'os' AS item, os.name AS label, \
+           s.support_ends::text AS ended, s.extended_program, s.extended_ends::text AS extended_ends \
+         FROM host_os_support s JOIN agents a ON a.id = s.agent_id AND a.status = 'active' \
+         JOIN operating_systems os ON os.id = a.operating_system_id WHERE s.state = 'ended' \
+         UNION ALL \
+         SELECT a.id, a.hostname, r.module, 'Module stream ' || r.module, r.retired_on::text, NULL, NULL \
+         FROM host_retired_modules r JOIN agents a ON a.id = r.agent_id AND a.status = 'active'",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut now: HashMap<String, EndOfLife> = rows
+        .into_iter()
+        .map(|r| (format!("{KIND}:{}:{}", r.agent_id, r.item), r))
+        .collect();
+    for ev in alerts::open_problems(&mut tx, KIND).await? {
+        if now.remove(&ev.dedup_key).is_some() {
+            continue;
+        }
+        let host = ev.details.0["hostname"].as_str().unwrap_or("host");
+        let label = ev.details.0["label"].as_str().unwrap_or("software");
+        alerts::resolve(
+            &mut tx,
+            &ev.dedup_key,
+            &NewEvent {
+                kind: KIND.into(),
+                title: format!("{host}: {label} is no longer in use past its end of support"),
+                summary: "The host was upgraded, or the vendor's support dates changed.".into(),
+                details: serde_json::json!({ "hostname": host, "label": label }),
+                ..NewEvent::default()
+            },
+        )
+        .await?;
+        stats.resolved += 1;
+    }
+    for (key, r) in now {
+        let mut summary = format!(
+            "Regular security updates for {} ended on {}. New vulnerabilities may get no advisory and no fix, \
+             so a low finding count does not mean the host is safe.",
+            r.label, r.ended
+        );
+        if let (Some(p), Some(until)) = (&r.extended_program, &r.extended_ends) {
+            summary.push_str(&format!(
+                " {p} covers this release until {until} for subscribers; whether this host has it is not known."
+            ));
+        }
+        alerts::emit(
+            &mut tx,
+            &NewEvent {
+                kind: KIND.into(),
+                severity: "high".into(),
+                dedup_key: key,
+                title: format!("{}: {} is past its end of support", r.hostname, r.label),
+                summary,
+                details: serde_json::json!({
+                    "hostname": r.hostname, "label": r.label, "item": r.item, "ended": r.ended,
+                }),
+                agent_id: Some(r.agent_id),
+                ..NewEvent::default()
+            },
+        )
+        .await?;
+        stats.raised += 1;
+    }
+    tx.commit().await?;
+    Ok(())
+}

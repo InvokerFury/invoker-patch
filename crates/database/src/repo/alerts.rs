@@ -1,0 +1,772 @@
+//! Alert events (the transactional outbox), routing through alert rules,
+//! escalation and the per-channel delivery queue.
+//!
+//! [`emit`] and [`resolve`] take the caller's connection so an event is
+//! committed with the change that caused it, or not at all.
+
+use serde::Serialize;
+use sqlx::types::Json;
+use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::{DbError, DbResult, Page, PageRequest};
+
+pub const SEVERITIES: &[&str] = &["info", "low", "medium", "high", "critical"];
+
+/// Event kinds raised by the platform, with what they mean.
+pub const KINDS: &[(&str, &str)] = &[
+    (
+        "vulnerability.kev",
+        "A host has CVEs in the CISA Known Exploited Vulnerabilities catalogue (new ones re-notify)",
+    ),
+    (
+        "vulnerability.critical",
+        "A host has critical-risk findings (new ones re-notify)",
+    ),
+    (
+        "vulnerability.epss",
+        "A host has CVEs with a high EPSS exploitation probability",
+    ),
+    (
+        "vulnerability.sla_overdue",
+        "A host has findings past their remediation target",
+    ),
+    (
+        "vulnerability.new",
+        "New vulnerabilities were detected on a host",
+    ),
+    (
+        "vulnerability.fix_available",
+        "A fix became available for open findings on a host",
+    ),
+    (
+        "vulnerability.remediated",
+        "Findings were confirmed fixed by a new assessment",
+    ),
+    (
+        "host.reboot_required",
+        "A host needs a reboot to finish applying updates",
+    ),
+    (
+        "host.end_of_life",
+        "A host's OS release or module stream no longer gets security fixes",
+    ),
+    ("patch.started", "A patch job started"),
+    (
+        "patch.completed",
+        "A patch job completed and every host was verified",
+    ),
+    (
+        "patch.failed",
+        "A patch job failed or completed with failures",
+    ),
+    ("patch.cancelled", "A patch job was cancelled"),
+    (
+        "patch.verification_failed",
+        "A host did not match its approved plan after patching",
+    ),
+];
+
+/// Order of a severity, for comparisons (unknown = info).
+pub fn severity_rank(s: &str) -> usize {
+    SEVERITIES.iter().position(|x| *x == s).unwrap_or(0)
+}
+
+/// SQL expression for the rank of a severity column.
+const RANK: &str = "array_position(ARRAY['info','low','medium','high','critical'], {})";
+
+fn rank(col: &str) -> String {
+    RANK.replace("{}", col)
+}
+
+/// An event to record. Text fields come partly from external data (CVE
+/// descriptions, package names, host names): they are stored and later
+/// rendered as plain text, never interpreted.
+#[derive(Debug, Clone, Default)]
+pub struct NewEvent {
+    /// `area.what`, e.g. `vulnerability.new`, `patch.failed`.
+    pub kind: String,
+    pub severity: String,
+    pub dedup_key: String,
+    pub title: String,
+    pub summary: String,
+    pub details: serde_json::Value,
+    pub agent_id: Option<Uuid>,
+    pub cve_id: Option<String>,
+    pub patch_job_id: Option<Uuid>,
+    pub kev: bool,
+    /// Host criticality; looked up from `agent_id` when `None`.
+    pub criticality: Option<String>,
+    /// A fact rather than an ongoing problem (a patch job finished, fixes
+    /// became available): stored already resolved, so it is sent once,
+    /// never deduplicated, escalated or followed by a recovery.
+    pub informational: bool,
+}
+
+fn clip(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut end = max.saturating_sub(1);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
+/// What [`emit`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Emitted {
+    /// A new event, to be routed to channels.
+    New(i64),
+    /// An unresolved event with this dedup key already exists: counted
+    /// again, nothing is sent.
+    Repeated(i64),
+}
+
+impl Emitted {
+    pub fn id(self) -> i64 {
+        match self {
+            Emitted::New(id) | Emitted::Repeated(id) => id,
+        }
+    }
+}
+
+/// Record an event in the caller's transaction.
+pub async fn emit(conn: &mut PgConnection, e: &NewEvent) -> DbResult<Emitted> {
+    if !SEVERITIES.contains(&e.severity.as_str()) {
+        return Err(DbError::Conflict(format!(
+            "unknown severity {}",
+            e.severity
+        )));
+    }
+    let row: (i64, bool) = sqlx::query_as(
+        "INSERT INTO alert_events (kind, severity, dedup_key, title, summary, details, agent_id, cve_id, \
+           patch_job_id, kev, criticality, state, resolved_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
+           COALESCE($11, (SELECT criticality FROM agents WHERE id = $7)), \
+           CASE WHEN $12 THEN 'resolved' ELSE 'open' END, CASE WHEN $12 THEN now() END) \
+         ON CONFLICT (dedup_key) WHERE state <> 'resolved' AND recovery_of IS NULL \
+         DO UPDATE SET occurrences = alert_events.occurrences + 1, last_seen_at = now() \
+         RETURNING id, (xmax = 0)",
+    )
+    .bind(&e.kind)
+    .bind(&e.severity)
+    .bind(clip(&e.dedup_key, 300))
+    .bind(clip(&e.title, 300))
+    .bind(clip(&e.summary, 4000))
+    .bind(Json(&e.details))
+    .bind(e.agent_id)
+    .bind(&e.cve_id)
+    .bind(e.patch_job_id)
+    .bind(e.kev)
+    .bind(&e.criticality)
+    .bind(e.informational)
+    .fetch_one(conn)
+    .await
+    .map_err(DbError::classify)?;
+    Ok(if row.1 {
+        Emitted::New(row.0)
+    } else {
+        Emitted::Repeated(row.0)
+    })
+}
+
+/// Resolve the open event with this dedup key, if any, and record a
+/// recovery event for it (sent to the channels that were told about the
+/// problem, when their rule asks for recoveries). Returns the recovery
+/// event id.
+pub async fn resolve(
+    conn: &mut PgConnection,
+    dedup_key: &str,
+    recovery: &NewEvent,
+) -> DbResult<Option<i64>> {
+    type Original = (
+        i64,
+        String,
+        Option<Uuid>,
+        Option<String>,
+        bool,
+        Option<String>,
+    );
+    let original: Option<Original> = sqlx::query_as(
+        "UPDATE alert_events SET state = 'resolved', resolved_at = now() \
+             WHERE dedup_key = $1 AND state <> 'resolved' AND recovery_of IS NULL \
+             RETURNING id, severity, agent_id, cve_id, kev, criticality",
+    )
+    .bind(dedup_key)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((id, severity, agent, cve, kev, criticality)) = original else {
+        return Ok(None);
+    };
+    let rec: i64 = sqlx::query_scalar(
+        "INSERT INTO alert_events (kind, severity, dedup_key, title, summary, details, agent_id, cve_id, \
+           patch_job_id, kev, criticality, state, recovery_of, resolved_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'resolved', $12, now()) RETURNING id",
+    )
+    .bind(&recovery.kind)
+    .bind(severity)
+    .bind(clip(dedup_key, 300))
+    .bind(clip(&recovery.title, 300))
+    .bind(clip(&recovery.summary, 4000))
+    .bind(Json(&recovery.details))
+    .bind(recovery.agent_id.or(agent))
+    .bind(recovery.cve_id.clone().or(cve))
+    .bind(recovery.patch_job_id)
+    .bind(kev)
+    .bind(criticality)
+    .bind(id)
+    .fetch_one(conn)
+    .await?;
+    Ok(Some(rec))
+}
+
+// ---------------------------------------------------------------- routing
+
+/// Route events that have not been routed yet into deliveries. Returns
+/// (events routed, deliveries created).
+pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> {
+    let mut tx = pool.begin().await?;
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM alert_events WHERE routed_at IS NULL ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED",
+    )
+    .bind(batch)
+    .fetch_all(&mut *tx)
+    .await?;
+    if ids.is_empty() {
+        return Ok((0, 0));
+    }
+    // Problems: every enabled rule that matches, to each of its enabled
+    // channels. A channel reached by a muted and an unmuted rule is sent.
+    let mut created = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO notification_deliveries (event_id, rule_id, channel_id, status) \
+         SELECT DISTINCT ON (e.id, c.id) e.id, r.id, c.id, \
+           CASE WHEN COALESCE(r.muted_until > now(), FALSE) THEN 'suppressed' ELSE 'pending' END \
+         FROM alert_events e \
+         JOIN alert_rules r ON r.enabled \
+           AND (cardinality(r.event_kinds) = 0 OR e.kind = ANY(r.event_kinds)) \
+           AND {} >= {} \
+           AND (cardinality(r.criticalities) = 0 OR e.criticality = ANY(r.criticalities)) \
+           AND (cardinality(r.agent_ids) = 0 OR e.agent_id = ANY(r.agent_ids)) \
+           AND (cardinality(r.group_ids) = 0 OR EXISTS (SELECT 1 FROM host_group_members m \
+                WHERE m.agent_id = e.agent_id AND m.group_id = ANY(r.group_ids))) \
+           AND (cardinality(r.environments) = 0 OR EXISTS (SELECT 1 FROM agents ag \
+                WHERE ag.id = e.agent_id AND ag.environment = ANY(r.environments))) \
+           AND (NOT r.kev_only OR e.kev) \
+         JOIN notification_channels c ON c.id = ANY(r.channel_ids) AND c.enabled \
+         WHERE e.id = ANY($1) AND e.recovery_of IS NULL \
+         ORDER BY e.id, c.id, COALESCE(r.muted_until > now(), FALSE) \
+         ON CONFLICT DO NOTHING",
+        rank("e.severity"),
+        rank("r.min_severity")
+    )))
+    .bind(&ids)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    // Recoveries: the channels that were (or are being) told about the
+    // problem, if their rule wants recoveries.
+    created += sqlx::query(
+        "INSERT INTO notification_deliveries (event_id, rule_id, channel_id) \
+         SELECT DISTINCT ON (e.id, d.channel_id) e.id, d.rule_id, d.channel_id \
+         FROM alert_events e \
+         JOIN notification_deliveries d ON d.event_id = e.recovery_of \
+           AND d.status IN ('pending', 'sending', 'sent', 'failed') \
+         JOIN alert_rules r ON r.id = d.rule_id AND r.notify_recovery \
+         JOIN notification_channels c ON c.id = d.channel_id AND c.enabled \
+         WHERE e.id = ANY($1) AND e.recovery_of IS NOT NULL \
+         ORDER BY e.id, d.channel_id \
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&ids)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    sqlx::query("UPDATE alert_events SET routed_at = now() WHERE id = ANY($1)")
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok((ids.len(), created))
+}
+
+/// Notify escalation channels about events still open (not acknowledged
+/// or resolved) after their rule's escalation delay. Each event escalates
+/// once per channel. Returns the escalated event ids.
+pub async fn escalate_due(pool: &PgPool) -> DbResult<Vec<i64>> {
+    let mut tx = pool.begin().await?;
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "INSERT INTO notification_deliveries (event_id, rule_id, channel_id, purpose) \
+         SELECT DISTINCT ON (e.id, ch) e.id, r.id, ch, 'escalation' \
+         FROM alert_events e \
+         JOIN notification_deliveries d ON d.event_id = e.id AND d.purpose = 'notify' \
+           AND d.status <> 'suppressed' \
+         JOIN alert_rules r ON r.id = d.rule_id AND r.enabled AND r.escalate_after_minutes IS NOT NULL \
+           AND NOT COALESCE(r.muted_until > now(), FALSE) \
+         CROSS JOIN LATERAL unnest(r.escalation_channel_ids) AS ch \
+         JOIN notification_channels c ON c.id = ch AND c.enabled \
+         WHERE e.state = 'open' AND e.recovery_of IS NULL \
+           AND e.created_at + make_interval(mins => r.escalate_after_minutes) < now() \
+         ORDER BY e.id, ch \
+         ON CONFLICT DO NOTHING RETURNING event_id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut ids = ids;
+    ids.sort_unstable();
+    ids.dedup();
+    if !ids.is_empty() {
+        sqlx::query("UPDATE alert_events SET escalated_at = COALESCE(escalated_at, now()) WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(ids)
+}
+
+// ---------------------------------------------------------------- delivery
+
+/// A delivery taken for sending, with what is needed to send it.
+#[derive(Debug, Clone, FromRow)]
+pub struct Claimed {
+    pub id: i64,
+    pub attempts: i32,
+    pub purpose: String,
+    pub event_id: i64,
+    pub kind: String,
+    pub severity: String,
+    pub title: String,
+    pub summary: String,
+    pub agent_id: Option<Uuid>,
+    pub hostname: Option<String>,
+    pub cve_id: Option<String>,
+    pub patch_job_id: Option<Uuid>,
+    pub kev: bool,
+    pub occurrences: i32,
+    pub recovery_of: Option<i64>,
+    pub event_created_at: OffsetDateTime,
+    pub channel_id: Uuid,
+    pub channel_name: String,
+    pub channel_kind: String,
+    pub settings: Json<serde_json::Value>,
+    pub secret: Option<String>,
+}
+
+/// Take up to `limit` due deliveries. A delivery stuck in `sending` past
+/// its lock (worker crashed mid-send) is taken again.
+pub async fn claim_due(pool: &PgPool, limit: i64, lock_secs: i64) -> DbResult<Vec<Claimed>> {
+    Ok(sqlx::query_as(
+        "WITH c AS ( \
+           UPDATE notification_deliveries d SET status = 'sending', attempts = d.attempts + 1, \
+             locked_until = now() + make_interval(secs => $2) \
+           WHERE d.id IN (SELECT id FROM notification_deliveries \
+             WHERE (status IN ('pending', 'failed') AND next_attempt_at <= now()) \
+                OR (status = 'sending' AND locked_until < now()) \
+             ORDER BY next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED) \
+           RETURNING d.id, d.attempts, d.purpose, d.event_id, d.channel_id) \
+         SELECT c.id, c.attempts, c.purpose, e.id AS event_id, e.kind, e.severity, e.title, e.summary, \
+           e.agent_id, a.hostname, e.cve_id, e.patch_job_id, e.kev, e.occurrences, e.recovery_of, \
+           e.created_at AS event_created_at, ch.id AS channel_id, ch.name AS channel_name, \
+           ch.kind AS channel_kind, ch.settings, ch.secret \
+         FROM c JOIN alert_events e ON e.id = c.event_id \
+         JOIN notification_channels ch ON ch.id = c.channel_id \
+         LEFT JOIN agents a ON a.id = e.agent_id \
+         ORDER BY c.id",
+    )
+    .bind(limit)
+    .bind(lock_secs as f64)
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn mark_sent(pool: &PgPool, id: i64, channel: Uuid) -> DbResult<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE notification_deliveries SET status = 'sent', sent_at = now(), locked_until = NULL, \
+           last_error = NULL WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE notification_channels SET last_success_at = now() WHERE id = $1")
+        .bind(channel)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Record a failed attempt: retried at `retry_at`, or dead-lettered when
+/// `None`. Returns the new status.
+pub async fn mark_failed(
+    pool: &PgPool,
+    id: i64,
+    channel: Uuid,
+    error: &str,
+    retry_at: Option<OffsetDateTime>,
+) -> DbResult<&'static str> {
+    let status = if retry_at.is_some() { "failed" } else { "dead" };
+    let error = clip(error, 1000);
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE notification_deliveries SET status = $2, last_error = $3, locked_until = NULL, \
+           next_attempt_at = COALESCE($4, next_attempt_at) WHERE id = $1",
+    )
+    .bind(id)
+    .bind(status)
+    .bind(&error)
+    .bind(retry_at)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE notification_channels SET last_failure_at = now(), last_error = $2 WHERE id = $1",
+    )
+    .bind(channel)
+    .bind(&error)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(status)
+}
+
+/// Put a dead-lettered delivery back in the queue (after fixing a channel).
+pub async fn retry_dead<'e>(db: impl PgExecutor<'e>, id: i64) -> DbResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE notification_deliveries SET status = 'pending', attempts = 0, next_attempt_at = now(), \
+           last_error = NULL WHERE id = $1 AND status = 'dead'",
+    )
+    .bind(id)
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0)
+}
+
+/// Delivery counts by status, for metrics and the dashboard.
+pub async fn delivery_counts(pool: &PgPool) -> DbResult<Vec<(String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT status, count(*) FROM notification_deliveries GROUP BY status ORDER BY status",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+// ---------------------------------------------------------------- events
+
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct AlertEvent {
+    pub id: i64,
+    pub kind: String,
+    pub severity: String,
+    pub title: String,
+    pub summary: String,
+    #[schema(value_type = Object)]
+    pub details: Json<serde_json::Value>,
+    pub agent_id: Option<Uuid>,
+    pub hostname: Option<String>,
+    pub cve_id: Option<String>,
+    pub patch_job_id: Option<Uuid>,
+    pub kev: bool,
+    pub state: String,
+    pub recovery_of: Option<i64>,
+    pub occurrences: i32,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub last_seen_at: OffsetDateTime,
+    pub acknowledged_by_name: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub acknowledged_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub resolved_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub escalated_at: Option<OffsetDateTime>,
+    pub deliveries_sent: i64,
+    pub deliveries_failed: i64,
+    /// Whether the requesting user has read it.
+    pub read: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct EventFilter<'a> {
+    pub state: Option<&'a str>,
+    pub min_severity: Option<&'a str>,
+    pub kind: Option<&'a str>,
+    pub agent_id: Option<Uuid>,
+    /// First part of the kind: `vulnerability`, `host` or `patch`.
+    pub category: Option<&'a str>,
+    /// Match on title, summary or CVE id.
+    pub search: Option<&'a str>,
+    pub unread: Option<bool>,
+}
+
+/// Alerts, newest first, with the read state of `user`.
+pub async fn list_events(
+    pool: &PgPool,
+    user: Uuid,
+    f: &EventFilter<'_>,
+    page: PageRequest,
+) -> DbResult<Page<AlertEvent>> {
+    let page = page.clamped();
+    let filter = format!(
+        "($1::text IS NULL OR e.state = $1) \
+         AND ($2::text IS NULL OR {} >= {}) \
+         AND ($3::text IS NULL OR e.kind = $3) \
+         AND ($4::uuid IS NULL OR e.agent_id = $4) \
+         AND ($5::text IS NULL OR split_part(e.kind, '.', 1) = $5) \
+         AND ($6::text IS NULL OR e.title ILIKE $6 OR e.summary ILIKE $6 OR e.cve_id ILIKE $6) \
+         AND ($7::bool IS NULL OR $7 <> EXISTS (SELECT 1 FROM alert_reads r \
+              WHERE r.alert_id = e.id AND r.user_id = $8))",
+        rank("e.severity"),
+        rank("$2::text")
+    );
+    let pattern = f
+        .search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(crate::like_pattern);
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM alert_events e WHERE {filter} AND $8::uuid IS NOT NULL"
+    )))
+    .bind(f.state)
+    .bind(f.min_severity)
+    .bind(f.kind)
+    .bind(f.agent_id)
+    .bind(f.category)
+    .bind(&pattern)
+    .bind(f.unread)
+    .bind(user)
+    .fetch_one(pool)
+    .await?;
+    let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT e.id, e.kind, e.severity, e.title, e.summary, e.details, e.agent_id, a.hostname, e.cve_id, \
+           e.patch_job_id, e.kev, e.state, e.recovery_of, e.occurrences, e.created_at, e.last_seen_at, \
+           u.username AS acknowledged_by_name, e.acknowledged_at, e.resolved_at, e.escalated_at, \
+           (SELECT count(*) FROM notification_deliveries d WHERE d.event_id = e.id AND d.status = 'sent') \
+             AS deliveries_sent, \
+           (SELECT count(*) FROM notification_deliveries d WHERE d.event_id = e.id AND d.status = 'dead') \
+             AS deliveries_failed, \
+           EXISTS (SELECT 1 FROM alert_reads r WHERE r.alert_id = e.id AND r.user_id = $8) AS read \
+         FROM alert_events e LEFT JOIN agents a ON a.id = e.agent_id \
+         LEFT JOIN users u ON u.id = e.acknowledged_by \
+         WHERE {filter} ORDER BY e.created_at DESC, e.id DESC LIMIT $9 OFFSET $10"
+    )))
+    .bind(f.state)
+    .bind(f.min_severity)
+    .bind(f.kind)
+    .bind(f.agent_id)
+    .bind(f.category)
+    .bind(&pattern)
+    .bind(f.unread)
+    .bind(user)
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await?;
+    Ok(Page {
+        items,
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    })
+}
+
+/// Alert counts for the notification center.
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct AlertOverview {
+    /// Open alerts this user has not read, by any severity.
+    pub unread: i64,
+    /// Open (unacknowledged) alerts, by severity and by subject.
+    pub open: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub vulnerability: i64,
+    pub patch: i64,
+    pub host: i64,
+}
+
+pub async fn overview(pool: &PgPool, user: Uuid) -> DbResult<AlertOverview> {
+    Ok(sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM alert_reads r \
+             WHERE r.alert_id = e.id AND r.user_id = $1)) AS unread, \
+           count(*) AS open, \
+           count(*) FILTER (WHERE severity = 'critical') AS critical, \
+           count(*) FILTER (WHERE severity = 'high') AS high, \
+           count(*) FILTER (WHERE kind LIKE 'vulnerability.%') AS vulnerability, \
+           count(*) FILTER (WHERE kind LIKE 'patch.%') AS patch, \
+           count(*) FILTER (WHERE kind LIKE 'host.%') AS host \
+         FROM alert_events e WHERE state = 'open' AND recovery_of IS NULL",
+    )
+    .bind(user)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Mark one alert read for a user. False when there is no such alert.
+pub async fn mark_read(pool: &PgPool, id: i64, user: Uuid) -> DbResult<bool> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM alert_events WHERE id = $1)")
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
+    if exists {
+        sqlx::query(
+            "INSERT INTO alert_reads (user_id, alert_id) \
+             SELECT $2, id FROM alert_events WHERE id = $1 ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    }
+    Ok(exists)
+}
+
+/// Mark every alert up to `through` read for a user, so alerts raised
+/// after the list was loaded stay unread. Returns how many changed.
+pub async fn mark_all_read(pool: &PgPool, user: Uuid, through: i64) -> DbResult<u64> {
+    Ok(sqlx::query(
+        "INSERT INTO alert_reads (user_id, alert_id) \
+         SELECT $1, id FROM alert_events WHERE id <= $2 ON CONFLICT DO NOTHING",
+    )
+    .bind(user)
+    .bind(through)
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
+/// Acknowledge an open event: stops escalation.
+pub async fn acknowledge<'e>(db: impl PgExecutor<'e>, id: i64, user: Uuid) -> DbResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE alert_events SET state = 'acknowledged', acknowledged_by = $2, acknowledged_at = now() \
+         WHERE id = $1 AND state = 'open' AND recovery_of IS NULL",
+    )
+    .bind(id)
+    .bind(user)
+    .execute(db)
+    .await?
+    .rows_affected()
+        > 0)
+}
+
+/// Delete resolved events (and their deliveries) older than `days`.
+pub async fn purge_older_than(pool: &PgPool, days: i64) -> DbResult<u64> {
+    Ok(sqlx::query(
+        "DELETE FROM alert_events WHERE state = 'resolved' AND resolved_at < now() - make_interval(days => $1::int)",
+    )
+    .bind(days)
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
+// ---------------------------------------------------------------- scanners
+
+/// An unresolved problem event, for reconciliation by a scanner.
+#[derive(Debug, Clone, FromRow)]
+pub struct OpenProblem {
+    pub id: i64,
+    pub agent_id: Option<Uuid>,
+    pub dedup_key: String,
+    pub details: Json<serde_json::Value>,
+}
+
+/// Unresolved problem events of one kind.
+pub async fn open_problems(conn: &mut PgConnection, kind: &str) -> DbResult<Vec<OpenProblem>> {
+    Ok(sqlx::query_as(
+        "SELECT id, agent_id, dedup_key, details FROM alert_events \
+         WHERE kind = $1 AND state <> 'resolved' AND recovery_of IS NULL ORDER BY id",
+    )
+    .bind(kind)
+    .fetch_all(conn)
+    .await?)
+}
+
+/// Close a problem event that a newer event replaces (the problem grew).
+/// No recovery is sent: the problem is not over.
+pub async fn supersede(conn: &mut PgConnection, id: i64, by: i64) -> DbResult<()> {
+    sqlx::query(
+        "UPDATE alert_events SET state = 'resolved', resolved_at = now(), \
+           details = details || jsonb_build_object('superseded_by', $2::bigint) \
+         WHERE id = $1 AND state <> 'resolved'",
+    )
+    .bind(id)
+    .bind(by)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Update an open problem in place (it shrank): nothing is sent.
+pub async fn refresh(
+    conn: &mut PgConnection,
+    id: i64,
+    severity: &str,
+    title: &str,
+    summary: &str,
+    details: &serde_json::Value,
+) -> DbResult<()> {
+    sqlx::query(
+        "UPDATE alert_events SET severity = $2, title = $3, summary = $4, details = $5, last_seen_at = now() \
+         WHERE id = $1 AND state <> 'resolved'",
+    )
+    .bind(id)
+    .bind(severity)
+    .bind(clip(title, 300))
+    .bind(clip(summary, 4000))
+    .bind(Json(details))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Read and advance a scanner watermark under a row lock, so only one
+/// worker scans a window. Returns `(from, to)`, or `None` when another
+/// worker holds it.
+pub async fn scan_window(
+    conn: &mut PgConnection,
+    name: &str,
+    lag_secs: i64,
+) -> DbResult<Option<(OffsetDateTime, OffsetDateTime)>> {
+    let row: Option<(OffsetDateTime, OffsetDateTime)> = sqlx::query_as(
+        "SELECT scanned_until, GREATEST(scanned_until, now() - make_interval(secs => $2)) \
+         FROM alert_scan_state WHERE name = $1 FOR UPDATE SKIP LOCKED",
+    )
+    .bind(name)
+    .bind(lag_secs as f64)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row)
+}
+
+pub async fn advance_window(
+    conn: &mut PgConnection,
+    name: &str,
+    to: OffsetDateTime,
+) -> DbResult<()> {
+    sqlx::query("UPDATE alert_scan_state SET scanned_until = $2 WHERE name = $1")
+        .bind(name)
+        .bind(to)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Open events by severity, for the dashboard badge.
+pub async fn open_counts(pool: &PgPool) -> DbResult<Vec<(String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT severity, count(*) FROM alert_events \
+         WHERE state = 'open' AND recovery_of IS NULL GROUP BY severity",
+    )
+    .fetch_all(pool)
+    .await?)
+}

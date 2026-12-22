@@ -1,0 +1,102 @@
+//! OpenAPI document generated from handler annotations.
+
+use axum::Json;
+use utoipa::OpenApi;
+use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
+
+use crate::routes;
+
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "Invoker Patch API", description = "Linux patch and vulnerability management"),
+    paths(
+        routes::health::live, routes::health::ready,
+        routes::auth::login, routes::auth::logout, routes::auth::me, routes::auth::change_password,
+        routes::tokens::list, routes::tokens::create, routes::tokens::revoke,
+        routes::users::list, routes::users::get, routes::users::create, routes::users::update,
+        routes::users::set_roles, routes::users::reset_password,
+        routes::roles::permissions, routes::roles::list, routes::roles::get, routes::roles::create,
+        routes::roles::update, routes::roles::delete,
+        routes::audit::list,
+        routes::hosts::summary, routes::hosts::list, routes::hosts::get, routes::hosts::packages, routes::hosts::updates,
+        routes::hosts::package_changes, routes::hosts::repositories, routes::hosts::revoke,
+        routes::hosts::create_token, routes::hosts::list_tokens, routes::hosts::revoke_token,
+        routes::intel::sources, routes::intel::request_sync, routes::intel::summary,
+        routes::intel::list, routes::intel::get, routes::intel::changes,
+        routes::fleet::overview, routes::fleet::package_trend, routes::fleet::packages,
+        routes::fleet::package_hosts, routes::fleet::repositories,
+        routes::vulns::summary, routes::vulns::list, routes::vulns::host_findings, routes::vulns::export_host_findings,
+        routes::vulns::request_assessment,
+        routes::vulns::affected_hosts, routes::vulns::set_context,
+        routes::patches::summary, routes::patches::list, routes::patches::create, routes::patches::get, routes::patches::target,
+        routes::patches::approve, routes::patches::reject, routes::patches::start,
+        routes::patches::cancel, routes::patches::replan, routes::patches::retry,
+        routes::patches::list_windows, routes::patches::create_window,
+        routes::patches::update_window, routes::patches::delete_window,
+        routes::notifications::list_channels, routes::notifications::get_channel,
+        routes::notifications::create_channel, routes::notifications::update_channel,
+        routes::notifications::delete_channel, routes::notifications::test_channel,
+        routes::notifications::list_deliveries, routes::notifications::delivery_summary,
+        routes::notifications::retry_delivery,
+        routes::alerts::kinds, routes::alerts::list_rules, routes::alerts::create_rule,
+        routes::alerts::update_rule, routes::alerts::delete_rule, routes::alerts::list_alerts,
+        routes::alerts::alert_summary, routes::alerts::overview,
+        routes::alerts::mark_read, routes::alerts::mark_all_read, routes::alerts::acknowledge,
+        routes::agent_releases::list, routes::agent_releases::keys,
+        routes::agent_releases::upload, routes::agent_releases::withdraw,
+        routes::agent_releases::rollout,
+        routes::groups::list, routes::groups::create, routes::groups::update,
+        routes::groups::delete, routes::groups::set_members, routes::groups::environments,
+        routes::compliance::summary, routes::compliance::hosts, routes::compliance::history,
+        routes::compliance::violations, routes::compliance::policy,
+        routes::reports::export,
+        routes::integrations::list, routes::integrations::get, routes::integrations::create,
+        routes::integrations::update, routes::integrations::delete, routes::integrations::test,
+        routes::integrations::sync, routes::integrations::hosts, routes::integrations::set_link,
+        routes::integrations::host_context,
+        crate::agent_channel::enroll,
+    ),
+    modifiers(&Security),
+    tags(
+        (name = "auth", description = "Sessions, passwords and API tokens"),
+        (name = "users", description = "User administration"),
+        (name = "roles", description = "Roles and permissions"),
+        (name = "audit", description = "Audit trail"),
+        (name = "hosts", description = "Hosts, package inventory and enrollment tokens"),
+        (name = "intel", description = "CVE intelligence and source freshness"),
+        (name = "vulnerabilities", description = "Vulnerability assessments of hosts"),
+        (name = "patching", description = "Patch jobs, approvals and maintenance windows"),
+        (name = "notifications", description = "Notification channels, alerts and delivery history"),
+        (name = "reports", description = "Patch compliance and exportable reports"),
+        (name = "integrations", description = "Optional read-only Zabbix and Wazuh integrations"),
+        (name = "agents", description = "Agent enrollment (token-authenticated)"),
+        (name = "health", description = "Probes"),
+    )
+)]
+pub struct ApiDoc;
+
+struct Security;
+
+impl utoipa::Modify for Security {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "session",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(
+                crate::principal::SESSION_COOKIE,
+            ))),
+        );
+        components.add_security_scheme(
+            "api_token",
+            SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build()),
+        );
+    }
+}
+
+pub fn document_json() -> anyhow::Result<String> {
+    Ok(ApiDoc::openapi().to_pretty_json()?)
+}
+
+pub async fn serve() -> Json<utoipa::openapi::OpenApi> {
+    Json(ApiDoc::openapi())
+}

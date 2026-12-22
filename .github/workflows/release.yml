@@ -1,0 +1,152 @@
+name: Release
+
+# Builds release artifacts for a version tag (vMAJOR.MINOR.PATCH), signs them
+# with Sigstore (keyless, GitHub OIDC), attaches SLSA build provenance and a
+# CycloneDX SBOM, pushes a signed container image, and opens a DRAFT GitHub
+# release. A maintainer reviews the draft and publishes it; nothing here
+# deploys anywhere. Tag only commits that passed CI on a release/* branch.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  WASM_BINDGEN_VERSION: 0.2.130
+
+jobs:
+  binaries:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          targets: x86_64-unknown-linux-musl,wasm32-unknown-unknown
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - name: Check the tag matches the workspace version
+        run: |
+          v=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="invoker-api-server") | .version')
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME != workspace version $v"; exit 1; }
+      - name: Build server binaries
+        run: cargo build --locked --release -p invoker-api-server -p invoker-worker
+      - name: Build static agent
+        run: cargo build --locked --release -p invoker-agent --target x86_64-unknown-linux-musl
+      - name: Build dashboard
+        run: |
+          cargo install --locked wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION"
+          ./deploy/scripts/build-frontend.sh dist/web
+      - name: Package
+        run: |
+          set -euo pipefail
+          v="${GITHUB_REF_NAME#v}"
+          mkdir -p out
+          install -m 0755 target/x86_64-unknown-linux-musl/release/invoker-agent "out/invoker-agent-$v-x86_64-linux-musl"
+          tar -C target/release -czf "out/invoker-server-$v-x86_64-linux-gnu.tar.gz" invoker-api invoker-worker
+          tar -C dist -czf "out/invoker-web-$v.tar.gz" web
+          tar -czf "out/invoker-deploy-$v.tar.gz" deploy/systemd deploy/agent deploy/docker deploy/monitoring deploy/scripts deploy/config.example.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries
+          path: out/*
+          retention-days: 7
+
+  sbom:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+      - name: SBOM (CycloneDX, whole workspace)
+        run: |
+          cargo cyclonedx --format json --all
+          mkdir -p out
+          v="${GITHUB_REF_NAME#v}"
+          # One file per crate; bundle them so the release has a single SBOM asset.
+          find . -name '*.cdx.json' -not -path './target/*' -print0 | tar --null -czf "out/invoker-sbom-$v.cdx.tar.gz" -T -
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: out/*
+          retention-days: 7
+
+  release:
+    needs: [binaries, sbom]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the draft release
+      id-token: write # Sigstore keyless signing and provenance
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Checksums
+        working-directory: out
+        run: sha256sum -- * > SHA256SUMS
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign artifacts (keyless)
+        working-directory: out
+        run: |
+          set -euo pipefail
+          for f in *; do
+            case "$f" in *.sigstore.json) continue;; esac
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+          done
+      - name: Build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            out/invoker-*
+            out/SHA256SUMS
+      - name: Draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/* \
+            --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Draft. Verify artifacts before use: see docs/deployment/releases.md."
+
+  container:
+    needs: [binaries]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Image name
+        id: meta
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.image }}:${{ github.ref_name }}
+          sbom: true
+          provenance: mode=max
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign image (keyless, by digest)
+        run: cosign sign --yes "${{ steps.meta.outputs.image }}@${{ steps.push.outputs.digest }}"
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.meta.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

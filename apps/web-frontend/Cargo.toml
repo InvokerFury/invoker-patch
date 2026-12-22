@@ -1,0 +1,24 @@
+[package]
+name = "invoker-web"
+description = "Invoker Patch web dashboard (Leptos, client-side rendered WASM)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+leptos = { version = "0.8", features = ["csr"] }
+leptos_router = "0.8"
+gloo-net = { version = "0.8", default-features = false, features = ["http", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Storage", "Window", "Document", "HtmlElement", "Element", "Location", "MouseEvent", "PointerEvent", "DomRect", "HtmlDialogElement", "HtmlInputElement", "KeyboardEvent", "EventTarget", "Node"] }
+wasm-bindgen = "0.2"
+console_error_panic_hook = "0.1"
+urlencoding = "2"
+futures = { version = "0.3", default-features = false, features = ["async-await"] }
+
+[lints]
+workspace = true

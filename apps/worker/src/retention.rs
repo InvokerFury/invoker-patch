@@ -1,0 +1,92 @@
+//! Periodic deletion of historical records past their retention period.
+
+use std::time::Duration;
+
+use invoker_config::RetentionConfig;
+use invoker_database::repo::{alerts, compliance, cves, fleet, integrations, inventory, vulns};
+use sqlx::PgPool;
+use tokio::sync::watch;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Purged {
+    pub audit: u64,
+    pub inventory_history: u64,
+    pub cve_history: u64,
+    /// Resolved vulnerability findings (same period as inventory history).
+    pub resolved_findings: u64,
+    /// Resolved alerts (their deliveries go with them).
+    pub alerts: u64,
+    /// Daily host compliance rows.
+    pub compliance: u64,
+    /// Hourly fleet package totals (same period as compliance).
+    pub package_trend: u64,
+    /// Resolved integration problems and old Wazuh alerts.
+    pub integration_events: u64,
+}
+
+/// One retention pass. A period of 0 days keeps that data forever.
+pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Purged> {
+    let mut p = Purged::default();
+    if cfg.audit_days > 0 {
+        p.audit = invoker_audit::purge_older_than(pool, i64::from(cfg.audit_days)).await?;
+    }
+    if cfg.inventory_history_days > 0 {
+        p.inventory_history =
+            inventory::purge_history_older_than(pool, i64::from(cfg.inventory_history_days))
+                .await?;
+        p.resolved_findings =
+            vulns::purge_resolved_older_than(pool, i64::from(cfg.inventory_history_days)).await?;
+    }
+    if cfg.cve_history_days > 0 {
+        p.cve_history =
+            cves::purge_history_older_than(pool, i64::from(cfg.cve_history_days)).await?;
+    }
+    if cfg.alerts_days > 0 {
+        p.alerts = alerts::purge_older_than(pool, i64::from(cfg.alerts_days)).await?;
+    }
+    if cfg.compliance_days > 0 {
+        p.compliance = compliance::purge_older_than(pool, i64::from(cfg.compliance_days)).await?;
+        p.package_trend = fleet::purge_older_than(pool, i64::from(cfg.compliance_days)).await?;
+    }
+    if cfg.integration_events_days > 0 {
+        p.integration_events =
+            integrations::purge_events_older_than(pool, i64::from(cfg.integration_events_days))
+                .await?;
+    }
+    for (table, n) in [
+        ("audit_logs", p.audit),
+        ("package_inventory_history", p.inventory_history),
+        ("cve_history", p.cve_history),
+        ("vulnerability_assessments", p.resolved_findings),
+        ("alert_events", p.alerts),
+        ("host_compliance_daily", p.compliance),
+        ("fleet_package_history", p.package_trend),
+        ("integration_events", p.integration_events),
+    ] {
+        metrics::counter!("invoker_retention_deleted_rows_total", "table" => table).increment(n);
+    }
+    Ok(p)
+}
+
+pub async fn run_loop(pool: PgPool, cfg: RetentionConfig, mut stop: watch::Receiver<bool>) {
+    loop {
+        match run_once(&pool, &cfg).await {
+            Ok(p) => tracing::info!(
+                audit = p.audit,
+                inventory_history = p.inventory_history,
+                cve_history = p.cve_history,
+                resolved_findings = p.resolved_findings,
+                alerts = p.alerts,
+                compliance = p.compliance,
+                package_trend = p.package_trend,
+                integration_events = p.integration_events,
+                "retention pass complete"
+            ),
+            Err(e) => tracing::error!(error = %format!("{e:#}"), "retention pass failed"),
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(u64::from(cfg.interval_secs))) => {}
+            _ = stop.changed() => break,
+        }
+    }
+}

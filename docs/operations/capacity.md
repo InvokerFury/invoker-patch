@@ -1,0 +1,137 @@
+# Capacity and load testing
+
+These are measured numbers from one test machine, not guarantees. Repeat the
+test on your own hardware before you rely on a size (see "Running the test").
+
+## What was measured
+
+`invoker-loadgen` enrolls N simulated agents with one enrollment token and
+then uses the real mTLS agent channel the way `invoker-agent` does:
+a heartbeat every 60 s and a gzip inventory report (800 RPM packages, 1 % of
+them changing between reports) on the agent's schedule. Every simulated agent
+becomes a real host row, so the database grows as in production.
+
+Test machine (2026-12-21): 4 vCPU Intel Xeon 2.1 GHz, 15 GiB RAM, PostgreSQL 16
+on the same machine, `database.max_connections = 20`, release builds. The load
+generator ran on the same 4 cores, so the API had less CPU than it would on its
+own host. The CVE intelligence sync was off, so vulnerability assessment had no
+advisories to match: assessment CPU is not part of these numbers.
+
+| Scenario | Agents | Heartbeats | Inventory | Result |
+|---|---|---|---|---|
+| Normal schedule | 100 | 1.7/s, p50 3.5 ms, p99 8.3 ms, 0 errors | 100 first reports, p50 54 ms | API 27 MiB RSS, 33 MB database |
+| Inventory 6× faster than default | 1,000 | 16.7/s, p50 3.3 ms, p99 8.6 ms, 0 errors | 1,000 first reports, p50 54 ms, p99 60 ms | API ~15 CPU-s per 4 min, 77 MiB RSS, 239 MB database |
+| Whole fleet reconnects at once (every agent sends its first full report within one minute) | 5,000 | 82/s, p50 55 ms, p99 121 ms, 1 error in 49,532 | 4,994 of 5,000 first reports stored within 10 min, half within 90 s; 6,966 reports deferred with 429 and retried | API avg 0.6 cores, peak RSS 496 MiB; worker 16 MiB; database 1.15 GB |
+
+The 5,000-agent heartbeat latency includes a new TLS handshake per heartbeat
+(see "Idle connections" below); the 100 and 1,000 runs reused connections.
+
+Enrollment: 5,000 agents enrolled with 16 in parallel, p50 45 ms, p99 300 ms,
+0 errors.
+
+## Bottlenecks found and fixed
+
+1. **Idle agent connections used up the connection limit.** Every agent kept
+   its keep-alive connection open between heartbeats, so 5,000 agents needed
+   5,000 sockets and the listener (`agent.max_connections = 4096`) dropped the
+   rest: 29 % of heartbeats failed with "tls handshake eof". The listener now
+   closes a connection after `agent.idle_timeout_secs` (default 30 s) without a
+   request, and the agent drops pooled connections after 20 s so it never sends
+   on a socket the server is closing. After the fix: 1 failed heartbeat in
+   49,532.
+2. **A reconnect storm took every database connection.** 5,000 full first
+   reports in one minute held all 20 pool connections and other requests failed
+   with "pool timed out" (4,693 internal errors). Inventory writes are now
+   limited to `agent.max_concurrent_inventory` (default 8) at a time; a report
+   that cannot start within 5 s gets 429 with `Retry-After: 30`, and the agent
+   retries later (it keeps the report in its offline spool). Heartbeats and the
+   dashboard keep the remaining connections. The metric
+   `invoker_inventory_backpressure_total` counts deferred reports.
+
+## What the numbers mean for sizing
+
+- With the default schedule (inventory hourly) 5,000 agents send about 1.4
+  reports per second. The measured inventory throughput under a full burst was
+  8.3 reports per second, about 6 times that.
+- Heartbeats are cheap (a few ms with a warm connection); the handshake per
+  minute costs more CPU than the request itself.
+- Storage: about 230 KB per host with 800 packages after the first report,
+  growing with package history (see `retention.md`).
+- The first full report of a new host is the most expensive write (all
+  packages inserted). Plan enrollment of large fleets in batches, or accept that
+  some hosts show their first inventory a few minutes later.
+
+## Vulnerability assessment with the full catalogue (measured 2026-12-22)
+
+Same machine. The load database received a copy of a real CVE catalogue
+(84,293 CVEs, 179,216 vendor advisories, 4.0 million advisory package rows
+from OSV for Debian, Ubuntu, Red Hat, Rocky and AlmaLinux) and every simulated
+host reported the real package list of an Ubuntu 24.04 server (849 packages).
+One worker process assessed the queue.
+
+| | 200 hosts | 1,000 hosts |
+|---|---|---|
+| Findings per host | 7,788 (1,551 CVEs) | 7,788 |
+| First assessment, whole fleet | about 1 s per host | 1,000 hosts in 16 min (about 1 s per host), worker 114 CPU-s |
+| Re-assessment of an unchanged host, before the fix below | 0.9 s, rewrote all 7,788 findings and 10,600 evidence rows | |
+| Re-assessment of an unchanged host, after the fix | 0.5 s, 0 rows written | |
+| Database size | 2.7 GB | 8.6 GB (findings 5.5 GB, evidence 1.7 GB) |
+| Agent channel during the run | 0 errors | 0 errors; all first reports stored within 60 s, heartbeat p99 56 ms |
+
+What these numbers say:
+
+- **Storage is the first limit, not CPU.** A real Ubuntu server has thousands
+  of (CVE, package) findings, many of them without a fix yet. At about 7 MB of
+  findings and evidence per host, 5,000 such hosts need roughly 35-40 GB for
+  findings alone. Plan PostgreSQL storage for that; resolved
+  findings are purged after `retention.inventory_history_days`. Other distributions were not measured;
+  the count depends on how many unfixed problems their advisories list.
+- **Assessment time scales with hosts, about 0.5-1 s per host per worker.** A
+  full re-assessment (it runs after a vendor advisory sync that changed data) of 5,000 hosts takes
+  about 40 minutes with one worker. Several workers share the queue safely
+  (leases with `SKIP LOCKED`), so add worker processes to shorten it.
+- The 5,000-host assessment run was not done here because the test machine's
+  disk holds only about 2,000 such hosts. The per-host time did not grow from
+  200 to 1,000 hosts after the fixes below.
+
+Bottlenecks found and fixed in this run:
+
+1. Every re-assessment rewrote every finding (to move "last detected") and
+   deleted and re-inserted all evidence, even when nothing had changed: 1.6
+   million updates and 4.2 million evidence row writes for 200 unchanged hosts.
+   Unchanged findings and evidence are now left alone; "last detected" of an open
+   finding is the host's last successful assessment.
+2. Removing stale evidence was planned as a scan of the whole fleet's evidence
+   table for every host (470 ms per host at 200 hosts, growing with the fleet).
+   It now goes through the primary key (30 ms).
+
+## Not measured yet
+
+- Assessment of 5,000 hosts in one run (disk, see above).
+- API and PostgreSQL on separate machines, and more than one API replica.
+- Patch rollout of many hosts at once.
+- Dashboard queries while the fleet is under load.
+
+## Running the test
+
+Use a throwaway database and server only; every simulated agent becomes a host.
+
+```sh
+cargo build --release -p invoker-api-server -p invoker-worker -p invoker-loadgen
+# env file with INVOKER_DATABASE__URL pointing at a database named *load*,
+# agent channel enabled on 127.0.0.1:28443, see the variables in the script
+LOAD_ENV=/tmp/load/env.sh BIN=target/release \
+  deploy/scripts/load-test.sh burst 5000 600 60 3600
+
+# With a real catalogue and real packages: copy the CVE data from another test
+# database and report a package list exported from a real host.
+LOAD_INTEL_FROM=invoker_test ASSESS_WAIT_SECS=3600 \
+  LOADGEN_ARGS="--packages-from ubuntu-24.04-packages.json --os ubuntu:24.04" \
+  deploy/scripts/load-test.sh assess 1000 120 60 3600
+```
+
+The script drops and recreates the database named in `LOAD_DB` (it refuses a
+name without `load`), starts the API and worker, creates an enrollment token,
+runs `invoker-loadgen` and writes `result-NAME.json`, CPU seconds and database
+size into `LOAD_DIR`. `invoker-loadgen --help` lists the knobs (agents,
+intervals, package count, change ratio).

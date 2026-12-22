@@ -1,0 +1,24 @@
+[Unit]
+Description=Invoker Patch job %i
+Documentation=https://github.com/InvokerFury/invoker-patch/blob/develop/docs/operations/patching.md
+# Started only by invoker-agent.service for one signed job. The instance is
+# the job id; the command re-verifies the job's signature, addressee and
+# validity window, and refuses to run the same job twice.
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/invoker-agent --config /etc/invoker-agent/agent.toml exec-job %i
+# Package transactions must not be interrupted half-way.
+TimeoutStartSec=6h
+KillMode=mixed
+Nice=5
+IOSchedulingClass=best-effort
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictRealtime=yes
+LockPersonality=yes
+UMask=0022

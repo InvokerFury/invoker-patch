@@ -1,0 +1,264 @@
+# Changelog
+
+All notable changes are documented here. Format: [Keep a Changelog](https://keepachangelog.com/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-22
+
+First release.
+
+### Changed (interface)
+- The web interface is redesigned: dark navy theme by default with a light
+  theme, grouped collapsible sidebar, top bar with search across hosts,
+  packages, CVEs and patch jobs, notification and user menus, a new dashboard
+  with charts, and every page rebuilt on shared components. Layouts work on
+  desktop, tablet and phone. See `docs/development/ui-redesign.md`.
+- New pages: Packages, Repositories and Settings.
+- `/patch-jobs` accepts `search` (job name or ID).
+- The web bundle no longer carries debug names and is served gzip-compressed.
+
+### Fixed (interface)
+- `/intel/sources` no longer reports the intelligence as current when every
+  source is switched off.
+
+### Added (dashboard data)
+- Read endpoints for the redesigned dashboard: `/fleet/overview`,
+  `/fleet/package-trend`, `/packages`, `/packages/hosts`, `/repositories`,
+  `/vulnerabilities` (one row per CVE), `/compliance/violations`,
+  `/compliance/policy`, `/cves/changes`, `/patch-jobs/summary` and
+  `/alerts/overview`.
+- Alerts can be marked read per user; acknowledging stays shared. Alerts can
+  be searched and filtered by category.
+- Host inventory report (CSV and PDF). The host list shows and searches IP
+  addresses and has more sort keys and an update-status filter.
+- The worker records fleet package totals every hour for the trend chart.
+
+### Added (patch operations)
+- Patch jobs can update only the kernel, install packages and remove
+  packages. Agents refuse to remove packages a host needs to boot, be reached
+  or be managed.
+- Retry of a finished job's failed and skipped hosts as a new job.
+
+### Added (end of vendor support)
+- OS releases and Red Hat module streams past the end of vendor support are
+  flagged on the host list, host page and overview, with a filter
+  (`end_of_life`), the `host.end_of_life` alert and the
+  `invoker_hosts_end_of_life` metric. OS releases within 180 days of the end
+  are shown as ending soon.
+
+### Fixed (module streams)
+- RPM module builds (`nodejs:22`, `php:8.3`, ...) are assessed only against
+  advisories for their own stream on RHEL, Rocky, AlmaLinux, Oracle Linux and
+  CentOS Stream. Comparing across streams reported fixed packages as
+  vulnerable and, worse, hid real findings behind another stream's lower fix.
+- Agents report each package's module stream; it is shown on the host's
+  package list. Oracle ELSA module advisories are now used.
+
+### Added (Oracle Linux advisories)
+- `oracle_elsa` intelligence source: Oracle's ELSA OVAL feed for Oracle Linux
+  8, 9 and 10, synchronised every 6 hours with per-file validators and
+  last-known-good protection (`intel.oracle`).
+- Oracle Linux hosts are assessed with ELSA data and findings are confirmed;
+  Red Hat data is used only as a fallback until ELSA has synchronised.
+
+### Added (signed agent self-update)
+- Agent releases signed with an offline Ed25519 release key; the server and
+  each agent verify the signature with their own configured keys.
+- Upload, list, withdraw and rollout APIs (`agents.update` permission), an
+  **Agent updates** dashboard page, and `invoker-api agent-release keygen|sign`.
+- Agents verify, smoke-test and atomically install a release through the exec
+  unit, confirm it with the first heartbeat, and roll back automatically
+  (`invoker-agent-rollback.service`) after a crash loop or 10 minutes offline.
+
+### Fixed (assessment at scale)
+- Re-assessing a host no longer rewrites unchanged findings and evidence (was every row, every time); "last
+  detected" of open findings now follows the host's last successful assessment.
+- Stale-evidence cleanup used a scan of the whole evidence table per host; it now uses the primary key.
+- Measured assessment with a full CVE catalogue for 200 and 1,000 real Ubuntu package lists
+  (`docs/operations/capacity.md`). `invoker-loadgen --packages-from/--os` and `load-test.sh LOAD_INTEL_FROM`.
+
+### Added (Sprint 10: release automation and disaster recovery)
+- `.github/workflows/release.yml`: on a `vX.Y.Z` tag, builds server, static agent, dashboard and deploy
+  bundles, SBOM, checksums; keyless Sigstore signatures and SLSA provenance; signed container image on GHCR;
+  opens a draft release for review. `docs/deployment/releases.md` explains verification.
+- `backup.sh --state` also archives the agent PKI and secrets key file; `restore.sh --state` restores them
+  safely (no foreign paths, no overwrites). Checksum files now use relative names.
+- `docs/operations/disaster-recovery.md`: what to back up, restore runbook, tested drill.
+
+### Added (Sprint 10: load testing)
+- `invoker-loadgen`: simulated agents over the real enrollment and mTLS agent channel, with latency and error
+  summary; `deploy/scripts/load-test.sh` runs a scenario on a throwaway database.
+- `docs/operations/capacity.md`: measured results for 100, 1,000 and 5,000 agents and the sizing they imply.
+
+### Fixed (Sprint 10: load testing)
+- Idle agent keep-alive connections filled `agent.max_connections` at 5,000 agents. The listener closes
+  connections idle for `agent.idle_timeout_secs` (default 30); the agent drops pooled connections after 20 s.
+- A reconnect storm took every database connection. Inventory writes are limited to
+  `agent.max_concurrent_inventory` (default 8); extra reports get 429 with Retry-After and the agent retries.
+  New metric `invoker_inventory_backpressure_total`.
+
+### Security (Sprint 10: hardening tests)
+- API security suite over every route from the OpenAPI document: anonymous 401, no-role 403, CSRF on every
+  write, hostile query/path/body input never 5xx or database error text, security headers, cookie flags,
+  body limit, secrets never returned, forged agent enrollment refused. Fails if a route is undocumented.
+- Optional `server.metrics_token`: bearer token on `/metrics` for API and worker.
+
+### Added (Sprint 9: integrations dashboard)
+- Integrations page (settings.read to view, integrations.write to change): create and edit Zabbix and Wazuh
+  connections, test, sync now, delete, and review external hosts with manual link, "not ours" and automatic.
+  Credentials are write-only: the page shows only the masked hint.
+- Host page tab "Monitoring & security": linked Zabbix/Wazuh hosts plus open problems and recent alerts.
+- `POST /api/v1/integrations/{id}/sync` now answers 204.
+
+### Added (Sprint 9: Wazuh integration)
+- Wazuh 4.x: agents from the server API (JWT login, paged `GET /agents`) linked to hosts, and security alerts
+  from the indexer (incremental search from a cursor, minimum rule level, MITRE ids). Alerts are stored as
+  point-in-time events, never as open problems.
+
+### Added (Sprint 9: Zabbix integration)
+- `invoker-integrations` crate: verified-TLS HTTP client (optional private CA, no redirects, 32 MiB cap),
+  Zabbix JSON-RPC client (API token, `host.get`, `trigger.get`) and host correlation (host name, then unique IP;
+  ambiguous matches are left unlinked).
+- Migration: `integrations` (sealed credential, poll status, backoff), `integration_hosts` (external hosts and
+  automatic/manual/excluded links), `integration_events` (problems with resolution).
+- Worker: polls due integrations, stores hosts, links and events, resolves problems that cleared, keeps data
+  and backs off on failure. `invoker-api rotate-secrets` covers integration credentials.
+- API: `/api/v1/integrations` (CRUD, test, sync, hosts, manual link) and `/api/v1/hosts/{id}/external-context`.
+- Retention: `retention.integration_events_days` (default 90).
+
+### Added (Sprint 9: Grafana and Prometheus)
+- Worker fleet gauges refreshed every minute from the database: agents by state, open findings by risk,
+  vulnerable CVEs by severity and KEV, compliance ratio, reboot pending, CVE source freshness and patch
+  job/target status. No per-host labels.
+- `deploy/monitoring/`: Prometheus scrape config, example alert rules, provisioned Grafana dashboard and a
+  Compose overlay. All optional.
+- `docs/operations/metrics.md`: every metric, its labels and meaning.
+
+### Added (Sprint 8: enterprise dashboard)
+- Host groups and environments, also usable in alert rules.
+- Compliance: percentage, SLA violations, vulnerability aging, patch success
+  rate and daily history.
+- CSV and PDF reports for vulnerabilities, compliance and patch history.
+
+### Added (Sprint 7: notifications)
+- Telegram, email and dashboard alerts with rules, suppression, escalation,
+  acknowledgement and recovery messages, delivered through a persistent queue
+  with retries and dead-letter handling.
+- Channel credentials encrypted with a master key from the environment,
+  OpenBao (optional) or an automatically created key file.
+
+### Added (Sprint 6: patch execution)
+- Patch jobs: per-host dry-run, second-person approval of the exact
+  transaction, maintenance windows, canary and batch rollout, separate reboot
+  authorization, verification from a fresh inventory and reassessment.
+- Agents run only signed, typed operations and refuse a transaction that
+  differs from the approved plan.
+
+### Added (Sprint 5: vulnerability dashboard)
+- Vulnerabilities page: fleet risk tiles, CVEs by published severity, remediation counts and hosts ranked by risk.
+- Host "Vulnerabilities" tab: filters (status, risk level, KEV, fix released, past SLA), sort, per-finding
+  explanation of the advisory evidence and every risk factor, risk-context editor and "Reassess now".
+- Affected hosts on the CVE detail page; risk column, "Vulnerable" filter and risk sort on the host list.
+- `GET /api/v1/hosts/{id}/vulnerabilities/export`: CSV with the list filters (up to 20,000 rows),
+  RFC 4180 quoting and spreadsheet-formula guarding of external text.
+
+### Added (Sprint 5: risk scoring)
+- Platform risk score (0–100) per open finding with level, itemised explanation and SLA due date; source scores
+  (CVSS, EPSS, KEV, vendor severity) stay separate. Documented formula in `docs/operations/risk-scoring.md`.
+- Host criticality and internet exposure (`PATCH /api/v1/hosts/{id}/context`, audited) feed the score.
+- Configurable SLA targets (`[risk.sla]`, defaults 1/7/30/90 days); overdue findings counted per host and fleet.
+- Worker rescoring after assessments, after KEV/EPSS/NVD changes and every 6 hours; only changed rows are written.
+- Sorting and filtering by risk and SLA in host and finding lists; host list `sort=risk`.
+
+### Added (Sprint 5: vulnerability assessment)
+- `vulnerability-engine` crate: distribution-aware matching of installed packages against vendor advisories
+  (RPM/dpkg version rules, backports via vendor fixed builds, source packages for Debian/Ubuntu, running kernel
+  only, EUS/stream fixes, Ubuntu Pro-only fixes, Oracle Linux/CentOS Stream as "potentially affected").
+- Migration: `vulnerability_assessments`, `vulnerability_evidence`, assessment scheduling and counts on `agents`,
+  `package_inventory.source_version`.
+- Worker: assessment loop with leases and retry, `invoker-worker assess [--all]`; hosts are queued on inventory,
+  kernel or OS changes and when advisories change. Resolved findings follow inventory-history retention.
+- Agent reports the Debian source package version when it differs from the binary version.
+- API: `GET /api/v1/hosts/{id}/vulnerabilities` (with evidence), `POST /api/v1/hosts/{id}/assess`,
+  `GET /api/v1/cves/{id}/hosts`, `GET /api/v1/vulnerabilities/summary`; host list shows finding counts and
+  assessment state and filters on `vulnerable`.
+- CI job `assess-live`: real advisories, real container inventories, comparison with pending security updates.
+
+### Fixed
+- Host list returned a server error for a host that had never checked in.
+- OSV package entries with an unusable fixed version are dropped instead of being stored as "no fix yet".
+
+### Added (Sprint 4: CVE intelligence dashboard)
+- CVE intelligence page: stale-data banner, per-source status (last success and attempt, duration, records,
+  data version, failures, Sync now), CVE catalogue with search, KEV, severity and EPSS filters and sorting.
+- CVE detail page: source-published scores, KEV entry, distribution advisories with fixed versions per release,
+  references (http/https only), change history. Overview shows intelligence tiles.
+
+### Fixed
+- API dates and timestamps serialize as ISO 8601 strings.
+- CVEs referenced only by a vendor advisory get a catalogue row, so their detail page resolves.
+- CVE ids sort by year and sequence number instead of as text.
+
+### Added (Sprint 4: distribution advisories)
+- OSV providers for Debian, Ubuntu (LTS), Red Hat (RHEL 8-10), Rocky Linux and AlmaLinux: archive full load streamed
+  to disk, incremental updates from `modified_id.csv`, strict id/package/version validation.
+- Migration: descriptive columns and CVE ids on `vendor_advisories`; `advisory_packages` with fixed versions per
+  release (lookup index by distro, release and package).
+- History for new vendor advisories and newly available fixes; CVE detail API lists advisories with fixed versions.
+
+### Added (Sprint 4: NVD)
+- NVD CVE API 2.0 provider: resumable full load with per-page commits, incremental `lastModified` windows,
+  optional API key with request pacing, preferred-score selection across CVSS 4.0/3.1/3.0/2.0 with provenance.
+- Migration: `cves.nvd_status`, `cvss_source`, `cvss_metrics`, `cwes`, `cpes`; `cve_references` table.
+- History for severity and CVSS changes and newly published CVEs; CVE detail API returns references.
+
+### Added (Sprint 4: CVE intelligence core)
+- `invoker-worker` service: scheduled, multi-replica-safe feed synchronisation, health and Prometheus endpoints,
+  graceful shutdown, `sync <provider>` one-shot command; hardened systemd unit and Compose service.
+- `cve-intelligence` crate: CISA KEV and FIRST EPSS adapters with validation and integrity checks, bounded HTTPS
+  downloads with retry, backoff, `Retry-After` and conditional requests, untrusted-text cleaning.
+- Migration: `cves`, `cve_history` (material changes only), `cve_sources` (sync state, freshness, cursor).
+- Last-known-good protection: failed or suspicious runs (outage, malformed or truncated feed, shrinking catalog,
+  older EPSS scores) keep existing data and back off.
+- API: `GET /api/v1/intel/sources` (freshness, `current` flag), `POST /api/v1/intel/sources/{provider}/sync`,
+  `GET /api/v1/cves` (search, KEV, severity, EPSS filters, sorting), `GET /api/v1/cves/{id}` with history,
+  `GET /api/v1/cves/summary`.
+- Data retention in the worker: audit log, package inventory history and CVE history (`[retention]` config).
+- CI job `intel-live` syncing the real KEV and EPSS feeds.
+
+### Added (Sprint 3)
+- Agent update detection: DNF 4/5 `check-update` and `updateinfo` (advisory id, type, severity), APT `-s dist-upgrade`
+  simulation with security-suite classification; cache-only, never refreshes metadata; metadata age reported.
+- Migration: `vendor_advisories`, `package_updates`; update counts and update-data state on `agents`.
+- API: `GET /api/v1/hosts/{id}/updates` (search, security filter), `security_updates` host filter, fleet summary
+  counts (hosts with security updates, pending security updates, stale update data).
+- Dashboard: Updates tab (security first, severity, advisories), update column and filter on Hosts, new fleet tiles,
+  repository-data freshness on host detail.
+
+### Added (Sprint 2)
+- `package-inventory` crate: RPM EVR (`rpmvercmp`, `~`, `^`) and dpkg version comparison, inventory diffing.
+- `agent-protocol` crate: enrollment, heartbeat, inventory messages with validation; typed signed jobs; replay protection.
+- `pki` crate: internal agent CA, CSR signing, listener certificates, Ed25519 job-signing key.
+- Migrations: enrollment_tokens, operating_systems, agents, agent_certificates, repositories, package_inventory, package_inventory_history.
+- Agent enrollment API, mTLS agent listener (heartbeat, inventory, certificate renewal), host revocation.
+- Host APIs: list/filter, detail, packages, package changes, repositories, fleet summary; enrollment token management.
+- `invoker-agent` Linux agent: enrollment with CA pinning, mTLS heartbeats and gzip inventory uploads, RPM and dpkg
+  collectors, yum/apt/deb822 repository parsing with credential stripping, reboot detection, offline spool,
+  certificate renewal with key rotation, hardened systemd unit and install script.
+- Server revokes an agent's older certificates once a renewed certificate is used.
+- Dashboard: Hosts list with fleet tiles and filters, host detail (system, agent health, packages, package history,
+  repositories, hardware and disks, two-step revoke), Enroll hosts page (create/revoke tokens, one-time secret and
+  install command), fleet summary on the overview.
+
+### Added (Sprint 1)
+- Sprint 0 repository assessment and architecture decision records (ADR-0001 to ADR-0006).
+- Cargo workspace (Rust 1.97, edition 2024) with config, observability, database, auth, rbac and audit crates.
+- PostgreSQL migrations: users, roles, permissions, role_permissions, user_roles, sessions, api_tokens, audit_logs.
+- Axum API `/api/v1`: login/logout/me, password change, API tokens, users, roles, permissions, audit log, OpenAPI.
+- Argon2id password hashing, password policy, login rate limiting, CSRF protection, security headers.
+- Built-in roles: administrator, security_analyst, patch_operator, auditor; custom roles with escalation checks.
+- Health (`/health/live`, `/health/ready`) and Prometheus metrics (`/metrics`).
+- Leptos WASM dashboard: login, forced password change, overview, users, roles, audit log, account and API tokens, light/dark theme.
+- Dockerfile, Docker Compose, hardened systemd unit, backup/restore scripts.
+- GitHub Actions: fmt, clippy, tests with PostgreSQL, migration check, WASM build, cargo-audit, gitleaks, CycloneDX SBOM, container build.

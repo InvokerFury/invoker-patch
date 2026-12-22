@@ -1,0 +1,129 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/api-server",
+    "apps/linux-agent",
+    "apps/loadgen",
+    "apps/web-frontend",
+    "apps/worker",
+    "crates/agent-protocol",
+    "crates/audit",
+    "crates/auth",
+    "crates/config",
+    "crates/cve-intelligence",
+    "crates/database",
+    "crates/integrations",
+    "crates/observability",
+    "crates/package-inventory",
+    "crates/patch-engine",
+    "crates/pki",
+    "crates/rbac",
+    "crates/reporting",
+    "crates/secrets",
+    "crates/notification",
+    "crates/vulnerability-engine",
+]
+default-members = [
+    "apps/api-server",
+    "apps/linux-agent",
+    "apps/worker",
+    "crates/agent-protocol",
+    "crates/audit",
+    "crates/auth",
+    "crates/config",
+    "crates/cve-intelligence",
+    "crates/database",
+    "crates/integrations",
+    "crates/observability",
+    "crates/package-inventory",
+    "crates/patch-engine",
+    "crates/pki",
+    "crates/rbac",
+    "crates/reporting",
+    "crates/secrets",
+    "crates/notification",
+    "crates/vulnerability-engine",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "LicenseRef-Proprietary"
+repository = "https://github.com/InvokerFury/invoker-patch"
+publish = false
+
+[workspace.dependencies]
+invoker-agent-protocol = { path = "crates/agent-protocol" }
+invoker-audit = { path = "crates/audit" }
+invoker-auth = { path = "crates/auth" }
+invoker-config = { path = "crates/config" }
+invoker-reporting = { path = "crates/reporting" }
+invoker-integrations = { path = "crates/integrations" }
+invoker-cve-intelligence = { path = "crates/cve-intelligence" }
+invoker-database = { path = "crates/database" }
+invoker-notification = { path = "crates/notification" }
+invoker-observability = { path = "crates/observability" }
+invoker-patch-engine = { path = "crates/patch-engine" }
+invoker-package-inventory = { path = "crates/package-inventory" }
+invoker-pki = { path = "crates/pki" }
+invoker-rbac = { path = "crates/rbac" }
+invoker-secrets = { path = "crates/secrets" }
+invoker-vulnerability-engine = { path = "crates/vulnerability-engine" }
+
+anyhow = "1"
+argon2 = "0.6"
+axum = { version = "0.8", features = ["macros"] }
+axum-extra = { version = "0.12", features = ["cookie", "typed-header"] }
+base64 = "0.23"
+clap = { version = "4.6", features = ["derive", "env"] }
+flate2 = "1"
+figment = { version = "0.10", features = ["toml", "env"] }
+getrandom = "0.4"
+hex = "0.4"
+http-body-util = "0.1"
+bzip2 = "0.6"
+quick-xml = "0.43"
+metrics = "0.25"
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "macros", "migrate", "uuid", "time", "json", "ipnet"] }
+subtle = "2.6"
+thiserror = "2"
+time = { version = "0.3", features = ["serde", "serde-well-known", "formatting", "parsing", "macros"] }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "signal", "net", "time"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["trace", "request-id", "set-header", "limit", "fs", "timeout", "catch-panic", "sensitive-headers", "util", "decompression-gzip"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+utoipa = { version = "6", features = ["axum_extras", "uuid", "time"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
+uuid = { version = "1.29", features = ["v4", "v7", "serde"] }
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+rustls-pki-types = "1"
+tempfile = "3"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+dbg_macro = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+# Frontend WASM: optimise for size, keep the target_features section for wasm-bindgen.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+strip = false

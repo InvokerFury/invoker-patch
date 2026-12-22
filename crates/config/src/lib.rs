@@ -1,0 +1,961 @@
+//! Configuration loading for Invoker Patch services.
+//!
+//! Values are layered: built-in defaults, then an optional TOML file, then
+//! environment variables prefixed with `INVOKER_` (nested keys use `__`, e.g.
+//! `INVOKER_DATABASE__URL`). Secrets such as the database URL must come from
+//! the environment or a root-only file, never from the repository.
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use figment::Figment;
+use figment::providers::{Env, Format, Serialized, Toml};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("failed to load configuration: {0}")]
+    Load(#[from] Box<figment::Error>),
+    #[error("invalid configuration: {0}")]
+    Invalid(String),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    Pretty,
+    Json,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServerConfig {
+    /// Socket address the HTTP server binds to.
+    pub bind: SocketAddr,
+    /// Directory holding the built web frontend (index.html + wasm). Optional.
+    pub frontend_dir: Option<PathBuf>,
+    /// Maximum request body in bytes.
+    pub max_body_bytes: usize,
+    /// Per-request timeout in seconds.
+    pub request_timeout_secs: u64,
+    /// Number of reverse proxies in front of the server whose
+    /// `X-Forwarded-For` entries are trusted for client IPs. 0 = none.
+    pub trusted_proxy_hops: usize,
+    /// Bearer token required on `/metrics` of the API and worker. Unset means
+    /// the endpoint is open (keep it on an internal network). At least 32 chars.
+    pub metrics_token: Option<String>,
+}
+
+impl fmt::Debug for ServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("bind", &self.bind)
+            .field("frontend_dir", &self.frontend_dir)
+            .field("max_body_bytes", &self.max_body_bytes)
+            .field("request_timeout_secs", &self.request_timeout_secs)
+            .field("trusted_proxy_hops", &self.trusted_proxy_hops)
+            .field(
+                "metrics_token",
+                &self.metrics_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind: SocketAddr::from(([127, 0, 0, 1], 8080)),
+            frontend_dir: None,
+            max_body_bytes: 2 * 1024 * 1024,
+            request_timeout_secs: 30,
+            trusted_proxy_hops: 0,
+            metrics_token: None,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DatabaseConfig {
+    /// PostgreSQL connection URL. Contains credentials: never log it.
+    pub url: String,
+    pub max_connections: u32,
+    pub min_connections: u32,
+    pub acquire_timeout_secs: u64,
+    /// Run pending migrations when the server starts.
+    pub run_migrations: bool,
+}
+
+impl Default for DatabaseConfig {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            max_connections: 20,
+            min_connections: 1,
+            acquire_timeout_secs: 5,
+            run_migrations: true,
+        }
+    }
+}
+
+impl fmt::Debug for DatabaseConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DatabaseConfig")
+            .field("url", &"<redacted>")
+            .field("max_connections", &self.max_connections)
+            .field("min_connections", &self.min_connections)
+            .field("acquire_timeout_secs", &self.acquire_timeout_secs)
+            .field("run_migrations", &self.run_migrations)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthConfig {
+    /// Session expires after this many minutes without activity.
+    pub session_idle_minutes: i64,
+    /// Session expires this many hours after login regardless of activity.
+    pub session_absolute_hours: i64,
+    /// Set the `Secure` attribute on cookies. Only disable for local HTTP dev.
+    pub cookie_secure: bool,
+    /// Failed logins allowed per username+IP inside the window.
+    pub login_max_attempts: u32,
+    pub login_window_secs: u64,
+    pub password_min_length: usize,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            session_idle_minutes: 30,
+            session_absolute_hours: 12,
+            cookie_secure: true,
+            login_max_attempts: 5,
+            login_window_secs: 900,
+            password_min_length: 12,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LogConfig {
+    pub format: LogFormat,
+    /// `tracing_subscriber::EnvFilter` directive, e.g. `info,sqlx=warn`.
+    pub filter: String,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            format: LogFormat::Json,
+            filter: "info,sqlx=warn,tower_http=info".into(),
+        }
+    }
+}
+
+/// Agent channel (mTLS listener) and enrollment settings.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentChannelConfig {
+    /// Enable agent enrollment and the mTLS agent listener.
+    pub enabled: bool,
+    /// Socket address of the mTLS listener (separate from the dashboard API).
+    pub bind: SocketAddr,
+    /// URL agents use to reach the listener, e.g. `https://patch.example.com:8443`.
+    pub public_endpoint: String,
+    /// DNS names / IPs placed in the listener's server certificate.
+    pub server_names: Vec<String>,
+    /// Directory holding the agent CA and job-signing keys (mode 0700).
+    pub pki_dir: PathBuf,
+    /// Lifetime of agent client certificates; agents renew at two thirds.
+    pub cert_validity_days: i64,
+    pub heartbeat_interval_secs: u32,
+    pub inventory_interval_secs: u32,
+    /// An agent is shown offline after this long without a heartbeat.
+    pub offline_after_secs: i64,
+    /// Maximum decompressed request body on the agent channel.
+    pub max_body_bytes: usize,
+    /// Open agent connections at most; further connections are dropped.
+    pub max_connections: usize,
+    /// Close an agent connection after this long without a request, so idle
+    /// keep-alive connections do not hold connection slots between
+    /// heartbeats. Keep it below `heartbeat_interval_secs`.
+    pub idle_timeout_secs: u64,
+    /// Inventory reports written at the same time. Further reports wait up to
+    /// 5 s, then get 429 and the agent retries later. Keep it well below
+    /// `database.max_connections`.
+    pub max_concurrent_inventory: usize,
+    /// Base64 Ed25519 public keys whose signatures the server accepts on
+    /// uploaded agent releases. Empty disables release uploads. Agents check
+    /// signatures again against their own configured keys.
+    pub release_keys: Vec<String>,
+}
+
+impl Default for AgentChannelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: SocketAddr::from(([0, 0, 0, 0], 8443)),
+            public_endpoint: String::new(),
+            server_names: vec!["localhost".into()],
+            pki_dir: PathBuf::from("/var/lib/invoker/pki"),
+            cert_validity_days: 30,
+            heartbeat_interval_secs: 60,
+            inventory_interval_secs: 3600,
+            offline_after_secs: 300,
+            max_body_bytes: 32 * 1024 * 1024,
+            max_connections: 4096,
+            idle_timeout_secs: 30,
+            max_concurrent_inventory: 8,
+            release_keys: Vec::new(),
+        }
+    }
+}
+
+/// One external intelligence feed.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FeedConfig {
+    pub enabled: bool,
+    /// HTTPS URL of the feed. Point it at an internal mirror for air-gapped sites.
+    pub url: String,
+    /// Seconds between successful synchronisations.
+    pub interval_secs: u32,
+}
+
+impl Default for FeedConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: String::new(),
+            interval_secs: 86_400,
+        }
+    }
+}
+
+/// NVD CVE API 2.0 settings.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NvdConfig {
+    pub enabled: bool,
+    /// Base URL of the CVE API, e.g. an internal mirror.
+    pub url: String,
+    pub interval_secs: u32,
+    /// Optional NVD API key (raises the rate limit from 5 to 50 requests per
+    /// 30 s). Secret: set it through `INVOKER_INTEL__NVD__API_KEY`.
+    pub api_key: Option<String>,
+    /// Results per page (NVD maximum 2000).
+    pub page_size: u32,
+    /// Pause between requests. 0 picks the NVD recommendation (6 s without a
+    /// key, 0.6 s with one).
+    pub request_interval_ms: u64,
+    /// Pages fetched per run; a long initial sync continues in the next run.
+    pub max_pages_per_run: u32,
+}
+
+impl Default for NvdConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: "https://services.nvd.nist.gov/rest/json/cves/2.0".into(),
+            interval_secs: 2 * 3600,
+            api_key: None,
+            page_size: 2000,
+            request_interval_ms: 0,
+            max_pages_per_run: 100,
+        }
+    }
+}
+
+impl fmt::Debug for NvdConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NvdConfig")
+            .field("enabled", &self.enabled)
+            .field("url", &self.url)
+            .field("interval_secs", &self.interval_secs)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("page_size", &self.page_size)
+            .field("request_interval_ms", &self.request_interval_ms)
+            .field("max_pages_per_run", &self.max_pages_per_run)
+            .finish()
+    }
+}
+
+impl NvdConfig {
+    pub fn request_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(match (self.request_interval_ms, &self.api_key) {
+            (0, Some(_)) => 600,
+            (0, None) => 6000,
+            (ms, _) => ms,
+        })
+    }
+}
+
+/// Distribution advisories from the OSV bulk export.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OsvConfig {
+    pub enabled: bool,
+    /// Bucket base URL, e.g. an internal mirror with the same layout.
+    pub url: String,
+    pub interval_secs: u32,
+    /// `debian`, `ubuntu`, `redhat`, `rocky`, `almalinux`.
+    pub ecosystems: Vec<String>,
+    /// Cap for an `all.zip` archive streamed to a temporary file
+    /// (Ubuntu's is about 1 GB).
+    pub max_archive_bytes: u64,
+    /// Above this many changed records an incremental run reloads the archive.
+    pub max_incremental_records: u32,
+}
+
+impl Default for OsvConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: "https://osv-vulnerabilities.storage.googleapis.com".into(),
+            interval_secs: 4 * 3600,
+            ecosystems: ["debian", "ubuntu", "redhat", "rocky", "almalinux"]
+                .map(String::from)
+                .to_vec(),
+            max_archive_bytes: 4 * 1024 * 1024 * 1024,
+            max_incremental_records: 3000,
+        }
+    }
+}
+
+/// CVE intelligence worker settings.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IntelConfig {
+    /// Run feed synchronisation in the worker.
+    pub enabled: bool,
+    /// Health and Prometheus metrics listener of the worker.
+    pub worker_bind: SocketAddr,
+    /// Timeout for one complete feed download.
+    pub http_timeout_secs: u64,
+    /// Upper bound on any downloaded (decompressed) feed.
+    pub max_download_bytes: u64,
+    /// Attempts per run before the run is recorded as failed.
+    pub max_attempts: u32,
+    /// Sources older than this many multiples of their interval are flagged stale.
+    pub stale_after_intervals: u32,
+    /// CISA Known Exploited Vulnerabilities catalog (JSON).
+    pub kev: FeedConfig,
+    /// FIRST EPSS daily scores (gzip CSV).
+    pub epss: FeedConfig,
+    /// NVD CVE API 2.0 (descriptions, CVSS, dates, references).
+    pub nvd: NvdConfig,
+    /// Distribution security advisories (OSV).
+    pub osv: OsvConfig,
+    /// Oracle Linux advisories (ELSA) from Oracle's OVAL feed. `url` is the
+    /// directory holding `com.oracle.elsa-ol<N>.xml.bz2`.
+    pub oracle: FeedConfig,
+}
+
+impl Default for IntelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            worker_bind: SocketAddr::from(([127, 0, 0, 1], 9091)),
+            http_timeout_secs: 300,
+            max_download_bytes: 512 * 1024 * 1024,
+            max_attempts: 4,
+            stale_after_intervals: 3,
+            kev: FeedConfig {
+                url: "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json".into(),
+                interval_secs: 6 * 3600,
+                ..FeedConfig::default()
+            },
+            epss: FeedConfig {
+                url: "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz".into(),
+                interval_secs: 24 * 3600,
+                ..FeedConfig::default()
+            },
+            nvd: NvdConfig::default(),
+            osv: OsvConfig::default(),
+            oracle: FeedConfig {
+                url: "https://linux.oracle.com/security/oval".into(),
+                interval_secs: 6 * 3600,
+                ..FeedConfig::default()
+            },
+        }
+    }
+}
+
+/// How long historical records are kept. Applied by the worker.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetentionConfig {
+    /// Audit log entries. 0 keeps them forever.
+    pub audit_days: u32,
+    /// Package inventory change history. 0 keeps it forever.
+    pub inventory_history_days: u32,
+    /// Material CVE changes (KEV, EPSS, severity). 0 keeps them forever.
+    pub cve_history_days: u32,
+    /// Resolved alerts and their delivery history. 0 keeps them forever.
+    pub alerts_days: u32,
+    /// Daily per-host compliance history. 0 keeps it forever.
+    pub compliance_days: u32,
+    /// Resolved integration problems and Wazuh alerts. 0 keeps them forever.
+    pub integration_events_days: u32,
+    /// Seconds between retention passes.
+    pub interval_secs: u32,
+}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        Self {
+            audit_days: 400,
+            inventory_history_days: 365,
+            cve_history_days: 730,
+            alerts_days: 180,
+            compliance_days: 730,
+            integration_events_days: 90,
+            interval_secs: 6 * 3600,
+        }
+    }
+}
+
+/// Remediation targets per platform risk level, in days from first
+/// detection. Defaults are a common starting point, not a compliance rule;
+/// set them to the organisation's own policy.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SlaConfig {
+    pub critical_days: u32,
+    pub high_days: u32,
+    pub medium_days: u32,
+    pub low_days: u32,
+}
+
+impl Default for SlaConfig {
+    fn default() -> Self {
+        Self {
+            critical_days: 1,
+            high_days: 7,
+            medium_days: 30,
+            low_days: 90,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RiskConfig {
+    pub sla: SlaConfig,
+}
+
+/// Patch job rules.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PatchingConfig {
+    /// Let the creator of a patch job approve it. Off by default: an
+    /// approval must come from a second person.
+    pub allow_self_approval: bool,
+    /// How long hosts have to collect and run a dry-run.
+    pub dry_run_deadline_minutes: u32,
+}
+
+impl Default for PatchingConfig {
+    fn default() -> Self {
+        Self {
+            allow_self_approval: false,
+            dry_run_deadline_minutes: 60,
+        }
+    }
+}
+
+/// Master key for secrets stored in the database (notification
+/// credentials). It is taken from the first source that is set:
+///
+/// 1. `master_key` (`INVOKER_SECRETS__MASTER_KEY`), from the environment;
+/// 2. OpenBao, when `openbao.enabled` (optional);
+/// 3. `key_file`, created with a random key on first start (the default:
+///    nothing to set up). API and worker must see the same file.
+///
+/// `previous_keys` (environment) only open values sealed before a rotation.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecretsConfig {
+    pub master_key: Option<String>,
+    pub previous_keys: Vec<String>,
+    /// Key file used when neither the environment nor OpenBao provides a
+    /// key. Empty: no file (credentials then cannot be stored).
+    pub key_file: PathBuf,
+    pub openbao: OpenBaoConfig,
+}
+
+impl Default for SecretsConfig {
+    fn default() -> Self {
+        Self {
+            master_key: None,
+            previous_keys: vec![],
+            key_file: PathBuf::from("/var/lib/invoker/secrets/master.key"),
+            openbao: OpenBaoConfig::default(),
+        }
+    }
+}
+
+impl fmt::Debug for SecretsConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretsConfig")
+            .field(
+                "master_key",
+                &self.master_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("previous_keys", &self.previous_keys.len())
+            .field("key_file", &self.key_file)
+            .field("openbao", &self.openbao)
+            .finish()
+    }
+}
+
+/// Optional: read the master key from an OpenBao (or Vault) KV v2 secret.
+/// Authenticate with a token (`token`, or `token_file` written by an agent)
+/// or with AppRole (`role_id` plus `secret_id` / `secret_id_file`).
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OpenBaoConfig {
+    pub enabled: bool,
+    /// e.g. `https://openbao.example.com:8200`
+    pub address: String,
+    pub namespace: Option<String>,
+    pub token: Option<String>,
+    pub token_file: Option<PathBuf>,
+    pub role_id: Option<String>,
+    pub secret_id: Option<String>,
+    pub secret_id_file: Option<PathBuf>,
+    /// AppRole auth mount.
+    pub approle_mount: String,
+    /// KV v2 mount and secret path, and the field holding the key.
+    pub mount: String,
+    pub path: String,
+    pub field: String,
+    /// Extra CA certificate (PEM) for a private OpenBao TLS certificate.
+    pub ca_file: Option<PathBuf>,
+    pub timeout_secs: u64,
+}
+
+impl Default for OpenBaoConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            address: String::new(),
+            namespace: None,
+            token: None,
+            token_file: None,
+            role_id: None,
+            secret_id: None,
+            secret_id_file: None,
+            approle_mount: "approle".into(),
+            mount: "secret".into(),
+            path: "invoker-patch".into(),
+            field: "master_key".into(),
+            ca_file: None,
+            timeout_secs: 10,
+        }
+    }
+}
+
+impl fmt::Debug for OpenBaoConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenBaoConfig")
+            .field("enabled", &self.enabled)
+            .field("address", &self.address)
+            .field("namespace", &self.namespace)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("token_file", &self.token_file)
+            .field("role_id", &self.role_id)
+            .field("secret_id", &self.secret_id.as_ref().map(|_| "<redacted>"))
+            .field("secret_id_file", &self.secret_id_file)
+            .field("approle_mount", &self.approle_mount)
+            .field("mount", &self.mount)
+            .field("path", &self.path)
+            .field("field", &self.field)
+            .field("ca_file", &self.ca_file)
+            .field("timeout_secs", &self.timeout_secs)
+            .finish()
+    }
+}
+
+/// Notification delivery.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotificationConfig {
+    /// Deliver notifications from this worker.
+    pub enabled: bool,
+    /// Attempts per delivery before it is dead-lettered.
+    pub max_attempts: u32,
+    /// First retry delay; doubles per attempt up to `max_backoff_secs`.
+    pub base_backoff_secs: u64,
+    pub max_backoff_secs: u64,
+    /// Dashboard address used for links in messages, e.g.
+    /// `https://patch.example.com`. Links are left out when empty.
+    pub public_url: String,
+    /// Telegram Bot API base URL (change only for a proxy or tests).
+    pub telegram_api_url: String,
+    /// Timeout for one send.
+    pub send_timeout_secs: u64,
+    /// Raise a "likely to be exploited" alert for open findings whose CVE
+    /// has an EPSS probability at or above this (0..1).
+    pub epss_alert_threshold: f64,
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_attempts: 8,
+            base_backoff_secs: 30,
+            max_backoff_secs: 3600,
+            public_url: String::new(),
+            telegram_api_url: "https://api.telegram.org".into(),
+            send_timeout_secs: 30,
+            epss_alert_threshold: 0.5,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppConfig {
+    pub server: ServerConfig,
+    pub database: DatabaseConfig,
+    pub auth: AuthConfig,
+    pub log: LogConfig,
+    pub agent: AgentChannelConfig,
+    pub intel: IntelConfig,
+    pub retention: RetentionConfig,
+    pub risk: RiskConfig,
+    pub patching: PatchingConfig,
+    pub secrets: SecretsConfig,
+    pub notifications: NotificationConfig,
+}
+
+impl AppConfig {
+    /// Load configuration from defaults, an optional TOML file and the environment.
+    pub fn load(file: Option<&Path>) -> Result<Self, ConfigError> {
+        Self::from_figment(Self::figment(file))
+    }
+
+    pub fn figment(file: Option<&Path>) -> Figment {
+        let mut fig = Figment::from(Serialized::defaults(AppConfig::default()));
+        if let Some(path) = file {
+            fig = fig.merge(Toml::file_exact(path));
+        }
+        fig.merge(Env::prefixed("INVOKER_").split("__"))
+    }
+
+    pub fn from_figment(fig: Figment) -> Result<Self, ConfigError> {
+        let cfg: AppConfig = fig.extract().map_err(|e| ConfigError::Load(Box::new(e)))?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let invalid = |m: &str| Err(ConfigError::Invalid(m.to_owned()));
+        if self.agent.idle_timeout_secs == 0 || self.agent.max_concurrent_inventory == 0 {
+            return invalid(
+                "agent.idle_timeout_secs and agent.max_concurrent_inventory must be positive",
+            );
+        }
+        if self.agent.enabled
+            && self.agent.max_concurrent_inventory as u64
+                >= u64::from(self.database.max_connections)
+        {
+            return invalid(
+                "agent.max_concurrent_inventory must be below database.max_connections",
+            );
+        }
+        if self.agent.release_keys.iter().any(|k| {
+            k.len() != 44
+                || !k.ends_with('=')
+                || !k[..43]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+        }) {
+            return invalid(
+                "agent.release_keys must be base64 Ed25519 public keys (44 characters)",
+            );
+        }
+        if let Some(t) = &self.server.metrics_token
+            && (t.len() < 32 || t.len() > 256 || !t.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return invalid("server.metrics_token must be 32-256 printable ASCII characters");
+        }
+        let sla = self.risk.sla;
+        if sla.critical_days == 0
+            || !(sla.critical_days <= sla.high_days
+                && sla.high_days <= sla.medium_days
+                && sla.medium_days <= sla.low_days
+                && sla.low_days <= 3650)
+        {
+            return invalid(
+                "risk.sla: days must be at least 1, at most 3650 and not decrease from critical to low",
+            );
+        }
+        let n = &self.notifications;
+        if !(1..=50).contains(&n.max_attempts) {
+            return invalid("notifications.max_attempts must be between 1 and 50");
+        }
+        if n.base_backoff_secs == 0 || n.max_backoff_secs < n.base_backoff_secs {
+            return invalid(
+                "notifications.max_backoff_secs must be at least base_backoff_secs (> 0)",
+            );
+        }
+        if !(1..=300).contains(&n.send_timeout_secs) {
+            return invalid("notifications.send_timeout_secs must be between 1 and 300");
+        }
+        if !n.telegram_api_url.starts_with("https://")
+            && !n.telegram_api_url.starts_with("http://127.0.0.1")
+        {
+            return invalid("notifications.telegram_api_url must use https");
+        }
+        if !n.public_url.is_empty()
+            && !n.public_url.starts_with("https://")
+            && !n.public_url.starts_with("http://")
+        {
+            return invalid("notifications.public_url must be an http(s) URL");
+        }
+        let bao = &self.secrets.openbao;
+        if bao.enabled {
+            if !(bao.address.starts_with("https://")
+                || bao.address.starts_with("http://127.0.0.1")
+                || bao.address.starts_with("http://localhost"))
+            {
+                return invalid("secrets.openbao.address must be an https URL");
+            }
+            let token =
+                bao.token.as_deref().is_some_and(|t| !t.is_empty()) || bao.token_file.is_some();
+            let approle =
+                bao.role_id.is_some() && (bao.secret_id.is_some() || bao.secret_id_file.is_some());
+            if token == approle {
+                return invalid(
+                    "secrets.openbao needs either a token (token or token_file) or AppRole (role_id and secret_id or secret_id_file)",
+                );
+            }
+            if bao.mount.is_empty() || bao.path.is_empty() || bao.field.is_empty() {
+                return invalid("secrets.openbao.mount, path and field must be set");
+            }
+            if !(1..=120).contains(&bao.timeout_secs) {
+                return invalid("secrets.openbao.timeout_secs must be between 1 and 120");
+            }
+        }
+        if !(n.epss_alert_threshold > 0.0 && n.epss_alert_threshold <= 1.0) {
+            return invalid("notifications.epss_alert_threshold must be in (0, 1]");
+        }
+        if !(5..=1440).contains(&self.patching.dry_run_deadline_minutes) {
+            return invalid("patching.dry_run_deadline_minutes must be between 5 and 1440");
+        }
+        if self.database.url.is_empty() {
+            return invalid("database.url is required (set INVOKER_DATABASE__URL)");
+        }
+        if !(self.database.url.starts_with("postgres://")
+            || self.database.url.starts_with("postgresql://"))
+        {
+            return invalid("database.url must be a postgres:// URL");
+        }
+        if self.database.max_connections == 0
+            || self.database.min_connections > self.database.max_connections
+        {
+            return invalid("database pool sizes are inconsistent");
+        }
+        if self.auth.session_idle_minutes <= 0 || self.auth.session_absolute_hours <= 0 {
+            return invalid("session lifetimes must be positive");
+        }
+        if self.auth.password_min_length < 12 {
+            return invalid("auth.password_min_length must be at least 12");
+        }
+        if self.auth.login_max_attempts == 0 || self.auth.login_window_secs == 0 {
+            return invalid("login rate limit must be positive");
+        }
+        if self.server.max_body_bytes < 1024 {
+            return invalid("server.max_body_bytes is too small");
+        }
+        if self.agent.enabled {
+            if !self.agent.public_endpoint.starts_with("https://") {
+                return invalid(
+                    "agent.public_endpoint must be an https:// URL when agents are enabled",
+                );
+            }
+            if self.agent.server_names.is_empty() {
+                return invalid("agent.server_names must not be empty");
+            }
+            if !(1..=397).contains(&self.agent.cert_validity_days) {
+                return invalid("agent.cert_validity_days must be between 1 and 397");
+            }
+            if self.agent.max_connections == 0 {
+                return invalid("agent.max_connections must be positive");
+            }
+        }
+        for (name, feed) in [
+            ("kev", &self.intel.kev),
+            ("epss", &self.intel.epss),
+            ("oracle", &self.intel.oracle),
+        ] {
+            if feed.enabled && !feed.url.starts_with("https://") {
+                return Err(ConfigError::Invalid(format!(
+                    "intel.{name}.url must be an https:// URL"
+                )));
+            }
+            if feed.interval_secs < 300 {
+                return Err(ConfigError::Invalid(format!(
+                    "intel.{name}.interval_secs must be at least 300"
+                )));
+            }
+        }
+        let nvd = &self.intel.nvd;
+        if nvd.enabled && !nvd.url.starts_with("https://") {
+            return invalid("intel.nvd.url must be an https:// URL");
+        }
+        if !(1..=2000).contains(&nvd.page_size) || nvd.max_pages_per_run == 0 {
+            return invalid("intel.nvd.page_size must be 1-2000 and max_pages_per_run positive");
+        }
+        if nvd.interval_secs < 900 {
+            return invalid("intel.nvd.interval_secs must be at least 900");
+        }
+        if nvd
+            .api_key
+            .as_deref()
+            .is_some_and(|k| k.len() > 128 || k.chars().any(|c| !c.is_ascii_graphic()))
+        {
+            return invalid("intel.nvd.api_key is malformed");
+        }
+        let osv = &self.intel.osv;
+        if osv.enabled && !osv.url.starts_with("https://") {
+            return invalid("intel.osv.url must be an https:// URL");
+        }
+        if let Some(bad) = osv
+            .ecosystems
+            .iter()
+            .find(|e| !["debian", "ubuntu", "redhat", "rocky", "almalinux"].contains(&e.as_str()))
+        {
+            return Err(ConfigError::Invalid(format!(
+                "intel.osv.ecosystems: unknown `{bad}`"
+            )));
+        }
+        if osv.interval_secs < 900 || osv.max_incremental_records == 0 {
+            return invalid(
+                "intel.osv.interval_secs must be at least 900 and max_incremental_records positive",
+            );
+        }
+        if self.intel.max_attempts == 0 || self.intel.stale_after_intervals == 0 {
+            return invalid("intel.max_attempts and intel.stale_after_intervals must be positive");
+        }
+        if self.retention.interval_secs < 300 {
+            return invalid("retention.interval_secs must be at least 300");
+        }
+        if (1..90).contains(&self.retention.audit_days) {
+            return invalid("retention.audit_days must be 0 (keep) or at least 90");
+        }
+        if self.intel.max_download_bytes < 1024 * 1024 {
+            return invalid("intel.max_download_bytes must be at least 1 MiB");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+// figment's test Jail API returns its large error type; this is test-only.
+#[allow(clippy::result_large_err)]
+mod tests {
+    use super::*;
+    use figment::Jail;
+
+    #[test]
+    fn env_overrides_file_and_defaults() {
+        Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.create_file(
+                "c.toml",
+                r#"
+                [server]
+                bind = "0.0.0.0:9000"
+                [database]
+                url = "postgres://file/db"
+                "#,
+            )?;
+            jail.set_env("INVOKER_DATABASE__URL", "postgres://env/db");
+            jail.set_env("INVOKER_AUTH__SESSION_IDLE_MINUTES", "10");
+            let cfg = AppConfig::load(Some(Path::new("c.toml"))).expect("load");
+            assert_eq!(cfg.server.bind.port(), 9000);
+            assert_eq!(cfg.database.url, "postgres://env/db");
+            assert_eq!(cfg.auth.session_idle_minutes, 10);
+            assert!(cfg.auth.cookie_secure);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn missing_database_url_is_rejected() {
+        Jail::expect_with(|jail| {
+            // CI exports INVOKER_DATABASE__URL; isolate from the outer environment.
+            jail.clear_env();
+            let err = AppConfig::load(None).expect_err("must fail");
+            assert!(err.to_string().contains("database.url"));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn weak_password_policy_is_rejected() {
+        let mut cfg = AppConfig::default();
+        cfg.database.url = "postgres://x/y".into();
+        cfg.auth.password_min_length = 8;
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn agent_channel_requires_https_endpoint() {
+        let mut cfg = AppConfig::default();
+        cfg.database.url = "postgres://x/y".into();
+        cfg.agent.enabled = true;
+        assert!(cfg.validate().is_err());
+        cfg.agent.public_endpoint = "https://patch.example.com:8443".into();
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn intel_feeds_require_https() {
+        let mut cfg = AppConfig::default();
+        cfg.database.url = "postgres://x/y".into();
+        assert!(cfg.validate().is_ok());
+        cfg.intel.kev.url = "http://mirror.local/kev.json".into();
+        assert!(cfg.validate().is_err());
+        cfg.intel.kev.enabled = false;
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn debug_output_redacts_database_url() {
+        let mut cfg = AppConfig::default();
+        cfg.database.url = "postgres://user:secret@host/db".into();
+        cfg.intel.nvd.api_key = Some("nvd-key-secret".into());
+        cfg.secrets.master_key = Some("master-secret".into());
+        cfg.secrets.previous_keys = vec!["old-secret".into()];
+        let out = format!("{cfg:?}");
+        for value in [
+            "user:secret",
+            "nvd-key-secret",
+            "master-secret",
+            "old-secret",
+        ] {
+            assert!(!out.contains(value), "{value} leaked");
+        }
+        assert_eq!(cfg.intel.nvd.request_interval().as_millis(), 600);
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.create_file("c.toml", "[database]\nurl='postgres://a/b'\nbogus=1\n")?;
+            assert!(AppConfig::load(Some(Path::new("c.toml"))).is_err());
+            Ok(())
+        });
+    }
+}

@@ -1,0 +1,68 @@
+[package]
+name = "invoker-api-server"
+description = "Invoker Patch HTTP API server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "invoker-api"
+path = "src/main.rs"
+
+[lib]
+name = "invoker_api"
+path = "src/lib.rs"
+
+[dependencies]
+invoker-agent-protocol.workspace = true
+invoker-audit.workspace = true
+invoker-auth.workspace = true
+invoker-config.workspace = true
+invoker-cve-intelligence.workspace = true
+invoker-database.workspace = true
+invoker-integrations.workspace = true
+invoker-notification.workspace = true
+invoker-observability.workspace = true
+invoker-package-inventory.workspace = true
+invoker-patch-engine.workspace = true
+invoker-pki.workspace = true
+invoker-rbac.workspace = true
+invoker-reporting.workspace = true
+invoker-secrets.workspace = true
+invoker-vulnerability-engine.workspace = true
+
+anyhow.workspace = true
+base64.workspace = true
+axum.workspace = true
+axum-extra.workspace = true
+clap.workspace = true
+getrandom.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+metrics.workspace = true
+metrics-exporter-prometheus.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+tempfile.workspace = true
+ed25519-dalek = "3"
+
+[lints]
+workspace = true

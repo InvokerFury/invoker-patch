@@ -1,0 +1,88 @@
+//! First-run administrator creation (CLI only; there is no unauthenticated
+//! setup endpoint that an attacker could race).
+
+use anyhow::{Context, bail};
+use invoker_audit::{Actor, AuditEvent};
+use invoker_auth::PasswordPolicy;
+use invoker_config::AppConfig;
+use invoker_database::repo::{roles, users};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+pub async fn create_admin(
+    pool: &PgPool,
+    cfg: &AppConfig,
+    username: &str,
+    email: Option<&str>,
+    password: &str,
+) -> anyhow::Result<Uuid> {
+    if let Err(v) = PasswordPolicy::new(cfg.auth.password_min_length).check(password, username) {
+        bail!("password rejected: {v}");
+    }
+    let pw = password.to_owned();
+    let hash = tokio::task::spawn_blocking(move || invoker_auth::password::hash(&pw)).await??;
+    let admin_role = roles::get_by_name(pool, "administrator")
+        .await
+        .context("administrator role missing")?;
+    let mut tx = pool.begin().await?;
+    let user = users::create(
+        &mut tx,
+        &users::NewUser {
+            username,
+            email,
+            display_name: None,
+            password_hash: &hash,
+            must_change_password: false,
+        },
+    )
+    .await?;
+    users::set_roles(&mut tx, user.id, &[admin_role.id], None).await?;
+    invoker_audit::record(
+        &mut *tx,
+        &Actor::system(),
+        &AuditEvent::new("users.bootstrap_admin").target("user", user.id),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(user.id)
+}
+
+/// Re-encrypt every stored credential that is not sealed with the current
+/// key. Fails without changing anything else if a credential cannot be
+/// opened (its key is missing from `previous_keys`).
+pub async fn rotate_secrets(
+    pool: &sqlx::PgPool,
+    secrets: &invoker_secrets::SecretBox,
+    key_id: &str,
+) -> anyhow::Result<usize> {
+    use invoker_database::repo::{channels, integrations};
+    let stale = channels::sealed_with_other_key(pool, key_id).await?;
+    let mut tx = pool.begin().await?;
+    let mut n = 0;
+    for (id, sealed) in stale {
+        let ctx = format!("channel:{id}");
+        let plain = secrets
+            .open(&ctx, &sealed)
+            .map_err(|e| anyhow::anyhow!("channel {id}: {e}"))?;
+        let resealed = secrets
+            .seal(&ctx, &plain)
+            .map_err(|e| anyhow::anyhow!("channel {id}: {e}"))?;
+        if channels::replace_sealed(&mut *tx, id, &sealed, &resealed).await? {
+            n += 1;
+        }
+    }
+    for (id, sealed) in integrations::sealed_with_other_key(pool, key_id).await? {
+        let ctx = format!("integration:{id}");
+        let plain = secrets
+            .open(&ctx, &sealed)
+            .map_err(|e| anyhow::anyhow!("integration {id}: {e}"))?;
+        let resealed = secrets
+            .seal(&ctx, &plain)
+            .map_err(|e| anyhow::anyhow!("integration {id}: {e}"))?;
+        if integrations::replace_sealed(&mut *tx, id, &sealed, &resealed).await? {
+            n += 1;
+        }
+    }
+    tx.commit().await?;
+    Ok(n)
+}

@@ -1,0 +1,21 @@
+[Unit]
+Description=Invoker Patch agent rollback after a failed self-update
+Documentation=https://github.com/InvokerFury/invoker-patch/blob/develop/docs/operations/agent-updates.md
+# Started by invoker-agent.service's OnFailure= (crash loop after an update)
+# or by the agent itself when a new version did not reach the server in
+# time. It runs the previous, known-good binary, which restores itself only
+# if an update is pending (/var/lib/invoker-agent/update.json) and then
+# starts the agent service again. Without a pending update it does nothing.
+ConditionPathExists=/usr/local/bin/invoker-agent.previous
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/invoker-agent.previous --config /etc/invoker-agent/agent.toml rollback
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictRealtime=yes
+LockPersonality=yes
+UMask=0022

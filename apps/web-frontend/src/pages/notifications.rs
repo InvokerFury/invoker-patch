@@ -1,0 +1,913 @@
+//! Notifications: the alert feed, channels (Telegram, email), alert rules
+//! and delivery history. The server enforces every permission; the UI only
+//! hides actions the user cannot take. Channel credentials are write-only:
+//! the server never sends them back, only a masked hint.
+
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_router::components::A;
+use leptos_router::hooks::use_query_map;
+use serde_json::{Value, json};
+
+use crate::api;
+use crate::app::{ErrorBanner, use_session};
+use crate::components::{
+    ConfirmDialog, DataTable, DetailPanel, FilterCheck, FilterDropdown, Icon, Pager, SearchInput,
+    StatCard, ago, alert_href, badge, capital, humanize, kev_badge, options, severity_badge,
+    stat_skeletons, table_rows, thousands, use_shell, use_toasts,
+};
+use crate::pages::short_time;
+use crate::types::{
+    AlertEvent, AlertKind, AlertRule, Channel, Delivery, HostGroup, Page, TestResult,
+};
+
+const PAGE: i64 = 25;
+const SEVERITIES: [&str; 5] = ["info", "low", "medium", "high", "critical"];
+
+#[component]
+fn SubNav(subtitle: &'static str, #[prop(optional)] children: Option<Children>) -> impl IntoView {
+    let session = use_session();
+    view! {
+        <div class="page-head">
+            <div><h1>"Notifications"</h1><p>{subtitle}</p></div>
+            {children.map(|c| view! { <div class="page-actions">{c()}</div> })}
+        </div>
+        <nav class="tabs" aria-label="Notifications">
+            <A href="/notifications" exact=true attr:class="tab">"Alerts"</A>
+            <A href="/notifications/channels" attr:class="tab">"Channels"</A>
+            <A href="/notifications/rules" attr:class="tab">"Alert rules"</A>
+            <Show when=move || session.can("notifications.read")>
+                <A href="/notifications/deliveries" attr:class="tab">"Delivery history"</A>
+            </Show>
+        </nav>
+    }
+}
+
+/// An alert kind such as `host.end_of_life` in words.
+fn kind_label(kind: &str) -> String {
+    capital(&humanize(kind).replace('.', ": "))
+        .replace("kev", "KEV")
+        .replace("epss", "EPSS")
+        .replace("sla", "SLA")
+}
+
+fn alert_state(a: &AlertEvent) -> AnyView {
+    if a.recovery_of.is_some() {
+        badge("badge ok", "Recovery")
+    } else {
+        match a.state.as_str() {
+            "open" => badge("badge warn", "Open"),
+            "acknowledged" => badge("badge info", "Acknowledged"),
+            "resolved" => badge("badge ok", "Resolved"),
+            other => badge("badge", capital(&humanize(other))),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ alerts
+
+#[component]
+pub fn AlertsPage() -> impl IntoView {
+    let session = use_session();
+    let shell = use_shell();
+    let toasts = use_toasts();
+    let query = use_query_map();
+    let state = RwSignal::new("open".to_owned());
+    let min = RwSignal::new(String::new());
+    let category = RwSignal::new(String::new());
+    let search = RwSignal::new(String::new());
+    let unread = RwSignal::new(false);
+    let offset = RwSignal::new(0i64);
+    let reload = RwSignal::new(0u32);
+    let panel = RwSignal::new(false);
+    let chosen = RwSignal::new(None::<AlertEvent>);
+    Effect::new(move || {
+        query.with(|q| {
+            let get = |k: &str| q.get(k).unwrap_or_default();
+            unread.set(get("unread") == "1");
+            category.set(get("category"));
+            min.set(get("severity"));
+            state.set(if unread.get_untracked() {
+                String::new()
+            } else {
+                "open".into()
+            });
+            offset.set(0);
+        });
+    });
+    let loaded = LocalResource::new(move || {
+        reload.track();
+        let mut url = format!("/alerts?limit={PAGE}&offset={}", offset.get());
+        for (k, v) in [
+            ("state", state.get()),
+            ("min_severity", min.get()),
+            ("category", category.get()),
+            ("search", search.get()),
+        ] {
+            if !v.trim().is_empty() {
+                url.push_str(&format!("&{k}={}", api::enc(v.trim())));
+            }
+        }
+        if unread.get() {
+            url.push_str("&unread=true");
+        }
+        async move { api::get::<Page<AlertEvent>>(&url).await }
+    });
+    // Redraw only when the list changed.
+    let alerts = Memo::new(move |_| loaded.get());
+    let refresh = move || {
+        reload.update(|n| *n += 1);
+        shell.refresh_alerts();
+    };
+    // Live view: refresh every 30 seconds.
+    if let Ok(h) = set_interval_with_handle(
+        move || reload.update(|n| *n += 1),
+        std::time::Duration::from_secs(30),
+    ) {
+        on_cleanup(move || h.clear());
+    }
+    let can_ack = move || session.can("vulnerabilities.triage") || session.can("patches.execute");
+    let ack = move |id: i64| {
+        spawn_local(async move {
+            match api::send::<(), ()>("POST", &format!("/alerts/{id}/acknowledge"), None).await {
+                Ok(()) => {
+                    toasts.ok("Acknowledged. Escalation stops.");
+                    panel.set(false);
+                    refresh();
+                }
+                Err(e) => toasts.error(e.message),
+            }
+        });
+    };
+    let mark_read = move |id: i64| {
+        spawn_local(async move {
+            match api::send::<(), ()>("POST", &format!("/alerts/{id}/read"), None).await {
+                Ok(()) => refresh(),
+                Err(e) => toasts.error(e.message),
+            }
+        });
+    };
+    let show = move |a: AlertEvent| {
+        if !a.read {
+            mark_read(a.id);
+        }
+        chosen.set(Some(a));
+        panel.set(true);
+    };
+    let read_all = move |_| {
+        spawn_local(async move {
+            // The newest alert of all, not of the filtered page.
+            let newest = api::get::<Page<AlertEvent>>("/alerts?limit=1").await;
+            let id = match newest {
+                Ok(p) => p.items.first().map(|a| a.id),
+                Err(e) => return toasts.error(e.message),
+            };
+            let Some(id) = id else { return };
+            match api::post::<(), _>("/alerts/read-all", &json!({"through_id": id})).await {
+                Ok(()) => {
+                    toasts.ok("All alerts marked as read.");
+                    refresh();
+                }
+                Err(e) => toasts.error(e.message),
+            }
+        });
+    };
+    let none_unread = move || shell.alerts.get().is_none_or(|a| a.unread == 0);
+    let total = Signal::derive(move || alerts.get().and_then(Result::ok).map_or(0, |p| p.total));
+
+    view! {
+        <SubNav subtitle="Every alert the platform raised, whether or not a rule sent it. A problem stays open until it is resolved.">
+            <button type="button" class="ghost" disabled=none_unread on:click=read_all><Icon name="check" class="icon sm"/>"Mark all as read"</button>
+        </SubNav>
+        {move || match shell.alerts.get() {
+            None => stat_skeletons(6),
+            Some(a) => {
+                let card = |icon, label: &str, n: i64, tone: &'static str, hint: &str, q: &str| view! {
+                    <StatCard icon=icon label=label value=Some(thousands(n)) tone={if n > 0 { tone } else { "" }}
+                        hint=hint href=format!("/notifications?{q}")/>
+                };
+                view! {
+                    <div class="tiles">
+                        {card("bell", "Unread", a.unread, "accent", "For you", "unread=1")}
+                        {card("alert", "Open", a.open, "warn", "All severities", "")}
+                        {card("shield-alert", "Critical", a.critical, "bad", "Open", "severity=critical")}
+                        {card("bug", "Vulnerability alerts", a.vulnerability, "high", "Open", "category=vulnerability")}
+                        {card("wrench", "Patch alerts", a.patch, "info", "Open", "category=patch")}
+                        {card("server", "Host and agent alerts", a.host, "info", "Open", "category=host")}
+                    </div>
+                }.into_any()
+            }
+        }}
+        <div class="toolbar">
+            <SearchInput value=search offset=offset placeholder="Search alerts"/>
+            <FilterDropdown label="Category" value=category offset=offset options=options(&[
+                ("", "All categories"), ("vulnerability", "Vulnerabilities"), ("patch", "Patch jobs"), ("host", "Hosts and agents")])/>
+            <FilterDropdown label="Lowest severity" value=min offset=offset options=options(&[
+                ("", "Any severity"), ("critical", "Critical"), ("high", "High and above"), ("medium", "Medium and above"), ("low", "Low and above")])/>
+            <FilterDropdown label="State" value=state offset=offset options=options(&[
+                ("open", "Open"), ("acknowledged", "Acknowledged"), ("resolved", "Resolved and one-off"), ("", "Any state")])/>
+            <FilterCheck label="Unread only" value=unread offset=offset/>
+        </div>
+        <DataTable label="Alerts" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
+            <thead><tr>
+                <th scope="col">"Severity"</th><th scope="col">"Alert"</th><th scope="col" class="hide-md">"Category"</th>
+                <th scope="col">"State"</th><th scope="col">"Raised"</th><th scope="col"><span class="sr-only">"Actions"</span></th>
+            </tr></thead>
+            <tbody>
+                {move || table_rows(alerts.get().map(|r| r.map(|p| p.items)), 6, "No alerts match.", move |a| {
+                    let open = a.state == "open" && a.recovery_of.is_none();
+                    let (id, read) = (a.id, a.read);
+                    let sv = StoredValue::new(a.clone());
+                    view! {
+                        <tr class=if read { "" } else { "unread" }>
+                            <td class="nowrap"><span class=if read { "unread-dot read" } else { "unread-dot" }>{(!read).then(|| view! { <span class="sr-only">"Unread"</span> })}</span>
+                                {severity_badge(Some(&a.severity))}{a.kev.then(|| view! { " "{kev_badge()} })}</td>
+                            <td><button type="button" class="link title" on:click=move |_| show(sv.get_value())>{a.title.clone()}</button>
+                                <div class="muted small clip2">{a.summary.clone()}</div></td>
+                            <td class="hide-md">{kind_label(&a.kind)}</td>
+                            <td>{alert_state(&a)}</td>
+                            <td class="nowrap">{ago(Some(&a.created_at))}</td>
+                            <td class="right nowrap">
+                                {(open && can_ack()).then(|| view! { <button type="button" class="ghost small" on:click=move |_| ack(id)>"Acknowledge"</button> })}
+                            </td>
+                        </tr>
+                    }
+                })}
+            </tbody>
+        </DataTable>
+        <DetailPanel open=panel title=Signal::derive(move || chosen.with(|c| c.as_ref().map(|a| a.title.clone()).unwrap_or_default()))>
+            {move || chosen.get().map(|a| {
+                let id = a.id;
+                let open = a.state == "open" && a.recovery_of.is_none();
+                let href = alert_href(&a);
+                let about = match (&a.patch_job_id, &a.hostname, &a.cve_id) {
+                    (Some(_), _, _) => Some("Open patch job".to_owned()),
+                    (_, Some(h), _) => Some(format!("Open {h}")),
+                    (_, _, Some(c)) => Some(format!("Open {c}")),
+                    _ => None,
+                };
+                view! {
+                    <p>{severity_badge(Some(&a.severity))}" "{alert_state(&a)}{a.kev.then(|| view! { " "{kev_badge()} })}</p>
+                    <p>{a.summary.clone()}</p>
+                    <dl>
+                        <dt>"Category"</dt><dd>{kind_label(&a.kind)}</dd>
+                        <dt>"Raised"</dt><dd>{ago(Some(&a.created_at))}{(a.occurrences > 1).then(|| format!(", seen {} times", a.occurrences))}</dd>
+                        {a.hostname.clone().map(|h| view! { <dt>"Host"</dt><dd>{h}</dd> })}
+                        {a.cve_id.clone().map(|c| view! { <dt>"CVE"</dt><dd><a href=format!("/cves/{c}")>{c.clone()}</a></dd> })}
+                        {a.acknowledged_at.clone().map(|t| view! { <dt>"Acknowledged"</dt><dd>{ago(Some(&t))}{a.acknowledged_by_name.clone().map(|n| format!(" by {n}"))}</dd> })}
+                        {a.escalated_at.clone().map(|t| view! { <dt>"Escalated"</dt><dd>{ago(Some(&t))}</dd> })}
+                        <dt>"Messages"</dt><dd>{format!("{} sent", a.deliveries_sent)}
+                            {(a.deliveries_failed > 0).then(|| view! { " "{badge("badge bad", format!("{} failed", a.deliveries_failed))} })}</dd>
+                    </dl>
+                    <div class="page-actions section-title">
+                        {(open && can_ack()).then(|| view! { <button type="button" on:click=move |_| ack(id)>"Acknowledge"</button> })}
+                        {about.map(|t| view! { <a class="button" href=href>{t}</a> })}
+                    </div>
+                }
+            })}
+        </DetailPanel>
+    }
+}
+
+// ------------------------------------------------------------------ channels
+
+#[component]
+pub fn ChannelsPage() -> impl IntoView {
+    let session = use_session();
+    let toasts = use_toasts();
+    let err = RwSignal::new(None::<String>);
+    let form = RwSignal::new(false);
+    let deleting = RwSignal::new(false);
+    let doomed = RwSignal::new((String::new(), String::new()));
+    let reload = RwSignal::new(0u32);
+    let channels = LocalResource::new(move || {
+        reload.track();
+        async { api::get::<Vec<Channel>>("/notification-channels").await }
+    });
+    // Form (create, or edit when `editing` is set).
+    let editing = RwSignal::new(None::<Channel>);
+    let kind = RwSignal::new("telegram".to_owned());
+    let name = RwSignal::new(String::new());
+    let enabled = RwSignal::new(true);
+    let secret = RwSignal::new(String::new());
+    let chat = RwSignal::new(String::new());
+    let thread = RwSignal::new(String::new());
+    let host = RwSignal::new(String::new());
+    let port = RwSignal::new("587".to_owned());
+    let tls = RwSignal::new("starttls".to_owned());
+    let user = RwSignal::new(String::new());
+    let from = RwSignal::new(String::new());
+    let to = RwSignal::new(String::new());
+
+    let reset = move || {
+        editing.set(None);
+        name.set(String::new());
+        enabled.set(true);
+        secret.set(String::new());
+        chat.set(String::new());
+        thread.set(String::new());
+        host.set(String::new());
+        port.set("587".into());
+        tls.set("starttls".into());
+        user.set(String::new());
+        from.set(String::new());
+        to.set(String::new());
+    };
+    let edit = move |c: Channel| {
+        let s = &c.settings;
+        kind.set(c.kind.clone());
+        name.set(c.name.clone());
+        enabled.set(c.enabled);
+        secret.set(String::new());
+        chat.set(s["chat_id"].as_str().unwrap_or_default().to_owned());
+        thread.set(
+            s["message_thread_id"]
+                .as_i64()
+                .map(|t| t.to_string())
+                .unwrap_or_default(),
+        );
+        host.set(s["host"].as_str().unwrap_or_default().to_owned());
+        port.set(
+            s["port"]
+                .as_u64()
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "587".into()),
+        );
+        tls.set(s["tls"].as_str().unwrap_or("starttls").to_owned());
+        user.set(s["username"].as_str().unwrap_or_default().to_owned());
+        from.set(s["from"].as_str().unwrap_or_default().to_owned());
+        let recipients: Vec<&str> = s["to"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        to.set(recipients.join(", "));
+        err.set(None);
+        editing.set(Some(c));
+        form.set(true);
+    };
+
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        err.set(None);
+        let settings = if kind.get() == "telegram" {
+            let t = thread.get();
+            let t = t.trim();
+            let thread_id = if t.is_empty() {
+                Value::Null
+            } else if let Ok(n) = t.parse::<i64>() {
+                json!(n)
+            } else {
+                err.set(Some("The topic id must be a number.".into()));
+                return;
+            };
+            json!({"kind": "telegram", "chat_id": chat.get().trim(), "message_thread_id": thread_id})
+        } else {
+            let Ok(p) = port.get().trim().parse::<u16>() else {
+                err.set(Some("The port must be a number.".into()));
+                return;
+            };
+            let u = user.get();
+            let recipients: Vec<String> = to
+                .get()
+                .split([',', ';', ' ', '\n'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            json!({"kind": "email", "host": host.get().trim(), "port": p, "tls": tls.get(),
+                "username": if u.trim().is_empty() { Value::Null } else { json!(u.trim()) },
+                "from": from.get().trim(), "to": recipients})
+        };
+        let s = secret.get();
+        let mut body =
+            json!({"name": name.get().trim(), "enabled": enabled.get(), "settings": settings});
+        if !s.is_empty() {
+            body["secret"] = json!(s);
+        }
+        let current = editing.get();
+        spawn_local(async move {
+            let res = match &current {
+                Some(c) => {
+                    api::send::<Channel, _>(
+                        "PUT",
+                        &format!("/notification-channels/{}", api::enc(&c.id)),
+                        Some(&body),
+                    )
+                    .await
+                }
+                None => api::post::<Channel, _>("/notification-channels", &body).await,
+            };
+            match res {
+                Ok(c) => {
+                    toasts.ok(format!("Saved {}. Use Test to check it.", c.name));
+                    form.set(false);
+                    reset();
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => err.set(Some(e.message)),
+            }
+        });
+    };
+    let test = move |id: String| {
+        toasts.ok("Sending a test message.");
+        spawn_local(async move {
+            match api::send::<TestResult, ()>(
+                "POST",
+                &format!("/notification-channels/{}/test", api::enc(&id)),
+                None,
+            )
+            .await
+            {
+                Ok(r) if r.sent => toasts.ok("Test message sent."),
+                Ok(r) => toasts.error(format!("Test failed: {}", r.error.unwrap_or_default())),
+                Err(e) => toasts.error(e.message),
+            }
+            reload.update(|n| *n += 1);
+        });
+    };
+    let remove = move |id: String| {
+        spawn_local(async move {
+            match api::delete(&format!("/notification-channels/{}", api::enc(&id))).await {
+                Ok(()) => {
+                    toasts.ok("Channel deleted.");
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => toasts.error(e.message),
+            }
+        });
+    };
+    let can_write = move || session.can("notifications.write");
+    let is_tg = move || kind.get() == "telegram";
+    let secret_label = move || {
+        let what = if is_tg() {
+            "Bot token"
+        } else {
+            "SMTP password"
+        };
+        match editing.get() {
+            Some(c) if c.has_secret => format!(
+                "{what} (stored: {}; leave empty to keep)",
+                c.secret_hint.unwrap_or_default()
+            ),
+            _ => what.to_owned(),
+        }
+    };
+
+    view! {
+        <SubNav subtitle="Where alerts are sent. Credentials are encrypted on the server and never shown again.">
+            <Show when=can_write>
+                <button type="button" on:click=move |_| { reset(); err.set(None); form.set(true); }><Icon name="plus" class="icon sm"/>"New channel"</button>
+            </Show>
+        </SubNav>
+        <DataTable label="Channels">
+            <thead><tr><th scope="col">"Channel"</th><th scope="col">"Sends to"</th>
+                <th scope="col" class="hide-md">"Credential"</th><th scope="col">"Last result"</th><th scope="col">"Queue"</th>
+                <th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
+            <tbody>
+                {move || table_rows(channels.get(), 6, "No channels yet. Alerts are recorded here but not sent anywhere.", move |c| {
+                    let id = c.id.clone();
+                    let which = (c.id.clone(), c.name.clone());
+                    let c2 = c.clone();
+                    let telegram = c.kind == "telegram";
+                    let last = match (&c.last_success_at, &c.last_failure_at) {
+                        (_, Some(f)) if c.last_success_at.as_ref().is_none_or(|s| s < f) => view! {
+                            {badge("badge bad", "Failing")}
+                            <div class="error small">{c.last_error.clone().unwrap_or_default()}</div>
+                        }.into_any(),
+                        (Some(s), _) => view! { {badge("badge ok", "Sent")}" "<span class="muted small">{ago(Some(s))}</span> }.into_any(),
+                        _ => view! { <span class="muted">"Not used yet"</span> }.into_any(),
+                    };
+                    view! {
+                        <tr>
+                            <td><div class="person"><span class="avatar" aria-hidden="true"><Icon name={if telegram { "send" } else { "mail" }} class="icon sm"/></span>
+                                <div><strong>{c.name.clone()}</strong>{(!c.enabled).then(|| view! { " "{badge("badge", "Disabled")} })}
+                                    <div class="muted small">{if telegram { "Telegram" } else { "Email (SMTP)" }}</div></div></div></td>
+                            <td class="desc">{c.target()}</td>
+                            <td class="hide-md">{c.secret_hint.clone().unwrap_or_else(|| "None".into())}</td>
+                            <td>{last}</td>
+                            <td class="nowrap">{format!("{} waiting", c.pending)}
+                                {(c.dead > 0).then(|| view! { " "<a href="/notifications/deliveries">{badge("badge bad", format!("{} not delivered", c.dead))}</a> })}</td>
+                            <td class="right"><div class="row-actions">{can_write().then(|| view! {
+                                <button type="button" class="ghost small" on:click=move |_| test(id.clone())>"Test"</button>
+                                <button type="button" class="ghost small" on:click=move |_| edit(c2.clone())>"Edit"</button>
+                                <button type="button" class="ghost small" on:click=move |_| { doomed.set(which.clone()); deleting.set(true); }>"Delete"</button>
+                            })}</div></td>
+                        </tr>
+                    }
+                })}
+            </tbody>
+        </DataTable>
+        <ConfirmDialog open=deleting title="Delete this channel?" confirm="Delete channel" danger=true
+            on_confirm=move |()| remove(doomed.get_untracked().0)>
+            <p>{move || doomed.get().1}" stops receiving alerts, and its stored credential is removed."</p>
+        </ConfirmDialog>
+        <DetailPanel open=form title=Signal::derive(move || if editing.get().is_some() { "Edit channel".to_owned() } else { "New channel".to_owned() })>
+            <ErrorBanner err=err/>
+                <form on:submit=submit class="form-grid" autocomplete="off">
+                    <label>"Kind"
+                        <select prop:value=move || kind.get() disabled=move || editing.get().is_some()
+                            on:change=move |e| kind.set(event_target_value(&e))>
+                            <option value="telegram">"Telegram"</option>
+                            <option value="email">"Email (SMTP)"</option>
+                        </select>
+                    </label>
+                    <label>"Name" <input required maxlength="100" placeholder="SecOps on-call"
+                        prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/></label>
+                    <Show when=is_tg fallback=move || view! {
+                        <div class="form-row">
+                            <label>"SMTP server" <input required placeholder="smtp.example.com" prop:value=move || host.get()
+                                on:input=move |e| host.set(event_target_value(&e))/></label>
+                            <label>"Port" <input type="number" min="1" max="65535" required prop:value=move || port.get()
+                                on:input=move |e| port.set(event_target_value(&e))/></label>
+                            <label>"Security"
+                                <select prop:value=move || tls.get() on:change=move |e| tls.set(event_target_value(&e))>
+                                    <option value="starttls">"STARTTLS"</option>
+                                    <option value="tls">"TLS"</option>
+                                    <option value="none">"None (localhost relay only)"</option>
+                                </select>
+                            </label>
+                        </div>
+                        <label>"Username (optional)" <input prop:value=move || user.get()
+                            on:input=move |e| user.set(event_target_value(&e))/></label>
+                        <label>"From" <input type="email" required placeholder="patch@example.com" prop:value=move || from.get()
+                            on:input=move |e| from.set(event_target_value(&e))/></label>
+                        <label>"To (comma-separated)" <input required placeholder="secops@example.com" prop:value=move || to.get()
+                            on:input=move |e| to.set(event_target_value(&e))/></label>
+                    }>
+                        <label>"Chat id" <input required placeholder="-1001234567890 or @channel" prop:value=move || chat.get()
+                            on:input=move |e| chat.set(event_target_value(&e))/></label>
+                        <label>"Topic id (optional)" <input inputmode="numeric" prop:value=move || thread.get()
+                            on:input=move |e| thread.set(event_target_value(&e))/></label>
+                    </Show>
+                    <label>{secret_label}
+                        <input type="password" autocomplete="new-password" prop:value=move || secret.get()
+                            on:input=move |e| secret.set(event_target_value(&e))/></label>
+                    <label class="check"><input type="checkbox" prop:checked=move || enabled.get()
+                        on:change=move |e| enabled.set(event_target_checked(&e))/>"Enabled"</label>
+                    <div><button type="submit">{move || if editing.get().is_some() { "Save changes" } else { "Create channel" }}</button></div>
+                </form>
+        </DetailPanel>
+    }
+}
+
+// ------------------------------------------------------------------ rules
+
+#[component]
+pub fn RulesPage() -> impl IntoView {
+    let session = use_session();
+    let toasts = use_toasts();
+    let err = RwSignal::new(None::<String>);
+    let form = RwSignal::new(false);
+    let deleting = RwSignal::new(false);
+    let doomed = RwSignal::new((String::new(), String::new()));
+    let reload = RwSignal::new(0u32);
+    let rules = LocalResource::new(move || {
+        reload.track();
+        async { api::get::<Vec<AlertRule>>("/alert-rules").await }
+    });
+    let channels = LocalResource::new(move || {
+        reload.track();
+        async {
+            api::get::<Vec<Channel>>("/notification-channels")
+                .await
+                .unwrap_or_default()
+        }
+    });
+    let host_groups = LocalResource::new(|| async {
+        api::get::<Vec<HostGroup>>("/host-groups")
+            .await
+            .unwrap_or_default()
+    });
+    let kinds = LocalResource::new(|| async {
+        api::get::<Vec<AlertKind>>("/alert-kinds")
+            .await
+            .unwrap_or_default()
+    });
+    let channel_name = move |id: &str| {
+        channels
+            .get()
+            .and_then(|cs| cs.iter().find(|c| c.id == id).map(|c| c.name.clone()))
+            .unwrap_or_else(|| id.chars().take(8).collect())
+    };
+
+    let name = RwSignal::new(String::new());
+    let sel_kinds = RwSignal::new(Vec::<String>::new());
+    let min = RwSignal::new("high".to_owned());
+    let crit = RwSignal::new(Vec::<String>::new());
+    let sel_groups = RwSignal::new(Vec::<String>::new());
+    let envs = RwSignal::new(String::new());
+    let kev_only = RwSignal::new(false);
+    let sel_channels = RwSignal::new(Vec::<String>::new());
+    let recovery = RwSignal::new(true);
+    let escalate = RwSignal::new(String::new());
+    let esc_channels = RwSignal::new(Vec::<String>::new());
+
+    let toggle = |sig: RwSignal<Vec<String>>, v: String| {
+        sig.update(|xs| {
+            if let Some(i) = xs.iter().position(|x| *x == v) {
+                xs.remove(i);
+            } else {
+                xs.push(v);
+            }
+        })
+    };
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        err.set(None);
+        let esc = escalate.get();
+        let esc = esc.trim();
+        let minutes = if esc.is_empty() {
+            Value::Null
+        } else if let Ok(m) = esc.parse::<i32>() {
+            json!(m)
+        } else {
+            err.set(Some("Escalation delay must be a number of minutes.".into()));
+            return;
+        };
+        let environments: Vec<String> = envs
+            .get()
+            .split(',')
+            .map(|e| e.trim().to_lowercase())
+            .filter(|e| !e.is_empty())
+            .collect();
+        let body = json!({
+            "name": name.get().trim(), "event_kinds": sel_kinds.get(), "min_severity": min.get(),
+            "criticalities": crit.get(), "group_ids": sel_groups.get(), "environments": environments,
+            "kev_only": kev_only.get(), "channel_ids": sel_channels.get(),
+            "notify_recovery": recovery.get(), "escalate_after_minutes": minutes,
+            "escalation_channel_ids": if minutes.is_null() { vec![] } else { esc_channels.get() },
+        });
+        spawn_local(async move {
+            match api::post::<AlertRule, _>("/alert-rules", &body).await {
+                Ok(_) => {
+                    toasts.ok("Rule created.");
+                    form.set(false);
+                    name.set(String::new());
+                    sel_kinds.set(vec![]);
+                    sel_channels.set(vec![]);
+                    sel_groups.set(vec![]);
+                    envs.set(String::new());
+                    escalate.set(String::new());
+                    esc_channels.set(vec![]);
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => err.set(Some(e.message)),
+            }
+        });
+    };
+    let mute = move |r: AlertRule, hours: Option<i64>| {
+        let until = hours.map(|h| {
+            let ms = js_sys::Date::now() + (h as f64) * 3_600_000.0;
+            String::from(js_sys::Date::new(&ms.into()).to_iso_string())
+        });
+        let body = r.body_with_mute(until);
+        spawn_local(async move {
+            match api::send::<AlertRule, _>(
+                "PUT",
+                &format!("/alert-rules/{}", api::enc(&r.id)),
+                Some(&body),
+            )
+            .await
+            {
+                Ok(_) => {
+                    toasts.ok(if hours.is_some() {
+                        "Muted for 4 hours. Alerts are still recorded."
+                    } else {
+                        "Rule is active again."
+                    });
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => toasts.error(e.message),
+            }
+        });
+    };
+    let remove = move |id: String| {
+        spawn_local(async move {
+            match api::delete(&format!("/alert-rules/{}", api::enc(&id))).await {
+                Ok(()) => {
+                    toasts.ok("Rule deleted.");
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => toasts.error(e.message),
+            }
+        });
+    };
+    let can_write = move || session.can("notifications.write");
+    let channel_boxes = move |sig: RwSignal<Vec<String>>| {
+        move || {
+            channels
+                .get()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| {
+                    let (v1, v2) = (c.id.clone(), c.id.clone());
+                    view! {
+                        <label class="check"><input type="checkbox"
+                            prop:checked=move || sig.with(|xs| xs.contains(&v1))
+                            on:change=move |_| toggle(sig, v2.clone())/>{c.name.clone()}</label>
+                    }
+                })
+                .collect_view()
+        }
+    };
+
+    view! {
+        <SubNav subtitle="A rule sends matching alerts to its channels. An alert that matches several rules reaches each channel once.">
+            <Show when=can_write>
+                <button type="button" on:click=move |_| { err.set(None); form.set(true); }><Icon name="plus" class="icon sm"/>"New rule"</button>
+            </Show>
+        </SubNav>
+        <DataTable label="Alert rules">
+            <thead><tr><th scope="col">"Rule"</th><th scope="col">"Sends"</th><th scope="col">"To"</th>
+                <th scope="col" class="hide-md">"Escalation"</th><th scope="col">"State"</th>
+                <th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
+            <tbody>
+                {move || table_rows(rules.get(), 6, "No rules yet. Alerts are recorded but not sent.", move |r| {
+                    let group_label = {
+                        let all = host_groups.get().unwrap_or_default();
+                        r.group_ids.iter().map(|id| all.iter().find(|g| &g.id == id)
+                            .map(|g| g.name.clone()).unwrap_or_else(|| id.chars().take(8).collect()))
+                            .collect::<Vec<_>>().join(", ")
+                    };
+                    let kinds = if r.event_kinds.is_empty() { "All alert kinds".to_owned() }
+                        else { r.event_kinds.iter().map(|k| kind_label(k)).collect::<Vec<_>>().join(", ") };
+                    let mut limits = vec![format!("{} and above", capital(&r.min_severity))];
+                    if r.kev_only { limits.push("KEV only".into()); }
+                    if !r.criticalities.is_empty() { limits.push(format!("{} criticality hosts", r.criticalities.join(", "))); }
+                    if !r.group_ids.is_empty() { limits.push(format!("Groups {group_label}")); }
+                    if !r.environments.is_empty() { limits.push(format!("Environments {}", r.environments.join(", "))); }
+                    let names = |ids: &[String]| ids.iter().map(|c| channel_name(c)).collect::<Vec<_>>().join(", ");
+                    let to = names(&r.channel_ids);
+                    let esc = r.escalate_after_minutes.map(|m| format!("After {m} minutes to {}", names(&r.escalation_channel_ids)));
+                    let now = String::from(js_sys::Date::new_0().to_iso_string());
+                    let muted = r.muted_until.clone().filter(|m| *m > now);
+                    let is_muted = muted.is_some();
+                    let r1 = r.clone();
+                    let which = (r.id.clone(), r.name.clone());
+                    view! {
+                        <tr>
+                            <td><strong>{r.name.clone()}</strong></td>
+                            <td class="desc">{kinds}<div class="tags">{limits.into_iter().map(|l| view! { <span class="tag">{l}</span> }).collect_view()}</div></td>
+                            <td>{to}</td>
+                            <td class="hide-md">{esc.unwrap_or_else(|| "None".into())}</td>
+                            <td>{match &muted {
+                                Some(m) => badge("badge warn", format!("Muted until {} UTC", short_time(m))),
+                                None if !r.enabled => badge("badge", "Disabled"),
+                                None => badge("badge ok", "Active"),
+                            }}</td>
+                            <td class="right"><div class="row-actions">{can_write().then(|| view! {
+                                <button type="button" class="ghost small" on:click=move |_| mute(r1.clone(), (!is_muted).then_some(4))>{if is_muted { "Unmute" } else { "Mute 4 h" }}</button>
+                                <button type="button" class="ghost small" on:click=move |_| { doomed.set(which.clone()); deleting.set(true); }>"Delete"</button>
+                            })}</div></td>
+                        </tr>
+                    }
+                })}
+            </tbody>
+        </DataTable>
+        <ConfirmDialog open=deleting title="Delete this rule?" confirm="Delete rule" danger=true
+            on_confirm=move |()| remove(doomed.get_untracked().0)>
+            <p>{move || doomed.get().1}" no longer sends alerts. Alerts are still recorded."</p>
+        </ConfirmDialog>
+        <DetailPanel open=form title="New alert rule">
+            <ErrorBanner err=err/>
+                <form on:submit=submit class="form-grid">
+                    <label>"Name" <input required maxlength="100" placeholder="Critical and KEV to SecOps"
+                        prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/></label>
+                    <label>"Lowest severity sent"
+                        <FilterDropdown label="Lowest severity sent" value=min options={SEVERITIES.iter().map(|s| ((*s).to_owned(), capital(s))).collect::<Vec<_>>()}/>
+                    </label>
+                    <fieldset>
+                        <legend>"Alert kinds (none ticked: all)"</legend>
+                        {move || kinds.get().unwrap_or_default().into_iter().map(|k| {
+                            let (v1, v2) = (k.kind.clone(), k.kind.clone());
+                            view! {
+                                <label class="check" title=k.description.clone()><input type="checkbox"
+                                    prop:checked=move || sel_kinds.with(|xs| xs.contains(&v1))
+                                    on:change=move |_| toggle(sel_kinds, v2.clone())/>{kind_label(&k.kind)}</label>
+                            }
+                        }).collect_view()}
+                    </fieldset>
+                    <fieldset>
+                        <legend>"Host criticality (none ticked: any)"</legend>
+                        {["critical", "high", "medium", "low"].into_iter().map(|c| view! {
+                            <label class="check"><input type="checkbox"
+                                prop:checked=move || crit.with(|xs| xs.iter().any(|x| x == c))
+                                on:change=move |_| toggle(crit, c.to_owned())/>{capital(c)}</label>
+                        }).collect_view()}
+                    </fieldset>
+                    <fieldset>
+                        <legend>"Host groups (none ticked: any)"</legend>
+                        {move || host_groups.get().unwrap_or_default().into_iter().map(|g| {
+                            let (v1, v2) = (g.id.clone(), g.id.clone());
+                            view! {
+                                <label class="check"><input type="checkbox"
+                                    prop:checked=move || sel_groups.with(|xs| xs.contains(&v1))
+                                    on:change=move |_| toggle(sel_groups, v2.clone())/>{g.name.clone()}</label>
+                            }
+                        }).collect_view()}
+                    </fieldset>
+                    <label>"Environments (comma-separated, empty: any)"
+                        <input maxlength="200" placeholder="production, staging"
+                            prop:value=move || envs.get() on:input=move |e| envs.set(event_target_value(&e))/></label>
+                    <label class="check"><input type="checkbox" prop:checked=move || kev_only.get()
+                        on:change=move |e| kev_only.set(event_target_checked(&e))/>"Only CISA KEV vulnerabilities"</label>
+                    <fieldset>
+                        <legend>"Send to"</legend>
+                        {channel_boxes(sel_channels)}
+                    </fieldset>
+                    <label class="check"><input type="checkbox" prop:checked=move || recovery.get()
+                        on:change=move |e| recovery.set(event_target_checked(&e))/>"Also send recoveries"</label>
+                    <label>"Escalate if still open after (minutes, optional)"
+                        <input type="number" min="5" max="10080" prop:value=move || escalate.get()
+                            on:input=move |e| escalate.set(event_target_value(&e))/></label>
+                    <Show when=move || !escalate.get().trim().is_empty()>
+                        <fieldset>
+                            <legend>"Escalate to"</legend>
+                            {channel_boxes(esc_channels)}
+                        </fieldset>
+                    </Show>
+                    <div><button type="submit">"Create rule"</button></div>
+                </form>
+        </DetailPanel>
+    }
+}
+
+// ------------------------------------------------------------------ deliveries
+
+#[component]
+pub fn DeliveriesPage() -> impl IntoView {
+    let session = use_session();
+    let toasts = use_toasts();
+    let status = RwSignal::new(String::new());
+    let offset = RwSignal::new(0i64);
+    let reload = RwSignal::new(0u32);
+    let rows = LocalResource::new(move || {
+        reload.track();
+        let (s, off) = (status.get(), offset.get());
+        async move {
+            let mut q = format!("/notification-deliveries?limit={PAGE}&offset={off}");
+            if !s.is_empty() {
+                q.push_str(&format!("&status={}", api::enc(&s)));
+            }
+            api::get::<Page<Delivery>>(&q).await
+        }
+    });
+    let retry = move |id: i64| {
+        spawn_local(async move {
+            match api::send::<(), ()>(
+                "POST",
+                &format!("/notification-deliveries/{id}/retry"),
+                None,
+            )
+            .await
+            {
+                Ok(()) => {
+                    toasts.ok("Queued again.");
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => toasts.error(e.message),
+            }
+        });
+    };
+    let total = Signal::derive(move || rows.get().and_then(Result::ok).map_or(0, |p| p.total));
+    let state = |s: &str| match s {
+        "sent" => badge("badge ok", "Sent"),
+        "dead" => badge("badge bad", "Not delivered"),
+        "failed" => badge("badge warn", "Retrying"),
+        "pending" => badge("badge info", "Waiting"),
+        other => badge("badge", capital(&humanize(other))),
+    };
+
+    view! {
+        <SubNav subtitle="Each message to each channel. Failed sends are retried with growing delays; what still fails can be queued again once the channel is fixed."/>
+        <div class="toolbar">
+            <FilterDropdown label="Status" value=status offset=offset options=options(&[
+                ("", "Any status"), ("pending", "Waiting"), ("failed", "Retrying"), ("dead", "Not delivered"), ("sent", "Sent"), ("suppressed", "Suppressed")])/>
+        </div>
+        <DataTable label="Delivery history" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
+            <thead><tr><th scope="col">"Alert"</th><th scope="col">"Channel"</th><th scope="col">"Status"</th>
+                <th scope="col">"Attempts"</th><th scope="col">"Created"</th>
+                <th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
+            <tbody>
+                {move || table_rows(rows.get().map(|r| r.map(|p| p.items)), 6, "No messages match.", move |d| {
+                    let id = d.id;
+                    let kind = if d.recovery { Some("Recovery") } else if d.purpose == "escalation" { Some("Escalation") } else { None };
+                    view! {
+                        <tr>
+                            <td class="desc">{severity_badge(Some(&d.severity))}" "{d.event_title.clone()}{kind.map(|k| view! { " "<span class="tag">{k}</span> })}</td>
+                            <td>{d.channel_name.clone()}<div class="muted small">{d.rule_name.clone()}</div></td>
+                            <td>{state(&d.status)}{d.sent_at.as_ref().map(|s| view! { " "<span class="muted small">{ago(Some(s))}</span> })}
+                                {(d.status == "failed").then(|| view! { <div class="muted small">{format!("Next try {} UTC", short_time(&d.next_attempt_at))}</div> })}
+                                {d.last_error.clone().map(|e| view! { <div class="error small">{e}</div> })}</td>
+                            <td class="tnum">{d.attempts}</td>
+                            <td class="nowrap">{ago(Some(&d.created_at))}</td>
+                            <td class="right">{(d.status == "dead" && session.can("notifications.write")).then(|| view! {
+                                <button type="button" class="ghost small" on:click=move |_| retry(id)>"Queue again"</button>
+                            })}</td>
+                        </tr>
+                    }
+                })}
+            </tbody>
+        </DataTable>
+    }
+}

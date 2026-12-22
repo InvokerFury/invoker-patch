@@ -1,0 +1,357 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, main, "release/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  WASM_BINDGEN_VERSION: 0.2.130
+
+jobs:
+  fmt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  clippy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (server crates)
+        run: cargo clippy --locked --workspace --exclude invoker-web --all-targets -- -D warnings
+      - name: Clippy (WASM frontend)
+        run: cargo clippy --locked -p invoker-web --target wasm32-unknown-unknown -- -D warnings
+
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: invoker
+          POSTGRES_PASSWORD: invoker-ci
+          POSTGRES_DB: invoker
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U invoker" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://invoker:invoker-ci@localhost:5432/invoker
+      INVOKER_DATABASE__URL: postgres://invoker:invoker-ci@localhost:5432/invoker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+      - name: Unit and integration tests
+        run: cargo test --locked --workspace --exclude invoker-web
+      - name: Migrations apply cleanly and are idempotent
+        run: |
+          cargo run --locked -q -p invoker-api-server -- migrate
+          cargo run --locked -q -p invoker-api-server -- migrate
+      - name: OpenAPI document generates
+        run: cargo run --locked -q -p invoker-api-server -- openapi > openapi.json && test -s openapi.json
+
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
+      - run: ./deploy/scripts/build-frontend.sh dist/web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist/web
+          retention-days: 7
+
+  security:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-cyclonedx
+      - name: Dependency vulnerability scan
+        run: cargo audit
+      - name: Secret scan (full history)
+        env:
+          GITLEAKS_VERSION: 8.28.0
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            | tar xz -C /usr/local/bin gitleaks
+          gitleaks git --config .gitleaks.toml --redact --no-banner --exit-code 1 .
+      - name: SBOM (CycloneDX)
+        run: cargo cyclonedx --format json --all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: "**/*.cdx.json"
+          retention-days: 30
+
+  agent-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: musl
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - name: Build static agent
+        run: cargo build --locked --release -p invoker-agent --target x86_64-unknown-linux-musl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: invoker-agent-x86_64-linux-musl
+          path: target/x86_64-unknown-linux-musl/release/invoker-agent
+          retention-days: 7
+
+  # Runs the real collectors against each supported distribution's own
+  # package database. Read-only: nothing is installed or changed.
+  agent-distros:
+    runs-on: ubuntu-24.04
+    needs: agent-build
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - rockylinux/rockylinux:9
+          - almalinux:8
+          - almalinux:10
+          - oraclelinux:9
+          - quay.io/centos/centos:stream9
+          - debian:12
+          - ubuntu:22.04
+          - ubuntu:24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: invoker-agent-x86_64-linux-musl
+      - name: Collect inventory in ${{ matrix.image }}
+        run: |
+          chmod +x invoker-agent
+          docker run --rm -v "$PWD/invoker-agent:/usr/local/bin/invoker-agent:ro" "${{ matrix.image }}" \
+            sh -c 'test -s /etc/machine-id || echo 0123456789abcdef0123456789abcdef > /etc/machine-id
+                   if command -v dnf >/dev/null; then dnf -q makecache >/dev/null 2>&1; else apt-get update -qq >/dev/null 2>&1; fi
+                   invoker-agent --config /nonexistent collect' > report.json
+          python3 - <<'PY'
+          import json
+          r = json.load(open("report.json"))
+          f = r["facts"]
+          assert r["packages"], "no packages"
+          assert f["package_manager"] in ("dnf", "yum", "apt"), f["package_manager"]
+          assert f["os"]["id"], "no os id"
+          st = r["update_status"]
+          assert st["state"] == "ok", st
+          ups = r["updates"]
+          print(f["os"]["pretty_name"], f["package_manager"], r["format"], len(r["packages"]), "packages",
+                len(r["repositories"]), "repositories", "reboot_required", f["reboot_required"])
+          print("updates:", len(ups), "security:", sum(u["security"] for u in ups),
+                "with advisories:", sum(bool(u["advisories"]) for u in ups), "status:", st)
+          for u in ups[:3]:
+              print("  ", u["name"], u["arch"], u.get("installed"), "->", u["version"], u["advisories"][:2])
+          PY
+      - name: Dry-run and apply security updates in a throwaway ${{ matrix.image }} container
+        # Never against a real host: the container is discarded after this step.
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD/invoker-agent:/usr/local/bin/invoker-agent:ro" -v "$PWD/out:/out" "${{ matrix.image }}" \
+            sh -c 'set -u
+                   test -s /etc/machine-id || echo 0123456789abcdef0123456789abcdef > /etc/machine-id
+                   A="invoker-agent --config /nonexistent"
+                   $A plan --selection security > /out/plan.json || true
+                   D=$(grep -m1 "\"digest\"" /out/plan.json | sed "s/.*: \"\([0-9a-f]*\)\".*/\1/")
+                   $A apply --selection security --expected-plan 0000 > /out/mismatch.json || true
+                   $A apply --selection security --expected-plan "$D" > /out/apply.json || true
+                   $A plan --selection security > /out/replan.json || true
+                   P=tree
+                   for op in install remove; do
+                     X=""; test "$op" = remove && X=--allow-removals
+                     $A plan --selection $op --package $P > /out/$op-plan.json || true
+                     D=$(grep -m1 "\"digest\"" /out/$op-plan.json | sed "s/.*: \"\([0-9a-f]*\)\".*/\1/")
+                     $A apply --selection $op --package $P --expected-plan "$D" $X > /out/$op.json || true
+                   done
+                   $A plan --selection remove --package bash > /out/protected.json || true
+                   if command -v rpm >/dev/null; then
+                     rpm -qa --qf "%{NAME} %{ARCH} %|EPOCH?{%{EPOCH}:}:{}|%{VERSION}-%{RELEASE}\n" > /out/after.txt
+                   else
+                     dpkg-query -W -f "\${Package} \${Architecture} \${Version}\n" > /out/after.txt
+                   fi'
+          python3 - <<'PY'
+          import json
+          load = lambda n: json.load(open(f"out/{n}.json"))
+          plan, mismatch, apply, replan = load("plan"), load("mismatch"), load("apply"), load("replan")
+          assert plan["outcome"] == "succeeded", plan
+          changes = plan["plan"]["changes"]
+          print("planned:", len(changes), "changes, digest", plan["plan"]["digest"][:16])
+          assert mismatch["outcome"] == "plan_changed", mismatch["outcome"]
+          assert mismatch["transaction"] == [], "a refused apply must change nothing"
+          assert apply["outcome"] == "succeeded", (apply["outcome"], apply["error"])
+          after = {tuple(l.split(" ", 2)) for l in open("out/after.txt").read().splitlines()}
+          missing = [c for c in changes if c["action"] != "remove" and (c["name"], c["arch"], c["to"]) not in after]
+          assert not missing, f"planned builds not installed: {missing[:5]}"
+          done = {(c["name"], c["arch"], c["to"]) for c in apply["transaction"]}
+          not_recorded = [c for c in changes if (c["name"], c["arch"], c["to"]) not in done]
+          assert not not_recorded, f"planned changes missing from the recorded transaction: {not_recorded[:5]}"
+          left = replan["plan"]["changes"] if replan["outcome"] == "succeeded" else None
+          assert left == [], f"security updates left after apply: {left}"
+          print("applied:", len(apply["transaction"]), "changes; reboot required:", apply.get("reboot_required"),
+                "; nothing left to apply")
+          for op in ("install", "remove"):
+              r = load(op)
+              assert r["outcome"] == "succeeded", (op, r["outcome"], r["error"])
+              assert (op, "tree") in {(c["action"], c["name"]) for c in r["transaction"]}, (op, r["transaction"])
+          assert load("protected")["outcome"] != "succeeded", "removing bash must be refused"
+          print("install and remove of one package work; removing bash is refused")
+          PY
+
+  intel-live:
+    # Synchronises the real CISA KEV and FIRST EPSS feeds into a scratch database
+    # and checks the stored result. Fails if a feed is unreachable or malformed.
+    runs-on: ubuntu-24.04
+    needs: [test]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: invoker
+          POSTGRES_PASSWORD: invoker-ci
+          POSTGRES_DB: invoker
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U invoker" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      INVOKER_DATABASE__URL: postgres://invoker:invoker-ci@localhost:5432/invoker
+      INVOKER_LOG__FORMAT: pretty
+      PGURL: postgres://invoker:invoker-ci@localhost:5432/invoker
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release -p invoker-worker
+      - name: Sync CISA KEV
+        run: ./target/release/invoker-worker sync cisa_kev
+      - name: Sync FIRST EPSS
+        run: ./target/release/invoker-worker sync first_epss
+      - name: Sync NVD (first page of the full load)
+        env:
+          INVOKER_INTEL__NVD__MAX_PAGES_PER_RUN: "1"
+        run: ./target/release/invoker-worker sync nvd
+      - name: Sync distribution advisories (Rocky Linux, AlmaLinux via OSV)
+        run: |
+          ./target/release/invoker-worker sync osv_rocky
+          ./target/release/invoker-worker sync osv_almalinux
+          ./target/release/invoker-worker sync osv_rocky | tee osv2.txt && grep -q '"mode":"incremental"' osv2.txt
+      - name: Second KEV sync is incremental
+        run: ./target/release/invoker-worker sync cisa_kev | tee kev2.txt && grep -Eq 'not_modified|unchanged_version' kev2.txt
+      - name: Check stored intelligence
+        run: |
+          psql "$PGURL" -v ON_ERROR_STOP=1 -c "SELECT provider, status, last_records, data_version, last_duration_ms FROM cve_sources ORDER BY provider"
+          psql "$PGURL" -v ON_ERROR_STOP=1 -c "SELECT count(*) FILTER (WHERE kev) AS kev, count(epss_score) AS epss, count(*) AS cves FROM cves"
+          test "$(psql "$PGURL" -tAc "SELECT count(*) FROM cve_sources WHERE status = 'ok'")" = 5
+          test "$(psql "$PGURL" -tAc "SELECT count(*) FROM advisory_packages WHERE distro IN ('rocky', 'almalinux')")" -gt 50000
+          psql "$PGURL" -c "SELECT distro, distro_version, count(*) FROM advisory_packages GROUP BY 1, 2 ORDER BY 1, 2"
+          test "$(psql "$PGURL" -tAc "SELECT count(*) FROM cves WHERE 'nvd' = ANY(sources) AND published_at IS NOT NULL")" -ge 1900
+          psql "$PGURL" -c "SELECT severity, count(*), round(avg(cvss_score), 1) FROM cves WHERE 'nvd' = ANY(sources) GROUP BY 1 ORDER BY 1"
+          test "$(psql "$PGURL" -tAc "SELECT count(*) FROM cves WHERE kev")" -gt 1000
+          test "$(psql "$PGURL" -tAc "SELECT count(*) FROM cves WHERE epss_score IS NOT NULL")" -gt 200000
+          psql "$PGURL" -c "SELECT id, epss_score, kev_date_added FROM cves WHERE kev ORDER BY epss_score DESC NULLS LAST LIMIT 5"
+
+  assess-live:
+    # Real end-to-end check of vulnerability assessment: synchronise real
+    # distribution advisories, collect real inventories inside distribution
+    # containers (read-only), ingest and assess them, and compare the findings
+    # with the security updates each host's own package manager reports.
+    runs-on: ubuntu-24.04
+    needs: [test, agent-build]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: invoker
+          POSTGRES_PASSWORD: invoker-ci
+          POSTGRES_DB: invoker
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U invoker" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      INVOKER_DATABASE__URL: postgres://invoker:invoker-ci@localhost:5432/invoker
+      DATABASE_URL: postgres://invoker:invoker-ci@localhost:5432/invoker
+      INVOKER_LOG__FORMAT: pretty
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: invoker-agent-x86_64-linux-musl
+          path: agent
+      - run: cargo build --locked --release -p invoker-worker
+      - name: Sync distribution advisories
+        run: |
+          for p in osv_rocky osv_almalinux osv_redhat osv_debian osv_ubuntu; do
+            ./target/release/invoker-worker sync "$p" | cut -c1-300
+          done
+      - name: Collect inventories in distribution containers
+        run: |
+          chmod +x agent/invoker-agent
+          mkdir reports
+          for image in rockylinux/rockylinux:9 almalinux:8 oraclelinux:9 debian:12 ubuntu:22.04 ubuntu:24.04; do
+            out="reports/$(echo "$image" | tr '/:' '__').json"
+            docker run --rm -v "$PWD/agent/invoker-agent:/usr/local/bin/invoker-agent:ro" "$image" \
+              sh -c 'test -s /etc/machine-id || echo 0123456789abcdef0123456789abcdef > /etc/machine-id
+                     if command -v dnf >/dev/null; then dnf -q makecache >/dev/null 2>&1; else apt-get update -qq >/dev/null 2>&1; fi
+                     invoker-agent --config /nonexistent collect' > "$out"
+          done
+          ls -la reports
+      - name: Assess and compare with pending security updates
+        env:
+          ASSESS_REPORTS: ${{ github.workspace }}/reports
+          ASSESS_MIN_COVERAGE: "0.6"
+        run: cargo test --locked -p invoker-worker --test assess_live -- --ignored --nocapture
+
+  container:
+    runs-on: ubuntu-24.04
+    needs: [test, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build container image (not pushed)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          push: false
+          tags: invoker-patch/api:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
