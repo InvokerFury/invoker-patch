@@ -34,6 +34,8 @@ want=$(sed -n "s/^SHA256 ($VM_IMAGE) = //p" "$WORK/CHECKSUM")
 echo "$want  $WORK/$VM_IMAGE" | sha256sum --check --quiet
 qemu-img create -q -f qcow2 -b "$WORK/$VM_IMAGE" -F qcow2 "$WORK/disk.qcow2" 40G
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/ssh"
+# GitHub's runners have a default ACL on /opt that makes new files readable.
+chmod 0600 "$WORK/ssh"
 cat > "$WORK/user-data" <<YAML
 #cloud-config
 hostname: patch-vm
