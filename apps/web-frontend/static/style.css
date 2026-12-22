@@ -445,3 +445,31 @@ dialog.drawer[open] { display: flex; flex-direction: column; animation: slide 20
 .lead { max-width: 100ch; color: var(--text-2); margin: .5rem 0 1.1rem; }
 .card-foot { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-top: auto; padding-top: .85rem; }
 .card-head.section-title { margin: 1.5rem 0 .75rem; }
+.form-grid.wide { max-width: none; }
+fieldset.one { display: flex; flex-direction: column; } fieldset.one .search { flex: none; }
+fieldset.numbers { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: .75rem; }
+.pick { max-height: 15rem; overflow-y: auto; display: flex; flex-direction: column; gap: .15rem; } .pick .sk.block { min-height: 80px; }
+.pick label { padding: .3rem .25rem; } .pick .grow { flex: 1; }
+.card.review { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+td.right { text-align: right; } td.ver { font-size: .82rem; overflow-wrap: anywhere; }
+pre.log { max-height: 22rem; overflow: auto; background: var(--bg-deep); border: 1px solid var(--border); border-radius: var(--radius); padding: .75rem .9rem; font-size: .78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+a.button.small { min-height: 30px; padding: .2rem .65rem; font-size: .82rem; }
+.grid.three { grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); }
+.sla-level { width: 8.2rem; flex: none; display: flex; flex-direction: column; gap: .2rem; align-items: flex-start; }
+.sla-line { display: flex; justify-content: space-between; gap: .5rem; flex-wrap: wrap; margin-bottom: .35rem; }
+.report-kinds { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: .85rem; margin-bottom: 1.1rem; }
+button.report-kind { display: flex; align-items: flex-start; justify-content: flex-start; gap: .8rem; text-align: left; white-space: normal; padding: 1rem; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-lg); font-weight: 400; }
+button.report-kind:hover { background: var(--raised); border-color: var(--border-strong); }
+button.report-kind[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.report-kind .icon { color: var(--accent); margin-top: .1rem; } .report-kind strong { display: block; font-weight: 600; margin-bottom: .2rem; } .report-kind .muted { font-size: .82rem; color: var(--text-2); }
+.filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: .85rem; align-items: end; margin-bottom: 1.1rem; }
+.filters .pair { display: contents; }
+a.back { display: inline-flex; align-items: center; gap: .35rem; color: var(--muted); font-size: .86rem; }
+.row-actions { display: flex; gap: .35rem; justify-content: flex-end; }
+button.link.title { display: inline; text-align: left; white-space: normal; color: var(--text); font-weight: 500; } button.link.title:hover { color: var(--accent); }
+tr.unread button.link.title { font-weight: 650; }
+td .unread-dot { display: inline-block; margin: 0 .55rem 1px 0; }
+.clip2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 80ch; }
+.int-card .top .grow { flex: 1; min-width: 0; } .int-card .top h2 { overflow-wrap: anywhere; }
+.login h1.brand { font-size: 1.15rem; } .login p { margin: 0 0 .5rem; }
+select.small { min-height: 30px; padding: .15rem .4rem; font-size: .8rem; margin-top: .35rem; }

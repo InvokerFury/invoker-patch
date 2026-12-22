@@ -3,6 +3,7 @@ use leptos::task::spawn_local;
 
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
+use crate::components::BrandMark;
 use crate::types::{LoginRequest, Me};
 
 #[component]
@@ -40,7 +41,7 @@ pub fn LoginPage() -> impl IntoView {
     view! {
         <div class="login-wrap">
             <form class="card login" on:submit=submit>
-                <h1>"Invoker Patch"</h1>
+                <h1 class="brand"><BrandMark/><span>"INVOKER "<span class="thin">"PATCH"</span></span></h1>
                 <p class="muted">"Linux patch and vulnerability management"</p>
                 <ErrorBanner err=err/>
                 <label for="username">"Username"</label>
