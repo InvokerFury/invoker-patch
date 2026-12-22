@@ -4,7 +4,19 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- `deploy/scripts/install-server.sh` installs, repairs, upgrades and removes the
+  server with Docker or systemd, including PostgreSQL, nginx with TLS and the
+  first administrator.
+- Installation tutorial in English and Indonesian with minimum requirements.
+
 ### Fixed
+- With Docker Compose the worker could not store any vendor advisory (Debian,
+  Ubuntu, Red Hat, Rocky, AlmaLinux, Oracle), because its file system is
+  read-only. It now has a volume for temporary files. Existing installations
+  need the new `docker-compose.yml`.
+- The systemd worker keeps its temporary downloads in `/var/tmp`, because `/tmp`
+  is in memory on some systems.
 - The deploy archive of a release now contains the example nginx configuration.
 
 ## [0.2.0] - 2026-12-22
