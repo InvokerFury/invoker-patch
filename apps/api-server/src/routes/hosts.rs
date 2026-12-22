@@ -166,6 +166,18 @@ pub async fn repositories(
     Ok(Json(inventory::list_repositories(&state.pool, id).await?))
 }
 
+/// Running and failed systemd services of a host.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/services", tag = "hosts",
+    responses((status = 200, body = inventory::HostServices), (status = 404)))]
+pub async fn services(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<inventory::HostServices>> {
+    principal.require(Permission::InventoryRead)?;
+    Ok(Json(inventory::list_services(&state.pool, id).await?))
+}
+
 /// Revoke a host's agent: its certificates stop working immediately.
 #[utoipa::path(post, path = "/api/v1/hosts/{id}/revoke", tag = "hosts", responses((status = 204)))]
 pub async fn revoke(

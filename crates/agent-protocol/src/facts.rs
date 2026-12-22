@@ -7,6 +7,7 @@ use crate::{AgentConfig, ValidationError, check_text, invalid};
 
 pub const MAX_PACKAGES: usize = 30_000;
 pub const MAX_REPOSITORIES: usize = 500;
+pub const MAX_SERVICES: usize = 1_000;
 pub const MAX_DISKS: usize = 128;
 pub const MAX_ADDRESSES: usize = 64;
 pub const MAX_UPDATES: usize = 10_000;
@@ -73,6 +74,31 @@ pub struct Repository {
     pub enabled: bool,
     /// Base URL or mirror list, with any credentials stripped by the agent.
     pub url: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceState {
+    Running,
+    Failed,
+}
+
+impl ServiceState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ServiceState::Running => "running",
+            ServiceState::Failed => "failed",
+        }
+    }
+}
+
+/// A systemd service that is running or has failed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Service {
+    /// Unit name without `.service`.
+    pub name: String,
+    pub description: String,
+    pub state: ServiceState,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -230,6 +256,10 @@ pub struct InventoryReport {
     pub updates: Vec<AvailableUpdate>,
     #[serde(default)]
     pub update_status: Option<UpdateStatus>,
+    /// `None` from older agents and on hosts without systemd. Not part of
+    /// `inventory_hash`: services change without any package changing.
+    #[serde(default)]
+    pub services: Option<Vec<Service>>,
 }
 
 impl InventoryReport {
@@ -317,6 +347,18 @@ impl InventoryReport {
                 check_text("update_status.error", e, 2048)?;
             }
         }
+        if let Some(services) = &self.services {
+            if services.len() > MAX_SERVICES {
+                return Err(invalid("services", "too many entries"));
+            }
+            for s in services {
+                check_text("services.name", &s.name, 256)?;
+                check_text("services.description", &s.description, 1024)?;
+                if s.name.is_empty() {
+                    return Err(invalid("services.name", "empty"));
+                }
+            }
+        }
         for r in &self.repositories {
             check_text("repositories.id", &r.id, 256)?;
             check_text("repositories.name", &r.name, 512)?;
@@ -390,6 +432,7 @@ mod tests {
                 url: Some("https://mirror/baseos".into()),
             }],
             inventory_hash: "a".repeat(64),
+            services: None,
             updates: vec![AvailableUpdate {
                 name: "bash".into(),
                 arch: "x86_64".into(),

@@ -280,6 +280,20 @@ pub struct HostRepository {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostService {
+    pub name: String,
+    pub description: String,
+    pub state: String,
+    pub since: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostServices {
+    pub reported_at: Option<String>,
+    pub services: Vec<HostService>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct EnrollmentToken {
     pub id: String,
     pub name: String,

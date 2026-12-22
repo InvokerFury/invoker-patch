@@ -5,7 +5,9 @@ mod common;
 
 use axum::http::StatusCode;
 use common::*;
-use invoker_agent_protocol::{AdvisoryRef, AvailableUpdate, EnrollResponse, UpdateStatus, paths};
+use invoker_agent_protocol::{
+    AdvisoryRef, AvailableUpdate, EnrollResponse, Service, ServiceState, UpdateStatus, paths,
+};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -114,6 +116,64 @@ async fn enrollment_heartbeat_inventory_and_revocation(pool: PgPool) {
     assert_eq!(repos[0]["repo_id"], "baseos");
     let (_, summary) = h.admin("GET", "/api/v1/hosts/summary", None).await;
     assert_eq!(summary["online"], 1);
+
+    // Services are stored although the inventory hash stays the same.
+    let uri = format!("/api/v1/hosts/{id}/services");
+    let (_, s) = h.admin("GET", &uri, None).await;
+    assert_eq!(s, json!({"reported_at": null, "services": []}));
+    let service = |name: &str, state| Service {
+        name: name.into(),
+        description: format!("{name} daemon"),
+        state,
+    };
+    let mut with_services = r2.clone();
+    let mut shown = Vec::new();
+    for services in [
+        vec![
+            service("httpd", ServiceState::Running),
+            service("sshd", ServiceState::Running),
+        ],
+        vec![
+            service("httpd", ServiceState::Failed),
+            service("sshd", ServiceState::Running),
+        ],
+        vec![service("sshd", ServiceState::Running)],
+    ] {
+        with_services.services = Some(services);
+        let ack: Value = agent_post(&c, port, paths::INVENTORY, &with_services, &nonce())
+            .await
+            .expect("inv")
+            .json()
+            .await
+            .expect("json");
+        assert_eq!(ack["unchanged"], true);
+        shown.push(h.admin("GET", &uri, None).await.1);
+    }
+    let list = |i: usize| -> Vec<(String, String)> {
+        shown[i]["services"]
+            .as_array()
+            .expect("services")
+            .iter()
+            .map(|s| {
+                let text = |k: &str| s[k].as_str().unwrap_or_default().to_owned();
+                (text("name"), text("state"))
+            })
+            .collect()
+    };
+    let pair = |n: &str, s: &str| (n.to_owned(), s.to_owned());
+    assert_eq!(list(0), [pair("httpd", "running"), pair("sshd", "running")]);
+    assert_eq!(list(1), [pair("httpd", "failed"), pair("sshd", "running")]);
+    assert_eq!(list(2), [pair("sshd", "running")]);
+    assert!(shown[2]["reported_at"].is_string());
+    // `since` moves only when the state changes.
+    assert_eq!(
+        shown[0]["services"][1]["since"],
+        shown[1]["services"][1]["since"]
+    );
+    assert_ne!(
+        shown[0]["services"][0]["since"],
+        shown[1]["services"][0]["since"]
+    );
 
     // Available updates: one security update with an advisory, one bugfix.
     let mut r3 = r2.clone();

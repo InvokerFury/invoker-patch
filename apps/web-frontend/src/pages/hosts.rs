@@ -16,8 +16,8 @@ use crate::pages::integrations::ExternalTab;
 use crate::pages::vulns::{VulnerabilitiesTab, host_risk_cell};
 use crate::pages::{distro_options, short_time};
 use crate::types::{
-    AvailableUpdate, FleetSummary, Host, HostDetail, HostGroup, HostRepository, InstalledPackage,
-    PackageChange, Page,
+    AvailableUpdate, FleetSummary, Host, HostDetail, HostGroup, HostRepository, HostServices,
+    InstalledPackage, PackageChange, Page,
 };
 
 const PAGE: i64 = 50;
@@ -443,6 +443,7 @@ pub fn HostDetailPage() -> impl IntoView {
             ("packages", "Packages".to_owned()),
             ("history", "Package history".to_owned()),
             ("repositories", "Repositories".to_owned()),
+            ("services", "Services".to_owned()),
             ("system", "System".to_owned()),
             ("monitoring", "Monitoring & security".to_owned()),
         ]);
@@ -485,6 +486,7 @@ pub fn HostDetailPage() -> impl IntoView {
                 "packages" => view! { <PackagesTab id=id/> }.into_any(),
                 "history" => view! { <ChangesTab id=id/> }.into_any(),
                 "repositories" => view! { <ReposTab id=id detail=detail/> }.into_any(),
+                "services" => view! { <ServicesTab id=id/> }.into_any(),
                 "system" => view! { <FactsTab detail=detail/> }.into_any(),
                 "monitoring" => view! { <ExternalTab id=id/> }.into_any(),
                 _ => view! { <OverviewTab detail=detail tab=tab/> }.into_any(),
@@ -833,6 +835,63 @@ fn ReposTab(id: String, detail: LocalResource<Result<HostDetail, api::ApiError>>
                 </div>
             }.into_any(),
         }}
+    }
+}
+
+#[component]
+fn ServicesTab(id: String) -> impl IntoView {
+    let search = RwSignal::new(String::new());
+    let services = LocalResource::new(move || {
+        let id = id.clone();
+        async move { api::get::<HostServices>(&format!("/hosts/{}/services", api::enc(&id))).await }
+    });
+    let rows = move || {
+        let q = search.get().to_lowercase();
+        services.get().map(|r| {
+            r.map(|s| {
+                s.services
+                    .into_iter()
+                    .filter(|x| {
+                        x.name.to_lowercase().contains(&q)
+                            || x.description.to_lowercase().contains(&q)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+    };
+    view! {
+        {move || match services.get() {
+            Some(Ok(s)) if s.reported_at.is_none() => view! {
+                <section class="card"><EmptyState icon="server" title="No services reported"
+                    text="The host runs an older agent, or does not use systemd. Update the agent to see its services."/></section>
+            }.into_any(),
+            Some(Ok(s)) => {
+                let failed = s.services.iter().filter(|x| x.state == "failed").count();
+                view! {
+                    <p class="muted">{format!("{} running, {failed} failed. Reported ", s.services.len() - failed)}{ago(s.reported_at.as_deref())}"."</p>
+                }.into_any()
+            }
+            _ => ().into_any(),
+        }}
+        <Show when=move || !matches!(services.get(), Some(Ok(HostServices { reported_at: None, .. })))>
+            <div class="toolbar"><SearchInput value=search offset=RwSignal::new(0) placeholder="Search services"/></div>
+            <DataTable label="Services">
+                <thead><tr>
+                    <th scope="col">"Service"</th><th scope="col">"Status"</th>
+                    <th scope="col" class="hide-sm">"Description"</th><th scope="col">"Since"</th>
+                </tr></thead>
+                <tbody>
+                    {move || table_rows(rows(), 4, "No services match.", |s| view! {
+                        <tr>
+                            <td><strong>{s.name}</strong></td>
+                            <td>{if s.state == "failed" { badge("badge bad", "Failed") } else { badge("badge ok", "Running") }}</td>
+                            <td class="desc hide-sm">{s.description}</td>
+                            <td class="muted">{ago(Some(&s.since))}</td>
+                        </tr>
+                    })}
+                </tbody>
+            </DataTable>
+        </Show>
     }
 }
 

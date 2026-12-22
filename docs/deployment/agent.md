@@ -24,6 +24,9 @@ DNF is preferred over YUM where both exist. The distribution is read from
   uptime and load.
 - Every installed package: name, epoch, version, release, architecture,
   install time (RPM) and source package.
+- Running and failed systemd services: name, description and state. Units
+  started with `systemd-run` are sent without a description, because systemd
+  puts their command line there.
 - Configured repositories from `/etc/yum.repos.d/*.repo`,
   `/etc/apt/sources.list`, `sources.list.d/*.list` and deb822 `*.sources`.
   Credentials and query strings are removed from URLs before sending.
