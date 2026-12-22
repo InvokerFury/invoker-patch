@@ -65,6 +65,17 @@ for name, expected in ((UBUNTU, {"nginx", "invoker-api", "invoker-agent"}), ("ro
     assert expected <= running, running
 assert host("rocky-host")["security_update_count"] > 0
 
+step("install-agent.sh --upgrade replaces program and units, and keeps the identity")
+for cmd, src in [([], ROOT), (ROCKY, "/opt/invoker")]:
+    binary = f"{src}/invoker-agent" if cmd else ART / "invoker-agent"
+    unit = "/etc/systemd/system/invoker-agent-exec@.service"
+    before = run([*cmd, "sha256sum", "/var/lib/invoker-agent/agent.key", "/etc/invoker-agent/agent.toml"])
+    run([*cmd, "sh", "-c", f"echo '# old unit' > {unit}"])
+    run([*cmd, f"{src}/deploy/scripts/install-agent.sh", "--upgrade", "--binary", binary])
+    assert "exec-job" in run([*cmd, "cat", unit])
+    assert before == run([*cmd, "sha256sum", "/var/lib/invoker-agent/agent.key", "/etc/invoker-agent/agent.toml"])
+    assert run([*cmd, "systemctl", "is-active", "invoker-agent"]) == "active"
+
 step("vulnerabilities of the Rocky Linux host from the live advisory feed")
 
 

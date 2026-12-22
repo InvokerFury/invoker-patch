@@ -24,8 +24,8 @@ image, see "Upgrades" in `docs/deployment/README.md`.
   for updates, because DNF writes to its history database even for a query.
 - Kernel updates failed on real hosts, because the systemd unit that runs jobs
   hid `/usr/lib/modules`. Hosts need the new `invoker-agent-exec@.service`; the
-  signed agent update replaces only the program, see "Upgrades" in
-  `docs/deployment/README.md`.
+  signed agent update replaces only the program, so run
+  `install-agent.sh --upgrade` once on every host.
 - A failure of `needs-restarting` was shown as "reboot required".
 - When the package manager fails, the host page shows its error message instead
   of only an exit status.
