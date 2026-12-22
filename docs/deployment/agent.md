@@ -54,7 +54,8 @@ placed on a command line.
 
 1. In the dashboard (or `POST /api/v1/enrollment-tokens`) create an
    enrollment token. Note the token secret and the agent CA fingerprint.
-2. Copy the `invoker-agent` binary and the `deploy/` directory to the host,
+2. Copy the `invoker-agent` binary for the host's processor (`uname -m`:
+   `x86_64` or `aarch64`) and the `deploy/` directory to the host,
    then run:
 
    ```sh

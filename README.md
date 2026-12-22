@@ -184,8 +184,9 @@ agent refuses to apply a transaction that differs from the approved plan.
 ## Known limits
 
 - The developers have not yet run it against real Zabbix, Wazuh, Telegram or
-  SMTP servers, or under systemd.
-- The agent is built for x86_64 only.
+  SMTP servers.
+- The agent runs on x86_64 and 64-bit ARM (ARM builds come with the first
+  release after 0.1.0). The prebuilt server is x86_64 only.
 - The prebuilt server and worker need glibc 2.34 or newer (RHEL 9, Debian 12,
   Ubuntu 22.04 and later). On RHEL 8 use the container image. The agent is
   static and runs on all supported systems.

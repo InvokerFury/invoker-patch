@@ -47,6 +47,19 @@ pub fn load_key(path: &Path) -> anyhow::Result<SigningKey> {
     Ok(SigningKey::from_bytes(&seed))
 }
 
+/// The release target an agent binary was built for, from its ELF header.
+pub fn binary_target(binary: &[u8]) -> anyhow::Result<&'static str> {
+    // 64-bit little-endian ELF; `e_machine` is at offset 18.
+    if binary.len() < 20 || !binary.starts_with(b"\x7fELF\x02\x01") {
+        bail!("not a 64-bit Linux (ELF) binary");
+    }
+    match u16::from_le_bytes([binary[18], binary[19]]) {
+        62 => Ok("x86_64-linux"),
+        183 => Ok("aarch64-linux"),
+        other => bail!("unsupported processor type {other} in the ELF header"),
+    }
+}
+
 /// Sign `binary` and return the upload body for `POST /api/v1/agent-releases`.
 pub fn sign(
     key: &SigningKey,
@@ -72,6 +85,21 @@ pub fn sign(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_comes_from_the_elf_header() {
+        let elf = |machine: u16| {
+            let mut b = b"\x7fELF\x02\x01\x01".to_vec();
+            b.resize(18, 0);
+            b.extend(machine.to_le_bytes());
+            b
+        };
+        assert_eq!(binary_target(&elf(62)).expect("x86"), "x86_64-linux");
+        assert_eq!(binary_target(&elf(183)).expect("arm"), "aarch64-linux");
+        assert!(binary_target(&elf(243)).is_err());
+        assert!(binary_target(b"#!/bin/sh\n").is_err());
+        assert!(binary_target(b"").is_err());
+    }
 
     #[test]
     fn keygen_sign_and_verify() {

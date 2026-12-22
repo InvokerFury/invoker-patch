@@ -217,9 +217,15 @@ fn installed_kernels(format: PackageFormat, installed: &[Package]) -> Vec<Packag
         .filter(|n| match format {
             PackageFormat::Rpm => {
                 *n == "kernel"
-                    || ["kernel-core", "kernel-modules", "kernel-uek", "kernel-rt"]
-                        .iter()
-                        .any(|k| n.starts_with(k))
+                    || [
+                        "kernel-core",
+                        "kernel-modules",
+                        "kernel-64k",
+                        "kernel-uek",
+                        "kernel-rt",
+                    ]
+                    .iter()
+                    .any(|k| n.starts_with(k))
             }
             PackageFormat::Deb => is_deb_kernel_metapackage(n),
         })
@@ -230,6 +236,13 @@ fn installed_kernels(format: PackageFormat, installed: &[Package]) -> Vec<Packag
         .into_iter()
         .filter_map(|n| PackageName::try_from(n.to_owned()).ok())
         .collect()
+}
+
+/// RPM packages that hold a bootable kernel, or depend on exactly one, in any
+/// flavour (`kernel-core`, `kernel-64k-core`, `kernel-uek`).
+fn is_rpm_kernel_image(name: &str) -> bool {
+    matches!(name, "kernel" | "kernel-64k" | "kernel-rt" | "kernel-uek")
+        || (name.starts_with("kernel-") && name.ends_with("-core"))
 }
 
 fn is_deb_kernel_metapackage(name: &str) -> bool {
@@ -284,6 +297,9 @@ const PROTECTED: &[&str] = &[
     "grub-pc",
     "grub-efi-amd64",
     "grub-efi-amd64-signed",
+    "grub-efi-arm64",
+    "grub-efi-arm64-signed",
+    "grub2-efi-aa64",
     "grub2-efi-x64",
     "init",
     "iproute",
@@ -296,6 +312,7 @@ const PROTECTED: &[&str] = &[
     "rpm",
     "setup",
     "shadow-utils",
+    "shim-aa64",
     "shim-signed",
     "shim-x64",
     "sudo",
@@ -328,7 +345,7 @@ fn check_plan(
             .iter()
             .any(|o| o.name == c.name && o.action != ChangeAction::Remove);
         let kernel = match format {
-            PackageFormat::Rpm => c.name == "kernel" || c.name.starts_with("kernel-core"),
+            PackageFormat::Rpm => is_rpm_kernel_image(&c.name),
             PackageFormat::Deb => {
                 c.name.starts_with("linux-image-") || is_deb_kernel_metapackage(&c.name)
             }
@@ -1074,6 +1091,41 @@ Operation aborted by the user.
             installed_kernels(PackageFormat::Rpm, &rpm),
             names(&["kernel", "kernel-core"])
         );
+        let arm = [pkg("kernel-64k-core", "aarch64")];
+        assert_eq!(
+            installed_kernels(PackageFormat::Rpm, &arm),
+            names(&["kernel-64k-core"])
+        );
+    }
+
+    #[test]
+    fn every_rpm_kernel_flavour_is_protected() {
+        let sel = PackageSelection::Remove {
+            names: names(&["telnet"]),
+        };
+        let check = |p: &str| {
+            check_plan(
+                &sel,
+                &Plan::new(vec![change(ChangeAction::Remove, p)]),
+                &[],
+                PackageFormat::Rpm,
+            )
+        };
+        for p in [
+            "kernel",
+            "kernel-core",
+            "kernel-64k-core",
+            "kernel-rt-core",
+            "kernel-uek",
+            "kernel-uek-core",
+            "grub2-efi-aa64",
+            "shim-aa64",
+        ] {
+            check(p).expect_err(p);
+        }
+        for p in ["kernel-headers", "kernel-tools", "kernel-64k-devel"] {
+            check(p).expect(p);
+        }
     }
 
     #[test]

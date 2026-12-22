@@ -5,9 +5,18 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- Agent for 64-bit ARM servers (aarch64), tested on ARM machines in CI.
+- `agent-release sign` reads the processor type from the binary, and
+  `install-agent.sh` refuses a binary that does not run on the host.
 - Hosts report their running and failed systemd services, shown on the new
   Services tab of a host and at `/hosts/{id}/services`. Needs the new agent.
 - Custom roles can be created, edited and deleted on the Roles page.
+
+### Fixed
+- Removing packages could take along an Oracle UEK, real-time or 64k-page
+  kernel, or the ARM boot loader. They are now protected like other kernels.
+- Reboot detection without `needs-restarting` compares the kernel variant that
+  is running (`+64k`, `+rt`), not whichever is installed.
 
 ### Added (deployment)
 - Compose can run a released image: set `INVOKER_IMAGE` and `INVOKER_VERSION`.
