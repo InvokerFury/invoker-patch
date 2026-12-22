@@ -21,6 +21,6 @@ Only the latest release and the `develop` branch receive security fixes until 1.
 - Login rate limiting per username+IP and per IP; generic error messages; constant work for unknown users.
 - Append-only audit log (database trigger blocks updates).
 - Strict Content-Security-Policy (no inline script), `X-Frame-Options: DENY`, `no-store` on API responses.
-- The agent (Sprint 2+) will only execute typed, signed operations. There is no remote shell.
+- The agent only executes typed, signed operations. There is no remote shell.
 
 See [docs/security/threat-model.md](docs/security/threat-model.md).

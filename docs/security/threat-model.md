@@ -1,14 +1,14 @@
-# Threat model (Sprint 1 scope, living document)
+# Threat model (living document)
 
 ## Assets
-Administrator accounts, session and API tokens, the audit trail, and (from Sprint 2)
+Administrator accounts, session and API tokens, the audit trail, and
 the ability to change packages on every managed server.
 
 ## Trust boundaries
 1. Browser ↔ API (HTTPS via reverse proxy).
 2. API ↔ PostgreSQL.
-3. Agent ↔ API (Sprint 2: mTLS, signed typed jobs).
-4. External intelligence feeds → worker (Sprint 4: untrusted data).
+3. Agent ↔ API (mTLS, signed typed jobs).
+4. External intelligence feeds → worker (untrusted data).
 
 ## Threats and controls (implemented)
 
@@ -39,6 +39,12 @@ the ability to change packages on every managed server.
 | Tampered release artifact or image | Keyless Sigstore signatures, SLSA provenance and SBOM per release; draft release reviewed before publishing | `docs/deployment/releases.md` (verification steps) |
 | Loss of signing or sealing keys in a disaster | Backup includes agent PKI and secrets key file, mode 0600, restore refuses foreign paths and overwrites | DR drill in `docs/operations/disaster-recovery.md` |
 | Forced weak first password | Temporary passwords set `must_change_password`; API blocks other routes until changed | `user_lifecycle_with_forced_password_change` |
+| Arbitrary command execution through a patch job | Closed set of typed operations; package and advisory names validated by type; arguments passed without a shell | `agent-protocol` and agent unit tests |
+| Forged, replayed or misdirected job | Ed25519 signature pinned at enrollment, addressed to one agent, expiry and replay check | agent job tests |
+| One person pushing a harmful patch | Second-person approval, separate `patches.*` and `reboot.authorize` permissions, audit trail | `plan_approve_start_cancel` |
+| Transaction differs from what was approved | Digest of the exact plan approved per host; the agent simulates again and refuses a difference | CI dry-run and apply step |
+| Patch job breaking a host | `allow_removals` opt-in, protected packages and kernels, disk check, canary, failure limit | `protected_packages_and_kernels_cannot_be_removed`, worker rollout tests |
+| Malicious agent update | Release signed offline; each agent checks its own trusted keys; downgrade refused; automatic rollback | agent update tests |
 
 ## Known gaps (tracked)
 - Rate limiter state is per process; multiple replicas multiply the limit.
@@ -46,4 +52,6 @@ the ability to change packages on every managed server.
 - `/metrics` is open unless `server.metrics_token` is set; restrict it at the proxy otherwise.
 - Request bodies are parsed before the permission check, so a user without the permission can get 400/422
   instead of 403 for a malformed body. Nothing is read or changed; the suite accepts this only for writes.
-- Agents have no self-update; upgrade them with your own tooling and verify the signed binary first.
+- A server compromise still allows signed, typed patch jobs on every host (updates, installs and removals from the
+  repositories each host already trusts, and reboots). It does not allow arbitrary commands or agent binaries.
+- The agent's list of protected packages is fixed; other business-critical packages rely on the approver reading the plan.

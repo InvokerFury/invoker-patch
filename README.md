@@ -11,15 +11,26 @@ No PatchMon source code is used (see [Sprint 0 assessment](docs/architecture/spr
 
 ## Status
 
-| Area | Status |
+Preparing 0.1.0, the first release. Every area below is implemented and TESTED; see the limits after the table.
+
+| Area | Documentation |
 |---|---|
-| Sprint 0: assessment, architecture decisions | COMPLETE |
-| Sprint 1: workspace, config, logging, PostgreSQL, Axum API, auth, RBAC, audit, Leptos shell, deployment foundation | TESTED |
-| Sprint 2: Linux agent (enrolment, mTLS, inventory) | TESTED (merged) |
-| Sprint 3: update detection (DNF/YUM/APT, vendor advisories) | TESTED (merged) |
-| Sprint 4: CVE intelligence (worker, CISA KEV, FIRST EPSS, NVD, distro advisories, dashboard) | TESTED (merged) |
-| Sprint 5: vulnerability assessment (distribution-aware matching, evidence, explainable risk score, dashboard, CSV export) | TESTED |
-| Sprint 6–10: patching, notifications, dashboard, integrations, hardening | TODO |
+| Linux agent: enrollment, mTLS, inventory, signed self-update with automatic rollback | [agent](docs/deployment/agent.md), [updates](docs/operations/agent-updates.md) |
+| CVE intelligence: NVD, CISA KEV, EPSS, OSV (Debian, Ubuntu, Red Hat, Rocky, AlmaLinux), Oracle ELSA | [CVE intelligence](docs/operations/cve-intelligence.md) |
+| Vulnerability assessment with evidence, end-of-support flags, explainable risk score | [assessment](docs/operations/vulnerability-assessment.md), [risk](docs/operations/risk-scoring.md) |
+| Patch jobs: dry-run, approval, maintenance windows, canary and batches, verification | [patching](docs/operations/patching.md) |
+| Compliance and CSV/PDF reports | [compliance](docs/operations/compliance.md) |
+| Notifications: Telegram, email, alert rules, escalation | [notifications](docs/operations/notifications.md) |
+| Optional integrations: Grafana/Prometheus, Zabbix, Wazuh, OpenBao | [integrations](docs/operations/integrations.md), [metrics](docs/operations/metrics.md) |
+| Backup, disaster recovery, measured capacity | [recovery](docs/operations/disaster-recovery.md), [capacity](docs/operations/capacity.md) |
+
+Known limits of this release:
+
+- Not yet run against real Zabbix, Wazuh, Telegram or SMTP servers, or under systemd by the developers. Try it on a few non-production hosts first.
+- The agent is built for x86_64 only.
+- CentOS Stream has no advisory feed of its own and is assessed with Red Hat data.
+- CVE.org is covered through NVD, which republishes its records.
+- The dashboard refreshes by polling; there is no push channel.
 
 See [CHANGELOG.md](CHANGELOG.md) for what each release contains.
 
@@ -31,7 +42,7 @@ Modular monolith ([ADR-0001](docs/architecture/adr/0001-modular-monolith.md)):
 |---|---|
 | `apps/api-server` | Axum HTTP API (`/api/v1`), serves the dashboard, `invoker-api` CLI |
 | `apps/web-frontend` | Leptos (Rust → WASM) dashboard |
-| `apps/worker` | `invoker-worker`: CVE intelligence synchronisation and data retention ([docs](docs/operations/cve-intelligence.md)) |
+| `apps/worker` | `invoker-worker`: feed synchronisation, assessment, patch rollouts, alerts and retention ([docs](docs/operations/cve-intelligence.md)) |
 | `apps/linux-agent` | `invoker-agent`, the Linux agent ([docs](docs/deployment/agent.md)) |
 | `crates/config` | Layered TOML + `INVOKER_*` environment configuration |
 | `crates/observability` | Structured logging (JSON), Prometheus metrics |
@@ -43,8 +54,12 @@ Modular monolith ([ADR-0001](docs/architecture/adr/0001-modular-monolith.md)):
 | `crates/agent-protocol` | Agent wire protocol, typed signed jobs, replay protection |
 | `crates/cve-intelligence` | Feed adapters (CISA KEV, FIRST EPSS, NVD, OSV distro advisories), bounded HTTPS fetching, untrusted-text cleaning |
 | `crates/pki` | Internal agent CA and job-signing key |
+| `crates/vulnerability-engine` | Distribution-aware matching and risk score |
+| `crates/patch-engine` | Patch selection, maintenance windows and rollout rules |
+| `crates/notification`, `crates/secrets` | Alert channels; encrypted credentials and key sources |
+| `crates/reporting`, `crates/integrations` | CSV/PDF reports; Zabbix and Wazuh clients |
 | `migrations/` | SQLx migrations (applied automatically on start) |
-| `deploy/` | Dockerfile, Compose, systemd unit, backup/restore scripts |
+| `deploy/` | Dockerfile, Compose, systemd units, monitoring examples, backup/restore scripts |
 
 ## Quick start (development)
 

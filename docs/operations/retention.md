@@ -13,17 +13,16 @@
 | Integration events (`integration_events`) | `retention.integration_events_days` (default 90, 0 = keep) | Resolved Zabbix problems and Wazuh alerts older than the period |
 
 The audit table blocks `UPDATE` with a trigger; only retention deletes rows.
-High-frequency tables added in later sprints (heartbeats, inventory history, CVE
-history) must document retention here before they merge.
+New high-frequency tables must document their retention here before they merge.
 
-## Available updates (Sprint 3)
+## Available updates
 
 - `package_updates` holds only the current set per host and is replaced on
   every changed report, so it does not grow over time.
 - `vendor_advisories` keeps one row per advisory id ever seen (small);
   `last_seen_at` shows whether any host still references it.
 
-## CVE intelligence (Sprint 4)
+## CVE intelligence
 
 - `cves` is a current-state table: each sync updates rows in place. A daily
   EPSS snapshot touches every scored CVE (about 320k rows, roughly 9 s on a
@@ -39,7 +38,7 @@ history) must document retention here before they merge.
 - `cve_references` holds at most 100 rows per CVE and is replaced when NVD
   modifies the CVE (roughly 1 to 2 million rows in total).
 
-## Vulnerability assessment (Sprint 5)
+## Vulnerability assessment
 
 - `vulnerability_assessments` holds one row per host, CVE and package. Open
   rows are updated in place by each assessment; resolved rows are deleted
