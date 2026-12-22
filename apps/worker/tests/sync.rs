@@ -781,3 +781,170 @@ async fn osv_full_load_then_incremental_changes(pool: PgPool) {
     let out = syncer.run_now(&feed).await.expect("idle");
     assert_eq!(out.detail["changed_in_index"], 0);
 }
+
+// ------------------------------------------------------------ Oracle ELSA
+
+fn bz2(s: &str) -> Vec<u8> {
+    let mut enc = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+    enc.write_all(s.as_bytes()).expect("compress");
+    enc.finish().expect("finish")
+}
+
+/// One ELSA definition for `release` fixing `pkg` at `fixed`.
+fn elsa(id: &str, release: u32, pkg: &str, fixed: &str, cve: &str) -> String {
+    format!(
+        r#"<definition id="oval:com.oracle.elsa:def:{n}" version="501" class="patch">
+<metadata><title>{id}:  {pkg} security update (IMPORTANT)</title>
+<reference source="elsa" ref_id="{id}" ref_url="https://linux.oracle.com/errata/{id}.html"/>
+<reference source="CVE" ref_id="{cve}" ref_url="https://linux.oracle.com/cve/{cve}.html"/>
+<description>Fix</description>
+<advisory><severity>IMPORTANT</severity><issued date="2026-12-01"/></advisory></metadata>
+<criteria operator="AND"><criterion comment="Oracle Linux {release} is installed"/>
+<criteria operator="AND"><criterion comment="{pkg} is earlier than {fixed}"/>
+<criterion comment="{pkg} is signed with the Oracle Linux {release} key"/></criteria></criteria>
+</definition>"#,
+        n = id.len()
+    )
+}
+
+fn oval(defs: &[String]) -> String {
+    format!(
+        "<?xml version=\"1.0\"?><oval_definitions><definitions>{}</definitions></oval_definitions>",
+        defs.join("\n")
+    )
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn oracle_elsa_sync_merges_releases_and_keeps_good_data(pool: PgPool) {
+    let set = |files: &Files, release: u32, body: Vec<u8>| {
+        files
+            .lock()
+            .expect("lock")
+            .insert(format!("/oval/com.oracle.elsa-ol{release}.xml.bz2"), body);
+    };
+    let files: Files = Arc::new(Mutex::new(Default::default()));
+    let a9 = elsa(
+        "ELSA-2026-1",
+        9,
+        "glibc",
+        "0:2.34-125.0.1.el9_5.1",
+        "CVE-2026-1111",
+    );
+    // The same advisory also ships in the OL8 file with an OL8 build.
+    let a8 = elsa(
+        "ELSA-2026-1",
+        8,
+        "glibc",
+        "0:2.28-251.0.1.el8_10.2",
+        "CVE-2026-1111",
+    );
+    let b9 = elsa(
+        "ELSA-2026-2",
+        9,
+        "openssl",
+        "1:3.2.2-6.0.1.el9_5",
+        "CVE-2026-2222",
+    );
+    set(&files, 8, bz2(&oval(std::slice::from_ref(&a8))));
+    set(&files, 9, bz2(&oval(&[a9, b9.clone()])));
+    set(&files, 10, bz2(&oval(&[])));
+    let base = serve_files(files.clone()).await;
+    let syncer = Syncer {
+        pool: pool.clone(),
+        fetcher: Fetcher::for_tests(16 * 1024 * 1024, 1),
+        max_bytes: 64 * 1024 * 1024,
+        lease_secs: 600,
+        nvd: Default::default(),
+        osv: Default::default(),
+    };
+    let feed = Feed {
+        provider: Provider::OracleElsa,
+        url: format!("{base}/oval"),
+        enabled: true,
+        interval_secs: 3600,
+    };
+    syncer
+        .register(std::slice::from_ref(&feed))
+        .await
+        .expect("register");
+
+    // An empty release file is a broken feed, not "no advisories".
+    let err = syncer.run_now(&feed).await.expect_err("empty OL10 file");
+    assert!(format!("{err:#}").contains("Oracle Linux 10"), "{err:#}");
+    assert_eq!(
+        cves::advisory_count(&pool, "oracle_elsa").await.expect("n"),
+        0
+    );
+
+    let c10 = elsa(
+        "ELSA-2026-3",
+        10,
+        "bash",
+        "0:5.2.26-6.0.1.el10",
+        "CVE-2026-3333",
+    );
+    set(&files, 10, bz2(&oval(std::slice::from_ref(&c10))));
+    let out = syncer.run_now(&feed).await.expect("full load");
+    assert_eq!(out.records, Some(3), "ELSA-2026-1 merged across files");
+    assert_eq!(out.detail["outcome"]["packages"], 4);
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT advisory_id, distro_version, package, fixed_version FROM advisory_packages \
+         WHERE distro = 'ol' ORDER BY 1, 2",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("rows");
+    assert_eq!(
+        rows[..2],
+        [
+            (
+                "ELSA-2026-1".into(),
+                "8".into(),
+                "glibc".into(),
+                "0:2.28-251.0.1.el8_10.2".into()
+            ),
+            (
+                "ELSA-2026-1".into(),
+                "9".into(),
+                "glibc".into(),
+                "0:2.34-125.0.1.el9_5.1".into()
+            ),
+        ]
+    );
+    let d = cves::get(&pool, "CVE-2026-1111").await.expect("cve");
+    assert_eq!(d.advisories.len(), 1);
+
+    // Unchanged content: nothing is rewritten.
+    let again = syncer.run_now(&feed).await.expect("same data");
+    assert_eq!(again.detail["outcome"]["changed"], 0);
+
+    // A re-issued advisory with a new build is noticed and applied.
+    let a9b = elsa(
+        "ELSA-2026-1",
+        9,
+        "glibc",
+        "0:2.34-125.0.2.el9_5.1",
+        "CVE-2026-1111",
+    );
+    set(&files, 9, bz2(&oval(&[a9b, b9])));
+    let revised = syncer.run_now(&feed).await.expect("revised");
+    assert_eq!(revised.detail["outcome"]["changed"], 1);
+    let fixed: String = sqlx::query_scalar(
+        "SELECT fixed_version FROM advisory_packages WHERE advisory_id = 'ELSA-2026-1' AND distro_version = '9'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("fixed");
+    assert_eq!(fixed, "0:2.34-125.0.2.el9_5.1");
+
+    // A corrupt file fails the run and keeps what is stored.
+    set(&files, 9, b"BZh91AY&SY garbage".to_vec());
+    assert!(syncer.run_now(&feed).await.is_err());
+    assert_eq!(
+        cves::advisory_count(&pool, "oracle_elsa").await.expect("n"),
+        3
+    );
+    let s = source(&pool, Provider::OracleElsa).await;
+    assert_eq!(s.status, "failed");
+    assert_eq!(s.consecutive_failures, 1);
+}

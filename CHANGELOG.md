@@ -4,6 +4,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (Oracle Linux advisories)
+- `oracle_elsa` intelligence source: Oracle's ELSA OVAL feed for Oracle Linux
+  8, 9 and 10, synchronised every 6 hours with per-file validators and
+  last-known-good protection (`intel.oracle`).
+- Oracle Linux hosts are assessed with ELSA data and findings are confirmed;
+  Red Hat data is used only as a fallback until ELSA has synchronised.
+
 ### Added (signed agent self-update)
 - Agent releases signed with an offline Ed25519 release key; the server and
   each agent verify the signature with their own configured keys.

@@ -92,6 +92,13 @@ ecosystems = ["debian", "ubuntu", "redhat", "rocky", "almalinux"]
 max_archive_bytes = 4294967296
 max_incremental_records = 3000
 
+[intel.oracle]
+# Oracle Linux 8/9/10 advisories (ELSA) from Oracle's OVAL feed: the
+# directory holding com.oracle.elsa-ol<N>.xml.bz2 (about 12 MB in total).
+enabled = true
+url = "https://linux.oracle.com/security/oval"
+interval_secs = 21600
+
 [retention]
 # Days to keep history; 0 keeps it forever.
 audit_days = 400

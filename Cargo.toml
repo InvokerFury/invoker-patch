@@ -82,6 +82,8 @@ figment = { version = "0.10", features = ["toml", "env"] }
 getrandom = "0.4"
 hex = "0.4"
 http-body-util = "0.1"
+bzip2 = "0.6"
+quick-xml = "0.43"
 metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
 serde = { version = "1", features = ["derive"] }

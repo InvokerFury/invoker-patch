@@ -39,16 +39,22 @@ async fn assess_inner(pool: &PgPool, claim: &Claim) -> anyhow::Result<SaveStats>
         };
         return Ok(vulns::save(pool, claim.agent_id, claim.requested_at, outcome).await?);
     };
-    let Some(target) = target_for(distro_id, version_id) else {
+    let Some(mut target) = target_for(distro_id, version_id) else {
         let outcome = Outcome::Unavailable {
             state: "unsupported",
             detail: format!(
                 "No security advisory data set covers {distro_id} {version_id}. Supported: RHEL, Rocky Linux and \
-                 AlmaLinux 8-10, Oracle Linux and CentOS Stream (with RHEL data), Debian, Ubuntu LTS."
+                 AlmaLinux and Oracle Linux 8-10, CentOS Stream (with RHEL data), Debian, Ubuntu LTS."
             ),
         };
         return Ok(vulns::save(pool, claim.agent_id, claim.requested_at, outcome).await?);
     };
+    if !vulns::has_advisory_data(pool, target.distro, &target.release).await?
+        && let Some(fallback) = target.fallback()
+        && vulns::has_advisory_data(pool, fallback.distro, &fallback.release).await?
+    {
+        target = fallback;
+    }
     if !vulns::has_advisory_data(pool, target.distro, &target.release).await? {
         let outcome = Outcome::Unavailable {
             state: "no_data",
