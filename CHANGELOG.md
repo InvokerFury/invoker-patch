@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+Docker Compose installations need the new `docker-compose.yml`, not only the new
+image, see "Upgrades" in `docs/deployment/README.md`.
+
 ### Added
 - Hosts report running services that still use program files an update
   replaced, and so keep running the old code. The Services tab, the host
