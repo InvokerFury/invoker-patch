@@ -16,6 +16,7 @@ use crate::components::{
     StatCard, ago, alert_href, badge, capital, humanize, kev_badge, options, severity_badge,
     stat_skeletons, table_rows, thousands, use_shell, use_toasts,
 };
+use crate::live::{self, use_live};
 use crate::pages::short_time;
 use crate::types::{
     AlertEvent, AlertKind, AlertRule, Channel, Delivery, HostGroup, Page, TestResult,
@@ -119,13 +120,9 @@ pub fn AlertsPage() -> impl IntoView {
         reload.update(|n| *n += 1);
         shell.refresh_alerts();
     };
-    // Live view: refresh every 30 seconds.
-    if let Ok(h) = set_interval_with_handle(
-        move || reload.update(|n| *n += 1),
-        std::time::Duration::from_secs(30),
-    ) {
-        on_cleanup(move || h.clear());
-    }
+    let live = use_live();
+    live.on(&[live::ALERTS], 2, move || reload.update(|n| *n += 1));
+    live.fallback(30, move || reload.update(|n| *n += 1));
     let can_ack = move || session.can("vulnerabilities.triage") || session.can("patches.execute");
     let ack = move |id: i64| {
         spawn_local(async move {

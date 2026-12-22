@@ -5,6 +5,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- Live updates: open pages reload as soon as hosts, findings, patch jobs,
+  alerts, intelligence sources or integrations change (`GET /api/v1/events`,
+  server-sent events). The top bar shows whether the connection is live.
 - Alert `host.service_failed` when a systemd service fails on a host, closed
   when it runs again. `notifications.ignored_services` leaves services out.
   After the upgrade, services that are already failed raise an alert.
@@ -22,6 +25,7 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   is running (`+64k`, `+rt`), not whichever is installed.
 
 ### Added (deployment)
+- The example nginx configuration uses HTTP/2 for the live-update stream.
 - Compose can run a released image: set `INVOKER_IMAGE` and `INVOKER_VERSION`.
 - Example nginx configuration in `deploy/nginx/invoker-patch.conf`.
 - CI installs the platform for real on every pull request: systemd services,

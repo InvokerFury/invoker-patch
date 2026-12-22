@@ -12,6 +12,7 @@ use crate::components::{
     error_box, humanize, loading_block, options, severity_badge, stat_skeletons, table_rows,
     thousands, use_shell, use_toasts,
 };
+use crate::live::{self, every, use_live};
 use crate::pages::integrations::ExternalTab;
 use crate::pages::vulns::{VulnerabilitiesTab, host_risk_cell};
 use crate::pages::{distro_options, short_time};
@@ -210,9 +211,18 @@ pub fn HostsPage() -> impl IntoView {
         }
         url
     });
+    Effect::new(move || {
+        url.track();
+        selected.set(vec![]);
+    });
+    let reload = RwSignal::new(0u32);
+    let again = move || reload.update(|n| *n += 1);
+    use_live().on(&[live::HOSTS, live::VULNERABILITIES], 15, again);
+    // Heartbeats are not announced.
+    every(60, again);
     let hosts = LocalResource::new(move || {
         let url = url.get();
-        selected.set(vec![]);
+        reload.track();
         async move { api::get::<Page<Host>>(&url).await }
     });
     let items = move || {
@@ -222,6 +232,15 @@ pub fn HostsPage() -> impl IntoView {
             .map(|p| p.items)
             .unwrap_or_default()
     };
+    // Never keep a host selected that a refresh took off the page.
+    Effect::new(move || {
+        if let Some(Ok(p)) = hosts.get() {
+            let gone = |id: &String| !p.items.iter().any(|h| h.id == *id);
+            if selected.with_untracked(|s| s.iter().any(gone)) {
+                selected.update(|s| s.retain(|id| !gone(id)));
+            }
+        }
+    });
     let total = Signal::derive(move || hosts.get().and_then(Result::ok).map_or(0, |p| p.total));
     let filtered = move || {
         let u = url.get();
@@ -468,6 +487,9 @@ pub fn HostDetailPage() -> impl IntoView {
         if let Some(Ok(d)) = detail.get() {
             shell.crumb.set(Some(d.host.hostname));
         }
+    });
+    use_live().on(&[live::HOSTS, live::VULNERABILITIES], 10, move || {
+        reload.update(|n| *n += 1);
     });
 
     view! {

@@ -195,9 +195,9 @@ Resolved alerts and their delivery history are deleted after
 ## Dashboard
 
 *Notifications* in the sidebar (with a count of open high and critical
-alerts, refreshed every minute) has four tabs:
+alerts) has four tabs:
 
-- **Alerts**: the feed, refreshed every 30 seconds, filtered by state and
+- **Alerts**: the feed, updated as alerts open and close, filtered by state and
   severity, with acknowledgement.
 - **Channels**: create and edit Telegram and email channels, send a test
   message, see each channel's last result and dead letters. A stored

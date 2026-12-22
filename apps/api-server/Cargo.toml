@@ -38,6 +38,7 @@ base64.workspace = true
 axum.workspace = true
 axum-extra.workspace = true
 clap.workspace = true
+futures-util.workspace = true
 getrandom.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true

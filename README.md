@@ -193,7 +193,6 @@ agent refuses to apply a transaction that differs from the approved plan.
 - Rollback is not automatic. Each job shows what can and cannot be undone
   before approval.
 - CVE.org is covered through NVD, which republishes its records.
-- The dashboard refreshes by polling; there is no push channel.
 
 ## Security
 

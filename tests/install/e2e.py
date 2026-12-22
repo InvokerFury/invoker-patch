@@ -5,7 +5,7 @@ Enrolls two hosts through install-agent.sh, patches both with a second
 person's approval, then updates the agents and lets a broken agent release
 roll back. Only for throwaway machines.
 """
-import json, pathlib, re, ssl, subprocess, sys, time
+import json, pathlib, re, ssl, subprocess, sys, threading, time
 import http.cookiejar, urllib.error, urllib.request
 
 NAME = "patch.invoker.test"
@@ -74,6 +74,20 @@ def host(name):
     return next((h for h in items if h["hostname"] == name), None)
 
 
+step("live updates arrive through nginx")
+LIVE = []
+
+
+def listen():
+    with admin.http.open(f"{BASE}/api/v1/events", timeout=60) as r:
+        for line in r:
+            if line.startswith(b"data: "):
+                LIVE.append(line[6:].decode().strip())
+
+
+threading.Thread(target=listen, daemon=True).start()
+wait("the stream is open", lambda: (len(LIVE) > 0, LIVE), 30)
+
 step("enroll both hosts with install-agent.sh")
 token = admin("POST", "/enrollment-tokens", {"name": "install test", "max_uses": 2, "expires_in_hours": 1})
 common = ["--server", BASE, "--ca-fingerprint", token["ca_fingerprint"], "--release-key", (WORK / "release.pub").read_text().strip()]
@@ -94,6 +108,7 @@ for name in HOSTS:
     h = wait(f"{name} reports its inventory", lambda: reported(name), 120)
     print(f"    {h['os_name']}, agent {h['agent_version']}, updates {h['update_count']} ({h['security_update_count']} security), state {h['updates_state']} {h['updates_error'] or ''}")
     assert h["updates_state"] == "ok", h
+wait("the stream announced the hosts", lambda: (any("hosts" in t.split(",") for t in LIVE[1:]), LIVE), 15)
 rocky_id, ubuntu_id = host("rocky-host")["id"], host(UBUNTU)["id"]
 for name, expected in ((UBUNTU, {"nginx", "invoker-api", "invoker-agent"}), ("rocky-host", {"invoker-agent"})):
     listed = admin("GET", f"/hosts/{host(name)['id']}/services")["services"]

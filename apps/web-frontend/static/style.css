@@ -95,6 +95,9 @@ pre { background: var(--bg-deep); border: 1px solid var(--border); border-radius
 .collapsed .collapse .icon { transform: rotate(180deg); }
 .topbar { position: sticky; top: 0; z-index: 30; display: flex; gap: .75rem; align-items: center; height: var(--topbar-h); padding: 0 1.5rem 0 1.9rem; background: var(--bg-deep); border-bottom: 1px solid var(--border); }
 .topbar .spacer { flex: 1; }
+.live { display: inline-flex; align-items: center; gap: .4rem; font-size: .75rem; color: var(--muted); white-space: nowrap; }
+.live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; border: 2px solid currentColor; }
+.live.on::before { background: var(--ok); border-color: var(--ok); }
 .crumbs { display: flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .86rem; min-width: 0; flex: 0 1 auto; }
 .crumbs a { color: var(--muted); } .crumbs a:hover { color: var(--text); }
 .crumbs li { display: flex; align-items: center; gap: .4rem; white-space: nowrap; min-width: 0; }

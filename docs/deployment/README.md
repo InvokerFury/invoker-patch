@@ -45,6 +45,16 @@ a health check on `/health/ready`. Migrations run automatically at start-up.
    `/etc/invoker/invoker.env` if egress goes through a proxy, and optionally
    `INVOKER_INTEL__NVD__API_KEY` for a higher NVD rate limit.
 
+## Live updates behind a proxy
+
+The dashboard keeps one long response open (`/api/v1/events`) to hear about
+changes. The proxy must not buffer it (nginx obeys the `X-Accel-Buffering`
+header the API sends) and its read timeout must be above 20 seconds. Use HTTP/2 to
+the browser, as in `deploy/nginx/invoker-patch.conf`. The API needs one extra
+database connection for it, which must reach PostgreSQL directly or through a
+pooler in session mode: `LISTEN` does not work with transaction pooling. If
+live updates cannot work, pages refresh on timers instead.
+
 ## Agent channel
 
 Agents enroll over the normal API and then use a separate mTLS listener

@@ -9,14 +9,15 @@ use super::icon::{BrandMark, Icon};
 use super::overlay::{Menu, use_toasts};
 use super::ui::{EmptyState, ago, error_box, humanize, thousands};
 use crate::app::{Session, use_session};
+use crate::live::{self, Live, every, use_live};
 use crate::types::{
     AlertEvent, AlertOverview, CveRow, FleetPackage, FleetSummary, FleetVulnerability, Host,
     JobSummary, Page, PatchJob, severity_class,
 };
 use crate::{api, theme};
 
-/// Counts the frame and the dashboard both show, loaded once and refreshed
-/// every minute.
+/// Counts the frame and the dashboard both show, refreshed after a change
+/// and every minute.
 #[derive(Clone, Copy)]
 pub struct ShellData {
     pub hosts: RwSignal<Option<FleetSummary>>,
@@ -219,13 +220,12 @@ pub fn Shell(children: Children) -> impl IntoView {
     };
     provide_context(data);
     data.refresh();
-    let timer =
-        set_interval_with_handle(move || data.refresh(), std::time::Duration::from_secs(60)).ok();
-    on_cleanup(move || {
-        if let Some(h) = timer {
-            h.clear();
-        }
-    });
+    let live = Live::provide();
+    // Hosts going offline are not a change in the database, so the counts
+    // are also refreshed on a timer.
+    every(60, move || data.refresh());
+    live.on(&[live::HOSTS, live::PATCH_JOBS], 5, move || data.refresh());
+    live.on(&[live::ALERTS], 2, move || data.refresh_alerts());
     let path = use_location().pathname;
     let nav_open = RwSignal::new(false);
     let collapsed = RwSignal::new(theme::load(COLLAPSED).as_deref() == Some("1"));
@@ -382,6 +382,7 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
 #[component]
 fn TopNavbar(nav_open: RwSignal<bool>) -> impl IntoView {
     let session = use_session();
+    let live = use_live();
     let mode = RwSignal::new(theme::current());
     provide_context(mode);
     let toggle = move |_| {
@@ -399,6 +400,10 @@ fn TopNavbar(nav_open: RwSignal<bool>) -> impl IntoView {
             <Breadcrumbs/>
             <span class="spacer hide-sm"></span>
             <GlobalSearch/>
+            <span class="live hide-sm" class:on=move || live.connected.get()
+                title=move || if live.connected.get() { "Pages update as soon as something changes" } else { "No live connection. Pages refresh on a timer." }>
+                {move || if live.connected.get() { "Live" } else { "Timed" }}
+            </span>
             <Show when=move || session.can("notifications.read")><NotificationDropdown/></Show>
             <button type="button" class="icon-btn" on:click=toggle
                 aria-label=move || if mode.get() == "dark" { "Use light theme" } else { "Use dark theme" }
