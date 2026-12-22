@@ -27,10 +27,7 @@ IOSchedulingClass=idle
 MemoryMax=128M
 CPUQuota=25%
 
-# No NoNewPrivileges here: with SELinux it keeps the agent in systemd's own
-# domain (init_t), which may not read what the agent has to report. The
-# bounding set below already takes every other capability away, also from
-# programs that would raise privileges.
+NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes

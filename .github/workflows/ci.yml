@@ -427,7 +427,7 @@ jobs:
         run: |
           w=/opt/invoker-install-test
           sudo tail -n 60 $w/console.log || true
-          sudo ssh -F $w/ssh.conf vm 'journalctl --no-pager -n 300 -u "invoker-*" -u nginx -u postgresql -u docker; ausearch -m avc,selinux_err -ts today | tail -40; dnf -C check-update | tail -5; df -h /' || true
+          sudo ssh -F $w/ssh.conf vm 'journalctl --no-pager -n 300 -u "invoker-*" -u nginx -u postgresql -u docker; ausearch -m avc,user_avc,selinux_err -ts today | tail -40; dnf -C check-update | tail -5; df -h /' || true
 
   install-test:
     # A real installation on this throwaway runner: systemd services, nginx

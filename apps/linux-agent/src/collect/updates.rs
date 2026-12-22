@@ -166,6 +166,12 @@ pub fn parse_apt_simulation(text: &str) -> Vec<AvailableUpdate> {
 
 // ---------------------------------------------------------------- DNF
 
+/// Logs and the transaction history of read-only queries go to the agent's
+/// private /tmp. DNF writes to its history database even when it only looks
+/// for updates, and the agent service may not change `/var/lib/dnf`.
+pub const DNF_PRIVATE_LOG: &str = "--setopt=logdir=/tmp";
+pub const DNF_PRIVATE_STATE: &str = "--setopt=persistdir=/tmp";
+
 async fn dnf(pm: PackageManager, installed: &[Package], timeout: Duration) -> Detected {
     let prog: &'static str = if pm == PackageManager::Yum {
         "yum"
@@ -186,10 +192,13 @@ async fn dnf(pm: PackageManager, installed: &[Package], timeout: Duration) -> De
             ),
         };
     }
-    // Logs go to the agent's private /tmp so the package manager's own log
-    // files are not touched by a read-only query.
-    let base = ["-q", "-C", "--setopt=logdir=/tmp"];
-    let check = exec::run(prog, &[base[0], base[1], base[2], "check-update"], timeout).await;
+    let base = ["-q", "-C", DNF_PRIVATE_LOG, DNF_PRIVATE_STATE];
+    let check = exec::run(
+        prog,
+        &[base[0], base[1], base[2], base[3], "check-update"],
+        timeout,
+    )
+    .await;
     let mut updates = match check {
         // 100 = updates available, 0 = none.
         Ok(o) if o.status == 100 || o.status == 0 => parse_dnf_check_update(&o.stdout),
@@ -218,7 +227,15 @@ async fn dnf(pm: PackageManager, installed: &[Package], timeout: Duration) -> De
     if !updates.is_empty() {
         match exec::run(
             prog,
-            &[base[0], base[1], base[2], "updateinfo", "list", "--updates"],
+            &[
+                base[0],
+                base[1],
+                base[2],
+                base[3],
+                "updateinfo",
+                "list",
+                "--updates",
+            ],
             timeout,
         )
         .await
