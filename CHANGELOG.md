@@ -5,6 +5,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- Hosts report running services that still use program files an update
+  replaced, and so keep running the old code. The Services tab, the host
+  overview and patch jobs show which services need a restart. Needs the new
+  agent, and the server upgraded first.
 - `deploy/scripts/install-server.sh` installs, repairs, upgrades and removes the
   server with Docker or systemd, including PostgreSQL, nginx with TLS and the
   first administrator.
