@@ -68,16 +68,16 @@ cancels its queued jobs. Both need the `agents.update` permission
 Downgrades are refused. To go back to an older version, sign it again with a
 higher version number.
 
-## Measured on a test host
+## Tested
 
-Real binaries; systemd was replaced by a stand-in because the test sandbox has
-no init system, so the unit files themselves were not exercised.
+CI repeats the first two cases on every pull request with the shipped systemd
+units, on Ubuntu 24.04 and Rocky Linux 9.5 (`tests/install/e2e.py`).
 
 | Case | Result |
 |---|---|
-| 0.1.0 → 0.2.0 | job delivered to confirmed in 6 s; host shows 0.2.0 |
-| 0.3.0 that crashes on start | 5 failed starts, rolled back to 0.2.0 at 12 s; job failed with reason |
-| release signed by a key only the server trusts | refused by the agent before download; nothing changed |
+| 0.1.0 → 0.99.0 on both hosts | confirmed by the server within 18 s |
+| 0.99.1 that crashes on start | start limit reached, `invoker-agent-rollback.service` restored 0.99.0; both jobs failed with a reason within 39 s |
+| release signed by a key only the server trusts (sandbox without systemd) | refused by the agent before download; nothing changed |
 
 ## Limitations
 

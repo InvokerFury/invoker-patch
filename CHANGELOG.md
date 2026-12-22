@@ -4,6 +4,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (deployment)
+- Compose can run a released image: set `INVOKER_IMAGE` and `INVOKER_VERSION`.
+- Example nginx configuration in `deploy/nginx/invoker-patch.conf`.
+- CI installs the platform for real on every pull request: systemd services,
+  TLS proxy, an Ubuntu and a Rocky Linux host, patch jobs, agent update and
+  rollback, and a Compose upgrade from the last release (`tests/install/`).
+
 ## [0.1.0] - 2026-12-22
 
 First release.

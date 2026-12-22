@@ -2,7 +2,8 @@
 
 Invoker Patch ships as one API binary (`invoker-api`) that also serves the WASM
 dashboard, plus PostgreSQL 15+. Always terminate TLS in front of it (nginx,
-HAProxy, Caddy, Traefik) and keep port 8080 private.
+HAProxy, Caddy, Traefik) and keep port 8080 private. `deploy/nginx/invoker-patch.conf` is a
+ready example.
 
 ## Docker Compose
 
@@ -13,6 +14,10 @@ docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env
 docker compose -f deploy/docker/docker-compose.yml exec -T api \
   invoker-api create-admin --username admin < /path/to/password-file
 ```
+
+To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
+and `INVOKER_VERSION=v0.1.0` in `.env` and start with `up -d --no-build`. To upgrade, change
+`INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
 a health check on `/health/ready`. Migrations run automatically at start-up.
@@ -27,7 +32,13 @@ a health check on `/health/ready`. Migrations run automatically at start-up.
    `INVOKER_DATABASE__URL=postgres://invoker:<password>@localhost/invoker`
 6. Install `deploy/systemd/invoker-api.service` to `/etc/systemd/system/`, then
    `systemctl daemon-reload && systemctl enable --now invoker-api`.
-7. `invoker-api --config /etc/invoker/config.toml create-admin --username admin` (password on stdin).
+7. Create the first administrator. The command needs the database address from `invoker.env`, so run
+   this in a root shell (password on stdin):
+
+   ```sh
+   (set -a; . /etc/invoker/invoker.env; set +a
+    invoker-api --config /etc/invoker/config.toml create-admin --username admin < password-file)
+   ```
 8. Install `deploy/systemd/invoker-worker.service` and `systemctl enable --now invoker-worker`.
    The worker needs outbound HTTPS to the intelligence feeds (or internal mirrors, see
    [CVE intelligence](../operations/cve-intelligence.md)). Set `HTTPS_PROXY` in
