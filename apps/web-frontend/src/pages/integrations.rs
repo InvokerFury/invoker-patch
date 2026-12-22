@@ -12,6 +12,7 @@ use crate::components::{
     ConfirmDialog, DataTable, DetailPanel, EmptyState, FilterDropdown, Icon, PageHeader, Pager,
     SearchInput, ago, badge, capital, error_box, loading_block, options, table_rows, use_toasts,
 };
+use crate::live::{self, use_live};
 use crate::types::{
     Channel, ExternalContext, ExternalEvent, Host, HostLink, Integration, IntegrationHost,
     IntegrationTest, Page, availability_class, severity_class,
@@ -58,6 +59,7 @@ pub fn IntegrationsPage() -> impl IntoView {
         }
     });
     let reload = RwSignal::new(0u32);
+    use_live().on(&[live::INTEGRATIONS], 5, move || reload.update(|n| *n += 1));
     let list = LocalResource::new(move || {
         reload.track();
         async { api::get::<Vec<Integration>>("/integrations").await }

@@ -15,6 +15,7 @@ use crate::components::{
     SearchInput, Segmented, SortTh, StatCard, ago, badge, capital, error_box, humanize, kev_badge,
     loading_rows, options, severity_badge, stat_skeletons, table_rows, thousands, use_toasts,
 };
+use crate::live::{self, use_live};
 use crate::pages::dashboard::remediation_badge;
 use crate::pages::{distro_options, short_time};
 use crate::types::{
@@ -231,8 +232,14 @@ pub fn VulnerabilitiesPage() -> impl IntoView {
             );
         });
     });
-    let summary =
-        LocalResource::new(|| async { api::get::<VulnSummary>("/vulnerabilities/summary").await });
+    let reload = RwSignal::new(0u32);
+    use_live().on(&[live::VULNERABILITIES], 60, move || {
+        reload.update(|n| *n += 1);
+    });
+    let summary = LocalResource::new(move || {
+        reload.track();
+        async { api::get::<VulnSummary>("/vulnerabilities/summary").await }
+    });
     view! {
         <PageHeader title="Vulnerabilities"
             subtitle="Installed packages matched against each distribution's own security data, so vendor backports count as fixed.">
@@ -248,15 +255,19 @@ pub fn VulnerabilitiesPage() -> impl IntoView {
             <Segmented label="Group by" value=view_as options=&[("cves", "By CVE"), ("hosts", "By host")]/>
         </div>
         {move || if view_as.get() == "hosts" {
-            view! { <HostsByRisk/> }.into_any()
+            view! { <HostsByRisk reload=reload/> }.into_any()
         } else {
-            view! { <CveTable severity=severity kev=kev/> }.into_any()
+            view! { <CveTable severity=severity kev=kev reload=reload/> }.into_any()
         }}
     }
 }
 
 #[component]
-fn CveTable(severity: RwSignal<String>, kev: RwSignal<bool>) -> impl IntoView {
+fn CveTable(
+    severity: RwSignal<String>,
+    kev: RwSignal<bool>,
+    reload: RwSignal<u32>,
+) -> impl IntoView {
     let search = RwSignal::new(String::new());
     let os = RwSignal::new(String::new());
     let host = RwSignal::new(String::new());
@@ -270,6 +281,7 @@ fn CveTable(severity: RwSignal<String>, kev: RwSignal<bool>) -> impl IntoView {
             .unwrap_or_default()
     });
     let list = LocalResource::new(move || {
+        reload.track();
         let mut url = format!(
             "/vulnerabilities?limit={PAGE}&offset={}&sort={}",
             offset.get(),
@@ -351,10 +363,11 @@ fn CveTable(severity: RwSignal<String>, kev: RwSignal<bool>) -> impl IntoView {
 }
 
 #[component]
-fn HostsByRisk() -> impl IntoView {
+fn HostsByRisk(reload: RwSignal<u32>) -> impl IntoView {
     let offset = RwSignal::new(0i64);
     let search = RwSignal::new(String::new());
     let hosts = LocalResource::new(move || {
+        reload.track();
         let url = format!(
             "/hosts?vulnerable=true&sort=risk&limit={PAGE}&offset={}&search={}",
             offset.get(),

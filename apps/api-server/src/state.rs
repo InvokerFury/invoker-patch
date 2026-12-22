@@ -8,6 +8,7 @@ use sqlx::PgPool;
 use invoker_agent_protocol::replay::NonceCache;
 use invoker_pki::AgentCa;
 
+use crate::live::LiveHub;
 use crate::rate_limit::RateLimiter;
 
 #[derive(Clone)]
@@ -24,6 +25,8 @@ pub struct AppState {
     /// Encrypts stored credentials (notification channels). Disabled when
     /// no master key is configured; credentials can then not be saved.
     pub secrets: Arc<invoker_secrets::SecretBox>,
+    /// Pushes changes to open dashboards; idle until [`LiveHub::run`].
+    pub live: Arc<LiveHub>,
 }
 
 /// Agent-channel state: CA, replay cache and enrollment rate limiter.
@@ -60,6 +63,7 @@ impl AppState {
             ip_limiter: Arc::new(ip_limiter),
             agents: None,
             secrets: Arc::new(invoker_secrets::SecretBox::disabled()),
+            live: Arc::default(),
         }
     }
 

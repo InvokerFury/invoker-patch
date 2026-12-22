@@ -240,6 +240,7 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
         None
     };
 
+    let live = tokio::spawn(state.live.clone().run(pool.clone(), stop_rx.clone()));
     let app = invoker_api::router(state);
     let listener = tokio::net::TcpListener::bind(bind)
         .await
@@ -256,6 +257,8 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
     let api_task = tokio::spawn(async move { api.await });
     shutdown_signal().await;
     let _ = stop_tx.send(true);
+    // Ends the open event streams, which the API server waits for.
+    live.await?;
     api_task.await??;
     if let Some(t) = agent_task {
         t.await??;

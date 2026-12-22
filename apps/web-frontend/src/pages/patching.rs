@@ -15,6 +15,7 @@ use crate::components::{
     StatCard, ago, badge, capital, duration, error_box, humanize, loading_block, options,
     stat_skeletons, table_rows, thousands, use_shell, use_toasts,
 };
+use crate::live::{self, use_live};
 use crate::pages::short_time;
 use crate::types::{
     CreatedJob, Host, JobSummary, MaintenanceWindow, Page, PatchJob, PatchJobDetail, PatchTarget,
@@ -38,13 +39,6 @@ const STATUSES: &[(&str, &str)] = &[
 
 fn status_badge(status: &str) -> AnyView {
     badge(patch_badge(status), humanize(status))
-}
-
-/// Re-run `f` every `ms` milliseconds while the component is mounted.
-fn poll(ms: u64, f: impl Fn() + 'static) {
-    if let Ok(handle) = set_interval_with_handle(f, std::time::Duration::from_millis(ms)) {
-        on_cleanup(move || handle.clear());
-    }
 }
 
 fn plural(n: i64, one: &str) -> String {
@@ -90,7 +84,9 @@ pub fn PatchJobsPage() -> impl IntoView {
             }
         });
     });
-    poll(10_000, move || {
+    let live = use_live();
+    live.on(&[live::PATCH_JOBS], 2, move || reload.update(|n| *n += 1));
+    live.fallback(10, move || {
         reload.update(|n| *n += 1);
         shell.refresh();
     });
@@ -545,7 +541,7 @@ pub fn PatchJobPage() -> impl IntoView {
         let id = id.get();
         async move { api::get::<PatchJobDetail>(&format!("/patch-jobs/{}", api::enc(&id))).await }
     });
-    // Polling redraws only when something changed, so a half-written
+    // Refreshing redraws only when something changed, so a half-written
     // approval comment is never lost.
     let detail = Memo::new(move |_| loaded.get());
     Effect::new(move || {
@@ -553,7 +549,9 @@ pub fn PatchJobPage() -> impl IntoView {
             shell.crumb.set(Some(d.job.name));
         }
     });
-    poll(5_000, move || {
+    let live = use_live();
+    live.on(&[live::PATCH_JOBS], 2, move || reload.update(|n| *n += 1));
+    live.fallback(5, move || {
         if matches!(detail.get_untracked(), Some(Ok(d)) if d.job.is_open()) {
             reload.update(|n| *n += 1);
         }

@@ -9,6 +9,7 @@ pub mod alerts;
 pub mod audit;
 pub mod auth;
 pub mod compliance;
+pub mod events;
 pub mod fleet;
 pub mod groups;
 pub mod health;
@@ -42,6 +43,7 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/permissions", get(roles::permissions))
         .route("/audit-logs", get(audit::list))
+        .route("/events", get(events::stream))
         .route("/intel/sources", get(intel::sources))
         .route("/intel/sources/{provider}/sync", post(intel::request_sync))
         .route("/cves", get(intel::list))
