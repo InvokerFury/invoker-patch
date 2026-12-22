@@ -30,7 +30,7 @@ enum Command {
     /// Run scheduled synchronisation (default).
     Run,
     /// Synchronise one provider now and exit (`cisa_kev`, `first_epss`, `nvd`, `osv_debian`, `osv_ubuntu`,
-    /// `osv_redhat`, `osv_rocky`, `osv_almalinux`).
+    /// `osv_redhat`, `osv_rocky`, `osv_almalinux`, `oracle_elsa`).
     Sync { provider: String },
     /// Assess every host that is due (or all hosts with `--all`) now and exit.
     Assess {

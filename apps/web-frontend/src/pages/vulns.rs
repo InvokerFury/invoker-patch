@@ -111,6 +111,7 @@ fn source_label(s: &str) -> String {
         "osv_redhat" => "Red Hat".into(),
         "osv_rocky" => "Rocky Linux".into(),
         "osv_almalinux" => "AlmaLinux".into(),
+        "oracle_elsa" => "Oracle Linux".into(),
         other => other.to_owned(),
     }
 }

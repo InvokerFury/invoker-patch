@@ -351,6 +351,9 @@ pub struct IntelConfig {
     pub nvd: NvdConfig,
     /// Distribution security advisories (OSV).
     pub osv: OsvConfig,
+    /// Oracle Linux advisories (ELSA) from Oracle's OVAL feed. `url` is the
+    /// directory holding `com.oracle.elsa-ol<N>.xml.bz2`.
+    pub oracle: FeedConfig,
 }
 
 impl Default for IntelConfig {
@@ -374,6 +377,11 @@ impl Default for IntelConfig {
             },
             nvd: NvdConfig::default(),
             osv: OsvConfig::default(),
+            oracle: FeedConfig {
+                url: "https://linux.oracle.com/security/oval".into(),
+                interval_secs: 6 * 3600,
+                ..FeedConfig::default()
+            },
         }
     }
 }
@@ -784,7 +792,11 @@ impl AppConfig {
                 return invalid("agent.max_connections must be positive");
             }
         }
-        for (name, feed) in [("kev", &self.intel.kev), ("epss", &self.intel.epss)] {
+        for (name, feed) in [
+            ("kev", &self.intel.kev),
+            ("epss", &self.intel.epss),
+            ("oracle", &self.intel.oracle),
+        ] {
             if feed.enabled && !feed.url.starts_with("https://") {
                 return Err(ConfigError::Invalid(format!(
                     "intel.{name}.url must be an https:// URL"

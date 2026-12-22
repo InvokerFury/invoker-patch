@@ -8,7 +8,7 @@ use invoker_cve_intelligence::fetch::{
     Downloaded, Fetched, Fetcher, Validators, decompress_limited,
 };
 use invoker_cve_intelligence::osv::{self, Ecosystem, OsvAdvisory};
-use invoker_cve_intelligence::{Provider, epss, kev, nvd};
+use invoker_cve_intelligence::{Provider, epss, kev, nvd, oracle};
 use invoker_database::repo::{cves, vulns};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -75,6 +75,12 @@ impl Feed {
             },
         ];
         feeds.extend(osv_feeds);
+        feeds.push(Feed {
+            provider: Provider::OracleElsa,
+            url: cfg.oracle.url.clone(),
+            enabled: cfg.enabled && cfg.oracle.enabled,
+            interval_secs: cfg.oracle.interval_secs,
+        });
         feeds
     }
 }
@@ -224,6 +230,9 @@ impl Syncer {
         if let Provider::Osv(eco) = feed.provider {
             return self.run_osv(feed, eco, cursor).await;
         }
+        if feed.provider == Provider::OracleElsa {
+            return self.run_oracle(feed, cursor).await;
+        }
         let validators: Validators =
             serde_json::from_value(cursor.get("http").cloned().unwrap_or(Value::Null))
                 .unwrap_or_default();
@@ -252,7 +261,9 @@ impl Syncer {
         match feed.provider {
             Provider::Kev => self.apply_kev(&bytes, prev_version, validators).await,
             Provider::Epss => self.apply_epss(&bytes, prev_version, validators).await,
-            Provider::Nvd | Provider::Osv(_) => unreachable!("handled above"),
+            Provider::Nvd | Provider::Osv(_) | Provider::OracleElsa => {
+                unreachable!("handled above")
+            }
         }
     }
 
@@ -636,6 +647,125 @@ impl Syncer {
         })
     }
 
+    /// Oracle ELSA: one OVAL file per release. An advisory can appear in
+    /// several files, so whenever any file changed, all are parsed and
+    /// merged before anything is applied. A file that fails to download or
+    /// parse fails the run and leaves stored data as it was.
+    async fn run_oracle(&self, feed: &Feed, cursor: Value) -> anyhow::Result<RunOutcome> {
+        let stored: std::collections::BTreeMap<String, Validators> =
+            serde_json::from_value(cursor.get("http").cloned().unwrap_or(Value::Null))
+                .unwrap_or_default();
+        let mut files = Vec::new();
+        let mut any_changed = false;
+        for &release in oracle::SUPPORTED_RELEASES {
+            let key = release.to_string();
+            let url = oracle::feed_url(&feed.url, release);
+            let validators = stored.get(&key).cloned().unwrap_or_default();
+            let (file, validators, changed) = self
+                .oracle_download(&url, &validators)
+                .await
+                .with_context(|| format!("downloading Oracle Linux {release} OVAL"))?;
+            any_changed |= changed;
+            files.push((release, file, validators));
+        }
+        if !any_changed {
+            return Ok(RunOutcome {
+                records: None,
+                data_version: None,
+                cursor,
+                detail: json!({ "not_modified": true }),
+                next_run_in_secs: None,
+            });
+        }
+        let mut http = serde_json::Map::new();
+        let mut readable = Vec::new();
+        for (release, file, validators) in files {
+            let file = match file {
+                Some(f) => f,
+                // Unchanged, but needed for the merge: fetch it again.
+                None => {
+                    let url = oracle::feed_url(&feed.url, release);
+                    self.oracle_download(&url, &Validators::default())
+                        .await
+                        .with_context(|| format!("downloading Oracle Linux {release} OVAL"))?
+                        .0
+                        .context("unexpected 304 for an unconditional request")?
+                }
+            };
+            http.insert(release.to_string(), serde_json::to_value(&validators)?);
+            readable.push((release, file));
+        }
+        let max = self.max_bytes;
+        let (definitions, per_release, mut advisories) =
+            tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+                let mut all = Vec::new();
+                let mut definitions = 0usize;
+                let mut per_release = serde_json::Map::new();
+                for (release, file) in readable {
+                    let (n, list) = oracle::parse_bz2(std::io::BufReader::new(file), max)
+                        .with_context(|| format!("parsing Oracle Linux {release} OVAL"))?;
+                    if n == 0 {
+                        bail!("Oracle Linux {release} OVAL has no definitions");
+                    }
+                    definitions += n;
+                    per_release.insert(release.to_string(), json!(list.len()));
+                    all.extend(list);
+                }
+                Ok((definitions, per_release, oracle::merge(all)))
+            })
+            .await
+            .context("OVAL parser panicked")??;
+        let prev = cves::advisory_count(&self.pool, feed.provider.code()).await?;
+        let records = advisories.len() as i64;
+        if prev >= 100 && (records as f64) < prev as f64 * SHRINK_GUARD {
+            bail!(
+                "feed shrank from {prev} to {records} advisories; refusing to apply (previous data kept)"
+            );
+        }
+        if advisories.is_empty() {
+            bail!("Oracle OVAL feed has no advisories for supported releases");
+        }
+        let newest = advisories.iter().map(|a| a.modified).max();
+        let mut totals = cves::OsvOutcome::default();
+        // Keep change history quiet on the very first load.
+        let record_changes = prev > 0;
+        while !advisories.is_empty() {
+            let take = advisories.len().min(OSV_BATCH);
+            let mut batch: Vec<OsvAdvisory> = advisories.drain(..take).collect();
+            self.apply_osv_batch(feed, &mut batch, record_changes, &mut totals)
+                .await?;
+        }
+        Ok(RunOutcome {
+            records: Some(records),
+            data_version: newest.map(rfc3339),
+            cursor: json!({ "http": http }),
+            detail: json!({ "definitions": definitions, "advisories_per_release": per_release,
+                "outcome": totals }),
+            next_run_in_secs: None,
+        })
+    }
+
+    /// Download one OVAL file to a temporary file. `None` means unchanged.
+    async fn oracle_download(
+        &self,
+        url: &str,
+        validators: &Validators,
+    ) -> anyhow::Result<(Option<std::fs::File>, Validators, bool)> {
+        use std::io::Seek;
+        let mut file = tempfile::tempfile().context("creating temporary file")?;
+        match self
+            .fetcher
+            .download_to(url, validators, &mut file, self.max_bytes)
+            .await?
+        {
+            Downloaded::NotModified => Ok((None, validators.clone(), false)),
+            Downloaded::Written { validators, .. } => {
+                file.rewind()?;
+                Ok((Some(file), validators, true))
+            }
+        }
+    }
+
     async fn apply_osv_batch(
         &self,
         feed: &Feed,
@@ -700,7 +830,7 @@ impl Syncer {
 /// Whether a successful run changed data that vulnerability findings are
 /// derived from, so every host must be reassessed.
 fn affects_assessments(provider: Provider, detail: &Value) -> bool {
-    matches!(provider, Provider::Osv(_))
+    matches!(provider, Provider::Osv(_) | Provider::OracleElsa)
         && detail["outcome"]["changed"].as_i64().is_some_and(|n| n > 0)
 }
 
