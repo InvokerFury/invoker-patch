@@ -126,6 +126,8 @@ pub struct Host {
     pub package_manager: Option<String>,
     pub reboot_required: bool,
     #[serde(default)]
+    pub services_to_restart: Option<i64>,
+    #[serde(default)]
     pub os_support: Option<String>,
     #[serde(default)]
     pub os_support_ends: Option<String>,
@@ -285,6 +287,8 @@ pub struct HostService {
     pub description: String,
     pub state: String,
     pub since: String,
+    #[serde(default)]
+    pub outdated_files: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -650,6 +654,8 @@ pub struct PatchTarget {
     pub reboot_required: Option<bool>,
     pub error: Option<String>,
     pub verified_at: Option<String>,
+    #[serde(default)]
+    pub services_to_restart: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

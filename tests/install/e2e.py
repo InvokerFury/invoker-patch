@@ -174,10 +174,41 @@ new = set(run([*ROCKY, "rpm", "-qa"]).splitlines())
 print(f"    {len(new - old)} new builds installed")
 assert new - old
 h = wait("no security update left on rocky-host", lambda: ((x := host("rocky-host"))["security_update_count"] == 0, x), 120)
+
+
+def outdated(name):
+    listed = admin("GET", f"/hosts/{host(name)['id']}/services")["services"]
+    return {s["name"]: s["outdated_files"] for s in listed if s["outdated_files"]}
+
+
+for name in HOSTS:
+    listed = admin("GET", f"/hosts/{host(name)['id']}/services")["services"]
+    assert all(s["outdated_files"] is not None for s in listed if s["state"] == "running"), listed
+stale = outdated("rocky-host")
+print(f"    services that still use replaced files: {json.dumps(stale)}")
+assert stale and "invoker-agent" not in stale
 after = wait("reassessment lowers the open findings", lambda: ((n := findings("open")) < before, n), 180)
 print(f"    open findings: {before} -> {after}, resolved: {findings('resolved')}")
 for f in admin("GET", f"/hosts/{rocky_id}/vulnerabilities?status=open&limit=20")["items"]:
     print("    still open:", json.dumps(f)[:700])
+
+step("a service that runs a replaced program is reported until it is restarted")
+for name, cmd in HOSTS.items():
+    # Not a copy of sleep: Rocky images have one coreutils program that looks at
+    # the name it is started with.
+    unit = "[Service]\\nExecStart=/opt/stale-test -c \"sleep infinity; :\"\\n"
+    run([*cmd, "sh", "-c", f"cp /usr/bin/bash /opt/stale-test && printf '{unit}' > /etc/systemd/system/stale-test.service"
+         " && systemctl daemon-reload && systemctl start stale-test && sleep 1"
+         " && cp /usr/bin/bash /opt/stale-test.new && mv -f /opt/stale-test.new /opt/stale-test"
+         " && systemctl restart invoker-agent"])
+for name in HOSTS:
+    seen = wait(f"{name} reports it", lambda: ("stale-test" in (o := outdated(name)), o), 120)
+    assert seen["stale-test"] == ["/opt/stale-test"], seen
+for name, cmd in HOSTS.items():
+    run([*cmd, "systemctl", "restart", "stale-test"])
+for name, cmd in HOSTS.items():
+    wait(f"{name} reports the restart early", lambda: ("stale-test" not in (o := outdated(name)), o), 480)
+    run([*cmd, "systemctl", "stop", "stale-test"])
 
 step("services after a server restart")
 run(["systemctl", "restart", "invoker-api", "invoker-worker"])

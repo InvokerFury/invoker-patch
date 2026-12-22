@@ -2,13 +2,15 @@
 //!
 //! Collectors read procfs, os-release and repository files directly and run
 //! only the read-only package query tools (`rpm -qa`, `dpkg-query -W`,
-//! `needs-restarting -r`, `systemctl list-units`) with fixed arguments.
+//! `needs-restarting -r`, `systemctl list-units`) with fixed arguments. [`stale`] starts
+//! this binary again through `systemd-run`.
 
 pub mod deb;
 pub mod os;
 pub mod repos;
 pub mod rpm;
 pub mod services;
+pub mod stale;
 pub mod system;
 pub mod updates;
 
@@ -68,6 +70,10 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
     let kernel = system::kernel_version();
     let reboot_required = reboot_required(pm, &packages, &kernel, timeout).await;
     let hostname = system::hostname();
+    let mut services = services::services(timeout).await;
+    if let Some(list) = &mut services {
+        stale::mark(list, timeout).await;
+    }
     let (mem_total, mem_avail) = system::memory();
 
     let facts = HostFacts {
@@ -95,7 +101,7 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
         repositories,
         updates: detected.updates,
         update_status: Some(detected.status),
-        services: services::services(timeout).await,
+        services,
     };
     report
         .validate()

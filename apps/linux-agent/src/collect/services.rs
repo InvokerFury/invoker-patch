@@ -77,6 +77,7 @@ fn parse(out: &str) -> Vec<Service> {
                 name: name.to_owned(),
                 description,
                 state,
+                outdated_files: None,
             })
         })
         .collect();

@@ -4,6 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- Hosts report running services that still use program files an update
+  replaced, and so keep running the old code. The Services tab, the host
+  overview and patch jobs show which services need a restart. Needs the new
+  agent, and the server upgraded first.
+
 ### Fixed
 - The deploy archive of a release now contains the example nginx configuration.
 
