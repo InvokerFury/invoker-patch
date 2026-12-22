@@ -18,6 +18,7 @@ install -d -m 0700 "$WORK"
 chmod +x "$ART"/invoker-*
 
 echo "== database"
+command -v pg_lsclusters >/dev/null || { apt-get update -qq; apt-get install -y -qq postgresql; }
 systemctl start postgresql
 DB_PW=$(openssl rand -hex 24)
 sudo -u postgres psql -qv ON_ERROR_STOP=1 -c "CREATE ROLE invoker LOGIN PASSWORD '$DB_PW'" -c "CREATE DATABASE invoker OWNER invoker"

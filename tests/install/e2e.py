@@ -204,8 +204,15 @@ assert set(agent_versions().values()) == {"0.99.0"}, agent_versions()
 
 step("a signed release that crashes is rolled back by systemd")
 broken = WORK / "broken-agent"
-broken.write_text('#!/bin/sh\n[ "$1" = --version ] && { echo "invoker-agent 0.99.1"; exit 0; }\nexit 1\n')
-broken.chmod(0o755)
+source = WORK / "broken-agent.c"
+source.write_text("""#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--version")) { puts("invoker-agent 0.99.1"); return 0; }
+    return 1;
+}
+""")
+run(["musl-gcc", "-static", "-o", broken, source])
 r = wait("both agents report the failed update", release("0.99.1", broken), 420)
 assert r["jobs_failed"] == 2, r
 assert set(agent_versions().values()) == {"0.99.0"}, agent_versions()

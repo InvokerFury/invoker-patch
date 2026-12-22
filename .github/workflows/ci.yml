@@ -116,32 +116,42 @@ jobs:
           retention-days: 30
 
   agent-build:
-    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
         with:
-          targets: x86_64-unknown-linux-musl
+          targets: ${{ matrix.arch }}-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
           key: musl
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
       - name: Build static agent
-        run: cargo build --locked --release -p invoker-agent --target x86_64-unknown-linux-musl
+        run: cargo build --locked --release -p invoker-agent --target ${{ matrix.arch }}-unknown-linux-musl
+      - name: Agent tests on ARM
+        # The test job covers x86_64.
+        if: matrix.arch == 'aarch64'
+        run: cargo test --locked -p invoker-agent -p invoker-agent-protocol -p invoker-package-inventory
       - uses: actions/upload-artifact@v4
         with:
-          name: invoker-agent-x86_64-linux-musl
-          path: target/x86_64-unknown-linux-musl/release/invoker-agent
+          name: invoker-agent-${{ matrix.arch }}-linux-musl
+          path: target/${{ matrix.arch }}-unknown-linux-musl/release/invoker-agent
           retention-days: 7
 
   # Runs the real collectors against each supported distribution's own
   # package database. Read-only: nothing is installed or changed.
   agent-distros:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     needs: agent-build
     strategy:
       fail-fast: false
       matrix:
+        arch: [x86_64, aarch64]
         image:
           - rockylinux/rockylinux:9
           - almalinux:8
@@ -154,8 +164,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: invoker-agent-x86_64-linux-musl
-      - name: Collect inventory in ${{ matrix.image }}
+          name: invoker-agent-${{ matrix.arch }}-linux-musl
+      - name: Collect inventory in ${{ matrix.image }} (${{ matrix.arch }})
         run: |
           chmod +x invoker-agent
           docker run --rm -v "$PWD/invoker-agent:/usr/local/bin/invoker-agent:ro" "${{ matrix.image }}" \
@@ -171,6 +181,7 @@ jobs:
           assert r["packages"], "no packages"
           assert f["package_manager"] in ("dnf", "yum", "apt"), f["package_manager"]
           assert f["os"]["id"], "no os id"
+          assert f["architecture"] == "${{ matrix.arch }}", f["architecture"]
           st = r["update_status"]
           assert st["state"] == "ok", st
           ups = r["updates"]
@@ -367,18 +378,24 @@ jobs:
     # A real installation on this throwaway runner: systemd services, nginx
     # with TLS, two hosts (this runner and a Rocky Linux container with its own
     # systemd), patch jobs, agent update and rollback.
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
     needs: [frontend, agent-build]
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.0
         with:
-          targets: x86_64-unknown-linux-musl
+          targets: ${{ matrix.arch }}-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       - uses: actions/download-artifact@v4
         with:
-          name: invoker-agent-x86_64-linux-musl
+          name: invoker-agent-${{ matrix.arch }}-linux-musl
           path: art
       - uses: actions/download-artifact@v4
         with:
@@ -390,8 +407,8 @@ jobs:
           cargo build --locked --release -p invoker-api-server -p invoker-worker
           cp target/release/invoker-api target/release/invoker-worker art/
           sed -i '0,/^version = .*/s//version = "0.99.0"/' Cargo.toml
-          cargo build --release -p invoker-agent --target x86_64-unknown-linux-musl
-          cp target/x86_64-unknown-linux-musl/release/invoker-agent art/invoker-agent-next
+          cargo build --release -p invoker-agent --target ${{ matrix.arch }}-unknown-linux-musl
+          cp target/${{ matrix.arch }}-unknown-linux-musl/release/invoker-agent art/invoker-agent-next
           git checkout Cargo.toml Cargo.lock
           art/invoker-agent-next --version
       - name: Install

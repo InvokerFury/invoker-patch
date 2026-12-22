@@ -27,7 +27,7 @@ On the machine that holds the release key:
 ```sh
 invoker-api agent-release keygen --out release.key     # once; prints the public key
 invoker-api agent-release sign --key release.key \
-    --binary ./invoker-agent --version 0.2.0 --target x86_64-linux --out release.json
+    --binary ./invoker-agent --version 0.2.0 --out release.json
 curl -H "Authorization: Bearer $INVOKER_API_TOKEN" -H 'Content-Type: application/json' \
     --data-binary @release.json https://patch.example.com/api/v1/agent-releases
 ```
@@ -36,6 +36,8 @@ curl -H "Authorization: Bearer $INVOKER_API_TOKEN" -H 'Content-Type: application
   `release_keys` in each `agent.toml` (`install-agent.sh --release-key <key>`).
 - `--version` must equal what `invoker-agent --version` prints; the agent
   smoke-tests the new binary and refuses a mismatch.
+- The processor type is read from the binary. For a fleet with x86_64 and ARM
+  hosts, sign and upload both agent builds; each host is offered only its own.
 - To rotate keys, add the new public key everywhere, sign new releases with
   it, then remove the old key.
 
@@ -71,7 +73,8 @@ higher version number.
 ## Tested
 
 CI repeats the first two cases on every pull request with the shipped systemd
-units, on Ubuntu 24.04 and Rocky Linux 9.5 (`tests/install/e2e.py`).
+units, on Ubuntu 24.04 and Rocky Linux 9.5, x86_64 and aarch64
+(`tests/install/e2e.py`).
 
 | Case | Result |
 |---|---|
@@ -81,7 +84,6 @@ units, on Ubuntu 24.04 and Rocky Linux 9.5 (`tests/install/e2e.py`).
 
 ## Limitations
 
-- Only `x86_64-linux` releases are built by the release workflow.
 - The probation check runs on failed heartbeats; an agent that hangs
   completely without crashing is not rolled back (systemd keeps it running).
 - An agent older than this feature cannot update itself; install the first
