@@ -251,6 +251,62 @@ pub async fn compliance(
 }
 
 #[derive(Debug, Clone, FromRow)]
+pub struct InventoryRow {
+    pub hostname: String,
+    pub ip_addresses: String,
+    pub os_name: Option<String>,
+    pub kernel_version: Option<String>,
+    pub architecture: Option<String>,
+    pub environment: Option<String>,
+    pub groups: String,
+    pub criticality: String,
+    pub agent_version: String,
+    pub package_count: i32,
+    /// Null when the host's update check has not succeeded.
+    pub update_count: Option<i32>,
+    pub security_update_count: Option<i32>,
+    pub reboot_required: bool,
+    pub last_seen_at: Option<OffsetDateTime>,
+    pub last_inventory_at: Option<OffsetDateTime>,
+}
+
+/// Active hosts with their system, agent and update state, by name.
+pub async fn inventory(
+    pool: &PgPool,
+    f: &ReportFilter,
+    limit: i64,
+) -> DbResult<(Vec<InventoryRow>, i64)> {
+    let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT a.hostname, COALESCE((SELECT string_agg(ip, '; ') FROM jsonb_array_elements_text( \
+             CASE WHEN jsonb_typeof(a.facts->'ip_addresses') = 'array' THEN a.facts->'ip_addresses' ELSE '[]' END) ip), '') \
+             AS ip_addresses, \
+           os.name AS os_name, a.kernel_version, a.architecture, a.environment, {GROUPS}, a.criticality, \
+           a.agent_version, a.package_count, \
+           CASE WHEN a.updates_state = 'ok' THEN a.update_count END AS update_count, \
+           CASE WHEN a.updates_state = 'ok' THEN a.security_update_count END AS security_update_count, \
+           a.reboot_required, a.last_seen_at, a.last_inventory_at \
+         FROM {HOSTS} WHERE {SCOPE} ORDER BY lower(a.hostname), a.id LIMIT $5"
+    )))
+    .bind(f.scope.group_id)
+    .bind(f.scope.environment.as_deref())
+    .bind(f.scope.os_distro.as_deref())
+    .bind(f.scope.agent_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {HOSTS} WHERE {SCOPE}"
+    )))
+    .bind(f.scope.group_id)
+    .bind(f.scope.environment.as_deref())
+    .bind(f.scope.os_distro.as_deref())
+    .bind(f.scope.agent_id)
+    .fetch_one(pool)
+    .await?;
+    Ok((rows, total))
+}
+
+#[derive(Debug, Clone, FromRow)]
 pub struct SourceFreshness {
     pub display_name: String,
     pub status: String,

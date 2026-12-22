@@ -15,13 +15,16 @@ pub struct Role {
     pub description: String,
     pub is_builtin: bool,
     pub permissions: Vec<String>,
+    /// Users holding the role.
+    pub user_count: i64,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
 }
 
 const ROLE_SELECT: &str = "SELECT r.id, r.name, r.description, r.is_builtin, r.created_at, \
      COALESCE(array_agg(rp.permission_code ORDER BY rp.permission_code) \
-              FILTER (WHERE rp.permission_code IS NOT NULL), '{}') AS permissions \
+              FILTER (WHERE rp.permission_code IS NOT NULL), '{}') AS permissions, \
+     (SELECT count(*) FROM user_roles ur WHERE ur.role_id = r.id) AS user_count \
      FROM roles r LEFT JOIN role_permissions rp ON rp.role_id = r.id";
 
 pub async fn list(pool: &PgPool) -> DbResult<Vec<Role>> {

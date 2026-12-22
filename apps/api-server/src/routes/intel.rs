@@ -71,6 +71,18 @@ pub async fn summary(
     Ok(Json(cves::summary(&state.pool).await?))
 }
 
+/// Recent changes to CVEs: scores, KEV status, advisories and fixes.
+#[utoipa::path(get, path = "/api/v1/cves/changes", tag = "intel", params(PageRequest),
+    responses((status = 200, body = Page<cves::RecentChange>)))]
+pub async fn changes(
+    State(state): State<AppState>,
+    principal: Principal,
+    Query(page): Query<PageRequest>,
+) -> ApiResult<Json<Page<cves::RecentChange>>> {
+    principal.require(Permission::CvesRead)?;
+    Ok(Json(cves::recent_changes(&state.pool, page).await?))
+}
+
 /// Search the CVE catalogue.
 #[utoipa::path(get, path = "/api/v1/cves", tag = "intel", params(cves::CveFilter, PageRequest),
     responses((status = 200, body = Page<cves::CveSummaryRow>)))]

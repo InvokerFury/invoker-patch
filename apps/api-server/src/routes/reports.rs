@@ -250,7 +250,7 @@ async fn build(state: &AppState, kind: &str, f: &ReportFilter, pdf: bool) -> Api
         format!("Generated {}", short(now)),
         describe(state, kind, f).await?,
     ];
-    if kind != "patches" {
+    if !matches!(kind, "patches" | "inventory") {
         context.push(freshness_line(state).await?);
     }
     let report = match kind {
@@ -497,12 +497,81 @@ async fn build(state: &AppState, kind: &str, f: &ReportFilter, pdf: bool) -> Api
                 omitted_rows: (total - rows.len() as i64).max(0) as u64,
             }
         }
+        "inventory" => {
+            let (rows, total) = reports::inventory(&state.pool, f, limit).await?;
+            let count = |p: fn(&reports::InventoryRow) -> bool| {
+                rows.iter().filter(|r| p(r)).count().to_string()
+            };
+            Report {
+                title: "Host inventory report".into(),
+                context,
+                summary: vec![
+                    ("Hosts".into(), total.to_string()),
+                    (
+                        "With security updates (in report)".into(),
+                        count(|r| r.security_update_count.is_some_and(|n| n > 0)),
+                    ),
+                    (
+                        "Update status unknown (in report)".into(),
+                        count(|r| r.update_count.is_none()),
+                    ),
+                    (
+                        "Reboot pending (in report)".into(),
+                        count(|r| r.reboot_required),
+                    ),
+                ],
+                columns: vec![
+                    Column::new("Host", 1.6),
+                    Column::new("IP addresses", 1.4),
+                    Column::new("OS", 1.5),
+                    Column::new("Kernel", 1.5),
+                    Column::new("Arch", 0.6),
+                    Column::new("Environment", 1.0),
+                    Column::new("Groups", 1.2),
+                    Column::new("Criticality", 0.8),
+                    Column::new("Agent", 0.6),
+                    Column::new("Packages", 0.7),
+                    Column::new("Updates", 0.7),
+                    Column::new("Security updates", 0.8),
+                    Column::new("Reboot pending", 0.8),
+                    Column::new("Last heartbeat", 1.3),
+                    Column::new("Last inventory", 1.3),
+                ],
+                rows: rows
+                    .iter()
+                    .map(|r| {
+                        let known = |n: Option<i32>| {
+                            n.map(|n| n.to_string()).unwrap_or_else(|| "unknown".into())
+                        };
+                        vec![
+                            r.hostname.clone(),
+                            r.ip_addresses.clone(),
+                            opt(&r.os_name),
+                            opt(&r.kernel_version),
+                            opt(&r.architecture),
+                            opt(&r.environment),
+                            r.groups.clone(),
+                            r.criticality.clone(),
+                            r.agent_version.clone(),
+                            r.package_count.to_string(),
+                            known(r.update_count),
+                            known(r.security_update_count),
+                            yes_no(r.reboot_required),
+                            ts(r.last_seen_at),
+                            ts(r.last_inventory_at),
+                        ]
+                    })
+                    .collect(),
+                omitted_rows: (total - rows.len() as i64).max(0) as u64,
+            }
+        }
         _ => return Err(ApiError::NotFound),
     };
     Ok(report)
 }
 
-/// Export a report. `kind` is `vulnerabilities`, `compliance` or `patches`.
+/// Export a report. `kind` is `vulnerabilities`, `compliance`, `patches` or
+/// `inventory`.
 #[utoipa::path(get, path = "/api/v1/reports/{kind}", tag = "reports", params(ReportQuery),
     responses(
         (status = 200, content_type = "text/csv", body = String),
@@ -515,7 +584,10 @@ pub async fn export(
     Query(q): Query<ReportQuery>,
 ) -> ApiResult<impl IntoResponse> {
     principal.require(Permission::ReportsRead)?;
-    if !matches!(kind.as_str(), "vulnerabilities" | "compliance" | "patches") {
+    if !matches!(
+        kind.as_str(),
+        "vulnerabilities" | "compliance" | "patches" | "inventory"
+    ) {
         return Err(ApiError::NotFound);
     }
     let pdf = match q.format.as_deref() {

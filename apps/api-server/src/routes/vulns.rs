@@ -27,6 +27,39 @@ pub async fn summary(
     Ok(Json(vulns::summary(&state.pool).await?))
 }
 
+/// CVEs with open findings on active hosts, one row per CVE.
+#[utoipa::path(get, path = "/api/v1/vulnerabilities", tag = "vulnerabilities",
+    params(vulns::FleetVulnFilter, PageRequest),
+    responses((status = 200, body = Page<vulns::FleetVulnerability>)))]
+pub async fn list(
+    State(state): State<AppState>,
+    principal: Principal,
+    Query(f): Query<vulns::FleetVulnFilter>,
+    Query(page): Query<PageRequest>,
+) -> ApiResult<Json<Page<vulns::FleetVulnerability>>> {
+    principal.require(Permission::VulnerabilitiesRead)?;
+    if f.search.as_deref().is_some_and(|s| s.len() > 128)
+        || f.os_distro.as_deref().is_some_and(|s| s.len() > 64)
+    {
+        return Err(ApiError::validation("filter too long"));
+    }
+    if let Some(s) = f.severity.as_deref()
+        && !matches!(s, "critical" | "high" | "medium" | "low" | "unscored")
+    {
+        return Err(ApiError::validation(
+            "severity must be critical, high, medium, low or unscored",
+        ));
+    }
+    if let Some(s) = f.sort.as_deref()
+        && !matches!(s, "risk" | "cvss" | "epss" | "hosts" | "newest" | "cve")
+    {
+        return Err(ApiError::validation(
+            "sort must be risk, cvss, epss, hosts, newest or cve",
+        ));
+    }
+    Ok(Json(vulns::list_fleet(&state.pool, &f, page).await?))
+}
+
 /// Findings for one host, with source scores and the evidence behind each.
 #[utoipa::path(get, path = "/api/v1/hosts/{id}/vulnerabilities", tag = "vulnerabilities",
     params(vulns::VulnFilter, PageRequest),

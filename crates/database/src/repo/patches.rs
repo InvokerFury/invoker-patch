@@ -1075,6 +1075,41 @@ pub async fn target_hosts<'e>(
     .await?)
 }
 
+/// Patch job counts for the dashboard.
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct JobSummary {
+    pub total: i64,
+    pub planning: i64,
+    pub awaiting_approval: i64,
+    pub approved: i64,
+    pub running: i64,
+    pub completed: i64,
+    pub completed_with_failures: i64,
+    pub failed: i64,
+    pub cancelled: i64,
+    /// Approved or running jobs bound to a maintenance window.
+    pub scheduled: i64,
+}
+
+pub async fn summary(pool: &PgPool) -> DbResult<JobSummary> {
+    Ok(sqlx::query_as(
+        "SELECT count(*) AS total, \
+           count(*) FILTER (WHERE status = 'planning') AS planning, \
+           count(*) FILTER (WHERE status = 'awaiting_approval') AS awaiting_approval, \
+           count(*) FILTER (WHERE status = 'approved') AS approved, \
+           count(*) FILTER (WHERE status = 'running') AS running, \
+           count(*) FILTER (WHERE status = 'completed') AS completed, \
+           count(*) FILTER (WHERE status = 'completed_with_failures') AS completed_with_failures, \
+           count(*) FILTER (WHERE status = 'failed') AS failed, \
+           count(*) FILTER (WHERE status IN ('cancelled', 'rejected')) AS cancelled, \
+           count(*) FILTER (WHERE maintenance_window_id IS NOT NULL \
+             AND status IN ('approved', 'running')) AS scheduled \
+         FROM patch_jobs",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
 /// Patch jobs per status (metrics). Statuses with no jobs are absent.
 pub async fn job_status_counts(pool: &PgPool) -> DbResult<Vec<(String, i64)>> {
     Ok(

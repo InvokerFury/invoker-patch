@@ -53,9 +53,19 @@ pub async fn list(
         ));
     }
     if let Some(s) = filter.sort.as_deref()
-        && !matches!(s, "hostname" | "risk")
+        && !agents::HOST_SORTS.contains(&s)
     {
-        return Err(ApiError::validation("sort must be hostname or risk"));
+        return Err(ApiError::validation(format!(
+            "sort must be one of: {}",
+            agents::HOST_SORTS.join(", ")
+        )));
+    }
+    if let Some(s) = filter.updates.as_deref()
+        && !matches!(s, "current" | "pending" | "problem")
+    {
+        return Err(ApiError::validation(
+            "updates must be current, pending or problem",
+        ));
     }
     Ok(Json(
         agents::list(&state.pool, &filter, page, offline_after(&state)).await?,

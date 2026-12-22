@@ -27,22 +27,40 @@ pub struct UserDetail {
     pub roles: Vec<String>,
 }
 
-/// List users.
+/// List users with their role names.
 #[utoipa::path(get, path = "/api/v1/users", tag = "users", params(ListQuery, PageRequest),
-    responses((status = 200, body = Page<users::User>)))]
+    responses((status = 200, body = Page<UserDetail>)))]
 pub async fn list(
     State(state): State<AppState>,
     principal: Principal,
     Query(q): Query<ListQuery>,
     Query(page): Query<PageRequest>,
-) -> ApiResult<Json<Page<users::User>>> {
+) -> ApiResult<Json<Page<UserDetail>>> {
     principal.require(Permission::UsersRead)?;
     if q.search.as_deref().is_some_and(|s| s.len() > 128) {
         return Err(ApiError::validation("search term too long"));
     }
-    Ok(Json(
-        users::list(&state.pool, q.search.as_deref(), page).await?,
-    ))
+    let found = users::list(&state.pool, q.search.as_deref(), page).await?;
+    let ids: Vec<Uuid> = found.items.iter().map(|u| u.id).collect();
+    let names = users::role_names_of(&state.pool, &ids).await?;
+    let items = found
+        .items
+        .into_iter()
+        .map(|user| UserDetail {
+            roles: names
+                .iter()
+                .filter(|(id, _)| *id == user.id)
+                .map(|(_, name)| name.clone())
+                .collect(),
+            user,
+        })
+        .collect();
+    Ok(Json(Page {
+        items,
+        total: found.total,
+        limit: found.limit,
+        offset: found.offset,
+    }))
 }
 
 /// Get one user with role names.

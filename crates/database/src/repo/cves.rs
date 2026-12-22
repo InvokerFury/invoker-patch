@@ -875,6 +875,39 @@ pub struct CveChange {
     pub new_value: Option<String>,
 }
 
+/// A change to any CVE, for the recent changes feed.
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct RecentChange {
+    pub cve_id: String,
+    #[sqlx(flatten)]
+    #[serde(flatten)]
+    pub change: CveChange,
+}
+
+/// Most recent material changes over all CVEs, newest first.
+pub async fn recent_changes(pool: &PgPool, page: PageRequest) -> DbResult<Page<RecentChange>> {
+    let page = page.clamped();
+    // Rows are append-only, so the identity order is the time order and the
+    // newest page comes from the primary key.
+    let items = sqlx::query_as(
+        "SELECT cve_id, changed_at, source, field, old_value, new_value FROM cve_history \
+         ORDER BY id DESC LIMIT $1 OFFSET $2",
+    )
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await?;
+    let total = sqlx::query_scalar("SELECT count(*) FROM cve_history")
+        .fetch_one(pool)
+        .await?;
+    Ok(Page {
+        items,
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    })
+}
+
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct CveDetail {
     #[serde(flatten)]
