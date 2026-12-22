@@ -5,66 +5,14 @@ Enrolls two hosts through install-agent.sh, patches both with a second
 person's approval, then updates the agents and lets a broken agent release
 roll back. Only for throwaway machines.
 """
-import json, pathlib, re, ssl, subprocess, sys, threading, time
-import http.cookiejar, urllib.error, urllib.request
+import json, pathlib, re, subprocess, sys, threading, time
+import urllib.error
 
-NAME = "patch.invoker.test"
-BASE = f"https://{NAME}"
-WORK = pathlib.Path("/opt/invoker-install-test")
+from common import BASE, NAME, WORK, Api, run, step, wait
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 ART = pathlib.Path(sys.argv[1]).resolve()
 ROCKY = ["docker", "exec", "rocky-host"]
-
-
-def run(cmd, check=True, **kw):
-    r = subprocess.run([str(c) for c in cmd], text=True, capture_output=True, **kw)
-    if check and r.returncode:
-        raise SystemExit(f"{cmd} exited {r.returncode}\n{r.stdout}\n{r.stderr}")
-    return r.stdout.strip()
-
-
-class Api:
-    def __init__(self, user):
-        ctx = ssl.create_default_context(cafile=WORK / "ca.pem")
-        self.http = urllib.request.build_opener(
-            urllib.request.HTTPSHandler(context=ctx),
-            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
-        )
-        self.csrf = None
-        password = (WORK / f"{user}.pw").read_text()
-        me = self("POST", "/auth/login", {"username": user, "password": password})
-        self.csrf = me["csrf_token"]
-
-    def __call__(self, method, path, body=None, expect=None):
-        data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(f"{BASE}/api/v1{path}", data, method=method)
-        req.add_header("Content-Type", "application/json")
-        if self.csrf:
-            req.add_header("X-CSRF-Token", self.csrf)
-        try:
-            with self.http.open(req, timeout=60) as r:
-                status, raw = r.status, r.read()
-        except urllib.error.HTTPError as e:
-            status, raw = e.code, e.read()
-        ok = status == expect if expect else status < 300
-        assert ok, f"{method} {path}: HTTP {status} {raw[:500]!r}"
-        return json.loads(raw) if raw else None
-
-
-def wait(what, probe, timeout):
-    start, last = time.time(), None
-    while time.time() - start < timeout:
-        done, last = probe()
-        if done:
-            print(f"  ok: {what} ({time.time() - start:.0f} s)", flush=True)
-            return last
-        time.sleep(3)
-    raise SystemExit(f"timed out after {timeout} s waiting for: {what}\nlast state: {json.dumps(last, indent=1, default=str)[:4000]}")
-
-
-def step(text):
-    print(f"== {text}", flush=True)
-
 
 admin, approver = Api("admin"), Api("approver")
 
@@ -116,6 +64,17 @@ for name, expected in ((UBUNTU, {"nginx", "invoker-api", "invoker-agent"}), ("ro
     print(f"    {name}: {len(running)} running services, failed: {[s['name'] for s in listed if s['state'] == 'failed']}")
     assert expected <= running, running
 assert host("rocky-host")["security_update_count"] > 0
+
+step("install-agent.sh --upgrade replaces program and units, and keeps the identity")
+for cmd, src in [([], ROOT), (ROCKY, "/opt/invoker")]:
+    binary = f"{src}/invoker-agent" if cmd else ART / "invoker-agent"
+    unit = "/etc/systemd/system/invoker-agent-exec@.service"
+    before = run([*cmd, "sha256sum", "/var/lib/invoker-agent/agent.key", "/etc/invoker-agent/agent.toml"])
+    run([*cmd, "sh", "-c", f"echo '# old unit' > {unit}"])
+    run([*cmd, f"{src}/deploy/scripts/install-agent.sh", "--upgrade", "--binary", binary])
+    assert "exec-job" in run([*cmd, "cat", unit])
+    assert before == run([*cmd, "sha256sum", "/var/lib/invoker-agent/agent.key", "/etc/invoker-agent/agent.toml"])
+    assert run([*cmd, "systemctl", "is-active", "invoker-agent"]) == "active"
 
 step("vulnerabilities of the Rocky Linux host from the live advisory feed")
 

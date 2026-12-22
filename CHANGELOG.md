@@ -15,6 +15,15 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Installation tutorial in English and Indonesian with minimum requirements.
 
 ### Fixed
+- On installed RHEL-family machines (not containers) the agent could not check
+  for updates, because DNF writes to its history database even for a query.
+- Kernel updates failed on real hosts, because the systemd unit that runs jobs
+  hid `/usr/lib/modules`. Hosts need the new `invoker-agent-exec@.service`; the
+  signed agent update replaces only the program, so run
+  `install-agent.sh --upgrade` once on every host.
+- A failure of `needs-restarting` was shown as "reboot required".
+- When the package manager fails, the host page shows its error message instead
+  of only an exit status.
 - Two CVE sources could block each other while they loaded for the first time, so
   that one of them failed and was only repeated after 5 minutes. They now write
   one after the other.

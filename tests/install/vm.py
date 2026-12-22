@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Checks an installation that vm.sh made in a virtual machine, from outside.
+
+Enrolls the machine as its own first host, updates its kernel through a patch
+job, lets the job reboot it, and checks that everything comes back.
+"""
+import http.client, re, sys
+
+from common import BASE, WORK, Api, run, step, wait
+
+METHOD = sys.argv[1]
+SSH = ["ssh", "-F", WORK / "ssh.conf", "vm"]
+
+
+def vm(command, **kw):
+    return run([*SSH, command], **kw)
+
+
+admin, approver = Api("admin"), Api("approver")
+
+
+def host():
+    items = admin("GET", "/hosts?limit=5")["items"]
+    return items[0] if items else None
+
+
+step("enroll the machine as its own first host")
+token = admin("POST", "/enrollment-tokens", {"name": "vm test", "max_uses": 1, "expires_in_hours": 1})
+vm(f"INVOKER_ENROLL_TOKEN={token['secret']} /opt/src/deploy/scripts/install-agent.sh --binary /root/invoker-agent"
+   f" --server {BASE} --ca-fingerprint {token['ca_fingerprint']} --api-ca-file /etc/invoker/tls/ca.pem")
+h = wait("it reports its inventory", lambda: (bool((x := host()) and x["online"] and x["updates_state"]), x), 300)
+print("    invoker processes:", vm("ps -eo label,comm | grep invoker").replace("\n", ", "))
+assert h["updates_state"] == "ok", h
+assert h["services_to_restart"] is not None, h
+print(f"    {h['os_name']}, kernel {h['kernel_version']}, updates {h['update_count']} ({h['security_update_count']} security)")
+
+step("kernel update with an authorised reboot")
+old_kernel, old_boot = vm("uname -r"), vm("cat /proc/sys/kernel/random/boot_id")
+assert h["kernel_version"] == old_kernel, h
+job = admin("POST", "/patch-jobs", {
+    "name": "vm test kernel", "agent_ids": [h["id"]], "selection": {"kind": "kernel"}, "reboot": "if_required"})
+path = f"/patch-jobs/{job['id']}"
+
+
+def reach(state):
+    def probe():
+        j = admin("GET", path)
+        if j["status"] in ("failed", "completed_with_failures", "rejected", "cancelled"):
+            raise SystemExit(f"job ended as {j['status']}: {admin('GET', f'{path}/targets/' + str(j['targets'][0]['id']))}")
+        return j["status"] == state, {k: j[k] for k in ("status", "status_detail", "targets")}
+    return probe
+
+
+j = wait("plan from the host", reach("awaiting_approval"), 600)
+print(f"    planned changes: {j['targets'][0]['plan_changes']}")
+approver("POST", f"{path}/approve", {}, expect=422)
+print("  ok: the job cannot be approved without authorising the reboot")
+approver("POST", f"{path}/approve", {"authorize_reboot": True})
+admin("POST", f"{path}/start")
+j = wait("applied and verified from a new inventory", reach("completed"), 1500)
+assert j["targets"][0]["status"] == "verified", j
+
+step("the machine reboots into the new kernel")
+
+
+def rebooted():
+    boot = vm("cat /proc/sys/kernel/random/boot_id", check=False)
+    return bool(boot) and boot != old_boot, boot
+
+
+wait("it has rebooted", rebooted, 420)
+
+
+def back():
+    try:
+        x = host()
+    except (AssertionError, OSError, http.client.HTTPException) as e:
+        return False, repr(e)
+    return x["online"] and x["kernel_version"] == vm("uname -r") and not x["reboot_required"], x
+
+
+h = wait("server and agent started by themselves and report the new kernel", back, 300)
+new_kernel = vm("uname -r")
+print(f"    kernel {old_kernel} -> {new_kernel}")
+assert new_kernel != old_kernel
+
+step("health after the reboot")
+print("   ", vm("getenforce"), vm("firewall-cmd --list-ports"))
+assert vm("getenforce") == "Enforcing"
+units = ["invoker-agent", "nginx", *(["invoker-api", "invoker-worker"] if METHOD == "systemd" else ["docker"])]
+for unit in units:
+    show = vm(f"systemctl show {unit} -p ActiveState,NRestarts,Result").replace("\n", " ")
+    print(f"    {unit}: {show}")
+    assert "ActiveState=active" in show
+# ausearch exits 1 when there is nothing to show.
+denied = vm("ausearch -m avc,user_avc -ts today 2>/dev/null | grep denied", check=False).splitlines()
+print(f"    SELinux denials: {len(denied)}")
+for line in denied[:20]:
+    print("   ", line)
+ours = [x for x in denied if re.search(r'comm="(invoker|nginx|postgres|postmaster)', x)]
+assert not ours, ours
+print(f"virtual machine test passed: {METHOD}")

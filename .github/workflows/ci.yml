@@ -392,6 +392,43 @@ jobs:
       - run: shellcheck -S warning deploy/scripts/install-server.sh tests/install/installer.sh
       - run: ./tests/install/installer.sh "${{ matrix.image }}" "${{ matrix.method }}"
 
+  vm-test:
+    # A Rocky Linux virtual machine with SELinux enforcing and firewalld:
+    # install the latest release, upgrade to this build, update the kernel
+    # through a patch job and reboot.
+    strategy:
+      fail-fast: false
+      matrix:
+        method: [systemd, docker]
+    runs-on: ubuntu-24.04
+    needs: [frontend, agent-build]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: invoker-agent-x86_64-linux-musl
+          path: art
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: art/web
+      - run: shellcheck -S warning tests/install/vm.sh
+      - run: cargo build --locked --release -p invoker-api-server -p invoker-worker
+      - run: cp target/release/invoker-api target/release/invoker-worker art/
+      - name: Boot, install and upgrade
+        run: sudo ART=art ./tests/install/vm.sh ${{ matrix.method }}
+      - name: Patch the kernel and reboot
+        run: sudo python3 -u tests/install/vm.py ${{ matrix.method }}
+      - name: Logs of the machine
+        if: failure()
+        run: |
+          w=/opt/invoker-install-test
+          sudo tail -n 60 $w/console.log || true
+          sudo ssh -F $w/ssh.conf vm 'journalctl --no-pager -n 300 -u "invoker-*" -u nginx -u postgresql -u docker; ausearch -m avc,user_avc,selinux_err -ts today | tail -40; dnf -C check-update | tail -5; df -h /' || true
+
   install-test:
     # A real installation on this throwaway runner: systemd services, nginx
     # with TLS, two hosts (this runner and a Rocky Linux container with its own
