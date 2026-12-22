@@ -4,9 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
-## [0.1.0] - not published yet
+## [0.1.0] - 2026-12-22
 
-First release. Set the date when tagging.
+First release.
 
 ### Changed (interface)
 - The web interface is redesigned: dark navy theme by default with a light

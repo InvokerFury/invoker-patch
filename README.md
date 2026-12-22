@@ -11,7 +11,7 @@ No PatchMon source code is used (see [Sprint 0 assessment](docs/architecture/spr
 
 ## Status
 
-Preparing 0.1.0, the first release. Every area below is implemented and TESTED; see the limits after the table.
+0.1.0 is the first release. Every area below is implemented and TESTED; see the limits after the table.
 
 | Area | Documentation |
 |---|---|
@@ -28,6 +28,9 @@ Known limits of this release:
 
 - Not yet run against real Zabbix, Wazuh, Telegram or SMTP servers, or under systemd by the developers. Try it on a few non-production hosts first.
 - The agent is built for x86_64 only.
+- The prebuilt server and worker need glibc 2.34 or newer (RHEL 9, Debian 12,
+  Ubuntu 22.04 and later). On RHEL 8 use the container image. The agent is
+  static and runs on all supported systems.
 - CentOS Stream has no advisory feed of its own and is assessed with Red Hat data.
 - CVE.org is covered through NVD, which republishes its records.
 - The dashboard refreshes by polling; there is no push channel.
