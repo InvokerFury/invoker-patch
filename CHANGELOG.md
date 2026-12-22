@@ -4,6 +4,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Fixed
+- The deploy archive of a release now contains the example nginx configuration.
+
 ## [0.2.0] - 2026-12-22
 
 Upgrade the server and the worker before the agents, see "Upgrades" in
