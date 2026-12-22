@@ -374,6 +374,24 @@ jobs:
       - name: Start the released image with Compose, then upgrade to this build
         run: ./tests/install/compose.sh ghcr.io/invokerfury/invoker-patch:v0.1.0 invoker-patch/api:ci
 
+  installer:
+    # Follows docs/deployment/install.md with the latest published release on a
+    # fresh machine (a container that boots systemd) of each distribution.
+    strategy:
+      fail-fast: false
+      matrix:
+        method: [systemd, docker]
+        image: ["ubuntu:24.04", "debian:12", "debian:13", "rockylinux/rockylinux:9", "almalinux:10"]
+        exclude:
+          - { method: docker, image: "debian:13" }
+          - { method: docker, image: "almalinux:10" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -S warning deploy/scripts/install-server.sh tests/install/installer.sh
+      - run: ./tests/install/installer.sh "${{ matrix.image }}" "${{ matrix.method }}"
+
   install-test:
     # A real installation on this throwaway runner: systemd services, nginx
     # with TLS, two hosts (this runner and a Rocky Linux container with its own

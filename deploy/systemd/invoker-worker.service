@@ -10,6 +10,8 @@ User=invoker
 Group=invoker
 # Secrets (INVOKER_DATABASE__URL, ...) live in a root-owned 0600 file.
 EnvironmentFile=/etc/invoker/invoker.env
+# Vendor advisory archives need about 1 GB; /tmp is memory on some systems.
+Environment=TMPDIR=/var/tmp
 ExecStart=/usr/local/bin/invoker-worker --config /etc/invoker/config.toml run
 Restart=on-failure
 RestartSec=5

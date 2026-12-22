@@ -65,25 +65,39 @@ Taken from a demo environment.
 
 ## Quick start
 
-### Docker Compose
+### Requirements
+
+| | Minimum (trial) | Up to 100 hosts | Up to 1,000 hosts |
+|---|---|---|---|
+| Server CPU, x86_64 | 2 cores | 2 cores | 4 cores |
+| Server memory | 2 GB | 4 GB | 8 GB |
+| Server free disk | 20 GB | 40 GB | 80 GB |
+
+Open TCP 443 (dashboard) and 8443 (agents) on the server, and allow it to reach
+the internet over HTTPS for the CVE feeds.
+
+### Install the server
+
+One script sets up the database, services, first administrator and nginx with
+TLS. Choose Docker or systemd and use your own host name or IPv4 address:
 
 ```bash
 git clone https://github.com/InvokerFury/invoker-patch.git && cd invoker-patch
-cp deploy/docker/.env.example deploy/docker/.env      # set POSTGRES_PASSWORD
-docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env up -d --build
 
-# Create the first administrator (password read from a file)
-docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env exec -T api \
-  invoker-api create-admin --username admin < /path/to/password-file
+# Docker (drop --install-docker if you already have Docker Engine)
+sudo ./deploy/scripts/install-server.sh docker --domain patch.example.com --install-docker
+
+# or systemd: Ubuntu 24.04, Debian 12 and 13, RHEL family 9 and 10
+sudo ./deploy/scripts/install-server.sh systemd --domain patch.example.com
 ```
 
-The dashboard listens on `127.0.0.1:8080`. Sign-in needs HTTPS, so put a
-TLS-terminating proxy in front. For a local test without TLS, set
-`INVOKER_COOKIE_SECURE=false` in `.env`.
+At the end the script prints the dashboard address and where the password is.
+Then open **Enroll Hosts** in the dashboard to add a server.
 
-Then open **Enroll Hosts** in the dashboard and follow the steps to add a server.
-Native systemd installs, TLS, backups and upgrades are in the
-[deployment guide](docs/deployment/README.md).
+**Full tutorial: [English](docs/deployment/install.md) ·
+[Bahasa Indonesia](docs/deployment/install.id.md)**, from an empty VM to the
+first patch job, with certificates, upgrades, backups, removal and
+troubleshooting.
 
 > [!IMPORTANT]
 > Try it on a few non-production servers first. See [Known limits](#known-limits).
@@ -174,7 +188,7 @@ agent refuses to apply a transaction that differs from the approved plan.
 
 | Topic | Guides |
 |---|---|
-| Install | [Deployment](docs/deployment/README.md) · [Agent](docs/deployment/agent.md) · [Releases and verification](docs/deployment/releases.md) |
+| Install | [Tutorial](docs/deployment/install.md) ([Indonesia](docs/deployment/install.id.md)) · [Deployment reference](docs/deployment/README.md) · [Agent](docs/deployment/agent.md) · [Releases and verification](docs/deployment/releases.md) |
 | Vulnerabilities | [CVE intelligence](docs/operations/cve-intelligence.md) · [Assessment](docs/operations/vulnerability-assessment.md) · [Risk score](docs/operations/risk-scoring.md) |
 | Operate | [Patching](docs/operations/patching.md) · [Compliance](docs/operations/compliance.md) · [Notifications](docs/operations/notifications.md) · [Agent updates](docs/operations/agent-updates.md) |
 | Integrate | [Integrations](docs/operations/integrations.md) · [Metrics](docs/operations/metrics.md) · API reference at `/api/v1/openapi.json` |
