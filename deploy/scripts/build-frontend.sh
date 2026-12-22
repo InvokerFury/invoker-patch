@@ -17,7 +17,9 @@ fi
 cargo build --manifest-path "$ROOT/Cargo.toml" -p invoker-web --target wasm32-unknown-unknown --profile "$PROFILE"
 rm -rf "$OUT"
 mkdir -p "$OUT/pkg"
-wasm-bindgen --target web --no-typescript --out-name invoker_web --out-dir "$OUT/pkg" \
+wasm-bindgen --target web --no-typescript --remove-name-section --out-name invoker_web --out-dir "$OUT/pkg" \
   "$ROOT/target/wasm32-unknown-unknown/$PROFILE/invoker-web.wasm"
 cp "$ROOT/apps/web-frontend/static/"* "$OUT/"
+# The API serves these copies to browsers that accept gzip.
+find "$OUT" -type f \( -name '*.wasm' -o -name '*.js' -o -name '*.css' \) -exec gzip -9 -k -n {} +
 echo "frontend built in $OUT"

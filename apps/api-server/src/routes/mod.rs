@@ -209,7 +209,11 @@ pub fn router(state: AppState) -> Router {
 
     if let Some(dir) = state.cfg.server.frontend_dir.clone() {
         let index = dir.join("index.html");
-        app = app.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
+        app = app.fallback_service(
+            ServeDir::new(dir)
+                .precompressed_gzip()
+                .fallback(ServeFile::new(index)),
+        );
     }
     crate::middleware::apply(app.with_state(state.clone()), &state)
 }

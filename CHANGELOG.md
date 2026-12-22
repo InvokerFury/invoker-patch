@@ -12,6 +12,7 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   desktop, tablet and phone. See `docs/development/ui-redesign.md`.
 - New pages: Packages, Repositories and Settings.
 - `/patch-jobs` accepts `search` (job name or ID).
+- The web bundle no longer carries debug names and is served gzip-compressed.
 
 ### Fixed (interface)
 - `/intel/sources` no longer reports the intelligence as current when every
