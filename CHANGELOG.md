@@ -15,6 +15,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Installation tutorial in English and Indonesian with minimum requirements.
 
 ### Fixed
+- Two CVE sources could block each other while they loaded for the first time, so
+  that one of them failed and was only repeated after 5 minutes. They now write
+  one after the other.
 - With Docker Compose the worker could not store any vendor advisory (Debian,
   Ubuntu, Red Hat, Rocky, AlmaLinux, Oracle), because its file system is
   read-only. It now has a volume for temporary files. Existing installations

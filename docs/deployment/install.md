@@ -254,7 +254,7 @@ see [agent.md](agent.md#uninstall).
 | The dashboard does not open from another machine | Check the name with `ping`, and TCP 443 in the firewall or cloud security group. |
 | The agent reports a certificate error while enrolling | Pass the right `ca.pem` with `--api-ca-file`, and use exactly the name given to `--domain`. |
 | The host enrolls but stays offline | TCP 8443 is blocked or goes through a TLS proxy. Test with `nc -vz patch.example.com 8443`, then read `journalctl -u invoker-agent`. |
-| A CVE source is `failed` | The worker retries by itself, first after 5 minutes. Two sources can block each other during the very first load, so one failure there is normal. If it keeps failing, check HTTPS access to the internet and the worker log. |
+| A CVE source is `failed` | The worker retries by itself, first after 5 minutes. Up to 0.2.0 two sources could block each other during the very first load, so one failure there is normal. If it keeps failing, check HTTPS access to the internet and the worker log. |
 | Vendor sources fail with `Read-only file system` | A Docker installation of 0.2.0 made without this script. Update `docker-compose.yml` from the repository, which gives the worker a temporary volume. |
 | Forgot the administrator password | Another administrator can set a new one under **Users**. |
 

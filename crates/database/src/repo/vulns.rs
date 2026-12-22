@@ -317,11 +317,19 @@ async fn store_findings(
     sqlx::query("CREATE INDEX ON va_in (cve_id, package, arch)")
         .execute(&mut **tx)
         .await?;
-    sqlx::query(
-        "INSERT INTO cves (id) SELECT DISTINCT cve_id FROM va_in ON CONFLICT (id) DO NOTHING",
+    let missing: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM va_in i WHERE NOT EXISTS (SELECT 1 FROM cves c WHERE c.id = i.cve_id))",
     )
-    .execute(&mut **tx)
+    .fetch_one(&mut **tx)
     .await?;
+    if missing {
+        super::cves::lock_catalogue(tx).await?;
+        sqlx::query(
+            "INSERT INTO cves (id) SELECT DISTINCT cve_id FROM va_in ON CONFLICT (id) DO NOTHING",
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
 
     let new: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM va_in i WHERE NOT EXISTS (SELECT 1 FROM vulnerability_assessments v \
