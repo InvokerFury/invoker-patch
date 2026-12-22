@@ -347,7 +347,7 @@ ENV
         set_state DOMAIN "$DOMAIN"
     fi
     set_env INVOKER_VERSION "v$VERSION"
-    compose up -d --no-build --wait --wait-timeout 240 || {
+    compose up -d --no-build --quiet-pull --wait --wait-timeout 240 || {
         compose ps -a
         compose logs --tail 40
         die "the containers did not become healthy, see the log above"

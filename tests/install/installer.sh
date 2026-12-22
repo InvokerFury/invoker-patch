@@ -18,9 +18,9 @@ STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 DOCKERFILE
     trap 'docker rm -fv $name >/dev/null' EXIT
-    # A volume for /var/lib/docker: overlay file systems do not nest.
+    # Volumes for the inner Docker: overlay file systems do not nest.
     docker run -d --name $name --hostname patch-server --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp \
-        -v /var/lib/docker -v "$ROOT:/src:ro" installer-machine >/dev/null
+        -v /var/lib/docker -v /var/lib/containerd -v "$ROOT:/src:ro" installer-machine >/dev/null
     for _ in $(seq 30); do
         case "$(docker exec $name systemctl is-system-running 2>/dev/null || true)" in running|degraded) break ;; esac
         sleep 1
