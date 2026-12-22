@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-22
+
+First release.
+
 ### Changed (interface)
 - The web interface is redesigned: dark navy theme by default with a light
   theme, grouped collapsible sidebar, top bar with search across hosts,
@@ -29,10 +33,6 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Host inventory report (CSV and PDF). The host list shows and searches IP
   addresses and has more sort keys and an update-status filter.
 - The worker records fleet package totals every hour for the trend chart.
-
-## [0.1.0] - not published yet
-
-First release. Set the date when tagging.
 
 ### Added (patch operations)
 - Patch jobs can update only the kernel, install packages and remove

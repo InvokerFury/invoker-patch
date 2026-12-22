@@ -15,7 +15,7 @@
 
 | Asset | Content |
 |---|---|
-| `invoker-server-X.Y.Z-x86_64-linux-gnu.tar.gz` | `invoker-api`, `invoker-worker` |
+| `invoker-server-X.Y.Z-x86_64-linux-gnu.tar.gz` | `invoker-api`, `invoker-worker` (glibc 2.34 or newer) |
 | `invoker-web-X.Y.Z.tar.gz` | Built dashboard (for `server.frontend_dir`) |
 | `invoker-agent-X.Y.Z-x86_64-linux-musl` | Static Linux agent |
 | `invoker-deploy-X.Y.Z.tar.gz` | systemd units, Compose files, monitoring examples, scripts, example config |
