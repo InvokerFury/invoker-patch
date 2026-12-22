@@ -10,6 +10,7 @@ use crate::components::{
     StatCard, ago, badge, duration, epoch_ms, error_box, humanize, kev_badge, loading_block,
     severity_badge, stat_skeletons, thousands, use_shell,
 };
+use crate::live::{self, every, use_live};
 use crate::pages::{distro_name, short_time};
 use crate::theme;
 use crate::types::{
@@ -49,6 +50,18 @@ pub fn DashboardPage() -> impl IntoView {
     let session = use_session();
     let shell = use_shell();
     let tick = RwSignal::new(0u32);
+    // Offline hosts and administrative actions are not announced, hence the
+    // timer as well.
+    let again = move || tick.update(|n| *n += 1);
+    use_live().on(&[live::HOSTS, live::PATCH_JOBS], 15, again);
+    every(60, again);
+    // The vulnerability list is the most expensive query of this page.
+    let findings = RwSignal::new(0u32);
+    let find_again = move || findings.update(|n| *n += 1);
+    use_live().on(&[live::VULNERABILITIES], 60, move || {
+        again();
+        find_again();
+    });
     let hidden = RwSignal::new(
         theme::load(HIDDEN)
             .unwrap_or_default()
@@ -112,7 +125,7 @@ pub fn DashboardPage() -> impl IntoView {
                     </label>
                 }).collect_view()}
             </Menu>
-            <button type="button" class="ghost" on:click=move |_| { tick.update(|n| *n += 1); shell.refresh(); }>
+            <button type="button" class="ghost" on:click=move |_| { again(); find_again(); shell.refresh(); }>
                 <Icon name="refresh" class="icon sm"/>"Refresh"</button>
         </PageHeader>
 
@@ -143,7 +156,7 @@ pub fn DashboardPage() -> impl IntoView {
             })}
             {move || shown("jobs").then(|| view! { <RecentJobs tick=tick/> })}
             {move || shown("collection").then(|| view! { <RecentCollection tick=tick/> })}
-            {move || shown("security").then(|| view! { <SecurityEvents tick=tick/> })}
+            {move || shown("security").then(|| view! { <SecurityEvents tick=findings/> })}
             {move || shown("activity").then(|| view! { <RecentActivity tick=tick/> })}
         </div>
     }

@@ -27,7 +27,7 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
-    image: invoker-patch/api:${INVOKER_VERSION:-dev}
+    image: ${INVOKER_IMAGE:-invoker-patch/api}:${INVOKER_VERSION:-dev}
     restart: unless-stopped
     depends_on:
       db:
@@ -59,7 +59,7 @@ services:
     networks: [backend]
 
   worker:
-    image: invoker-patch/api:${INVOKER_VERSION:-dev}
+    image: ${INVOKER_IMAGE:-invoker-patch/api}:${INVOKER_VERSION:-dev}
     entrypoint: ["/usr/local/bin/invoker-worker"]
     command: ["run"]
     restart: unless-stopped

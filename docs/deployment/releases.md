@@ -17,7 +17,8 @@
 |---|---|
 | `invoker-server-X.Y.Z-x86_64-linux-gnu.tar.gz` | `invoker-api`, `invoker-worker` (glibc 2.34 or newer) |
 | `invoker-web-X.Y.Z.tar.gz` | Built dashboard (for `server.frontend_dir`) |
-| `invoker-agent-X.Y.Z-x86_64-linux-musl` | Static Linux agent |
+| `invoker-agent-X.Y.Z-x86_64-linux-musl` | Static Linux agent for x86_64 hosts |
+| `invoker-agent-X.Y.Z-aarch64-linux-musl` | Static Linux agent for 64-bit ARM hosts (from 0.2.0) |
 | `invoker-deploy-X.Y.Z.tar.gz` | systemd units, Compose files, monitoring examples, scripts, example config |
 | `invoker-sbom-X.Y.Z.cdx.tar.gz` | CycloneDX SBOM for every crate |
 | `SHA256SUMS` | Checksums of all of the above |
@@ -57,6 +58,6 @@ Do not install an artifact whose checksum or signature does not verify.
 - The signed agent binary of a release is not yet a self-update release:
   sign it with your offline release key first
   ([agent updates](../operations/agent-updates.md)).
-- aarch64 builds.
-- The release workflow has not run yet: GitHub Actions does not start jobs on
-  this account until its billing problem is fixed. It passed `actionlint`.
+- Server and worker binaries for aarch64. The install test builds and runs
+  them on ARM, but releases contain x86_64 builds only, and so does the
+  container image.

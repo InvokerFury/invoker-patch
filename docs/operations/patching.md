@@ -61,3 +61,17 @@ allow_self_approval = false
 # How long hosts have to collect and answer a dry-run.
 dry_run_deadline_minutes = 60
 ```
+
+## Slow RPM mirrors
+
+dnf keeps using a mirror as long as it delivers 1 kB/s, so one bad mirror can
+hold a dry-run until it fails with "dnf timed out after 900s". No package has
+changed at that point. Use a nearby or internal mirror, or make dnf switch
+sooner in `/etc/dnf/dnf.conf` on the host:
+
+```ini
+minrate=100k
+timeout=15
+```
+
+Pick a `minrate` below the host's real bandwidth, otherwise every mirror fails.

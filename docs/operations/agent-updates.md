@@ -27,7 +27,7 @@ On the machine that holds the release key:
 ```sh
 invoker-api agent-release keygen --out release.key     # once; prints the public key
 invoker-api agent-release sign --key release.key \
-    --binary ./invoker-agent --version 0.2.0 --target x86_64-linux --out release.json
+    --binary ./invoker-agent --version 0.2.0 --out release.json
 curl -H "Authorization: Bearer $INVOKER_API_TOKEN" -H 'Content-Type: application/json' \
     --data-binary @release.json https://patch.example.com/api/v1/agent-releases
 ```
@@ -36,6 +36,8 @@ curl -H "Authorization: Bearer $INVOKER_API_TOKEN" -H 'Content-Type: application
   `release_keys` in each `agent.toml` (`install-agent.sh --release-key <key>`).
 - `--version` must equal what `invoker-agent --version` prints; the agent
   smoke-tests the new binary and refuses a mismatch.
+- The processor type is read from the binary. For a fleet with x86_64 and ARM
+  hosts, sign and upload both agent builds; each host is offered only its own.
 - To rotate keys, add the new public key everywhere, sign new releases with
   it, then remove the old key.
 
@@ -68,20 +70,20 @@ cancels its queued jobs. Both need the `agents.update` permission
 Downgrades are refused. To go back to an older version, sign it again with a
 higher version number.
 
-## Measured on a test host
+## Tested
 
-Real binaries; systemd was replaced by a stand-in because the test sandbox has
-no init system, so the unit files themselves were not exercised.
+CI repeats the first two cases on every pull request with the shipped systemd
+units, on Ubuntu 24.04 and Rocky Linux 9.5, x86_64 and aarch64
+(`tests/install/e2e.py`).
 
 | Case | Result |
 |---|---|
-| 0.1.0 → 0.2.0 | job delivered to confirmed in 6 s; host shows 0.2.0 |
-| 0.3.0 that crashes on start | 5 failed starts, rolled back to 0.2.0 at 12 s; job failed with reason |
-| release signed by a key only the server trusts | refused by the agent before download; nothing changed |
+| 0.1.0 → 0.99.0 on both hosts | confirmed by the server within 18 s |
+| 0.99.1 that crashes on start | start limit reached, `invoker-agent-rollback.service` restored 0.99.0; both jobs failed with a reason within 39 s |
+| release signed by a key only the server trusts (sandbox without systemd) | refused by the agent before download; nothing changed |
 
 ## Limitations
 
-- Only `x86_64-linux` releases are built by the release workflow.
 - The probation check runs on failed heartbeats; an agent that hangs
   completely without crashing is not rolled back (systemd keeps it running).
 - An agent older than this feature cannot update itself; install the first

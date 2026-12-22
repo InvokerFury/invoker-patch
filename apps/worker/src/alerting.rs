@@ -95,14 +95,20 @@ pub struct ScanStats {
     pub facts: usize,
 }
 
-/// One scan of everything. `epss_threshold` is in 0..1.
-pub async fn scan(pool: &PgPool, epss_threshold: f64) -> anyhow::Result<ScanStats> {
+/// One scan of everything. `epss_threshold` is in 0..1; `ignored_services`
+/// is `notifications.ignored_services`.
+pub async fn scan(
+    pool: &PgPool,
+    epss_threshold: f64,
+    ignored_services: &[String],
+) -> anyhow::Result<ScanStats> {
     let mut stats = ScanStats::default();
     for p in PROBLEMS {
         scan_problem(pool, p, epss_threshold, &mut stats).await?;
     }
     scan_reboots(pool, &mut stats).await?;
     scan_end_of_life(pool, &mut stats).await?;
+    scan_services(pool, ignored_services, &mut stats).await?;
     scan_facts(pool, &mut stats).await?;
     Ok(stats)
 }
@@ -437,9 +443,14 @@ async fn scan_facts(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()> 
     Ok(())
 }
 
-pub async fn run_loop(pool: PgPool, epss_threshold: f64, mut stop: watch::Receiver<bool>) {
+pub async fn run_loop(
+    pool: PgPool,
+    epss_threshold: f64,
+    ignored_services: Vec<String>,
+    mut stop: watch::Receiver<bool>,
+) {
     loop {
-        match scan(&pool, epss_threshold).await {
+        match scan(&pool, epss_threshold, &ignored_services).await {
             Ok(s) if s != ScanStats::default() => tracing::info!(?s, "alert scan"),
             Ok(_) => {}
             Err(e) => tracing::error!(error = %format!("{e:#}"), "alert scan failed"),
@@ -449,6 +460,106 @@ pub async fn run_loop(pool: PgPool, epss_threshold: f64, mut stop: watch::Receiv
             _ = stop.changed() => break,
         }
     }
+}
+
+// ---------------------------------------------------------------- services
+
+#[derive(sqlx::FromRow)]
+struct FailedService {
+    agent_id: Uuid,
+    hostname: String,
+    name: String,
+    description: String,
+    since: String,
+}
+
+/// `getty@*` matches `getty@tty1`; without `*` the whole name must match.
+fn is_ignored(name: &str, ignored: &[String]) -> bool {
+    ignored.iter().any(|p| match p.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => name == p,
+    })
+}
+
+/// One problem per host and failed service, so each can be acknowledged and
+/// recovers on its own. A host that stops reporting keeps its open problems.
+async fn scan_services(
+    pool: &PgPool,
+    ignored: &[String],
+    stats: &mut ScanStats,
+) -> anyhow::Result<()> {
+    const KIND: &str = "host.service_failed";
+    let mut tx = pool.begin().await?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
+        .bind(KIND)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !locked {
+        return Ok(());
+    }
+    let rows: Vec<FailedService> = sqlx::query_as(
+        "SELECT a.id AS agent_id, a.hostname, s.name, s.description, \
+           to_char(s.since AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS since \
+         FROM host_services s JOIN agents a ON a.id = s.agent_id AND a.status = 'active' \
+         WHERE s.state = 'failed'",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut now: HashMap<String, FailedService> = rows
+        .into_iter()
+        .filter(|r| !is_ignored(&r.name, ignored))
+        .map(|r| (format!("{KIND}:{}:{}", r.agent_id, r.name), r))
+        .collect();
+    for ev in alerts::open_problems(&mut tx, KIND).await? {
+        if now.remove(&ev.dedup_key).is_some() {
+            continue;
+        }
+        let host = ev.details.0["hostname"].as_str().unwrap_or("host");
+        let service = ev.details.0["service"].as_str().unwrap_or("service");
+        alerts::resolve(
+            &mut tx,
+            &ev.dedup_key,
+            &NewEvent {
+                kind: KIND.into(),
+                title: format!("{host}: service {service} is no longer failed"),
+                summary: "It was started again, reset or removed, or it is now ignored.".into(),
+                details: serde_json::json!({ "hostname": host, "service": service }),
+                ..NewEvent::default()
+            },
+        )
+        .await?;
+        stats.resolved += 1;
+    }
+    for (key, r) in now {
+        let what = if r.description.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", r.description)
+        };
+        alerts::emit(
+            &mut tx,
+            &NewEvent {
+                kind: KIND.into(),
+                severity: "high".into(),
+                dedup_key: key,
+                title: format!("{}: service {} failed", r.hostname, r.name),
+                summary: format!(
+                    "systemd reports {}.service{what} as failed, first reported {} UTC. \
+                     On the host, `systemctl status` and `journalctl -u` show the reason.",
+                    r.name, r.since
+                ),
+                details: serde_json::json!({
+                    "hostname": r.hostname, "service": r.name, "description": r.description,
+                }),
+                agent_id: Some(r.agent_id),
+                ..NewEvent::default()
+            },
+        )
+        .await?;
+        stats.raised += 1;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- patching

@@ -46,7 +46,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.90"
 license = "LicenseRef-Proprietary"
@@ -82,6 +82,7 @@ figment = { version = "0.10", features = ["toml", "env"] }
 getrandom = "0.4"
 hex = "0.4"
 http-body-util = "0.1"
+futures-util = { version = "0.3", default-features = false }
 bzip2 = "0.6"
 quick-xml = "0.43"
 metrics = "0.25"

@@ -126,6 +126,7 @@ send_timeout_secs = 30
 | `vulnerability.sla_overdue` | A host has open findings past their remediation target | highest among them | Problem |
 | `host.reboot_required` | A host reports a pending reboot | medium | Problem |
 | `host.end_of_life` | The OS release or an installed module stream is past the end of vendor support; one alert per item | high | Problem |
+| `host.service_failed` | A systemd service is in the `failed` state; one alert per service | high | Problem |
 | `vulnerability.new` | New findings on a host (since the last scan) | highest among them | Fact |
 | `vulnerability.fix_available` | A fix became available for open findings | highest among them | Fact |
 | `vulnerability.remediated` | Findings confirmed fixed by a new assessment | highest among them | Fact |
@@ -150,6 +151,12 @@ the open alert:
 
 A newly enrolled host therefore produces one message per kind, not one per
 CVE. A patch job's verification failure stays open until acknowledged.
+
+A failed service reaches the server within a few minutes: the agent compares
+the failed services at every heartbeat and sends its inventory early when they
+changed, at most every five minutes. Services in
+`notifications.ignored_services` (default `getty@*` and `run-*`) raise nothing.
+A service that was stopped cleanly is not failed and raises nothing either.
 
 **Facts** are sent once. Vulnerability facts are collected per host over a
 time window that trails the clock by two minutes, so findings written by an
@@ -188,9 +195,9 @@ Resolved alerts and their delivery history are deleted after
 ## Dashboard
 
 *Notifications* in the sidebar (with a count of open high and critical
-alerts, refreshed every minute) has four tabs:
+alerts) has four tabs:
 
-- **Alerts**: the feed, refreshed every 30 seconds, filtered by state and
+- **Alerts**: the feed, updated as alerts open and close, filtered by state and
   severity, with acknowledgement.
 - **Channels**: create and edit Telegram and email channels, send a test
   message, see each channel's last result and dead letters. A stored

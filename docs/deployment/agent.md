@@ -24,6 +24,9 @@ DNF is preferred over YUM where both exist. The distribution is read from
   uptime and load.
 - Every installed package: name, epoch, version, release, architecture,
   install time (RPM) and source package.
+- Running and failed systemd services: name, description and state. Units
+  started with `systemd-run` are sent without a description, because systemd
+  puts their command line there.
 - Configured repositories from `/etc/yum.repos.d/*.repo`,
   `/etc/apt/sources.list`, `sources.list.d/*.list` and deb822 `*.sources`.
   Credentials and query strings are removed from URLs before sending.
@@ -51,7 +54,8 @@ placed on a command line.
 
 1. In the dashboard (or `POST /api/v1/enrollment-tokens`) create an
    enrollment token. Note the token secret and the agent CA fingerprint.
-2. Copy the `invoker-agent` binary and the `deploy/` directory to the host,
+2. Copy the `invoker-agent` binary for the host's processor (`uname -m`:
+   `x86_64` or `aarch64`) and the `deploy/` directory to the host,
    then run:
 
    ```sh

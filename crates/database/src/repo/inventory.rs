@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use invoker_agent_protocol::InventoryReport;
+use invoker_agent_protocol::{InventoryReport, Service};
 use invoker_package_inventory::{InventoryChange, Package, diff};
 use serde::Serialize;
 use sqlx::{FromRow, PgPool, Postgres, Transaction};
@@ -121,6 +121,10 @@ pub async fn apply_report(
         .bind(st.error.as_deref())
         .execute(&mut **tx)
         .await?;
+    }
+
+    if let Some(services) = &report.services {
+        replace_services(tx, agent_id, services).await?;
     }
 
     if prev_hash.as_deref() == Some(report.inventory_hash.as_str()) {
@@ -614,6 +618,86 @@ pub async fn list_repositories(pool: &PgPool, agent_id: Uuid) -> DbResult<Vec<Ho
     .bind(agent_id)
     .fetch_all(pool)
     .await?)
+}
+
+/// Stores the reported services. Rows whose state did not change keep their
+/// `since` and are not rewritten.
+async fn replace_services(
+    tx: &mut Transaction<'_, Postgres>,
+    agent_id: Uuid,
+    services: &[Service],
+) -> DbResult<()> {
+    let names: Vec<&str> = services.iter().map(|s| s.name.as_str()).collect();
+    let descriptions: Vec<&str> = services.iter().map(|s| s.description.as_str()).collect();
+    let states: Vec<&str> = services.iter().map(|s| s.state.as_str()).collect();
+    sqlx::query("DELETE FROM host_services WHERE agent_id = $1 AND name <> ALL($2::text[])")
+        .bind(agent_id)
+        .bind(&names)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO host_services AS h (agent_id, name, description, state) \
+         SELECT DISTINCT ON (s.name) $1, s.name, s.description, s.state \
+         FROM unnest($2::text[], $3::text[], $4::text[]) AS s(name, description, state) \
+         ON CONFLICT (agent_id, name) DO UPDATE SET \
+           description = EXCLUDED.description, state = EXCLUDED.state, \
+           since = CASE WHEN h.state = EXCLUDED.state THEN h.since ELSE now() END \
+         WHERE (h.description, h.state) IS DISTINCT FROM (EXCLUDED.description, EXCLUDED.state)",
+    )
+    .bind(agent_id)
+    .bind(&names)
+    .bind(&descriptions)
+    .bind(&states)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("UPDATE agents SET services_reported_at = now() WHERE id = $1")
+        .bind(agent_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]
+pub struct HostService {
+    /// Unit name without `.service`.
+    pub name: String,
+    pub description: String,
+    /// `running` or `failed`.
+    pub state: String,
+    /// When this state was first reported.
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub since: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
+pub struct HostServices {
+    /// Null when the host never reported services: an older agent, or a host
+    /// without systemd.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub reported_at: Option<OffsetDateTime>,
+    /// Failed services first.
+    pub services: Vec<HostService>,
+}
+
+pub async fn list_services(pool: &PgPool, agent_id: Uuid) -> DbResult<HostServices> {
+    let reported_at = sqlx::query_scalar("SELECT services_reported_at FROM agents WHERE id = $1")
+        .bind(agent_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(DbError::NotFound)?;
+    let services = sqlx::query_as(
+        "SELECT name, description, state, since FROM host_services WHERE agent_id = $1 \
+         ORDER BY state = 'failed' DESC, name",
+    )
+    .bind(agent_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(HostServices {
+        reported_at,
+        services,
+    })
 }
 
 /// Retention for the change log.

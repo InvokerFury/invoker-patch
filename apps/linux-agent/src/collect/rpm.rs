@@ -87,27 +87,27 @@ const KERNEL_PACKAGES: &[&str] = &[
     "kernel-uek-core",
     "kernel-uek",
     "kernel-rt-core",
+    "kernel-64k-core",
 ];
 
 /// Without `needs-restarting`, a reboot is needed when the newest installed
 /// kernel is not the one running. `running` is `uname -r`, which for RPM
-/// kernels is `version-release.arch`.
+/// kernels is `version-release.arch`, plus `+64k` or `+rt` for the variants.
 pub fn newer_kernel_installed(packages: &[Package], running: &str) -> bool {
-    let Some(family) = KERNEL_PACKAGES
-        .iter()
-        .find(|k| packages.iter().any(|p| &p.name == *k))
+    let (running, variant) = running.split_once('+').unwrap_or((running, ""));
+    let variant_package = format!("kernel-{variant}-core");
+    let Some(family) = std::iter::once(variant_package.as_str())
+        .chain(KERNEL_PACKAGES.iter().copied())
+        .find(|k| packages.iter().any(|p| p.name == *k))
     else {
         return false;
     };
-    let newest = packages
-        .iter()
-        .filter(|p| &p.name == family)
-        .max_by(|a, b| {
-            rpm::compare_evr(
-                (a.epoch.unwrap_or(0), &a.version, Some(&a.release)),
-                (b.epoch.unwrap_or(0), &b.version, Some(&b.release)),
-            )
-        });
+    let newest = packages.iter().filter(|p| p.name == family).max_by(|a, b| {
+        rpm::compare_evr(
+            (a.epoch.unwrap_or(0), &a.version, Some(&a.release)),
+            (b.epoch.unwrap_or(0), &b.version, Some(&b.release)),
+        )
+    });
     let Some(newest) = newest else { return false };
     let newest_uname = format!("{}-{}.{}", newest.version, newest.release, newest.arch);
     // Running kernel must not be older than the newest installed one.
@@ -181,5 +181,27 @@ short\tline\n";
         // A custom kernel newer than any package is not a reason to reboot.
         assert!(!newer_kernel_installed(&pkgs, "6.8.0-1.custom.x86_64"));
         assert!(!newer_kernel_installed(&pkgs[..2], "5.14.0-1.el9.x86_64"));
+    }
+
+    #[test]
+    fn kernel_reboot_detection_arm_64k_pages() {
+        let (pkgs, _) = parse_rpm_qa(
+            "kernel-core\t0\t5.14.0\t611.5.1.el9_7\taarch64\t1\tkernel-5.14.0-611.5.1.el9_7.src.rpm\t(none)\n\
+             kernel-64k-core\t0\t5.14.0\t503.14.1.el9_5\taarch64\t1\tkernel-5.14.0-503.14.1.el9_5.src.rpm\t(none)\n",
+        );
+        assert_eq!(pkgs.len(), 2);
+        // The running variant decides, not a newer kernel of another one.
+        assert!(!newer_kernel_installed(
+            &pkgs,
+            "5.14.0-503.14.1.el9_5.aarch64+64k"
+        ));
+        assert!(newer_kernel_installed(
+            &pkgs,
+            "5.14.0-427.13.1.el9_4.aarch64+64k"
+        ));
+        assert!(newer_kernel_installed(
+            &pkgs,
+            "5.14.0-503.14.1.el9_5.aarch64"
+        ));
     }
 }

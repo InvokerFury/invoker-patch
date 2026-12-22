@@ -4,6 +4,39 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
+Upgrade the server and the worker before the agents, see "Upgrades" in
+`docs/deployment/README.md`.
+
+### Added
+- Live updates: open pages reload as soon as hosts, findings, patch jobs,
+  alerts, intelligence sources or integrations change (`GET /api/v1/events`,
+  server-sent events). The top bar shows whether the connection is live.
+- Alert `host.service_failed` when a systemd service fails on a host, closed
+  when it runs again. `notifications.ignored_services` leaves services out.
+  After the upgrade, services that are already failed raise an alert.
+- Agent for 64-bit ARM servers (aarch64), tested on ARM machines in CI.
+- `agent-release sign` reads the processor type from the binary, and
+  `install-agent.sh` refuses a binary that does not run on the host.
+- Hosts report their running and failed systemd services, shown on the new
+  Services tab of a host and at `/hosts/{id}/services`. Needs the new agent.
+- Custom roles can be created, edited and deleted on the Roles page.
+
+### Fixed
+- Removing packages could take along an Oracle UEK, real-time or 64k-page
+  kernel, or the ARM boot loader. They are now protected like other kernels.
+- Reboot detection without `needs-restarting` compares the kernel variant that
+  is running (`+64k`, `+rt`), not whichever is installed.
+
+### Added (deployment)
+- The example nginx configuration uses HTTP/2 for the live-update stream.
+- Compose can run a released image: set `INVOKER_IMAGE` and `INVOKER_VERSION`.
+- Example nginx configuration in `deploy/nginx/invoker-patch.conf`.
+- CI installs the platform for real on every pull request: systemd services,
+  TLS proxy, an Ubuntu and a Rocky Linux host, patch jobs, agent update and
+  rollback, and a Compose upgrade from the last release (`tests/install/`).
+
 ## [0.1.0] - 2026-12-22
 
 First release.

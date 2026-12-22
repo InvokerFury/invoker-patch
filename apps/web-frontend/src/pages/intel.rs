@@ -14,6 +14,7 @@ use crate::components::{
     SortTh, StatCard, ago, badge, capital, error_box, humanize, kev_badge, loading_block, options,
     relative, severity_badge, stat_skeletons, table_rows, thousands, use_shell, use_toasts,
 };
+use crate::live::{self, use_live};
 use crate::pages::short_time;
 use crate::types::{
     CveDetail, CveRow, IntelSummary, Page, RecentChange, SourceStatus, SourcesResponse,
@@ -228,7 +229,11 @@ pub fn IntelPage() -> impl IntoView {
             offset.set(0);
         });
     });
-    let summary = LocalResource::new(|| async { api::get::<IntelSummary>("/cves/summary").await });
+    use_live().on(&[live::INTEL], 5, move || refresh.update(|n| *n += 1));
+    let summary = LocalResource::new(move || {
+        refresh.track();
+        async { api::get::<IntelSummary>("/cves/summary").await }
+    });
     let sources = LocalResource::new(move || {
         refresh.track();
         async { api::get::<SourcesResponse>("/intel/sources").await }

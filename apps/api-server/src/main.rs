@@ -61,8 +61,10 @@ enum ReleaseCommand {
         /// MAJOR.MINOR.PATCH; must be what `<binary> --version` prints.
         #[arg(long)]
         version: String,
-        #[arg(long, default_value = "x86_64-linux")]
-        target: String,
+        /// Read from the binary when omitted; a value that does not match the
+        /// binary is refused.
+        #[arg(long)]
+        target: Option<String>,
         #[arg(long)]
         out: PathBuf,
     },
@@ -158,12 +160,17 @@ fn agent_release(cmd: ReleaseCommand) -> anyhow::Result<()> {
             let key = release_cli::load_key(&key)?;
             let bytes =
                 std::fs::read(&binary).with_context(|| format!("reading {}", binary.display()))?;
+            let built_for = release_cli::binary_target(&bytes)
+                .with_context(|| format!("checking {}", binary.display()))?;
+            if let Some(t) = target.filter(|t| t != built_for) {
+                bail!("{} is built for {built_for}, not {t}", binary.display());
+            }
             let now = time::OffsetDateTime::now_utc().unix_timestamp();
-            let body = release_cli::sign(&key, &bytes, &version, &target, now)?;
+            let body = release_cli::sign(&key, &bytes, &version, built_for, now)?;
             std::fs::write(&out, serde_json::to_vec(&body)?)
                 .with_context(|| format!("writing {}", out.display()))?;
             eprintln!(
-                "Signed {version} for {target} ({} bytes, sha256 {}). Upload {} to POST /api/v1/agent-releases.",
+                "Signed {version} for {built_for} ({} bytes, sha256 {}). Upload {} to POST /api/v1/agent-releases.",
                 bytes.len(),
                 body["release"]["manifest"]["sha256"]
                     .as_str()
@@ -233,6 +240,7 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
         None
     };
 
+    let live = tokio::spawn(state.live.clone().run(pool.clone(), stop_rx.clone()));
     let app = invoker_api::router(state);
     let listener = tokio::net::TcpListener::bind(bind)
         .await
@@ -249,6 +257,8 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
     let api_task = tokio::spawn(async move { api.await });
     shutdown_signal().await;
     let _ = stop_tx.send(true);
+    // Ends the open event streams, which the API server waits for.
+    live.await?;
     api_task.await??;
     if let Some(t) = agent_task {
         t.await??;

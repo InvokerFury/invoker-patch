@@ -28,6 +28,7 @@ done
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 [ -n "$BINARY" ] && [ -x "$BINARY" ] || { echo "--binary must point to the invoker-agent executable" >&2; exit 2; }
+"$BINARY" --version >/dev/null 2>&1 || { echo "$BINARY does not run on this host ($(uname -m)); use the invoker-agent build for this processor" >&2; exit 1; }
 [ -n "$SERVER" ] || { echo "--server is required" >&2; exit 2; }
 [ -n "$FINGERPRINT" ] || { echo "--ca-fingerprint is required" >&2; exit 2; }
 [ -n "${INVOKER_ENROLL_TOKEN:-}" ] || { echo "set INVOKER_ENROLL_TOKEN" >&2; exit 2; }

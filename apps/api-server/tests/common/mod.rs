@@ -309,6 +309,7 @@ pub fn report(packages: Vec<Package>, hash: char) -> InventoryReport {
             url: None,
         }],
         inventory_hash: hash.to_string().repeat(64),
+        services: None,
         updates: vec![],
         update_status: None,
     }

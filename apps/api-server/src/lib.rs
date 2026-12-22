@@ -3,6 +3,7 @@
 pub mod agent_channel;
 pub mod bootstrap;
 pub mod error;
+pub mod live;
 pub mod maintenance;
 pub mod middleware;
 pub mod openapi;

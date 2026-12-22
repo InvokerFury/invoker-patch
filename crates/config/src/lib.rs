@@ -603,6 +603,9 @@ pub struct NotificationConfig {
     /// Raise a "likely to be exploited" alert for open findings whose CVE
     /// has an EPSS probability at or above this (0..1).
     pub epss_alert_threshold: f64,
+    /// Services that never raise `host.service_failed`, by unit name without
+    /// `.service`. A trailing `*` matches any ending.
+    pub ignored_services: Vec<String>,
 }
 
 impl Default for NotificationConfig {
@@ -616,6 +619,7 @@ impl Default for NotificationConfig {
             telegram_api_url: "https://api.telegram.org".into(),
             send_timeout_secs: 30,
             epss_alert_threshold: 0.5,
+            ignored_services: vec!["getty@*".into(), "run-*".into()],
         }
     }
 }
@@ -747,6 +751,14 @@ impl AppConfig {
         }
         if !(n.epss_alert_threshold > 0.0 && n.epss_alert_threshold <= 1.0) {
             return invalid("notifications.epss_alert_threshold must be in (0, 1]");
+        }
+        if n.ignored_services.iter().any(|s| {
+            let name = s.strip_suffix('*').unwrap_or(s);
+            s.is_empty() || name.contains('*') || name.ends_with(".service")
+        }) {
+            return invalid(
+                "notifications.ignored_services takes unit names without .service, with * only at the end",
+            );
         }
         if !(5..=1440).contains(&self.patching.dry_run_deadline_minutes) {
             return invalid("patching.dry_run_deadline_minutes must be between 5 and 1440");

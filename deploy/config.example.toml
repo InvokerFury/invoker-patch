@@ -141,6 +141,9 @@ base_backoff_secs = 30
 max_backoff_secs = 3600
 # Alert when an open finding's CVE has an EPSS probability at or above this.
 epss_alert_threshold = 0.5
+# Services that never raise an alert when they fail (unit names without
+# .service; a trailing * matches any ending). They stay visible on the host.
+ignored_services = ["getty@*", "run-*"]
 
 # Channel credentials (Telegram bot tokens, SMTP passwords) are encrypted in
 # the database with a master key. It is taken from the first source set:

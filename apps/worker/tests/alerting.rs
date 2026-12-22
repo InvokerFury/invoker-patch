@@ -106,7 +106,7 @@ async fn kev_problem_lifecycle(pool: PgPool) {
     finding(&pool, web, "CVE-2024-3094", "xz-libs", "critical", "1 day").await;
     finding(&pool, web, "CVE-2024-6387", "openssh", "high", "1 day").await;
 
-    let s = scan(&pool, 0.5).await.expect("scan");
+    let s = scan(&pool, 0.5, &[]).await.expect("scan");
     // KEV, critical risk and high EPSS: one event each for the host.
     assert_eq!(s.raised, 3, "{s:?}");
     let kev = events(&pool, "vulnerability.kev").await;
@@ -118,7 +118,10 @@ async fn kev_problem_lifecycle(pool: PgPool) {
     );
 
     // An unchanged scan raises nothing (no repeated notifications).
-    assert_eq!(scan(&pool, 0.5).await.expect("scan"), ScanStats::default());
+    assert_eq!(
+        scan(&pool, 0.5, &[]).await.expect("scan"),
+        ScanStats::default()
+    );
     let occurrences: i32 = sqlx::query_scalar("SELECT max(occurrences) FROM alert_events")
         .fetch_one(&pool)
         .await
@@ -128,7 +131,7 @@ async fn kev_problem_lifecycle(pool: PgPool) {
     // CISA adds the second CVE to KEV: material change, a new event
     // replaces the old one (which is closed without a recovery).
     cve(&pool, "CVE-2024-6387", true, 0.01).await;
-    let s = scan(&pool, 0.5).await.expect("scan");
+    let s = scan(&pool, 0.5, &[]).await.expect("scan");
     assert_eq!(s.raised, 1, "{s:?}");
     let kev = events(&pool, "vulnerability.kev").await;
     assert_eq!(kev.len(), 2);
@@ -148,14 +151,14 @@ async fn kev_problem_lifecycle(pool: PgPool) {
 
     // One is fixed: the open event is updated quietly.
     fix(&pool, web, "CVE-2024-3094").await;
-    let s = scan(&pool, 0.5).await.expect("scan");
+    let s = scan(&pool, 0.5, &[]).await.expect("scan");
     assert_eq!(s.raised, 0);
     assert!(s.updated >= 1, "{s:?}");
     assert_eq!(events(&pool, "vulnerability.kev").await.len(), 2);
 
     // The other is fixed too: resolved, with a recovery event.
     fix(&pool, web, "CVE-2024-6387").await;
-    scan(&pool, 0.5).await.expect("scan");
+    scan(&pool, 0.5, &[]).await.expect("scan");
     let kev = events(&pool, "vulnerability.kev").await;
     assert_eq!(kev.len(), 3);
     assert_eq!(kev[1].state, "resolved");
@@ -199,7 +202,7 @@ async fn facts_are_raised_once_per_window(pool: PgPool) {
     // committing).
     finding(&pool, db, "CVE-2025-0001", "curl", "low", "10 seconds").await;
 
-    let s = scan(&pool, 0.5).await.expect("scan");
+    let s = scan(&pool, 0.5, &[]).await.expect("scan");
     assert_eq!(s.facts, 3, "{s:?}");
     let new = events(&pool, "vulnerability.new").await;
     assert_eq!(new.len(), 1);
@@ -215,7 +218,7 @@ async fn facts_are_raised_once_per_window(pool: PgPool) {
         "db01: 1 vulnerability remediated (confirmed by a new assessment)"
     );
     // The window advanced: scanning again raises nothing new.
-    assert_eq!(scan(&pool, 0.5).await.expect("scan").facts, 0);
+    assert_eq!(scan(&pool, 0.5, &[]).await.expect("scan").facts, 0);
     assert_eq!(events(&pool, "vulnerability.new").await.len(), 1);
 }
 
@@ -227,19 +230,64 @@ async fn reboot_required_until_rebooted(pool: PgPool) {
         .execute(&pool)
         .await
         .expect("reboot");
-    assert_eq!(scan(&pool, 0.5).await.expect("scan").raised, 1);
-    assert_eq!(scan(&pool, 0.5).await.expect("scan").raised, 0);
+    assert_eq!(scan(&pool, 0.5, &[]).await.expect("scan").raised, 1);
+    assert_eq!(scan(&pool, 0.5, &[]).await.expect("scan").raised, 0);
     sqlx::query("UPDATE agents SET reboot_required = false WHERE id = $1")
         .bind(web)
         .execute(&pool)
         .await
         .expect("rebooted");
-    assert_eq!(scan(&pool, 0.5).await.expect("scan").resolved, 1);
+    assert_eq!(scan(&pool, 0.5, &[]).await.expect("scan").resolved, 1);
     let ev = events(&pool, "host.reboot_required").await;
     assert_eq!(ev.len(), 2);
     assert_eq!(ev[0].state, "resolved");
     assert!(ev[1].recovery);
     assert_eq!(ev[1].title, "web01: rebooted");
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn failed_service_until_it_runs_again(pool: PgPool) {
+    let web = host(&pool, "web01").await;
+    let set = |sql: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(sql)
+                .bind(web)
+                .execute(&pool)
+                .await
+                .expect("services");
+        }
+    };
+    set(
+        "INSERT INTO host_services (agent_id, name, description, state) VALUES \
+           ($1, 'nginx', 'Web server', 'failed'), ($1, 'backup', '', 'failed'), \
+           ($1, 'getty@tty1', 'Getty on tty1', 'failed'), ($1, 'sshd', 'SSH', 'running')",
+    )
+    .await;
+    let ignored = ["getty@*".to_owned(), "ssh".to_owned()];
+    let run = || scan(&pool, 0.5, &ignored);
+    assert_eq!(run().await.expect("scan").raised, 2);
+    assert_eq!(run().await.expect("scan"), Default::default());
+
+    // Each service recovers on its own.
+    set("UPDATE host_services SET state = 'running' WHERE agent_id = $1 AND name = 'nginx'").await;
+    assert_eq!(run().await.expect("scan").resolved, 1);
+    let ev = events(&pool, "host.service_failed").await;
+    assert!(
+        ev.iter()
+            .any(|e| e.title == "web01: service nginx failed" && e.state == "resolved")
+    );
+    assert!(
+        ev.iter()
+            .any(|e| e.recovery && e.title == "web01: service nginx is no longer failed")
+    );
+    // Failing again is a new problem.
+    set("UPDATE host_services SET state = 'failed' WHERE agent_id = $1 AND name = 'nginx'").await;
+    assert_eq!(run().await.expect("scan").raised, 1);
+    // A removed service and a newly ignored one both close.
+    set("DELETE FROM host_services WHERE agent_id = $1 AND name = 'backup'").await;
+    let all = ["*".to_owned()];
+    assert_eq!(scan(&pool, 0.5, &all).await.expect("scan").resolved, 2);
 }
 
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
@@ -266,9 +314,9 @@ async fn end_of_life_is_raised_per_item_until_upgraded(pool: PgPool) {
     .execute(&pool)
     .await
     .expect("dates");
-    let s = scan(&pool, 0.5).await.expect("scan");
+    let s = scan(&pool, 0.5, &[]).await.expect("scan");
     assert_eq!(s.raised, 3, "two hosts with an old OS, one old stream");
-    assert_eq!(scan(&pool, 0.5).await.expect("scan").raised, 0);
+    assert_eq!(scan(&pool, 0.5, &[]).await.expect("scan").raised, 0);
     let h = agents::get(&pool, web, 300).await.expect("host").host;
     assert_eq!(h.os_support.as_deref(), Some("ended"));
     assert_eq!(h.retired_modules.0.len(), 1);
@@ -281,7 +329,7 @@ async fn end_of_life_is_raised_per_item_until_upgraded(pool: PgPool) {
     .execute(&pool)
     .await
     .expect("dates");
-    assert_eq!(scan(&pool, 0.5).await.expect("scan").resolved, 2);
+    assert_eq!(scan(&pool, 0.5, &[]).await.expect("scan").resolved, 2);
     let sum = agents::summary(&pool, 300).await.expect("summary");
     assert_eq!((sum.end_of_life, sum.support_ending_soon), (1, 2));
     let only = |v| HostFilter {

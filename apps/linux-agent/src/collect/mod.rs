@@ -2,12 +2,13 @@
 //!
 //! Collectors read procfs, os-release and repository files directly and run
 //! only the read-only package query tools (`rpm -qa`, `dpkg-query -W`,
-//! `needs-restarting -r`) with fixed arguments.
+//! `needs-restarting -r`, `systemctl list-units`) with fixed arguments.
 
 pub mod deb;
 pub mod os;
 pub mod repos;
 pub mod rpm;
+pub mod services;
 pub mod system;
 pub mod updates;
 
@@ -94,6 +95,7 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
         repositories,
         updates: detected.updates,
         update_status: Some(detected.status),
+        services: services::services(timeout).await,
     };
     report
         .validate()

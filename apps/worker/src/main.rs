@@ -168,6 +168,7 @@ async fn main() -> anyhow::Result<()> {
             let scanner = tokio::spawn(alerting::run_loop(
                 pool.clone(),
                 cfg.notifications.epss_alert_threshold,
+                cfg.notifications.ignored_services.clone(),
                 stop_rx.clone(),
             ));
             let snapshots = tokio::spawn(compliance::run_loop(pool.clone(), stop_rx.clone()));

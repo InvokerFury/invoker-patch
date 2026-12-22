@@ -49,9 +49,22 @@ Above 1000px the sidebar is fixed and can be collapsed. Below 1000px it opens
 from the menu button. Below 720px cards stack and wide tables scroll inside
 their own card, so the page never scrolls sideways.
 
+## Live updates
+
+`GET /api/v1/events` is a stream of server-sent events that name what changed
+(`hosts`, `vulnerabilities`, `patch_jobs`, `alerts`, `intel`, `integrations`)
+and never carry data. Database triggers raise them, so changes by the worker
+count too, and a user hears only topics they may read. A page subscribes with
+`use_live().on(topics, min_secs, reload)`, which loads at most once per
+`min_secs` and waits while a menu, a dialog or a form field is in use.
+
+- The stream is open only while the tab is visible and ends after five
+  minutes; reconnecting checks the session again and reloads the page's data.
+- Heartbeats are not announced. The host list, the dashboard and the sidebar
+  counts therefore also refresh every minute, which shows hosts going offline.
+- Without a stream the top bar says "Timed" and pages refresh on timers.
+
 ## Limits
 
-- Pages refresh on a timer; there is no server push.
 - Grafana and OpenBao are configured on the server, so their cards state that
   instead of showing a connection status the interface cannot know.
-- Custom roles are created through the API; the Roles page shows them.

@@ -2,7 +2,8 @@
 
 Invoker Patch ships as one API binary (`invoker-api`) that also serves the WASM
 dashboard, plus PostgreSQL 15+. Always terminate TLS in front of it (nginx,
-HAProxy, Caddy, Traefik) and keep port 8080 private.
+HAProxy, Caddy, Traefik) and keep port 8080 private. `deploy/nginx/invoker-patch.conf` is a
+ready example.
 
 ## Docker Compose
 
@@ -13,6 +14,10 @@ docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env
 docker compose -f deploy/docker/docker-compose.yml exec -T api \
   invoker-api create-admin --username admin < /path/to/password-file
 ```
+
+To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
+and `INVOKER_VERSION=v0.2.0` in `.env` and start with `up -d --no-build`. To upgrade, change
+`INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
 a health check on `/health/ready`. Migrations run automatically at start-up.
@@ -27,12 +32,28 @@ a health check on `/health/ready`. Migrations run automatically at start-up.
    `INVOKER_DATABASE__URL=postgres://invoker:<password>@localhost/invoker`
 6. Install `deploy/systemd/invoker-api.service` to `/etc/systemd/system/`, then
    `systemctl daemon-reload && systemctl enable --now invoker-api`.
-7. `invoker-api --config /etc/invoker/config.toml create-admin --username admin` (password on stdin).
+7. Create the first administrator. The command needs the database address from `invoker.env`, so run
+   this in a root shell (password on stdin):
+
+   ```sh
+   (set -a; . /etc/invoker/invoker.env; set +a
+    invoker-api --config /etc/invoker/config.toml create-admin --username admin < password-file)
+   ```
 8. Install `deploy/systemd/invoker-worker.service` and `systemctl enable --now invoker-worker`.
    The worker needs outbound HTTPS to the intelligence feeds (or internal mirrors, see
    [CVE intelligence](../operations/cve-intelligence.md)). Set `HTTPS_PROXY` in
    `/etc/invoker/invoker.env` if egress goes through a proxy, and optionally
    `INVOKER_INTEL__NVD__API_KEY` for a higher NVD rate limit.
+
+## Live updates behind a proxy
+
+The dashboard keeps one long response open (`/api/v1/events`) to hear about
+changes. The proxy must not buffer it (nginx obeys the `X-Accel-Buffering`
+header the API sends) and its read timeout must be above 20 seconds. Use HTTP/2 to
+the browser, as in `deploy/nginx/invoker-patch.conf`. The API needs one extra
+database connection for it, which must reach PostgreSQL directly or through a
+pooler in session mode: `LISTEN` does not work with transaction pooling. If
+live updates cannot work, pages refresh on timers instead.
 
 ## Agent channel
 
@@ -95,3 +116,14 @@ existing data. See [disaster recovery](../operations/disaster-recovery.md) for t
 
 Back up, replace the binary or image, restart. Migrations are forward-only and run at
 start-up (set `database.run_migrations = false` to run `invoker-api migrate` manually).
+
+Upgrade the server and the worker first, then the agents: a newer server
+accepts older agents, while an older server does not know what newer agents report.
+
+### From 0.1.0 to 0.2.0
+
+- Agents keep working before their own update, but the Services tab and the alert for failed
+  services need the 0.2.0 agent. Services that are already failed then raise one alert each;
+  list the ones to leave out in `notifications.ignored_services`.
+- Behind nginx, compare your configuration with `deploy/nginx/invoker-patch.conf`: HTTP/2 is
+  now recommended, see [Live updates behind a proxy](#live-updates-behind-a-proxy).
