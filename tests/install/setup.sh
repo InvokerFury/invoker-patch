@@ -81,7 +81,11 @@ openssl x509 -req -in "$WORK/tls.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" -
 rm -f /etc/nginx/sites-enabled/default
 sed "s/patch\.example\.com/$NAME/g" "$ROOT/deploy/nginx/invoker-patch.conf" > /etc/nginx/conf.d/invoker-patch.conf
 nginx -t
-systemctl restart nginx
+systemctl restart nginx || {
+    journalctl -u nginx -n 30 --no-pager
+    ss -ltnp
+    exit 1
+}
 grep -q " $NAME\$" /etc/hosts || echo "127.0.0.1 $NAME" >> /etc/hosts
 
 echo "== second host: Rocky Linux with its own systemd"
