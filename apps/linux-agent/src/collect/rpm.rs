@@ -2,11 +2,15 @@
 
 use std::cmp::Ordering;
 
-use invoker_package_inventory::{Package, rpm};
+use invoker_package_inventory::{Package, modularity, rpm};
 
 /// Query format passed to `rpm -qa --qf`. `%{EPOCH}` prints `(none)` when a
 /// package has no epoch, which keeps "no epoch" distinct from `0`.
-pub const RPM_QUERY_FORMAT: &str =
+pub const RPM_QUERY_FORMAT: &str = "%{NAME}\\t%{EPOCH}\\t%{VERSION}\\t%{RELEASE}\\t%{ARCH}\\t%{INSTALLTIME}\\t%{SOURCERPM}\\t%{MODULARITYLABEL}\\n";
+
+/// Same without the module label, for rpm versions that do not know the tag
+/// and reject the whole query.
+pub const RPM_QUERY_FORMAT_NO_MODULE: &str =
     "%{NAME}\\t%{EPOCH}\\t%{VERSION}\\t%{RELEASE}\\t%{ARCH}\\t%{INSTALLTIME}\\t%{SOURCERPM}\\n";
 
 const NONE: &str = "(none)";
@@ -18,7 +22,11 @@ pub fn parse_rpm_qa(text: &str) -> (Vec<Package>, usize) {
     let mut bad = 0;
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let f: Vec<&str> = line.split('\t').collect();
-        let [name, epoch, version, release, arch, installtime, sourcerpm] = f[..] else {
+        let (fields, label) = match f.len() {
+            8 => (&f[..7], Some(f[7])),
+            _ => (&f[..], None),
+        };
+        let [name, epoch, version, release, arch, installtime, sourcerpm] = fields[..] else {
             bad += 1;
             continue;
         };
@@ -57,6 +65,7 @@ pub fn parse_rpm_qa(text: &str) -> (Vec<Package>, usize) {
             installed_at: installtime.parse::<i64>().ok(),
             source_name: source_name(sourcerpm).filter(|s| s != name),
             source_version: None,
+            module: label.and_then(modularity::stream_of_label),
         });
     }
     (out, bad)
@@ -136,6 +145,17 @@ short\tline\n";
         assert_eq!(pkgs[1].source_name.as_deref(), Some("openssl"));
         assert_eq!(pkgs[1].installed_at, Some(1_715_000_001));
         assert_eq!(pkgs[2].source_name.as_deref(), Some("kernel"));
+    }
+
+    #[test]
+    fn reads_module_streams() {
+        let (pkgs, bad) = parse_rpm_qa(
+            "nodejs\t1\t22.11.0\t1.module+el9.5.0+1+a\tx86_64\t1\tnodejs-22.11.0-1.module+el9.5.0+1+a.src.rpm\tnodejs:22:9050020241113:rhel9\n\
+             bash\t(none)\t5.1.8\t9.el9\tx86_64\t1\tbash-5.1.8-9.el9.src.rpm\t(none)\n",
+        );
+        assert_eq!(bad, 0);
+        assert_eq!(pkgs[0].module.as_deref(), Some("nodejs:22"));
+        assert_eq!(pkgs[1].module, None);
     }
 
     #[test]

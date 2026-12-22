@@ -40,6 +40,7 @@ pub fn parse_dpkg_query(text: &str) -> (Vec<Package>, usize) {
                 let sv = source_version.trim();
                 (!sv.is_empty() && sv != version && dpkg::parse(sv).is_ok()).then(|| sv.to_owned())
             },
+            module: None,
         });
     }
     (out, bad)

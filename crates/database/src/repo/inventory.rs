@@ -30,6 +30,7 @@ struct PkgRow {
     repository: Option<String>,
     source_name: Option<String>,
     source_version: Option<String>,
+    module: Option<String>,
     installed_at: Option<OffsetDateTime>,
 }
 
@@ -45,6 +46,7 @@ impl From<PkgRow> for Package {
             installed_at: r.installed_at.map(|t| t.unix_timestamp()),
             source_name: r.source_name,
             source_version: r.source_version,
+            module: r.module,
         }
     }
 }
@@ -150,7 +152,7 @@ pub async fn apply_report(
     if prev_hash.is_some() {
         let old: Vec<Package> = sqlx::query_as::<_, PkgRow>(
             "SELECT name, arch, epoch, version, release, repository, source_name, source_version, \
-               installed_at FROM package_inventory WHERE agent_id = $1",
+               module, installed_at FROM package_inventory WHERE agent_id = $1",
         )
         .bind(agent_id)
         .fetch_all(&mut **tx)
@@ -169,6 +171,7 @@ pub async fn apply_report(
     let mut repos = Vec::with_capacity(new.len());
     let mut sources = Vec::with_capacity(new.len());
     let mut source_versions = Vec::with_capacity(new.len());
+    let mut modules = Vec::with_capacity(new.len());
     let mut installed = Vec::with_capacity(new.len());
     for ((name, arch, epoch, version, release), p) in &uniq {
         names.push(name.as_str());
@@ -179,6 +182,7 @@ pub async fn apply_report(
         repos.push(p.repository.as_deref());
         sources.push(p.source_name.as_deref());
         source_versions.push(p.source_version.as_deref());
+        modules.push(p.module.as_deref());
         installed.push(
             p.installed_at
                 .and_then(|t| OffsetDateTime::from_unix_timestamp(t).ok()),
@@ -203,12 +207,12 @@ pub async fn apply_report(
 
     sqlx::query(
         "INSERT INTO package_inventory (agent_id, name, arch, epoch, version, release, repository, source_name, \
-           installed_at, source_version) \
+           installed_at, source_version, module) \
          SELECT $1, * FROM unnest($2::text[], $3::text[], $4::int[], $5::text[], $6::text[], $7::text[], $8::text[], \
-           $9::timestamptz[], $10::text[]) \
+           $9::timestamptz[], $10::text[], $11::text[]) \
          ON CONFLICT (agent_id, name, arch, epoch, version, release) DO UPDATE SET \
            repository = EXCLUDED.repository, source_name = EXCLUDED.source_name, installed_at = EXCLUDED.installed_at, \
-           source_version = EXCLUDED.source_version",
+           source_version = EXCLUDED.source_version, module = EXCLUDED.module",
     )
     .bind(agent_id)
     .bind(&names)
@@ -220,6 +224,7 @@ pub async fn apply_report(
     .bind(&sources)
     .bind(&installed)
     .bind(&source_versions)
+    .bind(&modules)
     .execute(&mut **tx)
     .await
     .map_err(DbError::classify)?;
@@ -510,6 +515,8 @@ pub struct InstalledPackage {
     pub release: String,
     pub repository: Option<String>,
     pub source_name: Option<String>,
+    /// RPM module stream, e.g. `nodejs:22`.
+    pub module: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     pub installed_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
@@ -527,7 +534,7 @@ pub async fn list_packages(
         .filter(|s| !s.trim().is_empty())
         .map(|s| like_pattern(s.trim()));
     let items = sqlx::query_as::<_, InstalledPackage>(
-        "SELECT name, arch, epoch, version, release, repository, source_name, installed_at, first_seen_at \
+        "SELECT name, arch, epoch, version, release, repository, source_name, module, installed_at, first_seen_at \
          FROM package_inventory WHERE agent_id = $1 AND ($2::text IS NULL OR name ILIKE $2) \
          ORDER BY name, arch, version, release LIMIT $3 OFFSET $4",
     )

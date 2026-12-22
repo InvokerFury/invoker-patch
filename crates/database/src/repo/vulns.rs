@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use invoker_package_inventory::Package;
 use invoker_vulnerability_engine::risk::{self, Criticality, RiskInput, Sla};
-use invoker_vulnerability_engine::{AdvisoryEntry, Finding};
+use invoker_vulnerability_engine::{AdvisoryEntry, Finding, Scope};
 use serde::Serialize;
 use sqlx::{FromRow, PgExecutor, PgPool};
 use time::OffsetDateTime;
@@ -84,6 +84,7 @@ struct PkgRow {
     release: String,
     source_name: Option<String>,
     source_version: Option<String>,
+    module: Option<String>,
 }
 
 pub async fn load_host(pool: &PgPool, agent_id: Uuid) -> DbResult<HostInput> {
@@ -97,7 +98,7 @@ pub async fn load_host(pool: &PgPool, agent_id: Uuid) -> DbResult<HostInput> {
         .await?
         .ok_or(DbError::NotFound)?;
     let rows = sqlx::query_as::<_, PkgRow>(
-        "SELECT name, arch, epoch, version, release, source_name, source_version FROM package_inventory \
+        "SELECT name, arch, epoch, version, release, source_name, source_version, module FROM package_inventory \
          WHERE agent_id = $1",
     )
     .bind(agent_id)
@@ -115,6 +116,7 @@ pub async fn load_host(pool: &PgPool, agent_id: Uuid) -> DbResult<HostInput> {
             installed_at: None,
             source_name: r.source_name,
             source_version: r.source_version,
+            module: r.module,
         })
         .collect();
     Ok(HostInput {
@@ -143,6 +145,7 @@ struct EntryRow {
     package: String,
     fixed_version: Option<String>,
     cve_ids: Vec<String>,
+    summary: Option<String>,
 }
 
 /// Current (not withdrawn) advisory entries for these packages.
@@ -154,7 +157,7 @@ pub async fn load_entries(
 ) -> DbResult<Vec<AdvisoryEntry>> {
     let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
     let rows = sqlx::query_as::<_, EntryRow>(
-        "SELECT ap.advisory_id, va.source, ap.package, ap.fixed_version, va.cve_ids \
+        "SELECT ap.advisory_id, va.source, ap.package, ap.fixed_version, va.cve_ids, va.summary \
          FROM advisory_packages ap JOIN vendor_advisories va ON va.id = ap.advisory_id \
          WHERE ap.distro = $1 AND ap.distro_version = $2 AND ap.package = ANY($3) \
            AND va.withdrawn_at IS NULL AND cardinality(va.cve_ids) > 0",
@@ -167,6 +170,7 @@ pub async fn load_entries(
     Ok(rows
         .into_iter()
         .map(|r| AdvisoryEntry {
+            scope: Scope::of(r.fixed_version.as_deref(), r.summary.as_deref()),
             advisory_id: r.advisory_id,
             source: r.source,
             package: r.package,

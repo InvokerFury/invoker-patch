@@ -513,3 +513,50 @@ async fn unchanged_reassessment_writes_nothing(pool: PgPool) {
     assert!(glibc.0);
     assert_eq!(glibc.1.as_deref(), Some("2.34-101.el9"));
 }
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn module_streams_come_from_titles_and_the_inventory(pool: PgPool) {
+    for (id, stream, fixed) in [
+        ("RLSA-20", "20", "1:20.18.2-1.module+el9.5.0+1+a"),
+        ("RLSA-22", "22", "1:22.13.1-1.module+el9.5.0+2+b"),
+    ] {
+        advisory(
+            &pool,
+            id,
+            "rocky",
+            "9",
+            "nodejs",
+            Some(fixed),
+            &["CVE-2026-0001"],
+        )
+        .await;
+        sqlx::query("UPDATE vendor_advisories SET summary = $2 WHERE id = $1")
+            .bind(id)
+            .bind(format!("Important: nodejs:{stream} security update"))
+            .execute(&pool)
+            .await
+            .expect("title");
+    }
+    let mut hosts = Vec::new();
+    for (stream, version) in [("nodejs:20", "20.18.2"), ("nodejs:22", "22.12.0")] {
+        let h = host(&pool, "rocky", "9.5", "rpm", "5.14.0-503.el9.x86_64").await;
+        install(&pool, h, "nodejs", 1, version, "1.module+el9.5.0+1+a").await;
+        sqlx::query("UPDATE package_inventory SET module = $2 WHERE agent_id = $1")
+            .bind(h)
+            .bind(stream)
+            .execute(&pool)
+            .await
+            .expect("module");
+        hosts.push(h);
+    }
+    assess::drain(&pool, &Sla::default()).await.expect("drain");
+    assert!(
+        open_findings(&pool, hosts[0]).await.is_empty(),
+        "nodejs:20 is fixed in its own stream"
+    );
+    assert_eq!(
+        open_findings(&pool, hosts[1]).await,
+        [("CVE-2026-0001".into(), "nodejs".into(), "vulnerable".into())],
+        "the lower nodejs:20 fix does not cover nodejs:22"
+    );
+}

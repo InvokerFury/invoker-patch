@@ -108,7 +108,18 @@ pub async fn installed_packages(
 ) -> anyhow::Result<Vec<Package>> {
     let (packages, bad) = match format {
         PackageFormat::Rpm => {
-            let out = exec::run("rpm", &["-qa", "--qf", rpm::RPM_QUERY_FORMAT], timeout).await?;
+            let mut out =
+                exec::run("rpm", &["-qa", "--qf", rpm::RPM_QUERY_FORMAT], timeout).await?;
+            // rpm rejects an unknown tag with a message on stderr, no output
+            // and (depending on the version) exit status 0.
+            if out.status != 0 || out.stdout.trim().is_empty() {
+                out = exec::run(
+                    "rpm",
+                    &["-qa", "--qf", rpm::RPM_QUERY_FORMAT_NO_MODULE],
+                    timeout,
+                )
+                .await?;
+            }
             if out.status != 0 {
                 bail!("rpm -qa exited with status {}", out.status);
             }
@@ -188,6 +199,9 @@ pub fn inventory_hash(
         if let Some(sv) = &p.source_version {
             h.update(format!("s\t{sv}\n").as_bytes());
         }
+        if let Some(m) = &p.module {
+            h.update(format!("m\t{m}\n").as_bytes());
+        }
     }
     let mut repos: Vec<&Repository> = repos.iter().collect();
     repos.sort_by(|a, b| a.id.cmp(&b.id));
@@ -238,6 +252,7 @@ mod tests {
             installed_at: Some(1),
             source_name: None,
             source_version: None,
+            module: None,
         }
     }
 

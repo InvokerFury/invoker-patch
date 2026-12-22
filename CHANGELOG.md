@@ -4,6 +4,14 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Fixed (module streams)
+- RPM module builds (`nodejs:22`, `php:8.3`, ...) are assessed only against
+  advisories for their own stream on RHEL, Rocky, AlmaLinux, Oracle Linux and
+  CentOS Stream. Comparing across streams reported fixed packages as
+  vulnerable and, worse, hid real findings behind another stream's lower fix.
+- Agents report each package's module stream; it is shown on the host's
+  package list. Oracle ELSA module advisories are now used.
+
 ### Added (Oracle Linux advisories)
 - `oracle_elsa` intelligence source: Oracle's ELSA OVAL feed for Oracle Linux
   8, 9 and 10, synchronised every 6 hours with per-file validators and

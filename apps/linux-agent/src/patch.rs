@@ -861,6 +861,7 @@ Conf openssl (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-security [amd64])
             installed_at: None,
             source_name: None,
             source_version: None,
+            module: None,
         };
         let before = [p("bash", "5.1", "1.el9"), p("gone", "1", "1")];
         let after = [p("bash", "5.1", "2.el9"), p("new", "1", "1")];

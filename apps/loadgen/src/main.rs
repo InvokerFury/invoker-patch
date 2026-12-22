@@ -456,6 +456,7 @@ fn synthetic_packages(n: usize) -> Vec<Package> {
             installed_at: None,
             source_name: None,
             source_version: None,
+            module: None,
         })
         .collect()
 }

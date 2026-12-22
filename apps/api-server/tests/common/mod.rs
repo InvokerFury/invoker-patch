@@ -268,6 +268,7 @@ pub fn pkg(name: &str, v: &str, r: &str) -> Package {
         installed_at: None,
         source_name: None,
         source_version: None,
+        module: None,
     }
 }
 
