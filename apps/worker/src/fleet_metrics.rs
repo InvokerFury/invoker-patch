@@ -89,6 +89,8 @@ pub async fn refresh(pool: &PgPool, s: Settings) -> anyhow::Result<()> {
         gauge!("invoker_agents", "state" => state).set(n as f64);
     }
     gauge!("invoker_hosts_reboot_required").set(fleet.reboot_required as f64);
+    gauge!("invoker_hosts_end_of_life").set(fleet.end_of_life as f64);
+    gauge!("invoker_hosts_support_ending_soon").set(fleet.support_ending_soon as f64);
     gauge!("invoker_hosts_with_security_updates").set(fleet.with_security_updates as f64);
     gauge!("invoker_security_updates_available").set(fleet.security_updates as f64);
     gauge!("invoker_hosts_stale_update_data").set(fleet.stale_update_data as f64);

@@ -5,6 +5,15 @@ use uuid::Uuid;
 
 use crate::{DbError, DbResult, Page, PageRequest, like_pattern};
 
+/// Installed module stream that no longer receives security fixes.
+#[derive(Clone, Debug, Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct RetiredModule {
+    /// `name:stream`.
+    pub module: String,
+    /// Retirement date (`YYYY-MM-DD`).
+    pub retired_on: String,
+}
+
 /// Host as shown in lists. `online` is derived from `last_seen_at`.
 #[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub struct Host {
@@ -50,6 +59,18 @@ pub struct Host {
     pub sla_overdue_count: i32,
     /// Deployment environment (`production`, ...); null when not set.
     pub environment: Option<String>,
+    /// Vendor support of the OS release: `supported`, `ending_soon` (within
+    /// 180 days), `ended`, or null when the release is not listed.
+    pub os_support: Option<String>,
+    /// Last day of regular security updates (`YYYY-MM-DD`).
+    pub os_support_ends: Option<String>,
+    /// Paid extension of support, if the vendor offers one, and its last day.
+    /// Whether the host is subscribed is not known.
+    pub os_extended_program: Option<String>,
+    pub os_extended_ends: Option<String>,
+    /// Installed module streams past their retirement date.
+    #[schema(value_type = Vec<RetiredModule>)]
+    pub retired_modules: sqlx::types::Json<Vec<RetiredModule>>,
     /// Groups the host belongs to (ids and names in the same order).
     pub group_ids: Vec<Uuid>,
     pub group_names: Vec<String>,
@@ -81,6 +102,12 @@ const HOST_SELECT: &str = "SELECT a.id, a.hostname, a.fqdn, a.status, \
     a.vulnerability_count, a.cve_count, a.assessment_state, a.assessment_detail, a.assessed_at, \
     a.criticality, a.internet_exposed, a.max_risk_score, a.risk_critical_count, a.risk_high_count, \
     a.sla_overdue_count, a.environment, \
+    (SELECT s.state FROM host_os_support s WHERE s.agent_id = a.id) AS os_support, \
+    (SELECT s.support_ends::text FROM host_os_support s WHERE s.agent_id = a.id) AS os_support_ends, \
+    (SELECT s.extended_program FROM host_os_support s WHERE s.agent_id = a.id) AS os_extended_program, \
+    (SELECT s.extended_ends::text FROM host_os_support s WHERE s.agent_id = a.id) AS os_extended_ends, \
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('module', r.module, 'retired_on', r.retired_on) ORDER BY r.module) \
+              FROM host_retired_modules r WHERE r.agent_id = a.id), '[]') AS retired_modules, \
     ARRAY(SELECT g.id FROM host_group_members m JOIN host_groups g ON g.id = m.group_id \
           WHERE m.agent_id = a.id ORDER BY lower(g.name)) AS group_ids, \
     ARRAY(SELECT g.name FROM host_group_members m JOIN host_groups g ON g.id = m.group_id \
@@ -99,6 +126,9 @@ pub struct HostFilter {
     pub security_updates: Option<bool>,
     /// Only hosts with at least one open vulnerability finding.
     pub vulnerable: Option<bool>,
+    /// Only hosts whose OS release or an installed module stream is past the
+    /// end of vendor support.
+    pub end_of_life: Option<bool>,
     /// Only hosts in this group.
     pub group_id: Option<Uuid>,
     /// Only hosts in this environment.
@@ -131,7 +161,9 @@ pub async fn list(
         AND ($6::bool IS NULL OR (a.security_update_count > 0) = $6) \
         AND ($7::bool IS NULL OR (a.vulnerability_count > 0) = $7) \
         AND ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM host_group_members m WHERE m.agent_id = a.id AND m.group_id = $8)) \
-        AND ($9::text IS NULL OR a.environment = $9)";
+        AND ($9::text IS NULL OR a.environment = $9) \
+        AND ($10::bool IS NULL OR (EXISTS (SELECT 1 FROM host_os_support s WHERE s.agent_id = a.id AND s.state = 'ended') \
+              OR EXISTS (SELECT 1 FROM host_retired_modules r WHERE r.agent_id = a.id)) = $10)";
     // ORDER BY from a fixed allow-list.
     let order = match f.sort.as_deref() {
         Some("risk") => {
@@ -140,7 +172,7 @@ pub async fn list(
         _ => "lower(a.hostname), a.id",
     };
     let items = sqlx::query_as::<_, Host>(sqlx::AssertSqlSafe(format!(
-        "{HOST_SELECT}{WHERE} ORDER BY {order} LIMIT $10 OFFSET $11"
+        "{HOST_SELECT}{WHERE} ORDER BY {order} LIMIT $11 OFFSET $12"
     )))
     .bind(secs)
     .bind(&pattern)
@@ -151,6 +183,7 @@ pub async fn list(
     .bind(f.vulnerable)
     .bind(f.group_id)
     .bind(f.environment.as_deref())
+    .bind(f.end_of_life)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
@@ -165,6 +198,7 @@ pub async fn list(
         .bind(f.vulnerable)
         .bind(f.group_id)
         .bind(f.environment.as_deref())
+        .bind(f.end_of_life)
         .fetch_one(pool)
         .await?;
     Ok(Page {
@@ -364,6 +398,11 @@ pub struct FleetSummary {
     pub security_updates: i64,
     /// Active hosts whose repository metadata is older than 7 days or missing.
     pub stale_update_data: i64,
+    /// Active hosts whose OS release or a module stream is past the end of
+    /// vendor support.
+    pub end_of_life: i64,
+    /// Active hosts whose OS support ends within 180 days.
+    pub support_ending_soon: i64,
 }
 
 pub async fn summary(pool: &PgPool, offline_after_secs: i64) -> DbResult<FleetSummary> {
@@ -377,8 +416,12 @@ pub async fn summary(pool: &PgPool, offline_after_secs: i64) -> DbResult<FleetSu
            COALESCE(sum(security_update_count) FILTER (WHERE status = 'active'), 0)::bigint AS security_updates, \
            count(*) FILTER (WHERE status = 'active' AND last_inventory_at IS NOT NULL AND \
              (updates_state IS DISTINCT FROM 'ok' OR updates_refreshed_at IS NULL \
-              OR updates_refreshed_at < now() - interval '7 days')) AS stale_update_data \
-         FROM agents",
+              OR updates_refreshed_at < now() - interval '7 days')) AS stale_update_data, \
+           count(*) FILTER (WHERE status = 'active' AND (EXISTS (SELECT 1 FROM host_os_support s WHERE s.agent_id = a.id AND s.state = 'ended') \
+              OR EXISTS (SELECT 1 FROM host_retired_modules r WHERE r.agent_id = a.id))) AS end_of_life, \
+           count(*) FILTER (WHERE status = 'active' AND EXISTS (SELECT 1 FROM host_os_support s \
+             WHERE s.agent_id = a.id AND s.state = 'ending_soon')) AS support_ending_soon \
+         FROM agents a",
     )
     .bind(offline_after_secs as f64)
     .fetch_one(pool)

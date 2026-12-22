@@ -125,6 +125,7 @@ send_timeout_secs = 30
 | `vulnerability.epss` | A host has open findings with EPSS ≥ `epss_alert_threshold` | high | Problem |
 | `vulnerability.sla_overdue` | A host has open findings past their remediation target | highest among them | Problem |
 | `host.reboot_required` | A host reports a pending reboot | medium | Problem |
+| `host.end_of_life` | The OS release or an installed module stream is past the end of vendor support; one alert per item | high | Problem |
 | `vulnerability.new` | New findings on a host (since the last scan) | highest among them | Fact |
 | `vulnerability.fix_available` | A fix became available for open findings | highest among them | Fact |
 | `vulnerability.remediated` | Findings confirmed fixed by a new assessment | highest among them | Fact |

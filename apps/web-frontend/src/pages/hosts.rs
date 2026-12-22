@@ -85,6 +85,42 @@ fn severity_badge(sev: Option<&str>) -> AnyView {
     }
 }
 
+fn support_badges(h: &Host) -> AnyView {
+    let ends = h.os_support_ends.clone().unwrap_or_default();
+    let os = match h.os_support.as_deref() {
+        Some("ended") => Some(("badge bad", "OS support ended", ends)),
+        Some("ending_soon") => Some(("badge warn", "OS support ending", ends)),
+        _ => None,
+    };
+    let modules = h
+        .retired_modules
+        .iter()
+        .map(|m| {
+            view! { <span class="badge warn" title=format!("Retired {}", m.retired_on)>{m.module.clone()} " retired"</span> }
+        })
+        .collect_view();
+    view! {
+        {os.map(|(class, label, ends)| view! { <span class=class title=ends>{label}</span> })}
+        " " {modules}
+    }
+    .into_any()
+}
+
+fn support_detail(h: &Host) -> AnyView {
+    let ends = h.os_support_ends.clone().unwrap_or_default();
+    let mut text = match h.os_support.as_deref() {
+        Some("ended") => format!("Ended {ends}"),
+        Some(_) => format!("Until {ends}"),
+        None => "No support dates for this release".to_owned(),
+    };
+    if h.os_support.as_deref() != Some("supported")
+        && let (Some(p), Some(until)) = (&h.os_extended_program, &h.os_extended_ends)
+    {
+        text.push_str(&format!("; {p} until {until}, if subscribed"));
+    }
+    view! { {text} " " {support_badges(h)} }.into_any()
+}
+
 /// Fleet summary tiles, shared with the overview page.
 #[component]
 pub fn FleetTiles() -> impl IntoView {
@@ -98,6 +134,7 @@ pub fn FleetTiles() -> impl IntoView {
                     <a class="tile" href="/hosts?state=online"><span class="num">{s.online}</span><span>"Online"</span></a>
                     <a class="tile" href="/hosts?state=offline"><span class="num">{s.offline}</span><span>"Offline"</span></a>
                     <a class="tile" href="/hosts?reboot=1"><span class="num">{s.reboot_required}</span><span>"Reboot required"</span></a>
+                    <a class="tile" href="/hosts?eol=1" title="Operating system or module stream past the end of vendor support"><span class="num">{s.end_of_life}</span><span>"Past end of support"</span></a>
                     <a class="tile" href="/hosts?security=1"><span class="num">{s.with_security_updates}</span><span>"Hosts with security updates"</span></a>
                     <a class="tile"><span class="num">{s.security_updates}</span><span>"Security updates pending"</span></a>
                     <a class="tile" title="Repository metadata missing or older than 7 days"><span class="num">{s.stale_update_data}</span><span>"Stale update data"</span></a>
@@ -117,6 +154,7 @@ pub fn HostsPage() -> impl IntoView {
     let state = RwSignal::new(initial.get("state").unwrap_or_default());
     let reboot = RwSignal::new(initial.get("reboot").is_some_and(|v| v == "1"));
     let security = RwSignal::new(initial.get("security").is_some_and(|v| v == "1"));
+    let eol = RwSignal::new(initial.get("eol").is_some_and(|v| v == "1"));
     let vulnerable = RwSignal::new(initial.get("vulnerable").is_some_and(|v| v == "1"));
     let sort = RwSignal::new(initial.get("sort").unwrap_or_else(|| "hostname".into()));
     let group = RwSignal::new(initial.get("group").unwrap_or_default());
@@ -143,6 +181,7 @@ pub fn HostsPage() -> impl IntoView {
             security.get(),
             offset.get(),
         );
+        let end_of_life = eol.get();
         let (vul, so, gr, env) = (vulnerable.get(), sort.get(), group.get(), environment.get());
         async move {
             let mut url = format!("/hosts?limit={PAGE}&offset={off}&sort={}", api::enc(&so));
@@ -163,6 +202,9 @@ pub fn HostsPage() -> impl IntoView {
             }
             if !env.is_empty() {
                 url.push_str(&format!("&environment={}", api::enc(&env)));
+            }
+            if end_of_life {
+                url.push_str("&end_of_life=true");
             }
             if sec {
                 url.push_str("&security_updates=true");
@@ -211,6 +253,11 @@ pub fn HostsPage() -> impl IntoView {
                     on:change=move |e| { offset.set(0); security.set(event_target_checked(&e)); }/>
                 " Security updates"
             </label>
+            <label class="check">
+                <input type="checkbox" prop:checked=move || eol.get()
+                    on:change=move |e| { offset.set(0); eol.set(event_target_checked(&e)); }/>
+                " Past end of support"
+            </label>
             <Show when=move || show_risk>
                 <label class="check">
                     <input type="checkbox" prop:checked=move || vulnerable.get()
@@ -250,7 +297,7 @@ pub fn HostsPage() -> impl IntoView {
                                     </div>
                                 </td>
                                 <td>{state_badge(h.state())}</td>
-                                <td>{opt(&h.os_name)}</td>
+                                <td>{opt(&h.os_name)} {support_badges(&h)}</td>
                                 <td><code>{opt(&h.kernel_version)}</code></td>
                                 <td>{h.package_count}</td>
                                 <td>{update_cell(&h)}</td>
@@ -382,6 +429,7 @@ fn HostHeader(
                 <h2>"System"</h2>
                 <dl>
                     <dt>"Operating system"</dt><dd>{opt(&h.os_name)}</dd>
+                    <dt>"Vendor support"</dt><dd>{support_detail(&h)}</dd>
                     <dt>"Kernel"</dt><dd><code>{opt(&h.kernel_version)}</code></dd>
                     <dt>"Architecture"</dt><dd>{opt(&h.architecture)}</dd>
                     <dt>"Package manager"</dt><dd>{opt(&h.package_manager)}</dd>
@@ -456,7 +504,7 @@ fn UpdatesTab(id: String) -> impl IntoView {
                 " Security only"
             </label>
         </div>
-        <p class="muted">"From the host's cached repository metadata. Patching arrives in a later sprint."</p>
+        <p class="muted">"From the host's cached repository metadata. Install them with a patch job."</p>
         <table>
             <thead><tr>
                 <th scope="col">"Package"</th><th scope="col">"Installed"</th><th scope="col">"Available"</th>
