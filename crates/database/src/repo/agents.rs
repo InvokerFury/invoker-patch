@@ -20,6 +20,8 @@ pub struct Host {
     pub id: Uuid,
     pub hostname: String,
     pub fqdn: Option<String>,
+    /// Addresses the agent reported.
+    pub ip_addresses: Vec<String>,
     pub status: String,
     pub online: bool,
     pub agent_version: String,
@@ -94,7 +96,9 @@ pub struct HostDetail {
     pub health: serde_json::Value,
 }
 
-const HOST_SELECT: &str = "SELECT a.id, a.hostname, a.fqdn, a.status, \
+const HOST_SELECT: &str = "SELECT a.id, a.hostname, a.fqdn, \
+    ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(a.facts->'ip_addresses') = 'array' \
+          THEN a.facts->'ip_addresses' ELSE '[]' END)) AS ip_addresses, a.status, \
     COALESCE(a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $1), false) AS online, \
     a.agent_version, os.distro_id AS os_distro, os.version_id AS os_version, os.name AS os_name, \
     a.kernel_version, a.architecture, a.package_manager, a.reboot_required, a.package_count, \
@@ -116,7 +120,7 @@ const HOST_SELECT: &str = "SELECT a.id, a.hostname, a.fqdn, a.status, \
 
 #[derive(Clone, Debug, Default, serde::Deserialize, utoipa::IntoParams)]
 pub struct HostFilter {
-    /// Case-insensitive match on hostname or FQDN.
+    /// Case-insensitive match on hostname, FQDN or IP address.
     pub search: Option<String>,
     /// `online`, `offline` or `revoked`.
     pub state: Option<String>,
@@ -133,9 +137,24 @@ pub struct HostFilter {
     pub group_id: Option<Uuid>,
     /// Only hosts in this environment.
     pub environment: Option<String>,
-    /// `hostname` (default) or `risk` (highest risk first).
+    /// `current` (no update available), `pending` or `problem` (the last
+    /// update check failed).
+    pub updates: Option<String>,
+    /// One of [`HOST_SORTS`]; `hostname` by default.
     pub sort: Option<String>,
 }
+
+/// Sort keys of the host list. Counts and risk list the highest first.
+pub const HOST_SORTS: &[&str] = &[
+    "hostname",
+    "risk",
+    "os",
+    "agent_version",
+    "updates",
+    "security",
+    "last_seen",
+    "last_inventory",
+];
 
 pub async fn list(
     pool: &PgPool,
@@ -151,7 +170,8 @@ pub async fn list(
         .map(|s| like_pattern(s.trim()));
     let secs = offline_after_secs as f64;
     const WHERE: &str = " FROM agents a LEFT JOIN operating_systems os ON os.id = a.operating_system_id \
-        WHERE ($2::text IS NULL OR a.hostname ILIKE $2 OR a.fqdn ILIKE $2) \
+        WHERE ($2::text IS NULL OR a.hostname ILIKE $2 OR a.fqdn ILIKE $2 \
+             OR a.facts->>'ip_addresses' ILIKE $2) \
         AND ($3::text IS NULL \
              OR ($3 = 'revoked' AND a.status = 'revoked') \
              OR ($3 = 'online' AND a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $1)) \
@@ -163,16 +183,26 @@ pub async fn list(
         AND ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM host_group_members m WHERE m.agent_id = a.id AND m.group_id = $8)) \
         AND ($9::text IS NULL OR a.environment = $9) \
         AND ($10::bool IS NULL OR (EXISTS (SELECT 1 FROM host_os_support s WHERE s.agent_id = a.id AND s.state = 'ended') \
-              OR EXISTS (SELECT 1 FROM host_retired_modules r WHERE r.agent_id = a.id)) = $10)";
+              OR EXISTS (SELECT 1 FROM host_retired_modules r WHERE r.agent_id = a.id)) = $10) \
+        AND ($11::text IS NULL \
+             OR ($11 = 'current' AND a.updates_state = 'ok' AND a.update_count = 0) \
+             OR ($11 = 'pending' AND a.updates_state = 'ok' AND a.update_count > 0) \
+             OR ($11 = 'problem' AND a.updates_state <> 'ok'))";
     // ORDER BY from a fixed allow-list.
     let order = match f.sort.as_deref() {
         Some("risk") => {
             "a.max_risk_score DESC, a.risk_critical_count DESC, lower(a.hostname), a.id"
         }
+        Some("os") => "os.name NULLS LAST, lower(a.hostname), a.id",
+        Some("agent_version") => "a.agent_version, lower(a.hostname), a.id",
+        Some("updates") => "a.update_count DESC, lower(a.hostname), a.id",
+        Some("security") => "a.security_update_count DESC, lower(a.hostname), a.id",
+        Some("last_seen") => "a.last_seen_at DESC NULLS LAST, a.id",
+        Some("last_inventory") => "a.last_inventory_at DESC NULLS LAST, a.id",
         _ => "lower(a.hostname), a.id",
     };
     let items = sqlx::query_as::<_, Host>(sqlx::AssertSqlSafe(format!(
-        "{HOST_SELECT}{WHERE} ORDER BY {order} LIMIT $11 OFFSET $12"
+        "{HOST_SELECT}{WHERE} ORDER BY {order} LIMIT $12 OFFSET $13"
     )))
     .bind(secs)
     .bind(&pattern)
@@ -184,6 +214,7 @@ pub async fn list(
     .bind(f.group_id)
     .bind(f.environment.as_deref())
     .bind(f.end_of_life)
+    .bind(f.updates.as_deref())
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
@@ -199,6 +230,7 @@ pub async fn list(
         .bind(f.group_id)
         .bind(f.environment.as_deref())
         .bind(f.end_of_life)
+        .bind(f.updates.as_deref())
         .fetch_one(pool)
         .await?;
     Ok(Page {

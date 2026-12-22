@@ -125,6 +125,17 @@ pub async fn list(pool: &PgPool, search: Option<&str>, page: PageRequest) -> DbR
     })
 }
 
+/// Role names of several users, as (user, role) pairs.
+pub async fn role_names_of(pool: &PgPool, ids: &[Uuid]) -> DbResult<Vec<(Uuid, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT ur.user_id, r.name FROM user_roles ur JOIN roles r ON r.id = ur.role_id \
+         WHERE ur.user_id = ANY($1) ORDER BY r.name",
+    )
+    .bind(ids)
+    .fetch_all(pool)
+    .await?)
+}
+
 pub async fn update(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,

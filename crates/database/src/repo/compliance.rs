@@ -46,6 +46,11 @@ pub struct ComplianceSummary {
     pub compliance_percent: Option<f64>,
     pub open_findings: i64,
     pub kev_open: i64,
+    /// Open findings per risk level.
+    pub open_critical: i64,
+    pub open_high: i64,
+    pub open_medium: i64,
+    pub open_low: i64,
     /// Open findings past their SLA target, total and per risk level.
     pub overdue: i64,
     pub overdue_critical: i64,
@@ -100,6 +105,10 @@ pub async fn summary(pool: &PgPool, s: &Scope) -> DbResult<ComplianceSummary> {
               FROM per_host WHERE assessed) AS compliance_percent, \
            (SELECT count(*) FROM o) AS open_findings, \
            (SELECT count(*) FROM o JOIN cves c ON c.id = o.cve_id WHERE c.kev) AS kev_open, \
+           (SELECT count(*) FROM o WHERE risk_level = 'critical') AS open_critical, \
+           (SELECT count(*) FROM o WHERE risk_level = 'high') AS open_high, \
+           (SELECT count(*) FROM o WHERE risk_level = 'medium') AS open_medium, \
+           (SELECT count(*) FROM o WHERE risk_level = 'low') AS open_low, \
            (SELECT count(*) FROM o WHERE sla_due_at < now()) AS overdue, \
            (SELECT count(*) FROM o WHERE sla_due_at < now() AND risk_level = 'critical') AS overdue_critical, \
            (SELECT count(*) FROM o WHERE sla_due_at < now() AND risk_level = 'high') AS overdue_high, \
@@ -201,6 +210,64 @@ pub async fn hosts(pool: &PgPool, s: &Scope, page: PageRequest) -> DbResult<Page
     .bind(s.agent_id)
     .fetch_one(pool)
     .await?;
+    Ok(Page {
+        items,
+        total,
+        limit: page.limit,
+        offset: page.offset,
+    })
+}
+
+/// An open finding past its SLA target.
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct SlaViolation {
+    pub agent_id: Uuid,
+    pub hostname: String,
+    pub cve_id: String,
+    pub package: String,
+    pub risk_level: Option<String>,
+    pub risk_score: Option<i16>,
+    pub kev: bool,
+    pub fix_available: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub first_detected_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub sla_due_at: OffsetDateTime,
+}
+
+/// Findings past their SLA target, highest risk and longest overdue first.
+pub async fn violations(
+    pool: &PgPool,
+    s: &Scope,
+    page: PageRequest,
+) -> DbResult<Page<SlaViolation>> {
+    let page = page.clamped();
+    let from = format!(
+        "FROM vulnerability_assessments v JOIN {HOSTS} ON a.id = v.agent_id JOIN cves c ON c.id = v.cve_id \
+         WHERE {SCOPE} AND v.resolved_at IS NULL AND v.sla_due_at < now()"
+    );
+    let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT v.agent_id, a.hostname, v.cve_id, v.package, v.risk_level, v.risk_score, c.kev, \
+           v.fix_available, v.first_detected_at, v.sla_due_at \
+         {from} ORDER BY v.risk_score DESC NULLS LAST, v.sla_due_at, v.id LIMIT $5 OFFSET $6"
+    )))
+    .bind(s.group_id)
+    .bind(s.environment.as_deref())
+    .bind(s.os_distro.as_deref())
+    .bind(s.agent_id)
+    .bind(page.limit)
+    .bind(page.offset)
+    .fetch_all(pool)
+    .await?;
+    let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {from}")))
+        .bind(s.group_id)
+        .bind(s.environment.as_deref())
+        .bind(s.os_distro.as_deref())
+        .bind(s.agent_id)
+        .fetch_one(pool)
+        .await?;
     Ok(Page {
         items,
         total,

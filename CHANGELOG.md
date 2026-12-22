@@ -4,6 +4,18 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (dashboard data)
+- Read endpoints for the redesigned dashboard: `/fleet/overview`,
+  `/fleet/package-trend`, `/packages`, `/packages/hosts`, `/repositories`,
+  `/vulnerabilities` (one row per CVE), `/compliance/violations`,
+  `/compliance/policy`, `/cves/changes`, `/patch-jobs/summary` and
+  `/alerts/overview`.
+- Alerts can be marked read per user; acknowledging stays shared. Alerts can
+  be searched and filtered by category.
+- Host inventory report (CSV and PDF). The host list shows and searches IP
+  addresses and has more sort keys and an update-status filter.
+- The worker records fleet package totals every hour for the trend chart.
+
 ## [0.1.0] - not published yet
 
 First release. Set the date when tagging.

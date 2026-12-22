@@ -9,6 +9,7 @@ pub mod alerts;
 pub mod audit;
 pub mod auth;
 pub mod compliance;
+pub mod fleet;
 pub mod groups;
 pub mod health;
 pub mod hosts;
@@ -45,8 +46,10 @@ pub fn api_v1() -> Router<AppState> {
         .route("/intel/sources/{provider}/sync", post(intel::request_sync))
         .route("/cves", get(intel::list))
         .route("/cves/summary", get(intel::summary))
+        .route("/cves/changes", get(intel::changes))
         .route("/cves/{id}", get(intel::get))
         .route("/cves/{id}/hosts", get(vulns::affected_hosts))
+        .route("/vulnerabilities", get(vulns::list))
         .route("/vulnerabilities/summary", get(vulns::summary))
         .route("/hosts/{id}/vulnerabilities", get(vulns::host_findings))
         .route(
@@ -85,6 +88,13 @@ pub fn api_v1() -> Router<AppState> {
         .route("/compliance/summary", get(compliance::summary))
         .route("/compliance/hosts", get(compliance::hosts))
         .route("/compliance/history", get(compliance::history))
+        .route("/compliance/violations", get(compliance::violations))
+        .route("/compliance/policy", get(compliance::policy))
+        .route("/fleet/overview", get(fleet::overview))
+        .route("/fleet/package-trend", get(fleet::package_trend))
+        .route("/packages", get(fleet::packages))
+        .route("/packages/hosts", get(fleet::package_hosts))
+        .route("/repositories", get(fleet::repositories))
         .route("/reports/{kind}", get(reports::export))
         .route("/hosts", get(hosts::list))
         .route("/hosts/summary", get(hosts::summary))
@@ -103,6 +113,7 @@ pub fn api_v1() -> Router<AppState> {
             axum::routing::delete(hosts::revoke_token),
         )
         .route("/patch-jobs", get(patches::list).post(patches::create))
+        .route("/patch-jobs/summary", get(patches::summary))
         .route("/patch-jobs/{id}", get(patches::get))
         .route("/patch-jobs/{id}/targets/{target_id}", get(patches::target))
         .route("/patch-jobs/{id}/approve", post(patches::approve))
@@ -130,6 +141,9 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/alerts", get(alerts::list_alerts))
         .route("/alerts/summary", get(alerts::alert_summary))
+        .route("/alerts/overview", get(alerts::overview))
+        .route("/alerts/read-all", post(alerts::mark_all_read))
+        .route("/alerts/{id}/read", post(alerts::mark_read))
         .route("/alerts/{id}/acknowledge", post(alerts::acknowledge))
         .route(
             "/integrations",

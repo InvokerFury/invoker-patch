@@ -491,6 +491,8 @@ pub struct AlertEvent {
     pub escalated_at: Option<OffsetDateTime>,
     pub deliveries_sent: i64,
     pub deliveries_failed: i64,
+    /// Whether the requesting user has read it.
+    pub read: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -499,10 +501,17 @@ pub struct EventFilter<'a> {
     pub min_severity: Option<&'a str>,
     pub kind: Option<&'a str>,
     pub agent_id: Option<Uuid>,
+    /// First part of the kind: `vulnerability`, `host` or `patch`.
+    pub category: Option<&'a str>,
+    /// Match on title, summary or CVE id.
+    pub search: Option<&'a str>,
+    pub unread: Option<bool>,
 }
 
+/// Alerts, newest first, with the read state of `user`.
 pub async fn list_events(
     pool: &PgPool,
+    user: Uuid,
     f: &EventFilter<'_>,
     page: PageRequest,
 ) -> DbResult<Page<AlertEvent>> {
@@ -511,17 +520,30 @@ pub async fn list_events(
         "($1::text IS NULL OR e.state = $1) \
          AND ($2::text IS NULL OR {} >= {}) \
          AND ($3::text IS NULL OR e.kind = $3) \
-         AND ($4::uuid IS NULL OR e.agent_id = $4)",
+         AND ($4::uuid IS NULL OR e.agent_id = $4) \
+         AND ($5::text IS NULL OR split_part(e.kind, '.', 1) = $5) \
+         AND ($6::text IS NULL OR e.title ILIKE $6 OR e.summary ILIKE $6 OR e.cve_id ILIKE $6) \
+         AND ($7::bool IS NULL OR $7 <> EXISTS (SELECT 1 FROM alert_reads r \
+              WHERE r.alert_id = e.id AND r.user_id = $8))",
         rank("e.severity"),
         rank("$2::text")
     );
+    let pattern = f
+        .search
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(crate::like_pattern);
     let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT count(*) FROM alert_events e WHERE {filter}"
+        "SELECT count(*) FROM alert_events e WHERE {filter} AND $8::uuid IS NOT NULL"
     )))
     .bind(f.state)
     .bind(f.min_severity)
     .bind(f.kind)
     .bind(f.agent_id)
+    .bind(f.category)
+    .bind(&pattern)
+    .bind(f.unread)
+    .bind(user)
     .fetch_one(pool)
     .await?;
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -531,15 +553,20 @@ pub async fn list_events(
            (SELECT count(*) FROM notification_deliveries d WHERE d.event_id = e.id AND d.status = 'sent') \
              AS deliveries_sent, \
            (SELECT count(*) FROM notification_deliveries d WHERE d.event_id = e.id AND d.status = 'dead') \
-             AS deliveries_failed \
+             AS deliveries_failed, \
+           EXISTS (SELECT 1 FROM alert_reads r WHERE r.alert_id = e.id AND r.user_id = $8) AS read \
          FROM alert_events e LEFT JOIN agents a ON a.id = e.agent_id \
          LEFT JOIN users u ON u.id = e.acknowledged_by \
-         WHERE {filter} ORDER BY e.created_at DESC, e.id DESC LIMIT $5 OFFSET $6"
+         WHERE {filter} ORDER BY e.created_at DESC, e.id DESC LIMIT $9 OFFSET $10"
     )))
     .bind(f.state)
     .bind(f.min_severity)
     .bind(f.kind)
     .bind(f.agent_id)
+    .bind(f.category)
+    .bind(&pattern)
+    .bind(f.unread)
+    .bind(user)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
@@ -550,6 +577,71 @@ pub async fn list_events(
         limit: page.limit,
         offset: page.offset,
     })
+}
+
+/// Alert counts for the notification center.
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct AlertOverview {
+    /// Open alerts this user has not read, by any severity.
+    pub unread: i64,
+    /// Open (unacknowledged) alerts, by severity and by subject.
+    pub open: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub vulnerability: i64,
+    pub patch: i64,
+    pub host: i64,
+}
+
+pub async fn overview(pool: &PgPool, user: Uuid) -> DbResult<AlertOverview> {
+    Ok(sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM alert_reads r \
+             WHERE r.alert_id = e.id AND r.user_id = $1)) AS unread, \
+           count(*) AS open, \
+           count(*) FILTER (WHERE severity = 'critical') AS critical, \
+           count(*) FILTER (WHERE severity = 'high') AS high, \
+           count(*) FILTER (WHERE kind LIKE 'vulnerability.%') AS vulnerability, \
+           count(*) FILTER (WHERE kind LIKE 'patch.%') AS patch, \
+           count(*) FILTER (WHERE kind LIKE 'host.%') AS host \
+         FROM alert_events e WHERE state = 'open' AND recovery_of IS NULL",
+    )
+    .bind(user)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Mark one alert read for a user. False when there is no such alert.
+pub async fn mark_read(pool: &PgPool, id: i64, user: Uuid) -> DbResult<bool> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM alert_events WHERE id = $1)")
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
+    if exists {
+        sqlx::query(
+            "INSERT INTO alert_reads (user_id, alert_id) \
+             SELECT $2, id FROM alert_events WHERE id = $1 ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    }
+    Ok(exists)
+}
+
+/// Mark every alert up to `through` read for a user, so alerts raised
+/// after the list was loaded stay unread. Returns how many changed.
+pub async fn mark_all_read(pool: &PgPool, user: Uuid, through: i64) -> DbResult<u64> {
+    Ok(sqlx::query(
+        "INSERT INTO alert_reads (user_id, alert_id) \
+         SELECT $1, id FROM alert_events WHERE id <= $2 ON CONFLICT DO NOTHING",
+    )
+    .bind(user)
+    .bind(through)
+    .execute(pool)
+    .await?
+    .rows_affected())
 }
 
 /// Acknowledge an open event: stops escalation.

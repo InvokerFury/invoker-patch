@@ -4,12 +4,12 @@
 use axum::Json;
 use axum::extract::{Query, State};
 use invoker_database::repo::compliance::{
-    self, ComplianceSummary, HistoryPoint, HostCompliance, Scope,
+    self, ComplianceSummary, HistoryPoint, HostCompliance, Scope, SlaViolation,
 };
 use invoker_database::repo::groups;
 use invoker_database::{Page, PageRequest};
 use invoker_rbac::Permission;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{ApiError, ApiResult};
 use crate::principal::Principal;
@@ -53,6 +53,48 @@ pub async fn hosts(
     principal.require(Permission::ReportsRead)?;
     validate_scope(&scope)?;
     Ok(Json(compliance::hosts(&state.pool, &scope, page).await?))
+}
+
+/// Open findings past their SLA target.
+#[utoipa::path(get, path = "/api/v1/compliance/violations", tag = "reports", params(Scope, PageRequest),
+    responses((status = 200, body = Page<SlaViolation>)))]
+pub async fn violations(
+    State(state): State<AppState>,
+    principal: Principal,
+    Query(scope): Query<Scope>,
+    Query(page): Query<PageRequest>,
+) -> ApiResult<Json<Page<SlaViolation>>> {
+    principal.require(Permission::ReportsRead)?;
+    validate_scope(&scope)?;
+    Ok(Json(
+        compliance::violations(&state.pool, &scope, page).await?,
+    ))
+}
+
+/// Remediation targets in days from detection, per risk level.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct SlaPolicy {
+    pub critical_days: u32,
+    pub high_days: u32,
+    pub medium_days: u32,
+    pub low_days: u32,
+}
+
+/// The configured remediation targets (`risk.sla`).
+#[utoipa::path(get, path = "/api/v1/compliance/policy", tag = "reports",
+    responses((status = 200, body = SlaPolicy)))]
+pub async fn policy(
+    State(state): State<AppState>,
+    principal: Principal,
+) -> ApiResult<Json<SlaPolicy>> {
+    principal.require(Permission::ReportsRead)?;
+    let s = state.cfg.risk.sla;
+    Ok(Json(SlaPolicy {
+        critical_days: s.critical_days,
+        high_days: s.high_days,
+        medium_days: s.medium_days,
+        low_days: s.low_days,
+    }))
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use invoker_package_inventory::Package;
 use invoker_vulnerability_engine::risk::{self, Criticality, RiskInput, Sla};
 use invoker_vulnerability_engine::{AdvisoryEntry, Finding, Scope};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -951,4 +951,122 @@ pub async fn summary(pool: &PgPool) -> DbResult<VulnSummary> {
     )
     .fetch_one(pool)
     .await?)
+}
+
+/// One CVE with open findings somewhere in the fleet.
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct FleetVulnerability {
+    pub cve_id: String,
+    pub severity: Option<String>,
+    pub cvss_score: Option<f64>,
+    pub epss_score: Option<f32>,
+    pub kev: bool,
+    /// Affected hosts and findings (host and package pairs) after filters.
+    pub hosts: i64,
+    pub findings: i64,
+    pub max_risk_score: Option<i16>,
+    /// `available` (every finding has a public fix), `partial`,
+    /// `subscription` (fixes only in subscription repositories) or `none`.
+    pub remediation: String,
+    pub overdue: i64,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub first_detected_at: OffsetDateTime,
+    /// Up to three affected packages, and how many there are.
+    pub packages: Vec<String>,
+    pub package_count: i64,
+    /// Up to three fixed versions; releases have different ones.
+    pub fixed_versions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, utoipa::IntoParams)]
+pub struct FleetVulnFilter {
+    /// Match on CVE id or package name.
+    pub search: Option<String>,
+    /// CVSS severity: critical, high, medium, low or unscored.
+    pub severity: Option<String>,
+    pub kev: Option<bool>,
+    /// Only findings with (or without) a released fix.
+    pub fix_available: Option<bool>,
+    /// Distribution id, e.g. `ubuntu`.
+    pub os_distro: Option<String>,
+    pub agent_id: Option<Uuid>,
+    /// `risk` (default), `cvss`, `epss`, `hosts`, `newest` or `cve`.
+    pub sort: Option<String>,
+}
+
+/// CVEs with open findings on active hosts.
+pub async fn list_fleet(
+    pool: &PgPool,
+    f: &FleetVulnFilter,
+    page: PageRequest,
+) -> DbResult<Page<FleetVulnerability>> {
+    #[derive(FromRow)]
+    struct Row {
+        #[sqlx(flatten)]
+        vuln: FleetVulnerability,
+        total: i64,
+    }
+    let page = page.clamped();
+    let pattern = f
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(like_pattern);
+    // ORDER BY from a fixed allow-list; ties always end on the CVE id.
+    let order = match f.sort.as_deref() {
+        Some("cvss") => "cvss_score DESC NULLS LAST, max_risk_score DESC NULLS LAST, cve_id DESC",
+        Some("epss") => "epss_score DESC NULLS LAST, cve_id DESC",
+        Some("hosts") => "hosts DESC, max_risk_score DESC NULLS LAST, cve_id DESC",
+        Some("newest") => "first_detected_at DESC, cve_id DESC",
+        Some("cve") => "cve_id DESC",
+        _ => "max_risk_score DESC NULLS LAST, hosts DESC, cve_id DESC",
+    };
+    const OPEN: &str = "FROM vulnerability_assessments v JOIN agents a ON a.id = v.agent_id \
+        LEFT JOIN operating_systems os ON os.id = a.operating_system_id \
+        WHERE v.resolved_at IS NULL AND a.status = 'active' \
+          AND ($1::text IS NULL OR v.cve_id ILIKE $1 OR v.package ILIKE $1) \
+          AND ($2::bool IS NULL OR v.fix_available = $2) \
+          AND ($3::text IS NULL OR os.distro_id = $3) \
+          AND ($4::uuid IS NULL OR v.agent_id = $4)";
+    let sql = format!(
+        "WITH g AS (SELECT v.cve_id, count(DISTINCT v.agent_id) AS hosts, count(*) AS findings, \
+                max(v.risk_score) AS max_risk_score, \
+                CASE WHEN bool_and(v.fix_available AND NOT v.fix_requires_subscription) THEN 'available' \
+                     WHEN bool_or(v.fix_available AND NOT v.fix_requires_subscription) THEN 'partial' \
+                     WHEN bool_or(v.fix_requires_subscription) THEN 'subscription' ELSE 'none' END AS remediation, \
+                count(*) FILTER (WHERE v.sla_due_at < now()) AS overdue, \
+                min(v.first_detected_at) AS first_detected_at \
+              {OPEN} GROUP BY v.cve_id), \
+              p AS (SELECT g.*, c.severity, c.cvss_score::float8 AS cvss_score, c.epss_score, c.kev, \
+                count(*) OVER () AS total \
+              FROM g JOIN cves c ON c.id = g.cve_id \
+              WHERE ($5::text IS NULL OR c.severity = $5 OR ($5 = 'unscored' AND c.severity IS NULL)) \
+                AND ($6::bool IS NULL OR c.kev = $6) \
+              ORDER BY {order} LIMIT $7 OFFSET $8) \
+         SELECT p.*, d.packages[1:3] AS packages, COALESCE(cardinality(d.packages), 0)::bigint AS package_count, \
+           COALESCE(d.fixed[1:3], '{{}}') AS fixed_versions \
+         FROM p CROSS JOIN LATERAL (SELECT array_agg(DISTINCT v.package) AS packages, \
+             array_agg(DISTINCT v.fixed_version) FILTER (WHERE v.fixed_version IS NOT NULL) AS fixed \
+           {OPEN} AND v.cve_id = p.cve_id) d \
+         ORDER BY {order}"
+    );
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(&pattern)
+        .bind(f.fix_available)
+        .bind(f.os_distro.as_deref())
+        .bind(f.agent_id)
+        .bind(f.severity.as_deref())
+        .bind(f.kev)
+        .bind(page.limit)
+        .bind(page.offset)
+        .fetch_all(pool)
+        .await?;
+    Ok(Page {
+        total: rows.first().map_or(0, |r| r.total),
+        items: rows.into_iter().map(|r| r.vuln).collect(),
+        limit: page.limit,
+        offset: page.offset,
+    })
 }

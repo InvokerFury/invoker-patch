@@ -274,6 +274,12 @@ pub struct AlertFilter {
     pub min_severity: Option<String>,
     pub kind: Option<String>,
     pub agent_id: Option<Uuid>,
+    /// vulnerability, host or patch.
+    pub category: Option<String>,
+    /// Match on title, summary or CVE id.
+    pub search: Option<String>,
+    /// Only alerts you have not read (or, with false, have read).
+    pub unread: Option<bool>,
 }
 
 #[utoipa::path(get, path = "/api/v1/alerts", tag = "notifications",
@@ -295,14 +301,26 @@ pub async fn list_alerts(
     {
         return Err(ApiError::Validation(format!("unknown severity `{s}`")));
     }
+    if let Some(c) = f.category.as_deref()
+        && !["vulnerability", "host", "patch"].contains(&c)
+    {
+        return Err(ApiError::Validation(format!("unknown category `{c}`")));
+    }
+    if f.search.as_deref().is_some_and(|s| s.len() > 128) {
+        return Err(ApiError::validation("search term too long"));
+    }
     Ok(Json(
         alerts::list_events(
             &state.pool,
+            principal.user.id,
             &alerts::EventFilter {
                 state: f.state.as_deref(),
                 min_severity: f.min_severity.as_deref(),
                 kind: f.kind.as_deref(),
                 agent_id: f.agent_id,
+                category: f.category.as_deref(),
+                search: f.search.as_deref(),
+                unread: f.unread,
             },
             page,
         )
@@ -331,6 +349,54 @@ pub async fn alert_summary(
         .collect();
     counts.sort_by_key(|c| std::cmp::Reverse(alerts::severity_rank(&c.severity)));
     Ok(Json(counts))
+}
+
+/// Unread and open alert counts for the notification center.
+#[utoipa::path(get, path = "/api/v1/alerts/overview", tag = "notifications",
+    responses((status = 200, body = alerts::AlertOverview)))]
+pub async fn overview(
+    State(state): State<AppState>,
+    principal: Principal,
+) -> ApiResult<Json<alerts::AlertOverview>> {
+    principal.require(Permission::NotificationsRead)?;
+    Ok(Json(
+        alerts::overview(&state.pool, principal.user.id).await?,
+    ))
+}
+
+/// Mark an alert read for yourself. It does not acknowledge the alert.
+#[utoipa::path(post, path = "/api/v1/alerts/{id}/read", tag = "notifications",
+    responses((status = 204), (status = 404)))]
+pub async fn mark_read(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    principal.require(Permission::NotificationsRead)?;
+    if !alerts::mark_read(&state.pool, id, principal.user.id).await? {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadAllBody {
+    /// Newest alert id you have seen; later alerts stay unread.
+    pub through_id: i64,
+}
+
+/// Mark all alerts up to an id read for yourself.
+#[utoipa::path(post, path = "/api/v1/alerts/read-all", tag = "notifications",
+    request_body = ReadAllBody, responses((status = 204)))]
+pub async fn mark_all_read(
+    State(state): State<AppState>,
+    principal: Principal,
+    Json(body): Json<ReadAllBody>,
+) -> ApiResult<StatusCode> {
+    principal.require(Permission::NotificationsRead)?;
+    alerts::mark_all_read(&state.pool, principal.user.id, body.through_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Acknowledge an open alert: it stays open until resolved but is no

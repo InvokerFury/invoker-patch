@@ -50,6 +50,17 @@ const STATUSES: &[&str] = &[
     "cancelled",
 ];
 
+/// Patch job counts by state.
+#[utoipa::path(get, path = "/api/v1/patch-jobs/summary", tag = "patching",
+    responses((status = 200, body = patches::JobSummary)))]
+pub async fn summary(
+    State(state): State<AppState>,
+    principal: Principal,
+) -> ApiResult<Json<patches::JobSummary>> {
+    principal.require(Permission::PatchesRead)?;
+    Ok(Json(patches::summary(&state.pool).await?))
+}
+
 /// Patch jobs, newest first.
 #[utoipa::path(get, path = "/api/v1/patch-jobs", tag = "patching",
     params(JobFilter, PageRequest), responses((status = 200, body = Page<patches::PatchJob>)))]
