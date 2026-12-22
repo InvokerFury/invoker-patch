@@ -1,7 +1,7 @@
 //! A mock Wazuh server API and indexer: JWT login with basic auth, paged
 //! agents, paged alert search from the cursor, and auth failures.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use axum::Json;
@@ -13,6 +13,8 @@ use invoker_integrations::http::Client;
 use invoker_integrations::wazuh::WazuhSettings;
 use invoker_integrations::{IntegrationError, IntegrationSettings, poll};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 const JWT: &str = "test-session-token-not-a-real-credential-0123456789";
 // base64("invoker-ro:api-pass") and base64("idx-ro:idx-pass")
@@ -62,6 +64,19 @@ async fn agents(
         .into_response()
 }
 
+/// Inside the initial 24-hour lookback whenever the test runs, and the same
+/// value for the whole run.
+fn alert_time() -> &'static str {
+    static T: LazyLock<String> = LazyLock::new(|| {
+        (OffsetDateTime::now_utc() - time::Duration::hours(1))
+            .replace_nanosecond(0)
+            .expect("nanosecond")
+            .format(&Rfc3339)
+            .expect("format")
+    });
+    &T
+}
+
 async fn search(State(seen): State<Seen>, headers: HeaderMap, Json(q): Json<Value>) -> Response {
     if auth(&headers) != IDX_BASIC {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -69,7 +84,7 @@ async fn search(State(seen): State<Seen>, headers: HeaderMap, Json(q): Json<Valu
     seen.searches.lock().expect("lock").push(q.clone());
     let hits = if q.get("search_after").is_none() {
         json!([{"_id": "a1", "sort": [1, "a1"], "_source": {
-            "timestamp": "2026-12-21T10:00:00.000+0000",
+            "timestamp": alert_time().replace('Z', ".000+0000"),
             "rule": {"level": 10, "id": "5712", "description": "sshd: brute force attack"},
             "agent": {"id": "001", "name": "host-1"}}}])
     } else {
@@ -128,7 +143,7 @@ async fn agents_and_alerts() {
     assert_eq!(snap.events[0].external_host_id, "001");
     assert_eq!(snap.events[0].severity, "high");
     let cursor = snap.cursor.expect("cursor");
-    assert_eq!(cursor["last_timestamp"], "2026-12-21T10:00:00Z");
+    assert_eq!(cursor["last_timestamp"], alert_time());
 
     // Next poll starts at the cursor.
     poll(&client, &s, Some(secret), &cursor)
@@ -138,7 +153,7 @@ async fn agents_and_alerts() {
     let last = searches.last().expect("search");
     assert_eq!(
         last["query"]["bool"]["filter"][0]["range"]["timestamp"]["gte"],
-        "2026-12-21T10:00:00Z"
+        alert_time()
     );
     assert_eq!(
         last["query"]["bool"]["filter"][1]["range"]["rule.level"]["gte"],
