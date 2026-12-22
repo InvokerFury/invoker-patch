@@ -110,6 +110,7 @@ pub fn api_v1() -> Router<AppState> {
         .route("/patch-jobs/{id}/start", post(patches::start))
         .route("/patch-jobs/{id}/cancel", post(patches::cancel))
         .route("/patch-jobs/{id}/replan", post(patches::replan))
+        .route("/patch-jobs/{id}/retry", post(patches::retry))
         .route(
             "/maintenance-windows",
             get(patches::list_windows).post(patches::create_window),

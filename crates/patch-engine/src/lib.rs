@@ -21,6 +21,12 @@ pub enum Selection {
     Advisories { ids: Vec<AdvisoryId> },
     /// The fixes for these CVEs, from each host's open findings.
     Cves { ids: Vec<String> },
+    /// Kernel packages only.
+    Kernel,
+    /// Install packages that may not be present yet.
+    Install { names: Vec<PackageName> },
+    /// Remove packages; the job must also allow removals.
+    Remove { names: Vec<PackageName> },
 }
 
 pub const MAX_SELECTION_ITEMS: usize = 500;
@@ -48,8 +54,10 @@ pub fn valid_cve(id: &str) -> bool {
 impl Selection {
     pub fn validate(&self) -> Result<(), SelectionError> {
         let n = match self {
-            Selection::All | Selection::Security => return Ok(()),
-            Selection::Packages { names } => names.len(),
+            Selection::All | Selection::Security | Selection::Kernel => return Ok(()),
+            Selection::Packages { names }
+            | Selection::Install { names }
+            | Selection::Remove { names } => names.len(),
             Selection::Advisories { ids } => ids.len(),
             Selection::Cves { ids } => {
                 if let Some(bad) = ids.iter().find(|c| !valid_cve(c)) {
@@ -75,6 +83,13 @@ impl Selection {
             Selection::All => Some(PackageSelection::All),
             Selection::Security => Some(PackageSelection::SecurityOnly),
             Selection::Packages { names } => Some(PackageSelection::Packages {
+                names: names.clone(),
+            }),
+            Selection::Kernel => Some(PackageSelection::Kernel),
+            Selection::Install { names } => Some(PackageSelection::Install {
+                names: names.clone(),
+            }),
+            Selection::Remove { names } => Some(PackageSelection::Remove {
                 names: names.clone(),
             }),
             Selection::Advisories { .. } | Selection::Cves { .. } => None,

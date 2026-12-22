@@ -95,7 +95,8 @@ enum Command {
 
 #[derive(clap::Args)]
 struct Select {
-    /// all, security, packages (with --package) or advisories (with --advisory).
+    /// all, security, kernel, packages, install or remove (with --package),
+    /// or advisories (with --advisory).
     #[arg(long, default_value = "security")]
     selection: String,
     #[arg(long = "package")]
@@ -107,16 +108,18 @@ struct Select {
 impl Select {
     fn parse(self) -> anyhow::Result<invoker_agent_protocol::jobs::PackageSelection> {
         use invoker_agent_protocol::jobs::{AdvisoryId, PackageName, PackageSelection};
+        let names = self
+            .packages
+            .into_iter()
+            .map(PackageName::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(match self.selection.as_str() {
             "all" => PackageSelection::All,
             "security" => PackageSelection::SecurityOnly,
-            "packages" => PackageSelection::Packages {
-                names: self
-                    .packages
-                    .into_iter()
-                    .map(PackageName::try_from)
-                    .collect::<Result<_, _>>()?,
-            },
+            "kernel" => PackageSelection::Kernel,
+            "packages" => PackageSelection::Packages { names },
+            "install" => PackageSelection::Install { names },
+            "remove" => PackageSelection::Remove { names },
             "advisories" => PackageSelection::Advisories {
                 ids: self
                     .advisories

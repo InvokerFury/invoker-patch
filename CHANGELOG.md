@@ -4,6 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added (patch operations)
+- Patch jobs can update only the kernel, install packages and remove
+  packages. Agents refuse to remove packages a host needs to boot, be reached
+  or be managed.
+- Retry of a finished job's failed and skipped hosts as a new job.
+
 ### Added (end of vendor support)
 - OS releases and Red Hat module streams past the end of vendor support are
   flagged on the host list, host page and overview, with a filter

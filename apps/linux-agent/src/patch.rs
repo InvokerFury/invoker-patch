@@ -83,7 +83,42 @@ const APT_ENV: &[(&str, &str)] = &[
 
 /// Arguments that select what to update, shared by simulation and apply so
 /// both act on the same request.
-async fn selection_args(host: Host, sel: &PackageSelection) -> anyhow::Result<Option<Vec<Arg>>> {
+async fn selection_args(
+    host: Host,
+    sel: &PackageSelection,
+    installed: &[Package],
+) -> anyhow::Result<Option<Vec<Arg>>> {
+    let kernels;
+    let sel = match sel {
+        PackageSelection::Kernel => {
+            kernels = PackageSelection::Packages {
+                names: installed_kernels(host.format(), installed),
+            };
+            &kernels
+        }
+        PackageSelection::Install { names } | PackageSelection::Remove { names } => {
+            if names.is_empty() {
+                return Ok(None);
+            }
+            let remove = matches!(sel, PackageSelection::Remove { .. });
+            let mut a = vec![Arg::Lit(if remove { "remove" } else { "install" })];
+            if remove {
+                // APT falls back to regular expressions for unknown names, so
+                // only names that are installed reach it.
+                if let Some(n) = names.iter().find(|n| !is_installed(n.as_str(), installed)) {
+                    bail!("{} is not installed", n.as_str());
+                }
+                if host.pm != PackageManager::Apt {
+                    // Remove what was asked for and its dependents, not
+                    // dependencies that are no longer needed.
+                    a.insert(0, Arg::Lit("--setopt=clean_requirements_on_remove=False"));
+                }
+            }
+            a.extend(names.iter().cloned().map(Arg::Package));
+            return Ok(Some(a));
+        }
+        other => other,
+    };
     Ok(Some(match host.pm {
         PackageManager::Dnf | PackageManager::Yum => {
             let mut a = vec![Arg::Lit("upgrade")];
@@ -102,6 +137,9 @@ async fn selection_args(host: Host, sel: &PackageSelection) -> anyhow::Result<Op
                     }
                     a.push(Arg::Advisories(ids.clone()));
                 }
+                PackageSelection::Kernel
+                | PackageSelection::Install { .. }
+                | PackageSelection::Remove { .. } => bail!("selection was not resolved"),
             }
             a
         }
@@ -151,8 +189,171 @@ async fn selection_args(host: Host, sel: &PackageSelection) -> anyhow::Result<Op
             PackageSelection::Advisories { .. } => bail!(
                 "APT cannot select by advisory; the server sends the advisory's packages instead"
             ),
+            PackageSelection::Kernel
+            | PackageSelection::Install { .. }
+            | PackageSelection::Remove { .. } => bail!("selection was not resolved"),
         },
     }))
+}
+
+/// Whether `name` (optionally `name:arch` or `name.arch`) is installed.
+fn is_installed(name: &str, installed: &[Package]) -> bool {
+    installed.iter().any(|p| {
+        p.name == name
+            || name
+                .strip_prefix(p.name.as_str())
+                .and_then(|r| r.strip_prefix([':', '.']))
+                .is_some_and(|arch| arch == p.arch)
+    })
+}
+
+/// Kernel packages whose upgrade brings the next kernel. On Debian and
+/// Ubuntu these are the metapackages (`linux-image-generic`); a versioned
+/// `linux-image-6.8.0-51-generic` never gets a newer kernel itself.
+fn installed_kernels(format: PackageFormat, installed: &[Package]) -> Vec<PackageName> {
+    let mut names: Vec<&str> = installed
+        .iter()
+        .map(|p| p.name.as_str())
+        .filter(|n| match format {
+            PackageFormat::Rpm => {
+                *n == "kernel"
+                    || ["kernel-core", "kernel-modules", "kernel-uek", "kernel-rt"]
+                        .iter()
+                        .any(|k| n.starts_with(k))
+            }
+            PackageFormat::Deb => is_deb_kernel_metapackage(n),
+        })
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+        .into_iter()
+        .filter_map(|n| PackageName::try_from(n.to_owned()).ok())
+        .collect()
+}
+
+fn is_deb_kernel_metapackage(name: &str) -> bool {
+    const FLAVOURS: &[&str] = &[
+        "generic",
+        "virtual",
+        "lowlatency",
+        "aws",
+        "azure",
+        "gcp",
+        "gke",
+        "oracle",
+        "kvm",
+        "oem",
+        "raspi",
+        "ibm",
+        "amd64",
+        "arm64",
+        "cloud",
+        "rt",
+        "realtime",
+    ];
+    let Some(rest) = name.strip_prefix("linux-") else {
+        return false;
+    };
+    let rest = rest
+        .strip_prefix("image-")
+        .or_else(|| rest.strip_prefix("headers-"))
+        .unwrap_or(rest);
+    rest.split('-')
+        .next()
+        .is_some_and(|f| FLAVOURS.contains(&f))
+}
+
+/// Packages without which a host cannot boot, be reached or be managed.
+const PROTECTED: &[&str] = &[
+    "apt",
+    "base-files",
+    "base-passwd",
+    "bash",
+    "ca-certificates",
+    "coreutils",
+    "dbus",
+    "dnf",
+    "dnf5",
+    "dpkg",
+    "filesystem",
+    "glibc",
+    "grub-common",
+    "grub2-common",
+    "grub2-pc",
+    "grub-pc",
+    "grub-efi-amd64",
+    "grub-efi-amd64-signed",
+    "grub2-efi-x64",
+    "init",
+    "iproute",
+    "iproute2",
+    "libc6",
+    "login",
+    "mount",
+    "openssh-server",
+    "passwd",
+    "rpm",
+    "setup",
+    "shadow-utils",
+    "shim-signed",
+    "shim-x64",
+    "sudo",
+    "systemd",
+    "systemd-sysv",
+    "util-linux",
+    "yum",
+];
+
+/// Problems with a simulated transaction that no approval can allow.
+fn check_plan(
+    sel: &PackageSelection,
+    plan: &Plan,
+    installed: &[Package],
+    format: PackageFormat,
+) -> anyhow::Result<()> {
+    // Updates may drop old kernels (DNF keeps the last three); a request to
+    // install or remove software must not.
+    let guard_kernels = matches!(
+        sel,
+        PackageSelection::Install { .. } | PackageSelection::Remove { .. }
+    );
+    for c in plan
+        .changes
+        .iter()
+        .filter(|c| c.action == ChangeAction::Remove)
+    {
+        let replaced = plan
+            .changes
+            .iter()
+            .any(|o| o.name == c.name && o.action != ChangeAction::Remove);
+        let kernel = match format {
+            PackageFormat::Rpm => c.name == "kernel" || c.name.starts_with("kernel-core"),
+            PackageFormat::Deb => {
+                c.name.starts_with("linux-image-") || is_deb_kernel_metapackage(&c.name)
+            }
+        };
+        if (PROTECTED.contains(&c.name.as_str()) && !replaced) || (guard_kernels && kernel) {
+            bail!(
+                "the transaction would remove {}, which is protected because the host needs it to boot, be reached or be managed",
+                c.name
+            );
+        }
+    }
+    if let PackageSelection::Install { names } = sel {
+        for n in names {
+            let planned = plan.changes.iter().any(|c| {
+                c.action != ChangeAction::Remove
+                    && (c.name == n.as_str()
+                        || n.as_str() == format!("{}:{}", c.name, c.arch)
+                        || n.as_str() == format!("{}.{}", c.name, c.arch))
+            });
+            if !planned && !is_installed(n.as_str(), installed) {
+                bail!("no package named exactly {} would be installed", n.as_str());
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn refresh_apt() -> anyhow::Result<String> {
@@ -204,10 +405,12 @@ pub async fn simulate(
     if host.pm == PackageManager::Apt {
         log.push_str(&refresh_apt().await?);
     }
-    let Some(args) = selection_args(host, sel).await? else {
+    let Some(args) = selection_args(host, sel, installed).await? else {
         return Ok((Plan::new(vec![]), "Nothing selected to update.\n".into()));
     };
-    simulate_args(host, &args, installed, log).await
+    let (plan, log) = simulate_args(host, &args, installed, log).await?;
+    check_plan(sel, &plan, installed, host.format())?;
+    Ok((plan, log))
 }
 
 async fn simulate_args(
@@ -299,7 +502,7 @@ pub async fn apply(
             Err(e) => return Outcome::rejected(format!("{e:#}")),
         }
     }
-    let args = match selection_args(host, sel).await {
+    let args = match selection_args(host, sel, &before).await {
         Ok(Some(a)) => a,
         Ok(None) => vec![],
         Err(e) => return Outcome::rejected(format!("{e:#}")),
@@ -334,6 +537,15 @@ pub async fn apply(
                 "the transaction removes {} package(s) and removals were not approved",
                 plan.removals()
             )),
+            plan: Some(plan),
+            output: output_tail(&log),
+            ..Default::default()
+        };
+    }
+    if let Err(e) = check_plan(sel, &plan, &before, format) {
+        return Outcome {
+            outcome: Some(JobOutcome::Rejected),
+            error: Some(format!("{e:#}")),
             plan: Some(plan),
             output: output_tail(&log),
             ..Default::default()
@@ -801,6 +1013,118 @@ Operation aborted by the user.
         assert_eq!(c[1].action, ChangeAction::Install);
         assert_eq!(c[2].action, ChangeAction::Remove);
         assert_eq!(c[2].name, "oldthing");
+    }
+
+    fn pkg(name: &str, arch: &str) -> Package {
+        serde_json::from_value(serde_json::json!({
+            "name": name, "arch": arch, "epoch": 0, "version": "1", "release": "1",
+        }))
+        .expect("package")
+    }
+
+    fn change(action: ChangeAction, name: &str) -> PackageChange {
+        PackageChange {
+            action,
+            name: name.into(),
+            arch: "amd64".into(),
+            from: None,
+            to: (action != ChangeAction::Remove).then(|| "2".into()),
+        }
+    }
+
+    fn names(n: &[&str]) -> Vec<PackageName> {
+        n.iter()
+            .map(|s| PackageName::try_from((*s).to_owned()).expect("name"))
+            .collect()
+    }
+
+    #[test]
+    fn kernel_selection_picks_what_brings_the_next_kernel() {
+        let deb: Vec<Package> = [
+            "linux-image-generic",
+            "linux-generic-hwe-24.04",
+            "linux-image-6.8.0-51-generic",
+            "linux-libc-dev",
+            "linux-base",
+            "linux-firmware",
+            "linux-image-cloud-amd64",
+        ]
+        .iter()
+        .map(|n| pkg(n, "amd64"))
+        .collect();
+        assert_eq!(
+            installed_kernels(PackageFormat::Deb, &deb),
+            names(&[
+                "linux-generic-hwe-24.04",
+                "linux-image-cloud-amd64",
+                "linux-image-generic"
+            ])
+        );
+        let rpm: Vec<Package> = [
+            "kernel",
+            "kernel-core",
+            "kernel-core",
+            "kernel-srpm-macros",
+            "bash",
+        ]
+        .iter()
+        .map(|n| pkg(n, "x86_64"))
+        .collect();
+        assert_eq!(
+            installed_kernels(PackageFormat::Rpm, &rpm),
+            names(&["kernel", "kernel-core"])
+        );
+    }
+
+    #[test]
+    fn protected_packages_and_kernels_cannot_be_removed() {
+        let remove = PackageSelection::Remove {
+            names: names(&["telnet"]),
+        };
+        let check = |sel: &PackageSelection, changes: Vec<PackageChange>| {
+            check_plan(sel, &Plan::new(changes), &[], PackageFormat::Deb)
+        };
+        use ChangeAction::*;
+        check(&remove, vec![change(Remove, "telnet")]).expect("ordinary package");
+        for p in ["systemd", "openssh-server", "linux-image-6.8.0-51-generic"] {
+            // Pulled in as a dependent of what was asked for.
+            let e = check(&remove, vec![change(Remove, "telnet"), change(Remove, p)])
+                .expect_err("protected");
+            assert!(e.to_string().contains(p), "{e}");
+        }
+        // Updates may clean up old kernels, but never lose the init system.
+        let all = PackageSelection::All;
+        check(&all, vec![change(Remove, "linux-image-6.8.0-31-generic")]).expect("old kernel");
+        check(&all, vec![change(Remove, "systemd")]).expect_err("protected");
+    }
+
+    #[test]
+    fn install_must_match_the_exact_name() {
+        let sel = PackageSelection::Install {
+            names: names(&["htop"]),
+        };
+        let check = |changes: Vec<PackageChange>, installed: &[Package]| {
+            check_plan(&sel, &Plan::new(changes), installed, PackageFormat::Deb)
+        };
+        check(vec![change(ChangeAction::Install, "htop")], &[]).expect("installed by the plan");
+        check(vec![], &[pkg("htop", "amd64")]).expect("already there");
+        check(vec![change(ChangeAction::Install, "htop-dev")], &[]).expect_err("other package");
+        assert!(is_installed("htop:amd64", &[pkg("htop", "amd64")]));
+        assert!(!is_installed("htop:i386", &[pkg("htop", "amd64")]));
+    }
+
+    #[tokio::test]
+    async fn removal_refuses_names_that_are_not_installed() {
+        let host = Host {
+            pm: PackageManager::Apt,
+        };
+        let sel = PackageSelection::Remove {
+            names: names(&["lib."]),
+        };
+        let e = selection_args(host, &sel, &[pkg("libc6", "amd64")])
+            .await
+            .expect_err("would be a regular expression to APT");
+        assert!(e.to_string().contains("not installed"), "{e}");
     }
 
     #[test]
