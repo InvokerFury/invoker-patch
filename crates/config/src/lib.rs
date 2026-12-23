@@ -1064,6 +1064,49 @@ mod tests {
         });
     }
 
+    /// As docker-compose.login.yml passes them: empty or filled in from `.env`.
+    #[test]
+    fn single_sign_on_from_the_environment() {
+        Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.set_env("INVOKER_DATABASE__URL", "postgres://env/db");
+            jail.set_env(
+                "INVOKER_NOTIFICATIONS__PUBLIC_URL",
+                "https://patch.example.com",
+            );
+            jail.set_env("INVOKER_AUTH__REQUIRE_TWO_FACTOR", "false");
+            for name in ["ISSUER", "CLIENT_ID", "CLIENT_SECRET", "DEFAULT_ROLE"] {
+                jail.set_env(format!("INVOKER_OIDC__{name}"), "");
+            }
+            jail.set_env("INVOKER_OIDC__ROLE_MAP", "[]");
+            assert!(!AppConfig::load(None).expect("load").oidc.is_enabled());
+
+            jail.set_env(
+                "INVOKER_OIDC__ISSUER",
+                "https://sso.example.com/realms/main",
+            );
+            jail.set_env("INVOKER_OIDC__CLIENT_ID", "invoker-patch");
+            jail.set_env("INVOKER_OIDC__CLIENT_SECRET", "abc");
+            assert!(AppConfig::load(None).is_err(), "nobody would get a role");
+            for map in [
+                "[linux-admins=administrator, audit=auditor]",
+                r#"["linux-admins=administrator","audit=auditor"]"#,
+            ] {
+                jail.set_env("INVOKER_OIDC__ROLE_MAP", map);
+                let cfg = AppConfig::load(None).expect("load");
+                assert_eq!(
+                    cfg.oidc.role_pairs().collect::<Vec<_>>(),
+                    [("linux-admins", "administrator"), ("audit", "auditor")]
+                );
+                assert_eq!(
+                    cfg.oidc_redirect_url(),
+                    "https://patch.example.com/api/v1/auth/oidc/callback"
+                );
+            }
+            Ok(())
+        });
+    }
+
     #[test]
     fn missing_database_url_is_rejected() {
         Jail::expect_with(|jail| {

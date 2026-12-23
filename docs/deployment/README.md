@@ -19,7 +19,7 @@ docker compose -f deploy/docker/docker-compose.yml exec -T api \
 ```
 
 To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
-and `INVOKER_VERSION=v0.3.1` in `.env` and start with `up -d --no-build`. To upgrade, change
+and `INVOKER_VERSION=v0.4.0` in `.env` and start with `up -d --no-build`. To upgrade, change
 `INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
@@ -106,6 +106,11 @@ client_id = "invoker-patch"
 role_map = ["linux-admins=administrator", "audit=auditor"]
 ```
 
+With Docker Compose, set
+`COMPOSE_FILE=docker-compose.yml:docker-compose.login.yml`, `INVOKER_PUBLIC_URL`, `INVOKER_OIDC_ISSUER`,
+`INVOKER_OIDC_CLIENT_ID`, `INVOKER_OIDC_CLIENT_SECRET` and
+`INVOKER_OIDC_ROLE_MAP=[linux-admins=administrator, audit=auditor]` in `.env`.
+
 `notifications.public_url` must be the address of the dashboard, or set
 `oidc.redirect_url`. Other settings: `scopes`, `username_claim`
 (`preferred_username`; Google has none, use `email`), `groups_claim`,
@@ -124,7 +129,8 @@ role_map = ["linux-admins=administrator", "audit=auditor"]
 Users turn it on under *My account* with an authenticator app (TOTP). It needs a
 secrets master key, which the installer creates; the app secrets are encrypted with it.
 
-- `INVOKER_AUTH__REQUIRE_TWO_FACTOR=true` makes it mandatory: after the next login,
+- `INVOKER_AUTH__REQUIRE_TWO_FACTOR=true` (Compose: `INVOKER_REQUIRE_TWO_FACTOR=true`
+  and the `COMPOSE_FILE` line above in `.env`) makes it mandatory: after the next login,
   users can only set it up until it is on. API tokens are not affected.
 - A user without the app signs in with a recovery code. Without those too, an
   administrator uses *Users > Reset 2FA*. Make sure that you talk to the right person first.
@@ -167,6 +173,17 @@ start-up (set `database.run_migrations = false` to run `invoker-api migrate` man
 
 Upgrade the server and the worker first, then the agents: a newer server
 accepts older agents, while an older server does not know what newer agents report.
+
+### From 0.3.1 to 0.4.0
+
+Upgrade the server and the worker. Two migrations run at start-up; they add tables and
+columns and take no noticeable time. People stay signed in. The systemd units do not
+change. `docker-compose.yml` does not change; the new `docker-compose.login.yml` is only needed
+for single sign-on or mandatory two-factor login. Single sign-on and mandatory two-factor login are off
+until you configure them.
+
+Then upgrade the agents. Older agents keep working, but on RHEL-family hosts a dry-run
+uses the cached package list and can miss a fix that was released in the last hours.
 
 ### From 0.3.0 to 0.3.1
 
