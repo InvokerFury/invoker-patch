@@ -129,7 +129,8 @@ pub fn UsersPage() -> impl IntoView {
                                 else { row.roles.iter().map(|r| view! { <span class="tag">{humanize(r)}</span>" " }).collect_view().into_any() }}</td>
                             <td>{if active { badge("badge ok", "Active") } else { badge("badge bad", "Disabled") }}
                                 {u.must_change_password.then(|| view! { " "{badge("badge warn", "Password change due")} })}
-                                {u.two_factor_enabled.then(|| view! { " "{badge("badge ok", "2FA")} })}</td>
+                                {u.two_factor_enabled.then(|| view! { " "{badge("badge ok", "2FA")} })}
+                                {(!u.has_password).then(|| view! { " "{badge("badge", "SSO")} })}</td>
                             <td>{ago(u.last_login_at.as_deref())}</td>
                             <td class="muted hide-md">{ago(Some(&u.created_at))}</td>
                             <td class="right nowrap"><Show when=move || session.can("users.write")>

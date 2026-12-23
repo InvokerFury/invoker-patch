@@ -39,6 +39,8 @@ the ability to change packages on every managed server.
 | Tampered release artifact or image | Keyless Sigstore signatures, SLSA provenance and SBOM per release; draft release reviewed before publishing | `docs/deployment/releases.md` (verification steps) |
 | Loss of signing or sealing keys in a disaster | Backup includes agent PKI and secrets key file, mode 0600, restore refuses foreign paths and overwrites | DR drill in `docs/operations/disaster-recovery.md` |
 | Stolen password | Two-factor login (TOTP, RFC 6238): each code works once, wrong codes are limited per user over all addresses, secrets sealed with the master key, recovery codes stored as hashes | `two_factor_login`, `second_factor_guesses_are_limited_over_all_addresses` |
+| Forged or replayed single sign-on | Authorization code flow with PKCE, state and nonce sealed in a cookie of the same browser; ID token accepted only with an RS256/ES256 signature of the provider and the right issuer, audience, expiry and nonce | `a_forged_or_foreign_answer_is_refused`, `claims_must_fit_this_login` |
+| Taking over a local account by its name at the provider | Never matched by name or email; the owner connects the account with the password | `an_existing_account_is_only_connected_by_its_owner` |
 | Forced weak first password | Temporary passwords set `must_change_password`; API blocks other routes until changed | `user_lifecycle_with_forced_password_change` |
 | Arbitrary command execution through a patch job | Closed set of typed operations; package and advisory names validated by type; arguments passed without a shell | `agent-protocol` and agent unit tests |
 | Forged, replayed or misdirected job | Ed25519 signature pinned at enrollment, addressed to one agent, expiry and replay check | agent job tests |
@@ -48,8 +50,10 @@ the ability to change packages on every managed server.
 | Malicious agent update | Release signed offline; each agent checks its own trusted keys; downgrade refused; automatic rollback | agent update tests |
 
 ## Known gaps (tracked)
+- Single sign-on does not end sessions here when the provider signs a user out or blocks them. They end at the idle
+  or absolute limit; an administrator can disable the account at once.
 - Rate limiter state is per process; multiple replicas multiply the limit.
-- No single sign-on (OIDC) yet. Two-factor login is optional unless `auth.require_two_factor` is set.
+- Two-factor login is optional unless `auth.require_two_factor` is set.
 - `/metrics` is open unless `server.metrics_token` is set; restrict it at the proxy otherwise.
 - Request bodies are parsed before the permission check, so a user without the permission can get 400/422
   instead of 403 for a malformed body. Nothing is read or changed; the suite accepts this only for writes.

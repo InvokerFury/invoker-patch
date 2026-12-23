@@ -230,8 +230,17 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
             "no secrets master key (secrets.key_file is empty): notification credentials cannot be saved"
         );
     }
-    let mut state =
-        invoker_api::AppState::new(pool.clone(), cfg, Some(metrics)).with_secrets(secrets);
+    let oidc = invoker_api::oidc::Provider::new(&cfg.oidc, cfg.oidc_redirect_url())
+        .context("setting up single sign-on")?;
+    if let Some(p) = &oidc {
+        if !secrets.is_enabled() {
+            bail!("single sign-on (oidc) needs a secrets master key (secrets.key_file)");
+        }
+        tracing::info!(issuer = p.config().issuer, "single sign-on enabled");
+    }
+    let mut state = invoker_api::AppState::new(pool.clone(), cfg, Some(metrics))
+        .with_secrets(secrets)
+        .with_oidc(oidc);
     if agent_cfg.enabled {
         let ca =
             invoker_pki::AgentCa::load_or_create(&agent_cfg.pki_dir).context("loading agent CA")?;

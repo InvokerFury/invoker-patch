@@ -11,6 +11,7 @@ pub struct User {
     pub is_active: bool,
     pub must_change_password: bool,
     pub two_factor_enabled: bool,
+    pub has_password: bool,
     pub last_login_at: Option<String>,
     pub created_at: String,
 }
@@ -28,6 +29,23 @@ impl Me {
     pub fn can(&self, permission: &str) -> bool {
         self.permissions.iter().any(|p| p == permission)
     }
+}
+
+/// How people can sign in here.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct LoginMethods {
+    pub sso_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SsoStatus {
+    pub name: Option<String>,
+    pub linked: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SsoLink {
+    pub url: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

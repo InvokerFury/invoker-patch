@@ -88,6 +88,37 @@ Behind a reverse proxy set `server.trusted_proxy_hops = 1` so client IPs in the
 audit log and rate limiter come from `X-Forwarded-For`. Leave it at 0 otherwise,
 or clients can spoof their address.
 
+### Single sign-on (OpenID Connect)
+
+1. Register an application (confidential client, authorization code flow) at your
+   provider with the redirect address
+   `https://<your dashboard>/api/v1/auth/oidc/callback`.
+2. Let the provider put the user's groups into the ID token or the userinfo answer,
+   as claim `groups`. Keycloak needs a *Group Membership* mapper (full path off);
+   Microsoft Entra ID sends group object ids.
+3. Add this to `/etc/invoker/config.toml` and the secret to `/etc/invoker/invoker.env`
+   as `INVOKER_OIDC__CLIENT_SECRET=...`, then restart `invoker-api`:
+
+```toml
+[oidc]
+issuer = "https://sso.example.com/realms/main"
+client_id = "invoker-patch"
+role_map = ["linux-admins=administrator", "audit=auditor"]
+```
+
+`notifications.public_url` must be the address of the dashboard, or set
+`oidc.redirect_url`. Other settings: `scopes`, `username_claim`
+(`preferred_username`; Google has none, use `email`), `groups_claim`,
+`default_role`, `create_users`, `display_name`, and `ca_file` for a private CA.
+
+- The first login creates an account. With `role_map`, its roles follow the groups at
+  every login; someone who left all groups is refused and signed out.
+- A local account with the same name is not taken over. Its owner connects it under
+  *My account*; its roles stay as administrators set them.
+- Passwords and second factors of these logins are up to the provider.
+  `require_two_factor` applies to password logins only.
+- Keep one local administrator with a password for the day the provider is down.
+
 ### Two-factor login
 
 Users turn it on under *My account* with an authenticator app (TOTP). It needs a

@@ -18,6 +18,8 @@ pub struct User {
     pub is_active: bool,
     pub must_change_password: bool,
     pub two_factor_enabled: bool,
+    /// False for an account created by single sign-on that got no password.
+    pub has_password: bool,
     #[serde(with = "time::serde::rfc3339::option")]
     pub last_login_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
@@ -27,7 +29,7 @@ pub struct User {
 }
 
 const USER_COLS: &str = "id, username, email, display_name, is_active, must_change_password, \
-                         last_login_at, created_at, updated_at, \
+                         has_password, last_login_at, created_at, updated_at, \
                          EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = users.id \
                                  AND t.confirmed_at IS NOT NULL) AS two_factor_enabled";
 
@@ -172,7 +174,7 @@ pub async fn set_password(
     must_change: bool,
 ) -> DbResult<()> {
     let res = sqlx::query(
-        "UPDATE users SET password_hash = $2, must_change_password = $3, \
+        "UPDATE users SET password_hash = $2, has_password = TRUE, must_change_password = $3, \
          password_changed_at = now(), updated_at = now() WHERE id = $1",
     )
     .bind(id)
@@ -184,6 +186,24 @@ pub async fn set_password(
         return Err(DbError::NotFound);
     }
     Ok(())
+}
+
+/// Mark an account whose password nobody knows.
+pub async fn clear_password(db: impl PgExecutor<'_>, id: Uuid) -> DbResult<()> {
+    sqlx::query("UPDATE users SET has_password = FALSE WHERE id = $1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub async fn email_in_use(db: impl PgExecutor<'_>, email: &str) -> DbResult<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE lower(email) = lower($1))")
+            .bind(email)
+            .fetch_one(db)
+            .await?,
+    )
 }
 
 pub async fn record_login(db: impl PgExecutor<'_>, id: Uuid) -> DbResult<()> {

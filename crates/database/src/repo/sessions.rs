@@ -12,6 +12,7 @@ pub struct SessionRow {
     pub id: Uuid,
     pub user_id: Uuid,
     pub csrf_token: String,
+    pub auth_method: String,
     pub idle_expires_at: OffsetDateTime,
     pub absolute_expires_at: OffsetDateTime,
 }
@@ -25,6 +26,8 @@ pub struct NewSession<'a> {
     pub user_agent: Option<&'a str>,
     pub idle: Duration,
     pub absolute: Duration,
+    /// `password` or `sso`.
+    pub auth_method: &'a str,
 }
 
 pub async fn create(db: impl PgExecutor<'_>, s: &NewSession<'_>) -> DbResult<Uuid> {
@@ -35,7 +38,8 @@ pub async fn create(db: impl PgExecutor<'_>, s: &NewSession<'_>) -> DbResult<Uui
     let ua = s.user_agent.map(|u| truncate(u, 512));
     Ok(sqlx::query_scalar(
         "INSERT INTO sessions (user_id, token_hash, csrf_token, client_ip, user_agent, \
-         idle_expires_at, absolute_expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+         idle_expires_at, absolute_expires_at, auth_method) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
     )
     .bind(s.user_id)
     .bind(s.token_hash)
@@ -44,6 +48,7 @@ pub async fn create(db: impl PgExecutor<'_>, s: &NewSession<'_>) -> DbResult<Uui
     .bind(ua)
     .bind(idle)
     .bind(absolute)
+    .bind(s.auth_method)
     .fetch_one(db)
     .await?)
 }
@@ -63,7 +68,7 @@ pub async fn touch_valid(
          WHERE s.token_hash = $1 AND u.id = s.user_id AND u.is_active \
            AND s.revoked_at IS NULL AND s.idle_expires_at > now() \
            AND s.absolute_expires_at > now() \
-         RETURNING s.id, s.user_id, s.csrf_token, s.idle_expires_at, s.absolute_expires_at",
+         RETURNING s.id, s.user_id, s.csrf_token, s.auth_method, s.idle_expires_at, s.absolute_expires_at",
     )
     .bind(token_hash)
     .bind(new_idle)

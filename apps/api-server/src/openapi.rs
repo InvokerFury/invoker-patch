@@ -13,6 +13,7 @@ use crate::routes;
         routes::health::live, routes::health::ready,
         routes::auth::login, routes::auth::logout, routes::auth::me, routes::auth::change_password,
         routes::sessions::list, routes::sessions::revoke, routes::sessions::revoke_others, routes::sessions::revoke_user,
+        routes::oidc::methods, routes::oidc::status, routes::oidc::login, routes::oidc::callback, routes::oidc::link, routes::oidc::unlink,
         routes::two_factor::status, routes::two_factor::setup, routes::two_factor::enable, routes::two_factor::recovery_codes, routes::two_factor::disable, routes::two_factor::reset_user,
         routes::tokens::list, routes::tokens::create, routes::tokens::revoke,
         routes::users::list, routes::users::get, routes::users::create, routes::users::update,

@@ -8,7 +8,7 @@ use crate::components::{
     BrandMark, ConfirmDialog, DataTable, Icon, PageHeader, ago, badge, humanize, table_rows,
     use_toasts,
 };
-use crate::pages::two_factor;
+use crate::pages::{sso, two_factor};
 use crate::types::{ActiveSession, ApiToken, CreatedToken, Me};
 
 #[component]
@@ -227,6 +227,10 @@ pub fn AccountPage() -> impl IntoView {
         });
     };
 
+    // Both belong to the identity provider for accounts without a password.
+    let has_password = session
+        .0
+        .with_untracked(|m| m.as_ref().is_some_and(|m| m.user.has_password));
     let me = move || session.0.get();
     view! {
         <PageHeader title="My account" subtitle="Your sign-in details and API tokens."/>
@@ -245,12 +249,15 @@ pub fn AccountPage() -> impl IntoView {
                     </dl>
                 })}
             </section>
-            <section class="card">
-                <div class="card-head"><h2>"Password"</h2></div>
-                <PasswordForm on_done=move |_| toasts.ok("Password changed. Your other sessions were signed out.")/>
-            </section>
+            {has_password.then(|| view! {
+                <section class="card">
+                    <div class="card-head"><h2>"Password"</h2></div>
+                    <PasswordForm on_done=move |_| toasts.ok("Password changed. Your other sessions were signed out.")/>
+                </section>
+            })}
         </div>
-        <two_factor::TwoFactorCard/>
+        {has_password.then(|| view! { <two_factor::TwoFactorCard/> })}
+        <sso::SsoCard/>
         <Sessions/>
         <section class="card">
             <div class="card-head"><h2><Icon name="key"/>"New API token"</h2></div>

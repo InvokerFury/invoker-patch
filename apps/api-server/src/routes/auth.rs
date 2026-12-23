@@ -41,6 +41,13 @@ pub struct MeResponse {
     pub two_factor_setup_required: bool,
 }
 
+/// How the identity of a user was proven.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum LoginMethod {
+    Password { second_factor: Option<&'static str> },
+    Sso,
+}
+
 async fn me_response(
     state: &AppState,
     user: users::User,
@@ -150,18 +157,32 @@ pub async fn login(
         }
     }
 
-    let (jar, body) = start_session(&state, &ctx, jar, user, second_factor).await?;
+    let (jar, body) = start_session(
+        &state,
+        &ctx,
+        jar,
+        user,
+        LoginMethod::Password { second_factor },
+    )
+    .await?;
     Ok((jar, Json(body)))
 }
 
 /// Create the session of a user whose identity has been proven.
-async fn start_session(
+pub async fn start_session(
     state: &AppState,
     ctx: &RequestContext,
     jar: CookieJar,
     user: users::User,
-    second_factor: Option<&'static str>,
+    method: LoginMethod,
 ) -> ApiResult<(CookieJar, MeResponse)> {
+    let sso = method == LoginMethod::Sso;
+    let details = match method {
+        LoginMethod::Password { second_factor } => {
+            serde_json::json!({ "method": "password", "second_factor": second_factor })
+        }
+        LoginMethod::Sso => serde_json::json!({ "method": "sso" }),
+    };
     let session_tok =
         token::generate(TokenKind::Session).map_err(|e| ApiError::Internal(e.into()))?;
     let csrf = token::generate(TokenKind::Csrf).map_err(|e| ApiError::Internal(e.into()))?;
@@ -177,6 +198,7 @@ async fn start_session(
             user_agent: ctx.user_agent.as_deref(),
             idle: Duration::minutes(state.cfg.auth.session_idle_minutes),
             absolute,
+            auth_method: if sso { "sso" } else { "password" },
         },
     )
     .await?;
@@ -188,7 +210,7 @@ async fn start_session(
         &actor,
         &AuditEvent::new("auth.login")
             .target("session", session_id)
-            .details(serde_json::json!({ "second_factor": second_factor })),
+            .details(details),
     )
     .await?;
     tx.commit().await?;
@@ -202,7 +224,9 @@ async fn start_session(
         .max_age(absolute)
         .build();
     let perms = PermissionSet::from_codes(users::permission_codes(&state.pool, user.id).await?);
-    let setup = state.cfg.auth.require_two_factor && !user.two_factor_enabled;
+    let mut user = user;
+    user.must_change_password &= !sso;
+    let setup = !sso && state.cfg.auth.require_two_factor && !user.two_factor_enabled;
     let body = me_response(state, user, &perms, Some(csrf.plaintext), setup).await?;
     Ok((jar.add(cookie), body))
 }
@@ -241,6 +265,9 @@ pub async fn me(
         AuthMethod::ApiToken { .. } => None,
     };
     let setup = needs_two_factor_setup(&state, &principal);
+    let mut principal = principal;
+    // The same exception as in the request check.
+    principal.user.must_change_password &= !principal.is_sso();
     Ok(Json(
         me_response(&state, principal.user, &principal.permissions, csrf, setup).await?,
     ))
