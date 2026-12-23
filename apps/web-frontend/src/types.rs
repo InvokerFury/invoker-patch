@@ -470,6 +470,8 @@ pub struct HostVulnerability {
     pub epss_score: Option<f32>,
     pub kev: bool,
     pub evidence: Vec<Evidence>,
+    pub fix_in_repositories: Option<bool>,
+    pub repositories_refreshed_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

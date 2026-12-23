@@ -666,7 +666,12 @@ fn FindingRow(v: HostVulnerability) -> impl IntoView {
         (Some(f), true) => view! {
             <code>{f.clone()}</code>" "<span class="badge" title="The fix is only published in the vendor's subscription repositories (for example Ubuntu Pro)">"Subscription"</span>
         }.into_any(),
-        (Some(f), false) => view! { <code>{f.clone()}</code> }.into_any(),
+        (Some(f), false) => view! {
+            <code>{f.clone()}</code>
+            {(v.fix_in_repositories == Some(false)).then(|| view! {
+                " "<span class="badge warn" title="The vendor has released the fix, but the repositories of this host did not offer it at the last report. Open the details.">"Not in repositories"</span>
+            })}
+        }.into_any(),
         (None, _) => view! { <span class="muted">"No fix yet"</span> }.into_any(),
     };
     let cvss = view! {
@@ -718,6 +723,12 @@ fn finding_details(v: HostVulnerability) -> impl IntoView {
                 <p class="desc">{v.description.clone().unwrap_or_else(|| "No description published yet.".into())}</p>
                 <p>"Matched against "{v.distro.clone()}" "{v.distro_version.clone()}" security data. "
                     "Confidence: "<strong>{v.confidence.clone()}</strong>"."</p>
+                {(v.fix_in_repositories == Some(false) && !v.fix_requires_subscription).then(|| view! {
+                    <p>"The fix is released, but the repositories of this host did not offer it at the last report (package list from "
+                        {v.repositories_refreshed_at.as_deref().map_or_else(|| "an unknown time".into(), |t| format!("{} UTC", short_time(t)))}
+                        "). Plan a patch job for this CVE: the dry-run downloads the current package list first. "
+                        "If it still finds nothing, the mirror of this host has not received the fix yet."</p>
+                })}
                 <table class="compact">
                     <thead><tr><th scope="col">"Advisory"</th><th scope="col">"Source"</th>
                         <th scope="col">"Package"</th><th scope="col">"Fixed in"</th><th scope="col">"Result"</th></tr></thead>

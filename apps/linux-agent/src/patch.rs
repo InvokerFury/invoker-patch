@@ -391,6 +391,40 @@ async fn refresh_apt() -> anyhow::Result<String> {
     Ok(out.stdout)
 }
 
+/// Commands that download current metadata. A plain `makecache` keeps a cache
+/// that has not expired yet, and would hide a fix published since.
+fn rpm_refresh_commands(pm: PackageManager) -> &'static [&'static [&'static str]] {
+    match pm {
+        PackageManager::Yum => &[&["-q", "clean", "expire-cache"], &["-q", "makecache"]],
+        _ => &[&["-q", "--refresh", "makecache"]],
+    }
+}
+
+async fn refresh_rpm(host: Host) -> anyhow::Result<String> {
+    let mut log = String::new();
+    for command in rpm_refresh_commands(host.pm) {
+        let args: Vec<Arg> = command.iter().map(|a| Arg::Lit(a)).collect();
+        let out = exec::run_typed(host.rpm_program(), &args, &[], Some(SIMULATE_TIMEOUT)).await?;
+        if out.status != 0 {
+            bail!(
+                "refreshing repository metadata: {} exited with {}: {}",
+                host.rpm_program(),
+                out.status,
+                last_line(&out.stderr)
+            );
+        }
+        log.push_str(&out.stdout);
+    }
+    Ok(log)
+}
+
+async fn refresh(host: Host) -> anyhow::Result<String> {
+    match host.pm {
+        PackageManager::Apt => refresh_apt().await,
+        PackageManager::Dnf | PackageManager::Yum => refresh_rpm(host).await,
+    }
+}
+
 fn installed_index(
     installed: &[Package],
     format: PackageFormat,
@@ -407,10 +441,8 @@ pub async fn simulate(
     sel: &PackageSelection,
     installed: &[Package],
 ) -> anyhow::Result<(Plan, String)> {
-    let mut log = String::new();
-    if host.pm == PackageManager::Apt {
-        log.push_str(&refresh_apt().await?);
-    }
+    // The plan must show what the repositories offer now.
+    let log = refresh(host).await?;
     let Some(args) = selection_args(host, sel, installed).await? else {
         return Ok((Plan::new(vec![]), "Nothing selected to update.\n".into()));
     };
@@ -627,28 +659,7 @@ pub async fn apply(
 
 /// Refresh package-manager metadata.
 pub async fn refresh_metadata(host: Host) -> Outcome {
-    let res = match host.pm {
-        PackageManager::Apt => refresh_apt().await,
-        PackageManager::Dnf | PackageManager::Yum => exec::run_typed(
-            host.rpm_program(),
-            &[Arg::Lit("-q"), Arg::Lit("makecache")],
-            &[],
-            Some(SIMULATE_TIMEOUT),
-        )
-        .await
-        .and_then(|o| {
-            if o.status == 0 {
-                Ok(o.stdout)
-            } else {
-                bail!(
-                    "makecache exited with {}: {}",
-                    o.status,
-                    last_line(&o.stderr)
-                )
-            }
-        }),
-    };
-    match res {
+    match refresh(host).await {
         Ok(out) => Outcome {
             outcome: Some(JobOutcome::Succeeded),
             exit_code: Some(0),
@@ -904,6 +915,16 @@ mod tests {
             .iter()
             .map(|(n, a, v)| (((*n).to_owned(), (*a).to_owned()), (*v).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn metadata_refresh_ignores_an_unexpired_cache() {
+        let dnf = rpm_refresh_commands(PackageManager::Dnf);
+        assert_eq!(dnf, [["-q", "--refresh", "makecache"]]);
+        // yum 3 has no --refresh.
+        let yum = rpm_refresh_commands(PackageManager::Yum);
+        assert_eq!(yum[0], ["-q", "clean", "expire-cache"]);
+        assert_eq!(yum[1], ["-q", "makecache"]);
     }
 
     #[test]

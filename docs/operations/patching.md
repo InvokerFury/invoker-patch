@@ -38,6 +38,14 @@ Nothing is retried automatically: a failed package transaction needs a look firs
 
 Kernel, install and remove jobs need an agent of the same release as the server; an older agent cannot read them and its plan times out.
 
+## Which updates a dry-run sees
+
+A dry-run first downloads the current package list of the host's repositories, even when the cached list has not expired. If that fails, the dry-run fails instead of planning with an old list.
+
+A vendor can publish an advisory before a mirror has the package. The Vulnerabilities tab then shows **Not in repositories** beside the fixed version, with the age of the package list at the last report. When a dry-run for the CVE still finds nothing, the mirror has not received the fix.
+
+"Security updates only" installs what the repositories mark as security updates (`dnf upgrade --security`). Some mirrors offer a fix without marking it. Select the CVE to install those.
+
 ## Services that need a restart
 
 Installing a fixed library does not change programs that already run: they keep the old code in memory until they restart. A finding can therefore be fixed on disk while a service is still exposed.
