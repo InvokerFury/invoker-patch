@@ -7,12 +7,27 @@ use gloo_net::http::{Request, RequestBuilder};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-thread_local! {
-    static CSRF: RefCell<Option<String>> = const { RefCell::new(None) };
+use crate::types::Me;
+
+/// What this tab knows about its session. Other tabs share the cookie, so a
+/// login there replaces the session, and with it the CSRF token.
+#[derive(Clone, Default)]
+struct Current {
+    username: Option<String>,
+    csrf: Option<String>,
 }
 
-pub fn set_csrf(token: Option<String>) {
-    CSRF.with(|c| *c.borrow_mut() = token);
+thread_local! {
+    static CURRENT: RefCell<Current> = RefCell::default();
+}
+
+pub fn set_session(me: Option<&Me>) {
+    CURRENT.with(|c| {
+        *c.borrow_mut() = Current {
+            username: me.map(|m| m.user.username.clone()),
+            csrf: me.and_then(|m| m.csrf_token.clone()),
+        }
+    });
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,10 +65,10 @@ async fn finish<T: DeserializeOwned>(
     .map_err(network)?;
     let status = resp.status();
     if (200..300).contains(&status) {
-        if status == 204 {
-            return serde_json::from_value(serde_json::Value::Null).map_err(network);
-        }
-        return resp.json::<T>().await.map_err(network);
+        // 204, and 202 for queued work, have no body.
+        let text = resp.text().await.map_err(network)?;
+        let json = if text.is_empty() { "null" } else { &text };
+        return serde_json::from_str(json).map_err(network);
     }
     let parsed: Option<serde_json::Value> = resp.json().await.ok();
     let err = parsed.as_ref().map(|v| &v["error"]);
@@ -71,7 +86,7 @@ async fn finish<T: DeserializeOwned>(
 }
 
 fn with_csrf(b: RequestBuilder) -> RequestBuilder {
-    match CSRF.with(|c| c.borrow().clone()) {
+    match CURRENT.with(|c| c.borrow().csrf.clone()) {
         Some(t) => b.header("X-CSRF-Token", &t),
         None => b,
     }
@@ -87,18 +102,45 @@ pub async fn send<T: DeserializeOwned, B: Serialize>(
     body: Option<&B>,
 ) -> Result<T, ApiError> {
     let url = format!("{BASE}{path}");
-    let builder = match method {
-        "POST" => Request::post(&url),
-        "PUT" => Request::put(&url),
-        "PATCH" => Request::patch(&url),
-        "DELETE" => Request::delete(&url),
-        other => return Err(network(format!("unsupported method {other}"))),
+    let request = || match method {
+        "POST" => Ok(Request::post(&url)),
+        "PUT" => Ok(Request::put(&url)),
+        "PATCH" => Ok(Request::patch(&url)),
+        "DELETE" => Ok(Request::delete(&url)),
+        other => Err(network(format!("unsupported method {other}"))),
     };
     let body = body
         .map(serde_json::to_value)
         .transpose()
         .map_err(network)?;
-    finish(with_csrf(builder), body.as_ref()).await
+    match finish(with_csrf(request()?), body.as_ref()).await {
+        Err(e) if e.code == "csrf_failed" => {
+            renew_csrf().await?;
+            finish(with_csrf(request()?), body.as_ref()).await
+        }
+        result => result,
+    }
+}
+
+/// Takes over the CSRF token after a new login in another tab. The server
+/// refused the request before doing anything, so it can be sent again, but
+/// only as the person this tab shows: never in the name of someone else.
+async fn renew_csrf() -> Result<(), ApiError> {
+    let me: Me = get("/auth/me").await?;
+    let shown = CURRENT.with(|c| c.borrow().username.clone());
+    if shown.as_deref() == Some(me.user.username.as_str()) {
+        set_session(Some(&me));
+        return Ok(());
+    }
+    Err(ApiError {
+        status: 403,
+        code: "session_changed".into(),
+        message: format!(
+            "Nothing was changed: this browser is now signed in as {}, from another tab. Reload \
+             the page, or use a private window for a second account.",
+            me.user.username
+        ),
+    })
 }
 
 pub async fn post<T: DeserializeOwned, B: Serialize>(path: &str, body: &B) -> Result<T, ApiError> {
