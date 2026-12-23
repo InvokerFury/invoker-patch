@@ -10,6 +10,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   already had the files and trusted the certificate.
 - The CISA KEV catalog could not be loaded from some cloud providers, whose
   addresses `cisa.gov` refuses. The worker then reads CISA's copy on GitHub.
+- `install-agent.sh` could not enroll a host again, for example after it was
+  revoked, and had replaced the program before it failed. It now stops before
+  changing anything, and `--reenroll` enrolls the host again.
 
 ## [0.3.0] - 2026-12-23
 

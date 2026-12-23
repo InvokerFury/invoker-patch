@@ -11,6 +11,9 @@
 #
 #   sudo ./install-agent.sh --upgrade --binary ./invoker-agent
 #
+# Enroll a host again, for example after it was revoked: the first command with
+# a new token and --reenroll. The host keeps its history on the server.
+#
 # The token is read from the environment so it does not show up in `ps`
 # or shell history. Nothing is downloaded by this script.
 set -eu
@@ -21,6 +24,7 @@ FINGERPRINT=""
 API_CA=""
 RELEASE_KEYS=""
 UPGRADE=""
+REENROLL=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --binary) BINARY="$2"; shift 2 ;;
@@ -28,6 +32,7 @@ while [ $# -gt 0 ]; do
         --ca-fingerprint) FINGERPRINT="$2"; shift 2 ;;
         --api-ca-file) API_CA="$2"; shift 2 ;;
         --upgrade) UPGRADE=yes; shift ;;
+        --reenroll) REENROLL=yes; shift ;;
         --release-key) RELEASE_KEYS="$RELEASE_KEYS $2"; shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -37,12 +42,17 @@ done
 [ -n "$BINARY" ] && [ -x "$BINARY" ] || { echo "--binary must point to the invoker-agent executable" >&2; exit 2; }
 "$BINARY" --version >/dev/null 2>&1 || { echo "$BINARY does not run on this host ($(uname -m)); use the invoker-agent build for this processor" >&2; exit 1; }
 if [ -n "$UPGRADE" ]; then
-    [ -z "$SERVER$FINGERPRINT$API_CA" ] || { echo "--upgrade keeps the enrollment; leave out --server, --ca-fingerprint and --api-ca-file" >&2; exit 2; }
+    [ -z "$SERVER$FINGERPRINT$API_CA$REENROLL" ] || { echo "--upgrade keeps the enrollment; leave out --server, --ca-fingerprint, --api-ca-file and --reenroll" >&2; exit 2; }
     [ -f /etc/invoker-agent/agent.toml ] || { echo "no agent is installed on this host; run without --upgrade" >&2; exit 2; }
 else
     [ -n "$SERVER" ] || { echo "--server is required" >&2; exit 2; }
     [ -n "$FINGERPRINT" ] || { echo "--ca-fingerprint is required" >&2; exit 2; }
     [ -n "${INVOKER_ENROLL_TOKEN:-}" ] || { echo "set INVOKER_ENROLL_TOKEN" >&2; exit 2; }
+    STATE_DIR=$(sed -n 's/^state_dir *= *"\(.*\)".*/\1/p' /etc/invoker-agent/agent.toml 2>/dev/null || true)
+    if [ -z "$REENROLL" ] && [ -f "${STATE_DIR:-/var/lib/invoker-agent}/identity.json" ]; then
+        echo "this host is already enrolled; nothing was changed. Add --reenroll to enroll it again, or use --upgrade to replace only the program" >&2
+        exit 2
+    fi
 fi
 for k in $RELEASE_KEYS; do
     printf '%s' "$k" | grep -Eq '^[A-Za-z0-9+/]{43}=$' || { echo "--release-key must be a base64 Ed25519 public key" >&2; exit 2; }
@@ -74,8 +84,11 @@ fi
 
 set -- --server "$SERVER" --ca-fingerprint "$FINGERPRINT"
 [ -n "$API_CA" ] && set -- "$@" --api-ca-file "$API_CA"
+[ -n "$REENROLL" ] && set -- "$@" --force
 /usr/local/bin/invoker-agent --config /etc/invoker-agent/agent.toml enroll "$@"
 
 systemctl daemon-reload
-systemctl enable --now invoker-agent
+systemctl enable invoker-agent
+# A running agent still uses the old identity.
+systemctl restart invoker-agent
 systemctl --no-pager --lines=5 status invoker-agent || true

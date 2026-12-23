@@ -76,6 +76,22 @@ for cmd, src in [([], ROOT), (ROCKY, "/opt/invoker")]:
     assert before == run([*cmd, "sha256sum", "/var/lib/invoker-agent/agent.key", "/etc/invoker-agent/agent.toml"])
     assert run([*cmd, "systemctl", "is-active", "invoker-agent"]) == "active"
 
+step("a revoked host enrolls again with --reenroll and keeps its history")
+admin("POST", f"/hosts/{rocky_id}/revoke")
+revoked = host("rocky-host")
+assert revoked["status"] == "revoked"
+token = admin("POST", "/enrollment-tokens", {"name": "enroll again", "max_uses": 1, "expires_in_hours": 1})
+again = ["docker", "exec", "-e", f"INVOKER_ENROLL_TOKEN={token['secret']}", "rocky-host", "/opt/invoker/deploy/scripts/install-agent.sh",
+         "--binary", "/opt/invoker/invoker-agent", "--api-ca-file", "/opt/invoker/ca.pem", *common]
+key = run([*ROCKY, "sha256sum", "/var/lib/invoker-agent/agent.key"])
+refused = subprocess.run([str(c) for c in again], text=True, capture_output=True)
+assert refused.returncode == 2 and "--reenroll" in refused.stderr, refused
+assert key == run([*ROCKY, "sha256sum", "/var/lib/invoker-agent/agent.key"])
+run([*again, "--reenroll"])
+assert key != run([*ROCKY, "sha256sum", "/var/lib/invoker-agent/agent.key"])
+back = wait("the host is online again", lambda: ((h := host("rocky-host"))["online"] and h["last_seen_at"] > revoked["last_seen_at"], h), 120)
+assert back["id"] == rocky_id
+
 step("vulnerabilities of the Rocky Linux host from the live advisory feed")
 
 
