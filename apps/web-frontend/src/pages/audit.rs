@@ -2,8 +2,8 @@ use leptos::prelude::*;
 
 use crate::api;
 use crate::components::{
-    DataTable, DetailPanel, FilterDropdown, PageHeader, Pager, SearchInput, badge, humanize,
-    options, table_rows,
+    DataTable, DateRangePicker, DetailPanel, FilterDropdown, Icon, PageHeader, Pager, SearchInput,
+    badge, humanize, options, table_rows,
 };
 use crate::pages::short_time;
 use crate::types::{AuditRecord, Page};
@@ -16,6 +16,16 @@ pub fn action_text(action: &str) -> String {
         Some((area, what)) => format!("{}: {}", humanize(area), what.replace(['_', '.'], " ")),
         None => humanize(action),
     }
+}
+
+/// The start of the day after `date`, so that the chosen day is included.
+fn day_after(date: &str) -> Option<String> {
+    let ms = js_sys::Date::parse(&format!("{date}T00:00:00Z"));
+    if date.is_empty() || ms.is_nan() {
+        return None;
+    }
+    let next = js_sys::Date::new(&(ms + 86_400_000.0).into());
+    Some(String::from(next.to_iso_string()))
 }
 
 fn outcome_badge(o: &str) -> AnyView {
@@ -44,21 +54,44 @@ fn target(r: &AuditRecord) -> AnyView {
 pub fn AuditPage() -> impl IntoView {
     let action = RwSignal::new(String::new());
     let outcome = RwSignal::new(String::new());
+    let from = RwSignal::new(String::new());
+    let to = RwSignal::new(String::new());
     let offset = RwSignal::new(0i64);
+    let filters = Signal::derive(move || {
+        let mut q = String::new();
+        for (key, value) in [("action", action.get()), ("outcome", outcome.get())] {
+            if !value.is_empty() {
+                q.push_str(&format!("&{key}={}", api::enc(&value)));
+            }
+        }
+        if !from.get().is_empty() {
+            q.push_str(&format!("&from={}T00:00:00Z", api::enc(&from.get())));
+        }
+        if let Some(end) = day_after(&to.get()) {
+            q.push_str(&format!("&to={}", api::enc(&end)));
+        }
+        q
+    });
+    Effect::new(move |_| {
+        from.track();
+        to.track();
+        offset.set(0);
+    });
+    let export_href = move || {
+        format!(
+            "/api/v1/audit-logs/export?{}",
+            filters.get().trim_start_matches('&')
+        )
+    };
     let open = RwSignal::new(false);
     let chosen = RwSignal::new(None::<AuditRecord>);
     let records = LocalResource::new(move || {
-        let (a, o, off) = (action.get(), outcome.get(), offset.get());
-        async move {
-            let mut q = format!("/audit-logs?limit={PAGE}&offset={off}");
-            if !a.is_empty() {
-                q.push_str(&format!("&action={}", api::enc(&a)));
-            }
-            if !o.is_empty() {
-                q.push_str(&format!("&outcome={}", api::enc(&o)));
-            }
-            api::get::<Page<AuditRecord>>(&q).await
-        }
+        let q = format!(
+            "/audit-logs?limit={PAGE}&offset={}{}",
+            offset.get(),
+            filters.get()
+        );
+        async move { api::get::<Page<AuditRecord>>(&q).await }
     });
     let total = Signal::derive(move || records.get().and_then(Result::ok).map_or(0, |p| p.total));
     view! {
@@ -67,6 +100,8 @@ pub fn AuditPage() -> impl IntoView {
             <SearchInput value=action offset=offset placeholder="Action, or prefix like auth."/>
             <FilterDropdown label="Result" value=outcome offset=offset options=options(&[
                 ("", "All results"), ("success", "Success"), ("failure", "Failure"), ("denied", "Denied")])/>
+            <DateRangePicker from=from to=to/>
+            <span class="grow"></span><a class="button" href=export_href download=""><Icon name="download" class="icon sm"/>"Export CSV"</a>
         </div>
         <DataTable label="Audit log" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
             <thead><tr>

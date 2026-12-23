@@ -6,6 +6,7 @@ pub mod error;
 pub mod live;
 pub mod maintenance;
 pub mod middleware;
+pub mod oidc;
 pub mod openapi;
 pub mod principal;
 pub mod rate_limit;

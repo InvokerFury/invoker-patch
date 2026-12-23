@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use invoker_package_inventory::Package;
+use invoker_package_inventory::{Package, PackageFormat};
 use invoker_vulnerability_engine::risk::{self, Criticality, RiskInput, Sla};
 use invoker_vulnerability_engine::{AdvisoryEntry, Finding, Scope};
 use serde::{Deserialize, Serialize};
@@ -708,6 +708,32 @@ pub struct HostVulnerability {
     /// Advisory entries behind the finding.
     #[schema(value_type = Vec<Object>)]
     pub evidence: sqlx::types::Json<serde_json::Value>,
+    /// Whether the host's own repositories offer the fix, as of its last
+    /// report. Null when that is unknown or there is no fix to look for.
+    #[sqlx(default)]
+    pub fix_in_repositories: Option<bool>,
+    /// When the host last downloaded the metadata of its repositories.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub repositories_refreshed_at: Option<OffsetDateTime>,
+    #[serde(skip)]
+    offered_version: Option<String>,
+    #[serde(skip)]
+    updates_known: bool,
+}
+
+/// Whether an update the repositories offer contains the fix.
+fn offers_fix(distro: &str, offered: Option<&str>, fixed: &str) -> bool {
+    let Some(offered) = offered else {
+        return false;
+    };
+    // Debian advisories name source versions, which binary packages may not
+    // share, so there any offered update counts.
+    if matches!(distro, "debian" | "ubuntu") {
+        return true;
+    }
+    invoker_package_inventory::compare(PackageFormat::Rpm, offered, fixed)
+        .map_or(true, |o| o.is_ge())
 }
 
 /// Filters for a host's findings.
@@ -756,7 +782,11 @@ const VULN_COLS: &str = "v.id, v.cve_id, v.package, v.arch, v.installed_version,
     c.cvss_score::float8 AS cvss_score, c.severity, c.epss_score, c.kev, \
     COALESCE((SELECT jsonb_agg(jsonb_build_object('advisory_id', e.advisory_id, 'source', e.source, \
       'advisory_package', e.advisory_package, 'fixed_version', e.fixed_version, 'verdict', e.verdict) \
-      ORDER BY e.advisory_id) FROM vulnerability_evidence e WHERE e.assessment_id = v.id), '[]'::jsonb) AS evidence";
+      ORDER BY e.advisory_id) FROM vulnerability_evidence e WHERE e.assessment_id = v.id), '[]'::jsonb) AS evidence, \
+    (SELECT pu.version FROM package_updates pu WHERE pu.agent_id = v.agent_id AND pu.name = v.package \
+      AND pu.arch = v.arch) AS offered_version, \
+    host.updates_refreshed_at AS repositories_refreshed_at, \
+    COALESCE(host.updates_state = 'ok', false) AS updates_known";
 
 pub async fn list_for_host(
     pool: &PgPool,
@@ -795,6 +825,7 @@ async fn query_findings(
     let pattern = search.map(like_pattern);
     let status = f.status.as_deref().unwrap_or("open");
     const WHERE: &str = " FROM vulnerability_assessments v JOIN cves c ON c.id = v.cve_id \
+        JOIN agents host ON host.id = v.agent_id \
         WHERE v.agent_id = $1 \
         AND ($2 = 'all' OR ($2 = 'open' AND v.resolved_at IS NULL) OR ($2 = 'resolved' AND v.resolved_at IS NOT NULL)) \
         AND ($3::text IS NULL OR v.cve_id ILIKE $3 OR v.package ILIKE $3 OR c.description ILIKE $3) \
@@ -803,7 +834,7 @@ async fn query_findings(
         AND ($9::text IS NULL OR v.risk_level = $9) \
         AND ($10::bool IS NULL OR (v.resolved_at IS NULL AND v.sla_due_at < now()) = $10)";
     let order = order_for(f.sort.as_deref());
-    let items = sqlx::query_as::<_, HostVulnerability>(sqlx::AssertSqlSafe(format!(
+    let mut items = sqlx::query_as::<_, HostVulnerability>(sqlx::AssertSqlSafe(format!(
         "SELECT {VULN_COLS}{WHERE} ORDER BY {order} LIMIT $7 OFFSET $8"
     )))
     .bind(agent_id)
@@ -818,6 +849,16 @@ async fn query_findings(
     .bind(f.overdue)
     .fetch_all(pool)
     .await?;
+    for v in &mut items {
+        if let Some(fixed) = v.fixed_version.as_deref()
+            && v.updates_known
+            && v.fix_available
+            && v.resolved_at.is_none()
+        {
+            v.fix_in_repositories =
+                Some(offers_fix(&v.distro, v.offered_version.as_deref(), fixed));
+        }
+    }
     // $7/$8 (limit/offset) are unused by the count but keep the numbering.
     let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*){WHERE} AND $7::bigint IS NOT NULL AND $8::bigint IS NOT NULL"

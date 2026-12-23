@@ -46,7 +46,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.90"
 license = "LicenseRef-Proprietary"
@@ -76,19 +76,23 @@ argon2 = "0.6"
 axum = { version = "0.8", features = ["macros"] }
 axum-extra = { version = "0.12", features = ["cookie", "typed-header"] }
 base64 = "0.23"
+data-encoding = "2"
 clap = { version = "4.6", features = ["derive", "env"] }
 flate2 = "1"
 figment = { version = "0.10", features = ["toml", "env"] }
 getrandom = "0.4"
 hex = "0.4"
+hmac = "0.13"
 http-body-util = "0.1"
 futures-util = { version = "0.3", default-features = false }
 bzip2 = "0.6"
 quick-xml = "0.43"
 metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
+qrcodegen = "1.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1 = "0.11"
 sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "macros", "migrate", "uuid", "time", "json", "ipnet"] }
 subtle = "2.6"
@@ -105,6 +109,7 @@ uuid = { version = "1.29", features = ["v4", "v7", "serde"] }
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-auto", "tokio", "service"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "http2"] }
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 rustls-pki-types = "1"
 tempfile = "3"

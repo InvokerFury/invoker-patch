@@ -41,7 +41,8 @@ using only cached metadata. It never refreshes metadata or changes packages.
 | RPM | `dnf -q -C check-update`, then `dnf -q -C updateinfo list --updates` (DNF 4 and 5) | vendor advisory type and severity (RHSA/RLSA/ALSA/ELSA...) |
 | Debian | `apt-get -s dist-upgrade` (simulation, no locking) | origin is a `-security` suite; USN/DSA mapping comes with CVE intelligence |
 
-Metadata is refreshed by the OS (`dnf-makecache.timer`, `apt-daily.timer`).
+Metadata is refreshed by the OS (`dnf-makecache.timer`, `apt-daily.timer`)
+and by every dry-run of a patch job.
 The report carries the metadata age, and the dashboard flags hosts whose
 data is missing or older than 7 days as "stale update data". If no cache
 exists the host shows `unavailable` rather than "up to date".

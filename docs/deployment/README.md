@@ -19,7 +19,7 @@ docker compose -f deploy/docker/docker-compose.yml exec -T api \
 ```
 
 To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
-and `INVOKER_VERSION=v0.3.1` in `.env` and start with `up -d --no-build`. To upgrade, change
+and `INVOKER_VERSION=v0.4.0` in `.env` and start with `up -d --no-build`. To upgrade, change
 `INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
@@ -88,6 +88,57 @@ Behind a reverse proxy set `server.trusted_proxy_hops = 1` so client IPs in the
 audit log and rate limiter come from `X-Forwarded-For`. Leave it at 0 otherwise,
 or clients can spoof their address.
 
+### Single sign-on (OpenID Connect)
+
+1. Register an application (confidential client, authorization code flow) at your
+   provider with the redirect address
+   `https://<your dashboard>/api/v1/auth/oidc/callback`.
+2. Let the provider put the user's groups into the ID token or the userinfo answer,
+   as claim `groups`. Keycloak needs a *Group Membership* mapper (full path off);
+   Microsoft Entra ID sends group object ids.
+3. Add this to `/etc/invoker/config.toml` and the secret to `/etc/invoker/invoker.env`
+   as `INVOKER_OIDC__CLIENT_SECRET=...`, then restart `invoker-api`:
+
+```toml
+[oidc]
+issuer = "https://sso.example.com/realms/main"
+client_id = "invoker-patch"
+role_map = ["linux-admins=administrator", "audit=auditor"]
+```
+
+With Docker Compose, set
+`COMPOSE_FILE=docker-compose.yml:docker-compose.login.yml`, `INVOKER_PUBLIC_URL`, `INVOKER_OIDC_ISSUER`,
+`INVOKER_OIDC_CLIENT_ID`, `INVOKER_OIDC_CLIENT_SECRET` and
+`INVOKER_OIDC_ROLE_MAP=[linux-admins=administrator, audit=auditor]` in `.env`.
+
+`notifications.public_url` must be the address of the dashboard, or set
+`oidc.redirect_url`. Other settings: `scopes`, `username_claim`
+(`preferred_username`; Google has none, use `email`), `groups_claim`,
+`default_role`, `create_users`, `display_name`, and `ca_file` for a private CA.
+
+- The first login creates an account. With `role_map`, its roles follow the groups at
+  every login; someone who left all groups is refused and signed out.
+- A local account with the same name is not taken over. Its owner connects it under
+  *My account*; its roles stay as administrators set them.
+- Passwords and second factors of these logins are up to the provider.
+  `require_two_factor` applies to password logins only.
+- Keep one local administrator with a password for the day the provider is down.
+
+### Two-factor login
+
+Users turn it on under *My account* with an authenticator app (TOTP). It needs a
+secrets master key, which the installer creates; the app secrets are encrypted with it.
+
+- `INVOKER_AUTH__REQUIRE_TWO_FACTOR=true` (Compose: `INVOKER_REQUIRE_TWO_FACTOR=true`
+  and the `COMPOSE_FILE` line above in `.env`) makes it mandatory: after the next login,
+  users can only set it up until it is on. API tokens are not affected.
+- A user without the app signs in with a recovery code. Without those too, an
+  administrator uses *Users > Reset 2FA*. Make sure that you talk to the right person first.
+- When no administrator can sign in any more, run on the server:
+  `invoker-api --config /etc/invoker/config.toml reset-two-factor --username admin`
+
+Codes depend on the time, so keep the server clock synchronized (chrony or systemd-timesyncd).
+
 ## Health and metrics
 
 | Endpoint | Use |
@@ -122,6 +173,17 @@ start-up (set `database.run_migrations = false` to run `invoker-api migrate` man
 
 Upgrade the server and the worker first, then the agents: a newer server
 accepts older agents, while an older server does not know what newer agents report.
+
+### From 0.3.1 to 0.4.0
+
+Upgrade the server and the worker. Two migrations run at start-up; they add tables and
+columns and take no noticeable time. People stay signed in. The systemd units do not
+change. `docker-compose.yml` does not change; the new `docker-compose.login.yml` is only needed
+for single sign-on or mandatory two-factor login. Single sign-on and mandatory two-factor login are off
+until you configure them.
+
+Then upgrade the agents. Older agents keep working, but on RHEL-family hosts a dry-run
+uses the cached package list and can miss a fix that was released in the last hours.
 
 ### From 0.3.0 to 0.3.1
 

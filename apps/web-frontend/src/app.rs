@@ -7,7 +7,7 @@ use crate::api;
 use crate::components::{EmptyState, Shell, ToastHost, Toasts};
 use crate::pages::{
     account, agent_updates, audit, compliance, dashboard, enrollment, hosts, integrations, intel,
-    inventory, login, notifications, patching, roles, settings, users, vulns,
+    inventory, login, notifications, patching, roles, settings, two_factor, users, vulns,
 };
 use crate::theme;
 use crate::types::Me;
@@ -54,6 +54,9 @@ pub fn App() -> impl IntoView {
             None => view! { <login::LoginPage/> }.into_any(),
             Some(me) if me.user.must_change_password => {
                 view! { <account::ForcedPasswordChange/> }.into_any()
+            }
+            Some(me) if me.two_factor_setup_required => {
+                view! { <two_factor::RequiredSetup/> }.into_any()
             }
             Some(_) => view! { <Frame/> }.into_any(),
         }

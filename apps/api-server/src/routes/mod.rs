@@ -17,10 +17,13 @@ pub mod hosts;
 pub mod integrations;
 pub mod intel;
 pub mod notifications;
+pub mod oidc;
 pub mod patches;
 pub mod reports;
 pub mod roles;
+pub mod sessions;
 pub mod tokens;
+pub mod two_factor;
 pub mod users;
 pub mod vulns;
 
@@ -32,6 +35,37 @@ pub fn api_v1() -> Router<AppState> {
         .route("/auth/password", post(auth::change_password))
         .route("/auth/tokens", get(tokens::list).post(tokens::create))
         .route("/auth/tokens/{id}", axum::routing::delete(tokens::revoke))
+        .route("/auth/methods", get(oidc::methods))
+        .route("/auth/oidc", get(oidc::status))
+        .route("/auth/oidc/login", get(oidc::login))
+        .route("/auth/oidc/callback", get(oidc::callback))
+        .route("/auth/oidc/link", post(oidc::link))
+        .route("/auth/oidc/unlink", post(oidc::unlink))
+        .route("/auth/two-factor", get(two_factor::status))
+        .route("/auth/two-factor/setup", post(two_factor::setup))
+        .route("/auth/two-factor/enable", post(two_factor::enable))
+        .route(
+            "/auth/two-factor/recovery-codes",
+            post(two_factor::recovery_codes),
+        )
+        .route("/auth/two-factor/disable", post(two_factor::disable))
+        .route(
+            "/users/{id}/two-factor",
+            axum::routing::delete(two_factor::reset_user),
+        )
+        .route("/auth/sessions", get(sessions::list))
+        .route(
+            "/auth/sessions/{id}",
+            axum::routing::delete(sessions::revoke),
+        )
+        .route(
+            "/auth/sessions/revoke-others",
+            post(sessions::revoke_others),
+        )
+        .route(
+            "/users/{id}/sessions",
+            axum::routing::delete(sessions::revoke_user),
+        )
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}", get(users::get).patch(users::update))
         .route("/users/{id}/roles", put(users::set_roles))
@@ -43,6 +77,7 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/permissions", get(roles::permissions))
         .route("/audit-logs", get(audit::list))
+        .route("/audit-logs/export", get(audit::export))
         .route("/events", get(events::stream))
         .route("/intel/sources", get(intel::sources))
         .route("/intel/sources/{provider}/sync", post(intel::request_sync))

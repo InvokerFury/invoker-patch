@@ -6,7 +6,7 @@
 |---|---|---|
 | PostgreSQL database | `database.url` | Everything is lost: hosts, inventory history, findings, patch history, audit log |
 | Agent PKI | `agent.pki_dir` (default `/var/lib/invoker/pki`) | Agents cannot connect (their certificates no longer chain to a CA the server has) and cannot verify patch jobs. Every agent must enroll again |
-| Secrets master key | `secrets.key_file` (default `/var/lib/invoker/secrets/master.key`), unless the key comes from the environment or OpenBao | Stored Telegram, SMTP, Zabbix and Wazuh credentials cannot be opened and must be entered again |
+| Secrets master key | `secrets.key_file` (default `/var/lib/invoker/secrets/master.key`), unless the key comes from the environment or OpenBao | Stored Telegram, SMTP, Zabbix and Wazuh credentials cannot be opened and must be entered again; authenticator apps must be set up again (recovery codes still work) |
 | Configuration | your config file and environment | Rebuild by hand |
 
 The CVE intelligence catalogue is in the database, but it can also be

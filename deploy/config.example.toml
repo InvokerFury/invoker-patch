@@ -24,6 +24,18 @@ cookie_secure = true
 login_max_attempts = 5
 login_window_secs = 900
 password_min_length = 12
+# Every user must set up two-factor login before using the dashboard.
+require_two_factor = false
+
+# Single sign-on (OpenID Connect). Empty issuer = off.
+[oidc]
+issuer = ""                      # e.g. https://sso.example.com/realms/main
+client_id = ""
+# client_secret: set INVOKER_OIDC__CLIENT_SECRET in the environment file.
+display_name = "Single sign-on"
+role_map = []                    # e.g. ["linux-admins=administrator", "audit=auditor"]
+default_role = ""                # role when no group matches; empty refuses the login
+create_users = true
 
 [agent]
 # Enable enrollment and the mTLS agent listener.

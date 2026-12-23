@@ -4,6 +4,28 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
+Accounts for larger teams: single sign-on, two-factor login, session control and
+audit log export. Two database migrations.
+
+### Added
+- Findings say when a released fix is not in the repositories of the host yet.
+- Single sign-on with an OpenID Connect provider (Keycloak, Microsoft Entra ID,
+  Google Workspace, Okta, Authentik and others). Groups can decide the role.
+  With Docker Compose, add `docker-compose.login.yml`.
+- Two-factor login with an authenticator app (TOTP) and recovery codes, set up
+  under *My account*. `auth.require_two_factor` makes it mandatory;
+  administrators can reset it, also with `invoker-api reset-two-factor`.
+- *My account* lists your active sessions and ends them; administrators can sign
+  a user out everywhere on the Users page.
+- The audit log can be filtered by date and exported as CSV. Exports are audited.
+
+### Fixed
+- A dry-run on RHEL-family hosts could answer "nothing to change" for a released
+  fix, because it used a cached package list. It now downloads the current list
+  first, as on Debian and Ubuntu. Needs the new agent.
+
 ## [0.3.1] - 2026-12-23
 
 Fixes from the first installation on real servers. No database changes.

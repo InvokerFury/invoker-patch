@@ -10,6 +10,8 @@ pub struct User {
     pub display_name: Option<String>,
     pub is_active: bool,
     pub must_change_password: bool,
+    pub two_factor_enabled: bool,
+    pub has_password: bool,
     pub last_login_at: Option<String>,
     pub created_at: String,
 }
@@ -20,12 +22,62 @@ pub struct Me {
     pub roles: Vec<String>,
     pub permissions: Vec<String>,
     pub csrf_token: Option<String>,
+    pub two_factor_setup_required: bool,
 }
 
 impl Me {
     pub fn can(&self, permission: &str) -> bool {
         self.permissions.iter().any(|p| p == permission)
     }
+}
+
+/// How people can sign in here.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct LoginMethods {
+    pub sso_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SsoStatus {
+    pub name: Option<String>,
+    pub linked: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SsoLink {
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TwoFactorStatus {
+    pub enabled: bool,
+    pub required: bool,
+    pub available: bool,
+    pub recovery_codes_left: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TwoFactorSetup {
+    pub secret: String,
+    pub qr_size: i32,
+    pub qr_path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RecoveryCodes {
+    pub recovery_codes: Vec<String>,
+}
+
+/// A browser session of the signed-in user.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ActiveSession {
+    pub id: String,
+    pub client_ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub created_at: String,
+    pub last_seen_at: String,
+    pub expires_at: String,
+    pub current: bool,
 }
 
 /// A user as listed, with role names.
@@ -101,6 +153,8 @@ pub struct Health {
 pub struct LoginRequest<'a> {
     pub username: &'a str,
     pub password: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -470,6 +524,8 @@ pub struct HostVulnerability {
     pub epss_score: Option<f32>,
     pub kev: bool,
     pub evidence: Vec<Evidence>,
+    pub fix_in_repositories: Option<bool>,
+    pub repositories_refreshed_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

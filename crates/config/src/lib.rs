@@ -125,6 +125,9 @@ pub struct AuthConfig {
     pub login_max_attempts: u32,
     pub login_window_secs: u64,
     pub password_min_length: usize,
+    /// Users must set up two-factor login before they can use the dashboard.
+    /// API tokens are not affected.
+    pub require_two_factor: bool,
 }
 
 impl Default for AuthConfig {
@@ -136,8 +139,97 @@ impl Default for AuthConfig {
             login_max_attempts: 5,
             login_window_secs: 900,
             password_min_length: 12,
+            require_two_factor: false,
         }
     }
+}
+
+/// Single sign-on with an OpenID Connect provider, such as Keycloak,
+/// Microsoft Entra ID, Google Workspace, Okta or Authentik.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OidcConfig {
+    /// Exactly as the provider names itself. Empty turns single sign-on off.
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: String,
+    /// Registered at the provider. Empty means
+    /// `<notifications.public_url>/api/v1/auth/oidc/callback`.
+    pub redirect_url: String,
+    /// Label of the button on the login page.
+    pub display_name: String,
+    pub scopes: Vec<String>,
+    /// Claim a new account is named after.
+    pub username_claim: String,
+    pub groups_claim: String,
+    /// `group=role` pairs. When set, the roles of accounts created by single
+    /// sign-on follow the groups at every login.
+    pub role_map: Vec<String>,
+    /// Role for people whose groups match no pair. Empty refuses them.
+    pub default_role: String,
+    /// Create an account at the first login. Otherwise only users who
+    /// connected their account under *My account* can sign in this way.
+    pub create_users: bool,
+    /// Additional CA certificate(s) for a provider with a private CA.
+    pub ca_file: Option<PathBuf>,
+}
+
+impl Default for OidcConfig {
+    fn default() -> Self {
+        Self {
+            issuer: String::new(),
+            client_id: String::new(),
+            client_secret: String::new(),
+            redirect_url: String::new(),
+            display_name: "Single sign-on".into(),
+            scopes: vec!["openid".into(), "profile".into(), "email".into()],
+            username_claim: "preferred_username".into(),
+            groups_claim: "groups".into(),
+            role_map: vec![],
+            default_role: String::new(),
+            create_users: true,
+            ca_file: None,
+        }
+    }
+}
+
+impl fmt::Debug for OidcConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OidcConfig")
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"<redacted>")
+            .field("role_map", &self.role_map)
+            .field("default_role", &self.default_role)
+            .field("create_users", &self.create_users)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OidcConfig {
+    pub fn is_enabled(&self) -> bool {
+        !self.issuer.is_empty()
+    }
+
+    /// The `group=role` pairs. A group name may itself contain `=`.
+    pub fn role_pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.role_map
+            .iter()
+            .filter_map(|p| p.rsplit_once('='))
+            .map(|(g, r)| (g.trim(), r.trim()))
+    }
+}
+
+/// `https`, or `http` to this machine for development.
+pub fn is_https_or_loopback(url: &str) -> bool {
+    if url.starts_with("https://") {
+        return true;
+    }
+    let host = url
+        .strip_prefix("http://")
+        .filter(|r| !r.contains('@'))
+        .and_then(|r| r.split(['/', ':', '?', '#']).next());
+    matches!(host, Some("127.0.0.1" | "localhost"))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -652,6 +744,7 @@ pub struct AppConfig {
     pub server: ServerConfig,
     pub database: DatabaseConfig,
     pub auth: AuthConfig,
+    pub oidc: OidcConfig,
     pub log: LogConfig,
     pub agent: AgentChannelConfig,
     pub intel: IntelConfig,
@@ -663,6 +756,16 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// Where the identity provider sends the browser back to.
+    pub fn oidc_redirect_url(&self) -> String {
+        if self.oidc.redirect_url.is_empty() {
+            let base = self.notifications.public_url.trim_end_matches('/');
+            format!("{base}/api/v1/auth/oidc/callback")
+        } else {
+            self.oidc.redirect_url.clone()
+        }
+    }
+
     /// Load configuration from defaults, an optional TOML file and the environment.
     pub fn load(file: Option<&Path>) -> Result<Self, ConfigError> {
         Self::from_figment(Self::figment(file))
@@ -746,6 +849,35 @@ impl AppConfig {
             && !n.public_url.starts_with("http://")
         {
             return invalid("notifications.public_url must be an http(s) URL");
+        }
+        let o = &self.oidc;
+        if o.is_enabled() {
+            if !is_https_or_loopback(&o.issuer) {
+                return invalid("oidc.issuer must be an https URL");
+            }
+            if o.client_id.is_empty() || o.client_secret.is_empty() {
+                return invalid("oidc.client_id and oidc.client_secret must be set");
+            }
+            if !self.oidc_redirect_url().starts_with("http") {
+                return invalid(
+                    "oidc needs notifications.public_url (the address of the dashboard) or oidc.redirect_url",
+                );
+            }
+            if !o.scopes.iter().any(|s| s == "openid") {
+                return invalid("oidc.scopes must contain openid");
+            }
+            if o.role_pairs()
+                .filter(|(g, r)| !g.is_empty() && !r.is_empty())
+                .count()
+                != o.role_map.len()
+            {
+                return invalid("oidc.role_map entries must look like group=role");
+            }
+            if o.create_users && o.role_map.is_empty() && o.default_role.is_empty() {
+                return invalid(
+                    "oidc.create_users needs oidc.role_map or oidc.default_role, or nobody gets access",
+                );
+            }
         }
         let bao = &self.secrets.openbao;
         if bao.enabled {
@@ -928,6 +1060,49 @@ mod tests {
             assert_eq!(cfg.database.url, "postgres://env/db");
             assert_eq!(cfg.auth.session_idle_minutes, 10);
             assert!(cfg.auth.cookie_secure);
+            Ok(())
+        });
+    }
+
+    /// As docker-compose.login.yml passes them: empty or filled in from `.env`.
+    #[test]
+    fn single_sign_on_from_the_environment() {
+        Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.set_env("INVOKER_DATABASE__URL", "postgres://env/db");
+            jail.set_env(
+                "INVOKER_NOTIFICATIONS__PUBLIC_URL",
+                "https://patch.example.com",
+            );
+            jail.set_env("INVOKER_AUTH__REQUIRE_TWO_FACTOR", "false");
+            for name in ["ISSUER", "CLIENT_ID", "CLIENT_SECRET", "DEFAULT_ROLE"] {
+                jail.set_env(format!("INVOKER_OIDC__{name}"), "");
+            }
+            jail.set_env("INVOKER_OIDC__ROLE_MAP", "[]");
+            assert!(!AppConfig::load(None).expect("load").oidc.is_enabled());
+
+            jail.set_env(
+                "INVOKER_OIDC__ISSUER",
+                "https://sso.example.com/realms/main",
+            );
+            jail.set_env("INVOKER_OIDC__CLIENT_ID", "invoker-patch");
+            jail.set_env("INVOKER_OIDC__CLIENT_SECRET", "abc");
+            assert!(AppConfig::load(None).is_err(), "nobody would get a role");
+            for map in [
+                "[linux-admins=administrator, audit=auditor]",
+                r#"["linux-admins=administrator","audit=auditor"]"#,
+            ] {
+                jail.set_env("INVOKER_OIDC__ROLE_MAP", map);
+                let cfg = AppConfig::load(None).expect("load");
+                assert_eq!(
+                    cfg.oidc.role_pairs().collect::<Vec<_>>(),
+                    [("linux-admins", "administrator"), ("audit", "auditor")]
+                );
+                assert_eq!(
+                    cfg.oidc_redirect_url(),
+                    "https://patch.example.com/api/v1/auth/oidc/callback"
+                );
+            }
             Ok(())
         });
     }
