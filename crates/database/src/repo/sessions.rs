@@ -1,5 +1,6 @@
 use std::net::IpAddr;
 
+use serde::Serialize;
 use sqlx::{FromRow, PgExecutor};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
@@ -68,6 +69,49 @@ pub async fn touch_valid(
     .bind(new_idle)
     .fetch_optional(db)
     .await?)
+}
+
+/// A live session as its owner sees it.
+#[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]
+pub struct ActiveSession {
+    pub id: Uuid,
+    pub client_ip: Option<String>,
+    pub user_agent: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub last_seen_at: OffsetDateTime,
+    /// When it ends if it is not used again.
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub expires_at: OffsetDateTime,
+}
+
+pub async fn list_active(db: impl PgExecutor<'_>, user_id: Uuid) -> DbResult<Vec<ActiveSession>> {
+    Ok(sqlx::query_as(
+        "SELECT id, host(client_ip) AS client_ip, user_agent, created_at, last_seen_at, \
+           LEAST(idle_expires_at, absolute_expires_at) AS expires_at \
+         FROM sessions WHERE user_id = $1 AND revoked_at IS NULL AND idle_expires_at > now() \
+           AND absolute_expires_at > now() ORDER BY last_seen_at DESC, id LIMIT 200",
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await?)
+}
+
+/// Revoke one live session of a user. False when there is no such session.
+pub async fn revoke_for_user(db: impl PgExecutor<'_>, id: Uuid, user_id: Uuid) -> DbResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE sessions SET revoked_at = now() WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .bind(user_id)
+    .execute(db)
+    .await?
+    .rows_affected()
+        == 1)
 }
 
 pub async fn revoke(db: impl PgExecutor<'_>, id: Uuid) -> DbResult<()> {

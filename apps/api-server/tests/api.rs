@@ -323,6 +323,110 @@ async fn user_lifecycle_with_forced_password_change(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn sessions_can_be_seen_and_ended(pool: PgPool) {
+    let mut admin = Client::new(&pool).await;
+    admin.login("admin", ADMIN_PW).await;
+    let me = admin.get("/api/v1/auth/me").await.1;
+    let admin_id = me["user"]["id"].as_str().expect("id").to_owned();
+    let (mut second, mut third) = (admin.anon(), admin.anon());
+    second.login("admin", ADMIN_PW).await;
+    third.login("admin", ADMIN_PW).await;
+
+    let (s, list) = admin.get("/api/v1/auth/sessions").await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    let list = list.as_array().expect("list").clone();
+    assert_eq!(list.len(), 3);
+    assert_eq!(list.iter().filter(|s| s["current"] == true).count(), 1);
+    let text = Value::Array(list.clone()).to_string();
+    assert!(!text.contains("token"), "{text}");
+
+    // The current session ends by signing out; an unknown one is not found.
+    let current = list.iter().find(|s| s["current"] == true).expect("current");
+    let id = current["id"].as_str().expect("id");
+    let end = async |id: &str| {
+        admin
+            .send("DELETE", &format!("/api/v1/auth/sessions/{id}"), None, true)
+            .await
+            .0
+    };
+    assert_eq!(end(id).await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        end(&uuid::Uuid::new_v4().to_string()).await,
+        StatusCode::NOT_FOUND
+    );
+
+    // Someone else's session is not found, and stays.
+    let role = admin.role_id("auditor").await;
+    let (_, user) = admin
+        .post(
+            "/api/v1/users",
+            json!({"username": "carol", "password": "Temporary-Pass-991", "role_ids": [role]}),
+        )
+        .await;
+    let carol_id = user["id"].as_str().expect("id").to_owned();
+    let mut carol = admin.anon();
+    carol.login("carol", "Temporary-Pass-991").await;
+    let carols: uuid::Uuid = sqlx::query_scalar(
+        "SELECT s.id FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.username = 'carol'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("session");
+    assert_eq!(end(&carols.to_string()).await, StatusCode::NOT_FOUND);
+    assert_eq!(carol.get("/api/v1/auth/me").await.0, StatusCode::OK);
+
+    let other = list.iter().find(|s| s["current"] == false).expect("other");
+    assert_eq!(
+        end(other["id"].as_str().expect("id")).await,
+        StatusCode::NO_CONTENT
+    );
+    let (s, v) = admin
+        .post("/api/v1/auth/sessions/revoke-others", json!({}))
+        .await;
+    assert_eq!((s, &v["revoked"]), (StatusCode::OK, &json!(1)));
+    for c in [&second, &third] {
+        assert_eq!(c.get("/api/v1/auth/me").await.0, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(admin.get("/api/v1/auth/me").await.0, StatusCode::OK);
+
+    // An administrator signs a user out, and keeps their own session.
+    for (id, revoked) in [(&carol_id, 1), (&admin_id, 0)] {
+        let (s, v, _) = admin
+            .send(
+                "DELETE",
+                &format!("/api/v1/users/{id}/sessions"),
+                None,
+                true,
+            )
+            .await;
+        assert_eq!((s, &v["revoked"]), (StatusCode::OK, &json!(revoked)));
+    }
+    assert_eq!(
+        carol.get("/api/v1/auth/me").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(admin.get("/api/v1/auth/me").await.0, StatusCode::OK);
+
+    // An API token cannot see browser sessions.
+    let (_, t) = admin
+        .post(
+            "/api/v1/auth/tokens",
+            json!({"name": "ci", "permissions": ["hosts.read"], "expires_in_days": 1}),
+        )
+        .await;
+    let mut bot = admin.anon();
+    bot.bearer = t["secret"].as_str().map(str::to_owned);
+    assert_eq!(
+        bot.get("/api/v1/auth/sessions").await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, logs) = admin
+        .get("/api/v1/audit-logs?action=auth.sessions_revoke")
+        .await;
+    assert_eq!(logs["total"], 3);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
 async fn privilege_escalation_is_blocked(pool: PgPool) {
     let mut admin = Client::new(&pool).await;
     admin.login("admin", ADMIN_PW).await;

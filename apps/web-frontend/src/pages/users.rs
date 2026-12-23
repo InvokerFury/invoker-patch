@@ -21,6 +21,7 @@ pub fn UsersPage() -> impl IntoView {
     let reload = RwSignal::new(0u32);
     let adding = RwSignal::new(false);
     let confirming = RwSignal::new(false);
+    let signing_out = RwSignal::new(false);
     let target = RwSignal::new(None::<User>);
 
     let users = LocalResource::new(move || {
@@ -67,6 +68,24 @@ pub fn UsersPage() -> impl IntoView {
             }
         });
     };
+    let sign_out = move |u: User| {
+        spawn_local(async move {
+            let res = api::send::<serde_json::Value, ()>(
+                "DELETE",
+                &format!("/users/{}/sessions", u.id),
+                None,
+            )
+            .await;
+            match res {
+                Ok(v) => toasts.ok(format!(
+                    "{}: {} session(s) ended.",
+                    u.username,
+                    v["revoked"].as_u64().unwrap_or(0)
+                )),
+                Err(e) => toasts.error(e.message),
+            }
+        });
+    };
     let total = Signal::derive(move || users.get().and_then(Result::ok).map_or(0, |p| p.total));
 
     view! {
@@ -100,7 +119,11 @@ pub fn UsersPage() -> impl IntoView {
                                 {u.must_change_password.then(|| view! { " "{badge("badge warn", "Password change due")} })}</td>
                             <td>{ago(u.last_login_at.as_deref())}</td>
                             <td class="muted hide-md">{ago(Some(&u.created_at))}</td>
-                            <td class="right"><Show when=move || session.can("users.write")>
+                            <td class="right nowrap"><Show when=move || session.can("users.write")>
+                                {active.then(|| view! {
+                                    <button type="button" class="ghost small" title="End every browser session of this user"
+                                        on:click=move |_| { target.set(Some(u2.get_value())); signing_out.set(true); }>"Sign out"</button>" "
+                                })}
                                 <button type="button" class="ghost small" on:click=move |_| {
                                     if active { target.set(Some(u2.get_value())); confirming.set(true); } else { set_active(u2.get_value()); }
                                 }>{if active { "Disable" } else { "Enable" }}</button>
@@ -113,6 +136,10 @@ pub fn UsersPage() -> impl IntoView {
         <ConfirmDialog open=confirming title="Disable this user?" confirm="Disable user" danger=true
             on_confirm=move |()| if let Some(u) = target.get_untracked() { set_active(u) }>
             <p>{move || target.get().map(|u| u.username)}" is signed out and can no longer sign in. You can enable the account again later."</p>
+        </ConfirmDialog>
+        <ConfirmDialog open=signing_out title="Sign this user out?" confirm="Sign out everywhere" danger=true
+            on_confirm=move |()| if let Some(u) = target.get_untracked() { sign_out(u) }>
+            <p>{move || target.get().map(|u| u.username)}" must sign in again in every browser. The account stays active and its API tokens keep working."</p>
         </ConfirmDialog>
         <DetailPanel open=adding title="Add user">
             <CreateUser roles=roles on_created=move |name: String| {

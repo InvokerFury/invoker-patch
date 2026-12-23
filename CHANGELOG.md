@@ -6,6 +6,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ### Added
 - Findings say when a released fix is not in the repositories of the host yet.
+- *My account* lists your active sessions and ends them; administrators can sign
+  a user out everywhere on the Users page.
 - The audit log can be filtered by date and exported as CSV. Exports are audited.
 
 ### Fixed

@@ -8,7 +8,7 @@ use crate::components::{
     BrandMark, ConfirmDialog, DataTable, Icon, PageHeader, ago, badge, humanize, table_rows,
     use_toasts,
 };
-use crate::types::{ApiToken, CreatedToken, Me};
+use crate::types::{ActiveSession, ApiToken, CreatedToken, Me};
 
 #[component]
 fn PasswordForm(#[prop(into)] on_done: Callback<()>) -> impl IntoView {
@@ -70,6 +70,108 @@ pub fn ForcedPasswordChange() -> impl IntoView {
                 <PasswordForm on_done=refresh/>
             </div>
         </div>
+    }
+}
+
+/// `Firefox on Windows` from a user agent; the full text stays in the title.
+fn browser_name(ua: &str) -> String {
+    let first = |names: &[(&str, &'static str)]| {
+        names
+            .iter()
+            .find(|(needle, _)| ua.contains(needle))
+            .map(|(_, name)| *name)
+    };
+    // Chrome claims to be Safari, and Edge and Opera claim to be Chrome.
+    let browser = first(&[
+        ("Edg", "Edge"),
+        ("OPR/", "Opera"),
+        ("Firefox/", "Firefox"),
+        ("Chrome/", "Chrome"),
+        ("Safari/", "Safari"),
+        ("curl/", "curl"),
+    ]);
+    let system = first(&[
+        ("Windows", "Windows"),
+        ("Android", "Android"),
+        ("iPhone", "iPhone"),
+        ("iPad", "iPad"),
+        ("Mac OS X", "macOS"),
+        ("Linux", "Linux"),
+    ]);
+    match (browser, system) {
+        (Some(b), Some(s)) => format!("{b} on {s}"),
+        (Some(n), None) | (None, Some(n)) => n.to_owned(),
+        (None, None) => "Unknown browser".to_owned(),
+    }
+}
+
+#[component]
+fn Sessions() -> impl IntoView {
+    let toasts = use_toasts();
+    let reload = RwSignal::new(0u32);
+    let ending_all = RwSignal::new(false);
+    let sessions = LocalResource::new(move || {
+        reload.track();
+        async { api::get::<Vec<ActiveSession>>("/auth/sessions").await }
+    });
+    let others = move || {
+        sessions
+            .get()
+            .and_then(Result::ok)
+            .is_some_and(|s| s.len() > 1)
+    };
+    let finish = move |res: Result<(), api::ApiError>, done: &'static str| match res {
+        Ok(()) => {
+            toasts.ok(done);
+            reload.update(|n| *n += 1);
+        }
+        Err(e) => toasts.error(e.message),
+    };
+    let end = move |id: String| {
+        spawn_local(async move {
+            finish(
+                api::delete(&format!("/auth/sessions/{id}")).await,
+                "Session ended.",
+            );
+        });
+    };
+    let end_others = move || {
+        spawn_local(async move {
+            let res =
+                api::send::<serde_json::Value, ()>("POST", "/auth/sessions/revoke-others", None)
+                    .await;
+            finish(res.map(|_| ()), "Your other sessions were signed out.");
+        });
+    };
+    view! {
+        <div class="toolbar section-title"><h2>"Active sessions"</h2><span class="grow"></span>
+            <Show when=others><button type="button" class="button" on:click=move |_| ending_all.set(true)>"Sign out other sessions"</button></Show>
+        </div>
+        <DataTable label="Active sessions">
+            <thead><tr><th scope="col">"Browser"</th><th scope="col">"IP address"</th><th scope="col">"Signed in"</th>
+                <th scope="col">"Last used"</th><th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
+            <tbody>
+                {move || table_rows(sessions.get(), 5, "No active sessions.", move |s| {
+                    let id = s.id.clone();
+                    let ua = s.user_agent.clone().unwrap_or_default();
+                    view! {
+                        <tr>
+                            <td title=ua.clone()><strong>{browser_name(&ua)}</strong>{s.current.then(|| view! { " "{badge("badge ok", "This session")} })}</td>
+                            <td>{s.client_ip.clone().unwrap_or_else(|| "—".into())}</td>
+                            <td>{ago(Some(&s.created_at))}</td>
+                            <td>{ago(Some(&s.last_seen_at))}</td>
+                            <td class="right">{(!s.current).then(|| view! {
+                                <button type="button" class="ghost small" on:click=move |_| end(id.clone())>"End"</button>
+                            })}</td>
+                        </tr>
+                    }
+                })}
+            </tbody>
+        </DataTable>
+        <ConfirmDialog open=ending_all title="Sign out other sessions?" confirm="Sign out others" danger=true
+            on_confirm=move |()| end_others()>
+            <p>"Every other browser signed in to your account must sign in again. This session and your API tokens keep working."</p>
+        </ConfirmDialog>
     }
 }
 
@@ -147,6 +249,7 @@ pub fn AccountPage() -> impl IntoView {
                 <PasswordForm on_done=move |_| toasts.ok("Password changed. Your other sessions were signed out.")/>
             </section>
         </div>
+        <Sessions/>
         <section class="card">
             <div class="card-head"><h2><Icon name="key"/>"New API token"</h2></div>
             <p class="muted">"A token acts with the permissions you tick, never more than your own, and expires after 90 days."</p>
