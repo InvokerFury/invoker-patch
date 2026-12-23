@@ -488,6 +488,32 @@ async fn audit_log_records_actions(pool: PgPool) {
     assert!(actions.contains(&"auth.login"));
     assert!(actions.contains(&"users.bootstrap_admin"));
 
+    // A failed login can carry any text; a spreadsheet must not run it.
+    let other = admin.anon();
+    other
+        .post(
+            "/api/v1/auth/login",
+            json!({"username": "=1+1", "password": "x"}),
+        )
+        .await;
+    let (s, _, csv) = admin.get_text("/api/v1/audit-logs/export").await;
+    assert_eq!(s, StatusCode::OK);
+    let lines: Vec<&str> = csv.lines().collect();
+    assert!(lines[0].starts_with("id,occurred_at,actor_type"), "{csv}");
+    assert!(csv.contains("roles.create"), "{csv}");
+    assert!(!csv.contains(",=1+1"), "{csv}");
+    let (_, _, csv) = admin
+        .get_text("/api/v1/audit-logs/export?action=roles.")
+        .await;
+    assert_eq!(csv.lines().count(), 2, "{csv}");
+    let (_, exports) = admin.get("/api/v1/audit-logs?action=audit.export").await;
+    assert_eq!(exports["total"], 2);
+    assert_eq!(
+        exports["items"][0]["details"]["filters"]["action"],
+        "roles."
+    );
+    assert_eq!(exports["items"][0]["details"]["rows"], 1);
+
     // Audit rows are immutable.
     let res = sqlx::query("UPDATE audit_logs SET outcome = 'failure'")
         .execute(&pool)

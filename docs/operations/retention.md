@@ -13,6 +13,9 @@
 | Compliance history (`host_compliance_daily`) | `retention.compliance_days` (default 730, 0 = keep) | One row per active host per UTC day, refreshed hourly by the worker (about 365k rows a year for 1,000 hosts) |
 | Integration events (`integration_events`) | `retention.integration_events_days` (default 90, 0 = keep) | Resolved Zabbix problems and Wazuh alerts older than the period |
 
+Export records as CSV before they expire: *Audit log → Export CSV*, or
+`GET /api/v1/audit-logs/export` with an API token that holds `audit.read`.
+
 The audit table blocks `UPDATE` with a trigger; only retention deletes rows.
 New high-frequency tables must document their retention here before they merge.
 
