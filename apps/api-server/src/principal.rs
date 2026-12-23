@@ -26,6 +26,9 @@ pub enum AuthMethod {
     Session {
         session_id: Uuid,
         csrf_token: String,
+        /// Started by single sign-on: password and second factor are the
+        /// business of the identity provider.
+        sso: bool,
     },
     ApiToken {
         token_id: Uuid,
@@ -60,6 +63,10 @@ impl Principal {
             client_ip: self.ctx.client_ip,
             request_id: self.ctx.request_id.clone(),
         }
+    }
+
+    pub fn is_sso(&self) -> bool {
+        matches!(self.method, AuthMethod::Session { sso: true, .. })
     }
 
     pub fn session_id(&self) -> Option<Uuid> {
@@ -160,7 +167,10 @@ const TWO_FACTOR_SETUP_ALLOWED: &[&str] = &[
 /// Whether a session is held back until its user has set up two-factor
 /// login. API tokens are for programs and are not affected.
 pub fn needs_two_factor_setup(state: &AppState, p: &Principal) -> bool {
-    state.cfg.auth.require_two_factor && !p.user.two_factor_enabled && p.session_id().is_some()
+    state.cfg.auth.require_two_factor
+        && !p.user.two_factor_enabled
+        && p.session_id().is_some()
+        && !p.is_sso()
 }
 
 impl FromRequestParts<AppState> for Principal {
@@ -206,7 +216,9 @@ impl FromRequestParts<AppState> for Principal {
             .get::<OriginalUri>()
             .map(|u| u.0.path().to_owned())
             .unwrap_or_else(|| parts.uri.path().to_owned());
-        if principal.user.must_change_password && !PASSWORD_CHANGE_ALLOWED.contains(&path.as_str())
+        if principal.user.must_change_password
+            && !principal.is_sso()
+            && !PASSWORD_CHANGE_ALLOWED.contains(&path.as_str())
         {
             return Err(ApiError::PasswordChangeRequired);
         }
@@ -245,6 +257,7 @@ async fn authenticate_session(
         method: AuthMethod::Session {
             session_id: session.id,
             csrf_token: session.csrf_token,
+            sso: session.auth_method == "sso",
         },
         permissions,
         ctx,

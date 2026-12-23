@@ -8,6 +8,7 @@ pub mod cves;
 pub mod enrollment_tokens;
 pub mod fleet;
 pub mod groups;
+pub mod identities;
 pub mod integrations;
 pub mod inventory;
 pub mod patch_runs;

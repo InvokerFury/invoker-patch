@@ -27,6 +27,8 @@ pub struct AppState {
     pub secrets: Arc<invoker_secrets::SecretBox>,
     /// Pushes changes to open dashboards; idle until [`LiveHub::run`].
     pub live: Arc<LiveHub>,
+    /// Single sign-on, when configured.
+    pub oidc: Option<Arc<crate::oidc::Provider>>,
 }
 
 /// Agent-channel state: CA, replay cache and enrollment rate limiter.
@@ -64,11 +66,17 @@ impl AppState {
             agents: None,
             secrets: Arc::new(invoker_secrets::SecretBox::disabled()),
             live: Arc::default(),
+            oidc: None,
         }
     }
 
     pub fn with_secrets(mut self, secrets: invoker_secrets::SecretBox) -> Self {
         self.secrets = Arc::new(secrets);
+        self
+    }
+
+    pub fn with_oidc(mut self, provider: Option<crate::oidc::Provider>) -> Self {
+        self.oidc = provider.map(Arc::new);
         self
     }
 

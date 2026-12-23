@@ -4,7 +4,8 @@ use leptos::task::spawn_local;
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
 use crate::components::BrandMark;
-use crate::types::{LoginRequest, Me};
+use crate::pages::sso::take_login_error;
+use crate::types::{LoginMethods, LoginRequest, Me};
 
 #[component]
 pub fn LoginPage() -> impl IntoView {
@@ -13,7 +14,8 @@ pub fn LoginPage() -> impl IntoView {
     let password = RwSignal::new(String::new());
     let code = RwSignal::new(String::new());
     let ask_code = RwSignal::new(false);
-    let err = RwSignal::new(None::<String>);
+    let err = RwSignal::new(take_login_error());
+    let methods = LocalResource::new(|| api::get::<LoginMethods>("/auth/methods"));
     let busy = RwSignal::new(false);
 
     let code_input = NodeRef::<leptos::html::Input>::new();
@@ -75,6 +77,10 @@ pub fn LoginPage() -> impl IntoView {
                     <p class="muted small">"No access to the app? Enter one of your recovery codes."</p>
                 </Show>
                 <button type="submit" disabled=busy>{move || if busy.get() { "Signing in…" } else { "Sign in" }}</button>
+                {move || methods.get().and_then(Result::ok).and_then(|m| m.sso_name).map(|name| view! {
+                    <p class="or"><span>"or"</span></p>
+                    <a class="button sso" href="/api/v1/auth/oidc/login" rel="external">{name}</a>
+                })}
             </form>
         </div>
     }

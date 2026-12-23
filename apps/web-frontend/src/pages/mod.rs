@@ -13,6 +13,7 @@ pub mod notifications;
 pub mod patching;
 pub mod roles;
 pub mod settings;
+pub mod sso;
 pub mod two_factor;
 pub mod users;
 pub mod vulns;

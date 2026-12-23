@@ -17,6 +17,7 @@ pub mod hosts;
 pub mod integrations;
 pub mod intel;
 pub mod notifications;
+pub mod oidc;
 pub mod patches;
 pub mod reports;
 pub mod roles;
@@ -34,6 +35,12 @@ pub fn api_v1() -> Router<AppState> {
         .route("/auth/password", post(auth::change_password))
         .route("/auth/tokens", get(tokens::list).post(tokens::create))
         .route("/auth/tokens/{id}", axum::routing::delete(tokens::revoke))
+        .route("/auth/methods", get(oidc::methods))
+        .route("/auth/oidc", get(oidc::status))
+        .route("/auth/oidc/login", get(oidc::login))
+        .route("/auth/oidc/callback", get(oidc::callback))
+        .route("/auth/oidc/link", post(oidc::link))
+        .route("/auth/oidc/unlink", post(oidc::unlink))
         .route("/auth/two-factor", get(two_factor::status))
         .route("/auth/two-factor/setup", post(two_factor::setup))
         .route("/auth/two-factor/enable", post(two_factor::enable))
