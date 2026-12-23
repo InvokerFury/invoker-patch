@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
+Accounts for larger teams: single sign-on, two-factor login, session control and
+audit log export. Two database migrations.
+
 ### Added
 - Findings say when a released fix is not in the repositories of the host yet.
 - Single sign-on with an OpenID Connect provider (Keycloak, Microsoft Entra ID,
