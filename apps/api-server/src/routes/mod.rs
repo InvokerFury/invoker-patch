@@ -20,6 +20,7 @@ pub mod notifications;
 pub mod patches;
 pub mod reports;
 pub mod roles;
+pub mod sessions;
 pub mod tokens;
 pub mod users;
 pub mod vulns;
@@ -32,6 +33,19 @@ pub fn api_v1() -> Router<AppState> {
         .route("/auth/password", post(auth::change_password))
         .route("/auth/tokens", get(tokens::list).post(tokens::create))
         .route("/auth/tokens/{id}", axum::routing::delete(tokens::revoke))
+        .route("/auth/sessions", get(sessions::list))
+        .route(
+            "/auth/sessions/{id}",
+            axum::routing::delete(sessions::revoke),
+        )
+        .route(
+            "/auth/sessions/revoke-others",
+            post(sessions::revoke_others),
+        )
+        .route(
+            "/users/{id}/sessions",
+            axum::routing::delete(sessions::revoke_user),
+        )
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}", get(users::get).patch(users::update))
         .route("/users/{id}/roles", put(users::set_roles))

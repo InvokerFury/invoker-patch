@@ -12,6 +12,7 @@ use crate::routes;
     paths(
         routes::health::live, routes::health::ready,
         routes::auth::login, routes::auth::logout, routes::auth::me, routes::auth::change_password,
+        routes::sessions::list, routes::sessions::revoke, routes::sessions::revoke_others, routes::sessions::revoke_user,
         routes::tokens::list, routes::tokens::create, routes::tokens::revoke,
         routes::users::list, routes::users::get, routes::users::create, routes::users::update,
         routes::users::set_roles, routes::users::reset_password,

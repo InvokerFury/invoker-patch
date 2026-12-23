@@ -28,6 +28,18 @@ impl Me {
     }
 }
 
+/// A browser session of the signed-in user.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ActiveSession {
+    pub id: String,
+    pub client_ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub created_at: String,
+    pub last_seen_at: String,
+    pub expires_at: String,
+    pub current: bool,
+}
+
 /// A user as listed, with role names.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct UserRow {
