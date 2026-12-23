@@ -1,0 +1,14 @@
+# Optional login settings (needs 0.4.0 or later): mandatory two-factor login and
+# single sign-on. Turn on by adding this line to .env, then set the values there:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.login.yml
+# Kept apart because older images refuse settings they do not know.
+services:
+  api:
+    environment:
+      INVOKER_AUTH__REQUIRE_TWO_FACTOR: ${INVOKER_REQUIRE_TWO_FACTOR:-false}
+      # Single sign-on; off while the issuer is empty.
+      INVOKER_OIDC__ISSUER: ${INVOKER_OIDC_ISSUER:-}
+      INVOKER_OIDC__CLIENT_ID: ${INVOKER_OIDC_CLIENT_ID:-}
+      INVOKER_OIDC__CLIENT_SECRET: ${INVOKER_OIDC_CLIENT_SECRET:-}
+      INVOKER_OIDC__ROLE_MAP: ${INVOKER_OIDC_ROLE_MAP:-[]}
+      INVOKER_OIDC__DEFAULT_ROLE: ${INVOKER_OIDC_DEFAULT_ROLE:-}

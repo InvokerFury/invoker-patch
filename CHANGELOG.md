@@ -13,6 +13,7 @@ audit log export. Two database migrations.
 - Findings say when a released fix is not in the repositories of the host yet.
 - Single sign-on with an OpenID Connect provider (Keycloak, Microsoft Entra ID,
   Google Workspace, Okta, Authentik and others). Groups can decide the role.
+  With Docker Compose, add `docker-compose.login.yml`.
 - Two-factor login with an authenticator app (TOTP) and recovery codes, set up
   under *My account*. `auth.require_two_factor` makes it mandatory;
   administrators can reset it, also with `invoker-api reset-two-factor`.

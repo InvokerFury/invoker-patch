@@ -106,7 +106,8 @@ client_id = "invoker-patch"
 role_map = ["linux-admins=administrator", "audit=auditor"]
 ```
 
-With Docker Compose, set `INVOKER_PUBLIC_URL`, `INVOKER_OIDC_ISSUER`,
+With Docker Compose, set
+`COMPOSE_FILE=docker-compose.yml:docker-compose.login.yml`, `INVOKER_PUBLIC_URL`, `INVOKER_OIDC_ISSUER`,
 `INVOKER_OIDC_CLIENT_ID`, `INVOKER_OIDC_CLIENT_SECRET` and
 `INVOKER_OIDC_ROLE_MAP=[linux-admins=administrator, audit=auditor]` in `.env`.
 
@@ -128,8 +129,8 @@ With Docker Compose, set `INVOKER_PUBLIC_URL`, `INVOKER_OIDC_ISSUER`,
 Users turn it on under *My account* with an authenticator app (TOTP). It needs a
 secrets master key, which the installer creates; the app secrets are encrypted with it.
 
-- `INVOKER_AUTH__REQUIRE_TWO_FACTOR=true` (Compose: `INVOKER_REQUIRE_TWO_FACTOR=true` in
-  `.env`) makes it mandatory: after the next login,
+- `INVOKER_AUTH__REQUIRE_TWO_FACTOR=true` (Compose: `INVOKER_REQUIRE_TWO_FACTOR=true`
+  and the `COMPOSE_FILE` line above in `.env`) makes it mandatory: after the next login,
   users can only set it up until it is on. API tokens are not affected.
 - A user without the app signs in with a recovery code. Without those too, an
   administrator uses *Users > Reset 2FA*. Make sure that you talk to the right person first.
@@ -177,8 +178,8 @@ accepts older agents, while an older server does not know what newer agents repo
 
 Upgrade the server and the worker. Two migrations run at start-up; they add tables and
 columns and take no noticeable time. People stay signed in. The systemd units do not
-change. The Compose file has new settings for single sign-on and two-factor login; take the
-new file if you want to use them. Single sign-on and mandatory two-factor login are off
+change. `docker-compose.yml` does not change; the new `docker-compose.login.yml` is only needed
+for single sign-on or mandatory two-factor login. Single sign-on and mandatory two-factor login are off
 until you configure them.
 
 Then upgrade the agents. Older agents keep working, but on RHEL-family hosts a dry-run

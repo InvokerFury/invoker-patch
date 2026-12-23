@@ -1064,7 +1064,7 @@ mod tests {
         });
     }
 
-    /// As docker-compose.yml passes them: empty or filled in from `.env`.
+    /// As docker-compose.login.yml passes them: empty or filled in from `.env`.
     #[test]
     fn single_sign_on_from_the_environment() {
         Jail::expect_with(|jail| {
