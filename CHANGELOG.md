@@ -5,6 +5,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Fixed
+- The command on the Enroll Hosts page also downloads and checks the agent, and
+  passes the private CA of the server. Before, it only worked for hosts that
+  already had the files and trusted the certificate.
 - The CISA KEV catalog could not be loaded from some cloud providers, whose
   addresses `cisa.gov` refuses. The worker then reads CISA's copy on GitHub.
 

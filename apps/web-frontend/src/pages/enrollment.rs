@@ -16,6 +16,39 @@ fn origin() -> String {
         .unwrap_or_else(|| "https://patch.example.com".into())
 }
 
+/// The installer of a server without its own certificate creates a private CA.
+/// No public CA can be assumed for an address without a DNS name.
+fn likely_private_ca(origin: &str) -> bool {
+    let host = origin.split("://").last().unwrap_or(origin);
+    let host = host.rsplit_once(':').map_or(host, |(h, _)| h);
+    host.starts_with('[')
+        || !host.contains('.')
+        || host.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+/// Everything to run on a host: download, check and install the agent of this
+/// server's version, and enroll.
+fn install_command(t: &CreatedEnrollmentToken, origin: &str, private_ca: bool) -> String {
+    let mut cmd = format!(
+        "V={}\n\
+         AGENT=invoker-agent-$V-$(uname -m)-linux-musl\n\
+         BASE=https://github.com/InvokerFury/invoker-patch/releases/download/v$V\n\
+         curl -fLO $BASE/$AGENT -fLO $BASE/invoker-deploy-$V.tar.gz -fLO $BASE/SHA256SUMS\n\
+         sha256sum --check --ignore-missing SHA256SUMS && chmod +x $AGENT && tar xzf invoker-deploy-$V.tar.gz && \\\n\
+         sudo INVOKER_ENROLL_TOKEN='{}' ./deploy/scripts/install-agent.sh \\\n    \
+             --binary ./$AGENT \\\n    \
+             --server {origin} \\\n    \
+             --ca-fingerprint {}",
+        env!("CARGO_PKG_VERSION"),
+        t.secret,
+        t.ca_fingerprint
+    );
+    if private_ca {
+        cmd.push_str(" \\\n    --api-ca-file ./ca.pem");
+    }
+    cmd
+}
+
 fn now_iso() -> String {
     String::from(js_sys::Date::new_0().to_iso_string())
 }
@@ -33,6 +66,7 @@ pub fn EnrollmentPage() -> impl IntoView {
         async { api::get::<Vec<EnrollmentToken>>("/enrollment-tokens").await }
     });
 
+    let private_ca = RwSignal::new(likely_private_ca(&origin()));
     let name = RwSignal::new(String::new());
     let max_uses = RwSignal::new("1".to_owned());
     let hours = RwSignal::new("24".to_owned());
@@ -90,22 +124,31 @@ pub fn EnrollmentPage() -> impl IntoView {
                 <div class="card-head"><h2>"How it works"</h2></div>
                 <ol class="timeline">
                     <li><strong>"Create a token"</strong><span class="muted">"It limits how many hosts may join and for how long. The secret is shown once."</span></li>
-                    <li><strong>"Install the agent"</strong><span class="muted">"Run the command shown here on each host, from the agent release bundle."</span></li>
+                    <li><strong>"Install the agent"</strong><span class="muted">"Run the commands shown here on each host. They download the agent and check it."</span></li>
                     <li><strong>"The host appears"</strong><span class="muted">"Each host gets its own certificate, so it can be revoked on its own."</span></li>
                 </ol>
                 <a class="button" href="/hosts">"View hosts"</a>
             </section>
         </div>
         {move || created.get().map(|t| {
-            let cmd = format!(
-                "sudo INVOKER_ENROLL_TOKEN='{}' ./install-agent.sh \\\n    --binary ./invoker-agent \\\n    --server {} \\\n    --ca-fingerprint {}",
-                t.secret, origin(), t.ca_fingerprint
-            );
+            let command = {
+                let t = t.clone();
+                move || install_command(&t, &origin(), private_ca.get())
+            };
             view! {
                 <section class="card notice" role="status">
                     <h2>"Token created: "{t.token.name.clone()}</h2>
                     <p><strong>"Copy it now. The secret is shown only once."</strong></p>
-                    <pre class="log" tabindex="0"><code>{cmd}</code></pre>
+                    <label class="check"><input type="checkbox" prop:checked=move || private_ca.get()
+                        on:change=move |e| private_ca.set(event_target_checked(&e))/>
+                        "The server uses its own private CA"</label>
+                    <p class="muted">{move || if private_ca.get() {
+                        "First copy /etc/invoker/tls/ca.pem from the server into the folder on the host where you run the command. Never copy ca.key."
+                    } else {
+                        "The certificate of the server must be trusted by the host."
+                    }}</p>
+                    <p>"Run all lines together on each host:"</p>
+                    <pre class="log" tabindex="0"><code>{command}</code></pre>
                     <dl>
                         <dt>"Secret"</dt><dd><code class="secret">{t.secret.clone()}</code></dd>
                         <dt>"Agent CA fingerprint"</dt><dd><code class="secret">{t.ca_fingerprint.clone()}</code></dd>
