@@ -31,6 +31,12 @@ enum Command {
         #[arg(long)]
         email: Option<String>,
     },
+    /// Turn two-factor login off for a user who lost the authenticator app
+    /// and the recovery codes. Signs the user out everywhere.
+    ResetTwoFactor {
+        #[arg(long)]
+        username: String,
+    },
     /// Print the OpenAPI document as JSON.
     Openapi,
     /// Print a new random secrets master key (for INVOKER_SECRETS__MASTER_KEY).
@@ -117,6 +123,12 @@ async fn main() -> anyhow::Result<()> {
             )
             .await?;
             println!("created administrator {username} ({id})");
+            Ok(())
+        }
+        Command::ResetTwoFactor { username } => {
+            let pool = invoker_database::connect(&cfg.database).await?;
+            invoker_api::bootstrap::reset_two_factor(&pool, &username).await?;
+            println!("two-factor login of {username} is off");
             Ok(())
         }
         Command::RotateSecrets => {
@@ -208,6 +220,9 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
     let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
         .await
         .context("loading the secrets master key")?;
+    if cfg.auth.require_two_factor && !secrets.is_enabled() {
+        bail!("auth.require_two_factor needs a secrets master key (secrets.key_file)");
+    }
     if secrets.is_enabled() {
         tracing::info!(%source, key_id = secrets.key_id(), "secrets master key loaded");
     } else {

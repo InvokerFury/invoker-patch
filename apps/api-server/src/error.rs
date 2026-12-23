@@ -21,6 +21,13 @@ pub enum ApiError {
     Csrf,
     #[error("password change required")]
     PasswordChangeRequired,
+    /// The password was right; the login needs a second factor.
+    #[error("enter the code from your authenticator app")]
+    TwoFactorRequired,
+    #[error("this code is wrong or was used before")]
+    TwoFactorInvalid,
+    #[error("set up two-factor login first")]
+    TwoFactorSetupRequired,
     #[error("resource not found")]
     NotFound,
     #[error("{0}")]
@@ -50,11 +57,15 @@ pub struct ErrorDetail {
 impl ApiError {
     pub fn status(&self) -> StatusCode {
         match self {
-            ApiError::Unauthenticated | ApiError::InvalidCredentials => StatusCode::UNAUTHORIZED,
+            ApiError::Unauthenticated
+            | ApiError::InvalidCredentials
+            | ApiError::TwoFactorRequired
+            | ApiError::TwoFactorInvalid => StatusCode::UNAUTHORIZED,
             ApiError::Forbidden(_)
             | ApiError::Denied(_)
             | ApiError::Csrf
-            | ApiError::PasswordChangeRequired => StatusCode::FORBIDDEN,
+            | ApiError::PasswordChangeRequired
+            | ApiError::TwoFactorSetupRequired => StatusCode::FORBIDDEN,
             ApiError::NotFound => StatusCode::NOT_FOUND,
             ApiError::Conflict(_) => StatusCode::CONFLICT,
             ApiError::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -71,6 +82,9 @@ impl ApiError {
             ApiError::Forbidden(_) | ApiError::Denied(_) => "forbidden",
             ApiError::Csrf => "csrf_failed",
             ApiError::PasswordChangeRequired => "password_change_required",
+            ApiError::TwoFactorRequired => "two_factor_required",
+            ApiError::TwoFactorInvalid => "two_factor_invalid",
+            ApiError::TwoFactorSetupRequired => "two_factor_setup_required",
             ApiError::NotFound => "not_found",
             ApiError::Conflict(_) => "conflict",
             ApiError::Validation(_) => "validation_failed",

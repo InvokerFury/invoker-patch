@@ -7,6 +7,7 @@
 pub mod password;
 pub mod policy;
 pub mod token;
+pub mod totp;
 
 pub use password::PasswordError;
 pub use policy::{PasswordPolicy, PolicyViolation};

@@ -493,3 +493,7 @@ table[aria-label="Hosts"] th:first-child, table[aria-label="Hosts"] td:first-chi
   .tiles .tile:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .clip2 { min-width: 14rem; }
 }
+
+/* Always dark on white: many scanners cannot read an inverted code. */
+.qr { display: block; width: 220px; max-width: 100%; margin: .5rem auto; background: #fff; border-radius: var(--radius); }
+.qr path { fill: #000; }

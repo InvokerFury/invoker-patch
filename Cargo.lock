@@ -1830,6 +1830,7 @@ dependencies = [
  "invoker-vulnerability-engine",
  "metrics",
  "metrics-exporter-prometheus",
+ "qrcodegen",
  "reqwest",
  "rustls",
  "rustls-pki-types",
@@ -1868,8 +1869,11 @@ version = "0.3.1"
 dependencies = [
  "argon2",
  "base64 0.23.1",
+ "data-encoding",
  "getrandom 0.4.4",
  "hex",
+ "hmac",
+ "sha1 0.11.0",
  "sha2 0.11.3",
  "subtle",
  "thiserror 2.0.21",
@@ -3038,6 +3042,12 @@ dependencies = [
  "syn 3.0.10",
  "version_check",
 ]
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quanta"

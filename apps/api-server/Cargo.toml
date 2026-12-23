@@ -45,6 +45,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
+qrcodegen.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 serde.workspace = true

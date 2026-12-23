@@ -88,6 +88,20 @@ Behind a reverse proxy set `server.trusted_proxy_hops = 1` so client IPs in the
 audit log and rate limiter come from `X-Forwarded-For`. Leave it at 0 otherwise,
 or clients can spoof their address.
 
+### Two-factor login
+
+Users turn it on under *My account* with an authenticator app (TOTP). It needs a
+secrets master key, which the installer creates; the app secrets are encrypted with it.
+
+- `INVOKER_AUTH__REQUIRE_TWO_FACTOR=true` makes it mandatory: after the next login,
+  users can only set it up until it is on. API tokens are not affected.
+- A user without the app signs in with a recovery code. Without those too, an
+  administrator uses *Users > Reset 2FA*. Make sure that you talk to the right person first.
+- When no administrator can sign in any more, run on the server:
+  `invoker-api --config /etc/invoker/config.toml reset-two-factor --username admin`
+
+Codes depend on the time, so keep the server clock synchronized (chrony or systemd-timesyncd).
+
 ## Health and metrics
 
 | Endpoint | Use |

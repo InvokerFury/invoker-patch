@@ -8,6 +8,7 @@ use http_body_util::BodyExt;
 use invoker_api::AppState;
 use invoker_config::AppConfig;
 use invoker_rbac::Permission;
+use invoker_secrets::SecretBox;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -31,12 +32,15 @@ struct Client {
 
 impl Client {
     async fn new(pool: &PgPool) -> Self {
-        let cfg = config();
+        Self::with(pool, config(), SecretBox::disabled()).await
+    }
+
+    async fn with(pool: &PgPool, cfg: AppConfig, secrets: SecretBox) -> Self {
         invoker_api::bootstrap::create_admin(pool, &cfg, "admin", None, ADMIN_PW)
             .await
             .expect("bootstrap admin");
         Self {
-            app: invoker_api::router(AppState::new(pool.clone(), cfg, None)),
+            app: invoker_api::router(AppState::new(pool.clone(), cfg, None).with_secrets(secrets)),
             cookie: None,
             csrf: None,
             bearer: None,
@@ -424,6 +428,305 @@ async fn sessions_can_be_seen_and_ended(pool: PgPool) {
         .get("/api/v1/audit-logs?action=auth.sessions_revoke")
         .await;
     assert_eq!(logs["total"], 3);
+}
+
+fn key() -> SecretBox {
+    SecretBox::new(Some(&SecretBox::generate_key().expect("key")), &[]).expect("box")
+}
+
+/// The code the app shows `steps` time steps from now.
+fn totp(secret: &str, steps: i64) -> String {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    invoker_auth::totp::code(secret, now + steps * 30).expect("code")
+}
+
+/// Set two-factor login up; returns the secret and the recovery codes.
+async fn enable_two_factor(c: &Client, password: &str) -> (String, Vec<String>) {
+    let (s, v) = c
+        .post(
+            "/api/v1/auth/two-factor/setup",
+            json!({"password": password}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let secret = v["secret"].as_str().expect("secret").to_owned();
+    assert!(v["uri"].as_str().expect("uri").contains(&secret));
+    assert!(
+        v["qr_path"]
+            .as_str()
+            .expect("qr")
+            .starts_with("M0 0h1v1h-1z")
+    );
+    let (s, v) = c
+        .post(
+            "/api/v1/auth/two-factor/enable",
+            json!({"code": totp(&secret, 0)}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let codes: Vec<String> =
+        serde_json::from_value(v["recovery_codes"].clone()).expect("recovery codes");
+    assert_eq!(codes.len(), 10);
+    (secret, codes)
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn two_factor_login(pool: PgPool) {
+    let mut admin = Client::with(&pool, config(), key()).await;
+    admin.login("admin", ADMIN_PW).await;
+    let mut other = admin.anon();
+    other.login("admin", ADMIN_PW).await;
+    let (_, v) = admin.get("/api/v1/auth/two-factor").await;
+    assert_eq!(
+        (&v["enabled"], &v["available"]),
+        (&json!(false), &json!(true))
+    );
+
+    // Setup needs the password, and a wrong first code changes nothing.
+    let (s, _) = admin
+        .post("/api/v1/auth/two-factor/setup", json!({"password": "nope"}))
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let setup = json!({"password": ADMIN_PW});
+    admin
+        .post("/api/v1/auth/two-factor/setup", setup.clone())
+        .await;
+    let (s, v) = admin
+        .post("/api/v1/auth/two-factor/enable", json!({"code": "abc"}))
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert_eq!(v["error"]["code"], "two_factor_invalid");
+    assert_eq!(other.login("admin", ADMIN_PW).await.0, StatusCode::OK);
+
+    let (secret, codes) = enable_two_factor(&admin, ADMIN_PW).await;
+    assert_eq!(
+        other.get("/api/v1/auth/me").await.0,
+        StatusCode::UNAUTHORIZED,
+        "other sessions end"
+    );
+    let (s, _) = admin.post("/api/v1/auth/two-factor/setup", setup).await;
+    assert_eq!(s, StatusCode::CONFLICT, "an active secret is not replaced");
+    let stored: String = sqlx::query_scalar("SELECT secret FROM user_totp")
+        .fetch_one(&pool)
+        .await
+        .expect("row");
+    assert!(!stored.contains(&secret));
+
+    let login = async |code: Option<&str>| {
+        let (s, v, cookie) = admin
+            .send(
+                "POST",
+                "/api/v1/auth/login",
+                Some(json!({"username": "admin", "password": ADMIN_PW, "code": code})),
+                false,
+            )
+            .await;
+        let code = v["error"]["code"].as_str().unwrap_or_default().to_owned();
+        assert_eq!(s == StatusCode::OK, cookie.is_some());
+        (s, code)
+    };
+    assert_eq!(login(None).await.1, "two_factor_required");
+    assert_eq!(login(Some("12345")).await.1, "two_factor_invalid");
+    // Without the right password, nothing tells that a code is needed.
+    let (_, v) = other.login("admin", "wrong-password").await;
+    assert_eq!(v["error"]["code"], "invalid_credentials");
+
+    // A code works once, also within its 30 seconds.
+    let next = totp(&secret, 1);
+    assert_eq!(login(Some(&next)).await.0, StatusCode::OK);
+    assert_eq!(login(Some(&next)).await.1, "two_factor_invalid");
+    // So does a recovery code, however it is typed.
+    let typed = codes[0].to_lowercase().replace('-', " ");
+    assert_eq!(login(Some(&typed)).await.0, StatusCode::OK);
+    assert_eq!(login(Some(&codes[0])).await.1, "two_factor_invalid");
+    let (_, v) = admin.get("/api/v1/auth/two-factor").await;
+    assert_eq!(
+        (&v["enabled"], &v["recovery_codes_left"]),
+        (&json!(true), &json!(9))
+    );
+
+    // New recovery codes replace the old ones.
+    let both = |code: &str| json!({"password": ADMIN_PW, "code": code});
+    let (s, v) = admin
+        .post("/api/v1/auth/two-factor/recovery-codes", both(&codes[1]))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let fresh = v["recovery_codes"][0].as_str().expect("code").to_owned();
+    assert_eq!(login(Some(&codes[2])).await.1, "two_factor_invalid");
+
+    // Turning it off needs both factors.
+    let (s, _) = admin
+        .post("/api/v1/auth/two-factor/disable", both("000"))
+        .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = admin
+        .post("/api/v1/auth/two-factor/disable", both(&fresh))
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(login(None).await.0, StatusCode::OK);
+
+    let (_, logs) = admin.get("/api/v1/audit-logs?limit=100").await;
+    let text = logs.to_string();
+    for action in ["enable", "recovery_codes", "disable"] {
+        assert!(text.contains(&format!("auth.two_factor_{action}")));
+    }
+    assert!(!text.contains(&secret) && !text.contains(&codes[0]) && !text.contains(&fresh));
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn second_factor_guesses_are_limited_over_all_addresses(pool: PgPool) {
+    let mut admin = Client::with(&pool, config(), key()).await;
+    admin.login("admin", ADMIN_PW).await;
+    let (secret, _) = enable_two_factor(&admin, ADMIN_PW).await;
+    let body = |code: &str| Some(json!({"username": "admin", "password": ADMIN_PW, "code": code}));
+    for _ in 0..3 {
+        // The password alone is right, which must not reset the counter.
+        admin
+            .send("POST", "/api/v1/auth/login", body(""), false)
+            .await;
+        let (s, _, _) = admin
+            .send("POST", "/api/v1/auth/login", body("1"), false)
+            .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+    let (s, _, _) = admin
+        .send("POST", "/api/v1/auth/login", body(&totp(&secret, 1)), false)
+        .await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn two_factor_can_be_required_and_reset(pool: PgPool) {
+    let mut cfg = config();
+    cfg.auth.require_two_factor = true;
+    let mut admin = Client::with(&pool, cfg, key()).await;
+    let (s, me) = admin.login("admin", ADMIN_PW).await;
+    assert_eq!(
+        (s, &me["two_factor_setup_required"]),
+        (StatusCode::OK, &json!(true))
+    );
+    let (s, v) = admin.get("/api/v1/users").await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(v["error"]["code"], "two_factor_setup_required");
+    let (_, codes) = enable_two_factor(&admin, ADMIN_PW).await;
+    assert_eq!(
+        admin.get("/api/v1/auth/me").await.1["two_factor_setup_required"],
+        false
+    );
+    assert_eq!(admin.get("/api/v1/users").await.0, StatusCode::OK);
+    let (s, _) = admin
+        .post(
+            "/api/v1/auth/two-factor/disable",
+            json!({"password": ADMIN_PW, "code": codes[0]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // API tokens belong to programs, which have no authenticator app.
+    let role = admin.role_id("administrator").await;
+    let (_, user) = admin
+        .post(
+            "/api/v1/users",
+            json!({"username": "dave", "password": "Temporary-Pass-991", "role_ids": [role]}),
+        )
+        .await;
+    let dave_id = user["id"].as_str().expect("id").to_owned();
+    let mut dave = admin.anon();
+    dave.login("dave", "Temporary-Pass-991").await;
+    let (_, v) = dave.get("/api/v1/hosts").await;
+    assert_eq!(v["error"]["code"], "password_change_required");
+    let new = "Another-Good-Pass-77";
+    let (s, _) = dave
+        .post(
+            "/api/v1/auth/password",
+            json!({"current_password": "Temporary-Pass-991", "new_password": new}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, v) = dave.get("/api/v1/hosts").await;
+    assert_eq!(v["error"]["code"], "two_factor_setup_required");
+    enable_two_factor(&dave, new).await;
+    let (_, t) = dave
+        .post(
+            "/api/v1/auth/tokens",
+            json!({"name": "ci", "permissions": ["hosts.read"], "expires_in_days": 1}),
+        )
+        .await;
+
+    // Another administrator resets a lost second factor.
+    let uri = format!("/api/v1/users/{dave_id}/two-factor");
+    let reset = async || admin.send("DELETE", &uri, None, true).await.0;
+    assert_eq!(reset().await, StatusCode::NO_CONTENT);
+    assert_eq!(reset().await, StatusCode::CONFLICT);
+    assert_eq!(
+        dave.get("/api/v1/auth/me").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (s, me) = dave.login("dave", new).await;
+    assert_eq!(
+        (s, &me["two_factor_setup_required"]),
+        (StatusCode::OK, &json!(true))
+    );
+    let mut bot = admin.anon();
+    bot.bearer = t["secret"].as_str().map(str::to_owned);
+    assert_eq!(bot.get("/api/v1/hosts").await.0, StatusCode::OK);
+
+    // Your own is not reset without a code; the command line can do it.
+    let own = me_id(&admin).await;
+    let (s, _, _) = admin
+        .send(
+            "DELETE",
+            &format!("/api/v1/users/{own}/two-factor"),
+            None,
+            true,
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    invoker_api::bootstrap::reset_two_factor(&pool, "admin")
+        .await
+        .expect("reset");
+    assert_eq!(
+        admin.get("/api/v1/auth/me").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+async fn me_id(c: &Client) -> String {
+    let (_, me) = c.get("/api/v1/auth/me").await;
+    me["user"]["id"].as_str().expect("id").to_owned()
+}
+
+/// Secrets of authenticator apps move to a new master key with the rest.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn two_factor_secrets_are_rotated(pool: PgPool) {
+    let old = SecretBox::generate_key().expect("key");
+    let new = SecretBox::generate_key().expect("key");
+    let first = SecretBox::new(Some(&old), &[]).expect("box");
+    let mut admin = Client::with(&pool, config(), first).await;
+    admin.login("admin", ADMIN_PW).await;
+    let (secret, _) = enable_two_factor(&admin, ADMIN_PW).await;
+    let both = SecretBox::new(Some(&new), &[old]).expect("box");
+    let id = both.key_id().expect("id").to_owned();
+    let n = invoker_api::bootstrap::rotate_secrets(&pool, &both, &id)
+        .await
+        .expect("rotate");
+    assert_eq!(n, 1);
+    let only_new = SecretBox::new(Some(&new), &[]).expect("box");
+    let app =
+        invoker_api::router(AppState::new(pool.clone(), config(), None).with_secrets(only_new));
+    let client = Client {
+        app,
+        ..admin.anon()
+    };
+    let (s, v, _) = client
+        .send(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"username": "admin", "password": ADMIN_PW, "code": totp(&secret, 1)})),
+            false,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
 }
 
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]

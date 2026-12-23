@@ -47,6 +47,28 @@ pub async fn create_admin(
     Ok(user.id)
 }
 
+/// Turn two-factor login off for a user who lost the app and the recovery
+/// codes, when no other administrator can do it in the dashboard.
+pub async fn reset_two_factor(pool: &PgPool, username: &str) -> anyhow::Result<()> {
+    use invoker_database::repo::{sessions, two_factor};
+    let (user, _) = users::find_for_login(pool, username)
+        .await?
+        .with_context(|| format!("no user named {username}"))?;
+    let mut tx = pool.begin().await?;
+    if !two_factor::remove(&mut tx, user.id).await? {
+        bail!("two-factor login is not on for {username}");
+    }
+    sessions::revoke_all_for_user(&mut *tx, user.id, None).await?;
+    invoker_audit::record(
+        &mut *tx,
+        &Actor::system(),
+        &AuditEvent::new("users.two_factor_reset").target("user", user.id),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Re-encrypt every stored credential that is not sealed with the current
 /// key. Fails without changing anything else if a credential cannot be
 /// opened (its key is missing from `previous_keys`).
@@ -55,7 +77,7 @@ pub async fn rotate_secrets(
     secrets: &invoker_secrets::SecretBox,
     key_id: &str,
 ) -> anyhow::Result<usize> {
-    use invoker_database::repo::{channels, integrations};
+    use invoker_database::repo::{channels, integrations, two_factor};
     let stale = channels::sealed_with_other_key(pool, key_id).await?;
     let mut tx = pool.begin().await?;
     let mut n = 0;
@@ -80,6 +102,18 @@ pub async fn rotate_secrets(
             .seal(&ctx, &plain)
             .map_err(|e| anyhow::anyhow!("integration {id}: {e}"))?;
         if integrations::replace_sealed(&mut *tx, id, &sealed, &resealed).await? {
+            n += 1;
+        }
+    }
+    for (id, sealed) in two_factor::sealed_with_other_key(pool, key_id).await? {
+        let ctx = crate::routes::two_factor::seal_context(id);
+        let plain = secrets
+            .open(&ctx, &sealed)
+            .map_err(|e| anyhow::anyhow!("two-factor login of user {id}: {e}"))?;
+        let resealed = secrets
+            .seal(&ctx, &plain)
+            .map_err(|e| anyhow::anyhow!("two-factor login of user {id}: {e}"))?;
+        if two_factor::replace_sealed(&mut *tx, id, &sealed, &resealed).await? {
             n += 1;
         }
     }
