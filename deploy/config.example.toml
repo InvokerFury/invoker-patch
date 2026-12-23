@@ -60,6 +60,9 @@ stale_after_intervals = 3
 [intel.kev]
 enabled = true
 url = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+# Tried when url fails, as cisa.gov refuses some cloud providers. The default is
+# CISA's own copy on GitHub; "" turns it off.
+# fallback_url = "https://raw.githubusercontent.com/cisagov/kev-data/main/known_exploited_vulnerabilities.json"
 interval_secs = 21600
 
 [intel.epss]

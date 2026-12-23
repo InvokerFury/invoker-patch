@@ -93,8 +93,9 @@ invoker-agent status
 - State lives in `/var/lib/invoker-agent` (mode 0700, files 0600):
   `agent.key`, `agent.crt`, `agent-ca.crt`, `identity.json`, and at most one
   spooled report.
-- Enrolling again requires `--force`. The server recognises the host by
-  machine-id and keeps its history.
+- Enrolling again, for example after the host was revoked, needs a new token
+  and `install-agent.sh --reenroll` (`--force` for `invoker-agent enroll`).
+  The server recognises the host by machine-id and keeps its history.
 
 ## Runtime behaviour
 
@@ -128,10 +129,12 @@ Logging uses `RUST_LOG` (default `info`) and goes to the journal.
 
 ```sh
 systemctl disable --now invoker-agent
-rm -rf /var/lib/invoker-agent /etc/invoker-agent /etc/systemd/system/invoker-agent.service /etc/systemd/system/invoker-agent-exec@.service /usr/local/bin/invoker-agent
+rm -rf /var/lib/invoker-agent /etc/invoker-agent /etc/systemd/system/invoker-agent.service /etc/systemd/system/invoker-agent-exec@.service /etc/systemd/system/invoker-agent-rollback.service /usr/local/bin/invoker-agent
+systemctl daemon-reload
 ```
 
-Then revoke the host in the dashboard.
+Then revoke the host in the dashboard. Do not revoke it when you install the
+agent again: enrolling replaces the old certificate.
 
 ## Self-update
 

@@ -4,6 +4,27 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
+Fixes from the first installation on real servers. No database changes.
+
+### Fixed
+- The command on the Enroll Hosts page also downloads and checks the agent, and
+  passes the private CA of the server. Before, it only worked for hosts that
+  already had the files and trusted the certificate.
+- The CISA KEV catalog could not be loaded from some cloud providers, whose
+  addresses `cisa.gov` refuses. The worker then reads CISA's copy on GitHub.
+- `install-agent.sh` could not enroll a host again, for example after it was
+  revoked, and had replaced the program before it failed. It now stops before
+  changing anything, and `--reenroll` enrolls the host again.
+- "Sync now" and "Reassess" showed "EOF while parsing a value", although the
+  server had queued the work.
+- After a login in another tab every change failed with "CSRF token missing or
+  invalid". The page now continues for the same user, and says so when the
+  browser is signed in as someone else.
+- Signing out from a tab with an old session showed the login page although the
+  browser was still signed in. It now says that nothing was signed out.
+
 ## [0.3.0] - 2026-12-23
 
 Docker Compose installations need the new `docker-compose.yml`, not only the new

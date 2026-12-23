@@ -6,7 +6,7 @@ use leptos::task::spawn_local;
 use leptos_router::hooks::{use_location, use_navigate};
 
 use super::icon::{BrandMark, Icon};
-use super::overlay::{Menu, use_toasts};
+use super::overlay::{Menu, Toasts, use_toasts};
 use super::ui::{EmptyState, ago, error_box, humanize, thousands};
 use crate::app::{Session, use_session};
 use crate::live::{self, Live, every, use_live};
@@ -252,10 +252,12 @@ pub fn Shell(children: Children) -> impl IntoView {
     }
 }
 
-fn sign_out(session: Session) {
+fn sign_out(session: Session, toasts: Toasts) {
     spawn_local(async move {
-        let _ = api::send::<(), ()>("POST", "/auth/logout", None).await;
-        session.set(None);
+        match api::send::<(), ()>("POST", "/auth/logout", None).await {
+            Err(e) if e.status != 401 => toasts.error(format!("Not signed out. {e}")),
+            _ => session.set(None),
+        }
     });
 }
 
@@ -297,6 +299,7 @@ fn initials(name: &str) -> String {
 
 #[component]
 fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
+    let toasts = use_toasts();
     let session = use_session();
     let data = use_shell();
     let path = use_location().pathname;
@@ -373,7 +376,7 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
                 <span class="who"><strong>{move || display_name(session)}</strong>
                     <span class="muted small">{move || role_text(session)}</span></span>
                 <button type="button" class="icon-btn" aria-label="Sign out" title="Sign out"
-                    on:click=move |_| sign_out(session)><Icon name="logout"/></button>
+                    on:click=move |_| sign_out(session, toasts)><Icon name="logout"/></button>
             </div>
         </aside>
     }
@@ -569,6 +572,7 @@ fn NotificationDropdown() -> impl IntoView {
 
 #[component]
 fn UserMenu() -> impl IntoView {
+    let toasts = use_toasts();
     let session = use_session();
     view! {
         <Menu label=Signal::derive(|| "User menu".to_owned()) button_class="user-btn"
@@ -585,7 +589,7 @@ fn UserMenu() -> impl IntoView {
             <a class="menu-item" href="/account"><Icon name="user"/>"My account"</a>
             <a class="menu-item" href="/settings"><Icon name="settings"/>"Settings"</a>
             <div class="menu-sep"></div>
-            <button type="button" class="menu-item danger" on:click=move |_| sign_out(session)><Icon name="logout"/>"Sign out"</button>
+            <button type="button" class="menu-item danger" on:click=move |_| sign_out(session, toasts)><Icon name="logout"/>"Sign out"</button>
         </Menu>
     }
 }

@@ -23,7 +23,7 @@ impl Session {
     }
 
     pub fn set(&self, me: Option<Me>) {
-        api::set_csrf(me.as_ref().and_then(|m| m.csrf_token.clone()));
+        api::set_session(me.as_ref());
         self.0.set(me);
     }
 }
