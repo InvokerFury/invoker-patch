@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Fixed
+- The CISA KEV catalog could not be loaded from some cloud providers, whose
+  addresses `cisa.gov` refuses. The worker then reads CISA's copy on GitHub.
+
 ## [0.3.0] - 2026-12-23
 
 Docker Compose installations need the new `docker-compose.yml`, not only the new

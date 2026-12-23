@@ -80,6 +80,7 @@ async fn setup(pool: &PgPool, provider: Provider, first: Reply) -> (Syncer, Feed
     };
     let feed = Feed {
         provider,
+        fallback_url: None,
         url,
         enabled: true,
         interval_secs: 3600,
@@ -242,6 +243,56 @@ async fn failures_keep_last_known_good_data(pool: PgPool) {
     let s = source(&pool, Provider::Kev).await;
     assert_eq!((s.status.as_str(), s.consecutive_failures), ("ok", 0));
     assert_eq!(s.last_error, None);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_refused_feed_is_read_from_its_fallback(pool: PgPool) {
+    let (syncer, mut feed, main) = setup(
+        &pool,
+        Provider::Kev,
+        reply(StatusCode::FORBIDDEN, "Access Denied"),
+    )
+    .await;
+    let mut copy = reply(
+        StatusCode::OK,
+        kev_catalog("2026.12.22", &[("CVE-2025-0001", "Unknown")]),
+    );
+    copy.etag = Some("\"copy\"");
+    let copy = Arc::new(Mutex::new(copy));
+    feed.fallback_url = Some(serve(copy.clone()).await);
+
+    let out = syncer.run_now(&feed).await.expect("fallback");
+    assert_eq!(out.data_version.as_deref(), Some("2026.12.22"));
+    assert_eq!(out.cursor["http"], json!({}), "no validators of the copy");
+    assert_eq!(source(&pool, Provider::Kev).await.status, "ok");
+
+    // A copy that lags behind does not take entries away again.
+    *copy.lock().expect("lock") = reply(
+        StatusCode::OK,
+        kev_catalog("2026.12.21", &[("CVE-2024-0009", "Unknown")]),
+    );
+    let out = syncer.run_now(&feed).await.expect("older copy");
+    assert_eq!(out.detail["older_version"], "2026.12.21");
+    assert_eq!(out.data_version.as_deref(), Some("2026.12.22"));
+    assert_eq!(history(&pool, "CVE-2025-0001").await.len(), 1);
+
+    // Both refuse: the error names both, and the data stays.
+    *copy.lock().expect("lock") = reply(StatusCode::NOT_FOUND, "");
+    let err = syncer.run_now(&feed).await.expect_err("both fail");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("HTTP 403") && msg.contains("HTTP 404"),
+        "{msg}"
+    );
+    assert_eq!(cves::kev_count(&pool).await.expect("count"), 1);
+
+    // The main address is preferred as soon as it answers.
+    *main.lock().expect("lock") = reply(
+        StatusCode::OK,
+        kev_catalog("2026.12.23", &[("CVE-2025-0001", "Known")]),
+    );
+    let out = syncer.run_now(&feed).await.expect("main again");
+    assert_eq!(out.data_version.as_deref(), Some("2026.12.23"));
 }
 
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
@@ -430,6 +481,7 @@ async fn nvd_setup(pool: &PgPool, server: NvdServer) -> (Syncer, Feed, NvdShared
     };
     let feed = Feed {
         provider: Provider::Nvd,
+        fallback_url: None,
         url,
         enabled: true,
         interval_secs: 3600,
@@ -678,6 +730,7 @@ async fn osv_full_load_then_incremental_changes(pool: PgPool) {
     };
     let feed = Feed {
         provider: Provider::Osv(Ecosystem::Alma),
+        fallback_url: None,
         url: base,
         enabled: true,
         interval_secs: 3600,
@@ -859,6 +912,7 @@ async fn oracle_elsa_sync_merges_releases_and_keeps_good_data(pool: PgPool) {
     };
     let feed = Feed {
         provider: Provider::OracleElsa,
+        fallback_url: None,
         url: format!("{base}/oval"),
         enabled: true,
         interval_secs: 3600,
