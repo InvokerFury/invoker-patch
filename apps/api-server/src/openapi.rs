@@ -18,7 +18,7 @@ use crate::routes;
         routes::events::stream,
         routes::roles::permissions, routes::roles::list, routes::roles::get, routes::roles::create,
         routes::roles::update, routes::roles::delete,
-        routes::audit::list,
+        routes::audit::list, routes::audit::export,
         routes::hosts::summary, routes::hosts::list, routes::hosts::get, routes::hosts::packages, routes::hosts::updates,
         routes::hosts::package_changes, routes::hosts::repositories, routes::hosts::services, routes::hosts::revoke,
         routes::hosts::create_token, routes::hosts::list_tokens, routes::hosts::revoke_token,

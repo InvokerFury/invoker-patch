@@ -192,7 +192,15 @@ pub async fn list(
     f: &AuditFilter,
     page: PageRequest,
 ) -> DbResult<Page<AuditRecord>> {
-    let page = page.clamped();
+    query(pool, f, page.clamped()).await
+}
+
+/// Records for an export: the filters and order of [`list`], up to `limit`.
+pub async fn export(pool: &PgPool, f: &AuditFilter, limit: i64) -> DbResult<Page<AuditRecord>> {
+    query(pool, f, PageRequest { limit, offset: 0 }).await
+}
+
+async fn query(pool: &PgPool, f: &AuditFilter, page: PageRequest) -> DbResult<Page<AuditRecord>> {
     let action_prefix = f.action.as_deref().filter(|a| a.ends_with('.')).map(|a| {
         let escaped: String = a
             .chars()

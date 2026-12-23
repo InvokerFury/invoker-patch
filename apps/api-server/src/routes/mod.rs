@@ -43,6 +43,7 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/permissions", get(roles::permissions))
         .route("/audit-logs", get(audit::list))
+        .route("/audit-logs/export", get(audit::export))
         .route("/events", get(events::stream))
         .route("/intel/sources", get(intel::sources))
         .route("/intel/sources/{provider}/sync", post(intel::request_sync))
