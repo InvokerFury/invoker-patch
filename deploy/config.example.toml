@@ -24,6 +24,8 @@ cookie_secure = true
 login_max_attempts = 5
 login_window_secs = 900
 password_min_length = 12
+# Every user must set up two-factor login before using the dashboard.
+require_two_factor = false
 
 [agent]
 # Enable enrollment and the mTLS agent listener.

@@ -10,6 +10,7 @@ pub struct User {
     pub display_name: Option<String>,
     pub is_active: bool,
     pub must_change_password: bool,
+    pub two_factor_enabled: bool,
     pub last_login_at: Option<String>,
     pub created_at: String,
 }
@@ -20,12 +21,33 @@ pub struct Me {
     pub roles: Vec<String>,
     pub permissions: Vec<String>,
     pub csrf_token: Option<String>,
+    pub two_factor_setup_required: bool,
 }
 
 impl Me {
     pub fn can(&self, permission: &str) -> bool {
         self.permissions.iter().any(|p| p == permission)
     }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TwoFactorStatus {
+    pub enabled: bool,
+    pub required: bool,
+    pub available: bool,
+    pub recovery_codes_left: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TwoFactorSetup {
+    pub secret: String,
+    pub qr_size: i32,
+    pub qr_path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RecoveryCodes {
+    pub recovery_codes: Vec<String>,
 }
 
 /// A browser session of the signed-in user.
@@ -113,6 +135,8 @@ pub struct Health {
 pub struct LoginRequest<'a> {
     pub username: &'a str,
     pub password: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

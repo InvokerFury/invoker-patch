@@ -16,5 +16,6 @@ pub mod reports;
 pub mod roles;
 pub mod rules;
 pub mod sessions;
+pub mod two_factor;
 pub mod users;
 pub mod vulns;

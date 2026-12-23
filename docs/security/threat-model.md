@@ -38,6 +38,7 @@ the ability to change packages on every managed server.
 | Metrics scraping by outsiders | Optional bearer token on `/metrics` (`server.metrics_token`), constant-time compare | `metrics_token_is_enforced_when_set` |
 | Tampered release artifact or image | Keyless Sigstore signatures, SLSA provenance and SBOM per release; draft release reviewed before publishing | `docs/deployment/releases.md` (verification steps) |
 | Loss of signing or sealing keys in a disaster | Backup includes agent PKI and secrets key file, mode 0600, restore refuses foreign paths and overwrites | DR drill in `docs/operations/disaster-recovery.md` |
+| Stolen password | Two-factor login (TOTP, RFC 6238): each code works once, wrong codes are limited per user over all addresses, secrets sealed with the master key, recovery codes stored as hashes | `two_factor_login`, `second_factor_guesses_are_limited_over_all_addresses` |
 | Forced weak first password | Temporary passwords set `must_change_password`; API blocks other routes until changed | `user_lifecycle_with_forced_password_change` |
 | Arbitrary command execution through a patch job | Closed set of typed operations; package and advisory names validated by type; arguments passed without a shell | `agent-protocol` and agent unit tests |
 | Forged, replayed or misdirected job | Ed25519 signature pinned at enrollment, addressed to one agent, expiry and replay check | agent job tests |
@@ -48,7 +49,7 @@ the ability to change packages on every managed server.
 
 ## Known gaps (tracked)
 - Rate limiter state is per process; multiple replicas multiply the limit.
-- No MFA or OIDC yet.
+- No single sign-on (OIDC) yet. Two-factor login is optional unless `auth.require_two_factor` is set.
 - `/metrics` is open unless `server.metrics_token` is set; restrict it at the proxy otherwise.
 - Request bodies are parsed before the permission check, so a user without the permission can get 400/422
   instead of 403 for a malformed body. Nothing is read or changed; the suite accepts this only for writes.

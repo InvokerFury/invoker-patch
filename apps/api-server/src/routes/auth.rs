@@ -13,13 +13,20 @@ use serde::{Deserialize, Serialize};
 use time::Duration;
 
 use crate::error::{ApiError, ApiResult};
-use crate::principal::{AuthMethod, Principal, RequestContext, SESSION_COOKIE};
+use crate::principal::{
+    AuthMethod, Principal, RequestContext, SESSION_COOKIE, needs_two_factor_setup,
+};
+use crate::routes::two_factor;
 use crate::state::AppState;
 
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct LoginRequest {
     pub username: String,
     pub password: String,
+    /// Authenticator or recovery code. Needed when the answer to a login
+    /// without it is `two_factor_required`.
+    #[serde(default)]
+    pub code: Option<String>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -29,6 +36,9 @@ pub struct MeResponse {
     pub permissions: Vec<Permission>,
     /// Present for cookie sessions. Send it as `X-CSRF-Token` on POST/PUT/PATCH/DELETE.
     pub csrf_token: Option<String>,
+    /// The server requires two-factor login and this account has none yet;
+    /// until it is set up, only the setup is available.
+    pub two_factor_setup_required: bool,
 }
 
 async fn me_response(
@@ -36,6 +46,7 @@ async fn me_response(
     user: users::User,
     perms: &PermissionSet,
     csrf: Option<String>,
+    two_factor_setup_required: bool,
 ) -> ApiResult<MeResponse> {
     let roles = users::role_names(&state.pool, user.id).await?;
     Ok(MeResponse {
@@ -43,6 +54,7 @@ async fn me_response(
         roles,
         permissions: perms.iter().collect(),
         csrf_token: csrf,
+        two_factor_setup_required,
     })
 }
 
@@ -103,6 +115,32 @@ pub async fn login(
         .await;
         return Err(ApiError::InvalidCredentials);
     };
+    let second_factor = if user.two_factor_enabled {
+        let code = req.code.as_deref().map(str::trim).unwrap_or_default();
+        if code.is_empty() {
+            metrics::counter!(names::LOGIN_ATTEMPTS_TOTAL, "outcome" => "second_factor")
+                .increment(1);
+            return Err(ApiError::TwoFactorRequired);
+        }
+        match two_factor::check_code(&state, user.id, code).await {
+            Ok(used) => Some(used),
+            Err(e) => {
+                state.ip_limiter.fail(&ip_key);
+                metrics::counter!(names::LOGIN_ATTEMPTS_TOTAL, "outcome" => "failure").increment(1);
+                invoker_audit::record_detached(
+                    &state.pool,
+                    &ctx.anonymous_actor(Some(username.clone())),
+                    &AuditEvent::new("auth.login")
+                        .outcome(Outcome::Failure)
+                        .details(serde_json::json!({ "reason": e.code() })),
+                )
+                .await;
+                return Err(e);
+            }
+        }
+    } else {
+        None
+    };
     state.login_limiter.reset(&user_key);
 
     if password::needs_rehash(&stored_hash) {
@@ -112,6 +150,18 @@ pub async fn login(
         }
     }
 
+    let (jar, body) = start_session(&state, &ctx, jar, user, second_factor).await?;
+    Ok((jar, Json(body)))
+}
+
+/// Create the session of a user whose identity has been proven.
+async fn start_session(
+    state: &AppState,
+    ctx: &RequestContext,
+    jar: CookieJar,
+    user: users::User,
+    second_factor: Option<&'static str>,
+) -> ApiResult<(CookieJar, MeResponse)> {
     let session_tok =
         token::generate(TokenKind::Session).map_err(|e| ApiError::Internal(e.into()))?;
     let csrf = token::generate(TokenKind::Csrf).map_err(|e| ApiError::Internal(e.into()))?;
@@ -136,7 +186,9 @@ pub async fn login(
     invoker_audit::record(
         &mut *tx,
         &actor,
-        &AuditEvent::new("auth.login").target("session", session_id),
+        &AuditEvent::new("auth.login")
+            .target("session", session_id)
+            .details(serde_json::json!({ "second_factor": second_factor })),
     )
     .await?;
     tx.commit().await?;
@@ -150,8 +202,9 @@ pub async fn login(
         .max_age(absolute)
         .build();
     let perms = PermissionSet::from_codes(users::permission_codes(&state.pool, user.id).await?);
-    let body = me_response(&state, user, &perms, Some(csrf.plaintext)).await?;
-    Ok((jar.add(cookie), Json(body)))
+    let setup = state.cfg.auth.require_two_factor && !user.two_factor_enabled;
+    let body = me_response(state, user, &perms, Some(csrf.plaintext), setup).await?;
+    Ok((jar.add(cookie), body))
 }
 
 /// End the current session.
@@ -187,9 +240,41 @@ pub async fn me(
         AuthMethod::Session { csrf_token, .. } => Some(csrf_token.clone()),
         AuthMethod::ApiToken { .. } => None,
     };
+    let setup = needs_two_factor_setup(&state, &principal);
     Ok(Json(
-        me_response(&state, principal.user, &principal.permissions, csrf).await?,
+        me_response(&state, principal.user, &principal.permissions, csrf, setup).await?,
     ))
+}
+
+/// Ask for the password again before a sensitive change to the own account.
+/// Failures are limited and audited as `action`.
+pub async fn confirm_password(
+    state: &AppState,
+    principal: &Principal,
+    given: &str,
+    action: &'static str,
+) -> ApiResult<()> {
+    let key = format!("pw:{}", principal.user.id);
+    if let Err(wait) = state.login_limiter.check(&key) {
+        return Err(ApiError::RateLimited(wait.as_secs().max(1)));
+    }
+    let current_hash = users::password_hash(&state.pool, principal.user.id).await?;
+    let given = given.to_owned();
+    let ok = tokio::task::spawn_blocking(move || password::verify(&given, &current_hash))
+        .await
+        .map_err(|e| ApiError::Internal(e.into()))?;
+    if !ok {
+        state.login_limiter.fail(&key);
+        invoker_audit::record_detached(
+            &state.pool,
+            &principal.actor(),
+            &AuditEvent::new(action).outcome(Outcome::Failure),
+        )
+        .await;
+        return Err(ApiError::InvalidCredentials);
+    }
+    state.login_limiter.reset(&key);
+    Ok(())
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -209,25 +294,13 @@ pub async fn change_password(
     if principal.session_id().is_none() {
         return Err(ApiError::Forbidden("interactive session".into()));
     }
-    let key = format!("pw:{}", principal.user.id);
-    if let Err(wait) = state.login_limiter.check(&key) {
-        return Err(ApiError::RateLimited(wait.as_secs().max(1)));
-    }
-    let current_hash = users::password_hash(&state.pool, principal.user.id).await?;
-    let cur = req.current_password.clone();
-    let ok = tokio::task::spawn_blocking(move || password::verify(&cur, &current_hash))
-        .await
-        .map_err(|e| ApiError::Internal(e.into()))?;
-    if !ok {
-        state.login_limiter.fail(&key);
-        invoker_audit::record_detached(
-            &state.pool,
-            &principal.actor(),
-            &AuditEvent::new("auth.password_change").outcome(Outcome::Failure),
-        )
-        .await;
-        return Err(ApiError::InvalidCredentials);
-    }
+    confirm_password(
+        &state,
+        &principal,
+        &req.current_password,
+        "auth.password_change",
+    )
+    .await?;
     if req.new_password == req.current_password {
         return Err(ApiError::validation(
             "new password must differ from the current password",
@@ -254,6 +327,5 @@ pub async fn change_password(
     )
     .await?;
     tx.commit().await?;
-    state.login_limiter.reset(&key);
     Ok(StatusCode::NO_CONTENT)
 }

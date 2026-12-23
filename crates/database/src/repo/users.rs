@@ -17,6 +17,7 @@ pub struct User {
     pub display_name: Option<String>,
     pub is_active: bool,
     pub must_change_password: bool,
+    pub two_factor_enabled: bool,
     #[serde(with = "time::serde::rfc3339::option")]
     pub last_login_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
@@ -26,7 +27,9 @@ pub struct User {
 }
 
 const USER_COLS: &str = "id, username, email, display_name, is_active, must_change_password, \
-                         last_login_at, created_at, updated_at";
+                         last_login_at, created_at, updated_at, \
+                         EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = users.id \
+                                 AND t.confirmed_at IS NOT NULL) AS two_factor_enabled";
 
 #[derive(Debug)]
 pub struct NewUser<'a> {

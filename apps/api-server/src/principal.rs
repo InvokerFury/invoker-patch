@@ -150,6 +150,19 @@ const PASSWORD_CHANGE_ALLOWED: &[&str] = &[
     "/api/v1/auth/logout",
 ];
 
+/// Paths a user who must still set up two-factor login may reach.
+const TWO_FACTOR_SETUP_ALLOWED: &[&str] = &[
+    "/api/v1/auth/two-factor",
+    "/api/v1/auth/two-factor/setup",
+    "/api/v1/auth/two-factor/enable",
+];
+
+/// Whether a session is held back until its user has set up two-factor
+/// login. API tokens are for programs and are not affected.
+pub fn needs_two_factor_setup(state: &AppState, p: &Principal) -> bool {
+    state.cfg.auth.require_two_factor && !p.user.two_factor_enabled && p.session_id().is_some()
+}
+
 impl FromRequestParts<AppState> for Principal {
     type Rejection = ApiError;
 
@@ -196,6 +209,12 @@ impl FromRequestParts<AppState> for Principal {
         if principal.user.must_change_password && !PASSWORD_CHANGE_ALLOWED.contains(&path.as_str())
         {
             return Err(ApiError::PasswordChangeRequired);
+        }
+        if needs_two_factor_setup(state, &principal)
+            && !PASSWORD_CHANGE_ALLOWED.contains(&path.as_str())
+            && !TWO_FACTOR_SETUP_ALLOWED.contains(&path.as_str())
+        {
+            return Err(ApiError::TwoFactorSetupRequired);
         }
         parts.extensions.insert(principal.clone());
         Ok(principal)

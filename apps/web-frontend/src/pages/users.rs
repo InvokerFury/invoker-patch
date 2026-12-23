@@ -22,6 +22,7 @@ pub fn UsersPage() -> impl IntoView {
     let adding = RwSignal::new(false);
     let confirming = RwSignal::new(false);
     let signing_out = RwSignal::new(false);
+    let resetting_2fa = RwSignal::new(false);
     let target = RwSignal::new(None::<User>);
 
     let users = LocalResource::new(move || {
@@ -86,6 +87,17 @@ pub fn UsersPage() -> impl IntoView {
             }
         });
     };
+    let reset_2fa = move |u: User| {
+        spawn_local(async move {
+            match api::delete(&format!("/users/{}/two-factor", u.id)).await {
+                Ok(()) => {
+                    toasts.ok(format!("Two-factor login of {} is off.", u.username));
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => toasts.error(e.message),
+            }
+        });
+    };
     let total = Signal::derive(move || users.get().and_then(Result::ok).map_or(0, |p| p.total));
 
     view! {
@@ -116,10 +128,15 @@ pub fn UsersPage() -> impl IntoView {
                             <td>{if row.roles.is_empty() { view! { <span class="muted">"No role"</span> }.into_any() }
                                 else { row.roles.iter().map(|r| view! { <span class="tag">{humanize(r)}</span>" " }).collect_view().into_any() }}</td>
                             <td>{if active { badge("badge ok", "Active") } else { badge("badge bad", "Disabled") }}
-                                {u.must_change_password.then(|| view! { " "{badge("badge warn", "Password change due")} })}</td>
+                                {u.must_change_password.then(|| view! { " "{badge("badge warn", "Password change due")} })}
+                                {u.two_factor_enabled.then(|| view! { " "{badge("badge ok", "2FA")} })}</td>
                             <td>{ago(u.last_login_at.as_deref())}</td>
                             <td class="muted hide-md">{ago(Some(&u.created_at))}</td>
                             <td class="right nowrap"><Show when=move || session.can("users.write")>
+                                {u.two_factor_enabled.then(|| view! {
+                                    <button type="button" class="ghost small" title="For a user who lost the authenticator app"
+                                        on:click=move |_| { target.set(Some(u2.get_value())); resetting_2fa.set(true); }>"Reset 2FA"</button>" "
+                                })}
                                 {active.then(|| view! {
                                     <button type="button" class="ghost small" title="End every browser session of this user"
                                         on:click=move |_| { target.set(Some(u2.get_value())); signing_out.set(true); }>"Sign out"</button>" "
@@ -140,6 +157,10 @@ pub fn UsersPage() -> impl IntoView {
         <ConfirmDialog open=signing_out title="Sign this user out?" confirm="Sign out everywhere" danger=true
             on_confirm=move |()| if let Some(u) = target.get_untracked() { sign_out(u) }>
             <p>{move || target.get().map(|u| u.username)}" must sign in again in every browser. The account stays active and its API tokens keep working."</p>
+        </ConfirmDialog>
+        <ConfirmDialog open=resetting_2fa title="Reset two-factor login?" confirm="Reset" danger=true
+            on_confirm=move |()| if let Some(u) = target.get_untracked() { reset_2fa(u) }>
+            <p>"Only do this when you are sure that "{move || target.get().map(|u| u.username)}" lost the authenticator app and the recovery codes. Until it is set up again, the password alone is enough to sign in."</p>
         </ConfirmDialog>
         <DetailPanel open=adding title="Add user">
             <CreateUser roles=roles on_created=move |name: String| {

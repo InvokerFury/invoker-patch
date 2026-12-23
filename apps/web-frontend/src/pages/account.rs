@@ -8,6 +8,7 @@ use crate::components::{
     BrandMark, ConfirmDialog, DataTable, Icon, PageHeader, ago, badge, humanize, table_rows,
     use_toasts,
 };
+use crate::pages::two_factor;
 use crate::types::{ActiveSession, ApiToken, CreatedToken, Me};
 
 #[component]
@@ -249,6 +250,7 @@ pub fn AccountPage() -> impl IntoView {
                 <PasswordForm on_done=move |_| toasts.ok("Password changed. Your other sessions were signed out.")/>
             </section>
         </div>
+        <two_factor::TwoFactorCard/>
         <Sessions/>
         <section class="card">
             <div class="card-head"><h2><Icon name="key"/>"New API token"</h2></div>

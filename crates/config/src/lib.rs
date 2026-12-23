@@ -125,6 +125,9 @@ pub struct AuthConfig {
     pub login_max_attempts: u32,
     pub login_window_secs: u64,
     pub password_min_length: usize,
+    /// Users must set up two-factor login before they can use the dashboard.
+    /// API tokens are not affected.
+    pub require_two_factor: bool,
 }
 
 impl Default for AuthConfig {
@@ -136,6 +139,7 @@ impl Default for AuthConfig {
             login_max_attempts: 5,
             login_window_secs: 900,
             password_min_length: 12,
+            require_two_factor: false,
         }
     }
 }

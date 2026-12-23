@@ -22,6 +22,7 @@ pub mod reports;
 pub mod roles;
 pub mod sessions;
 pub mod tokens;
+pub mod two_factor;
 pub mod users;
 pub mod vulns;
 
@@ -33,6 +34,18 @@ pub fn api_v1() -> Router<AppState> {
         .route("/auth/password", post(auth::change_password))
         .route("/auth/tokens", get(tokens::list).post(tokens::create))
         .route("/auth/tokens/{id}", axum::routing::delete(tokens::revoke))
+        .route("/auth/two-factor", get(two_factor::status))
+        .route("/auth/two-factor/setup", post(two_factor::setup))
+        .route("/auth/two-factor/enable", post(two_factor::enable))
+        .route(
+            "/auth/two-factor/recovery-codes",
+            post(two_factor::recovery_codes),
+        )
+        .route("/auth/two-factor/disable", post(two_factor::disable))
+        .route(
+            "/users/{id}/two-factor",
+            axum::routing::delete(two_factor::reset_user),
+        )
         .route("/auth/sessions", get(sessions::list))
         .route(
             "/auth/sessions/{id}",

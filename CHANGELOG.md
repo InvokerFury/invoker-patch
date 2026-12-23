@@ -6,6 +6,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ### Added
 - Findings say when a released fix is not in the repositories of the host yet.
+- Two-factor login with an authenticator app (TOTP) and recovery codes, set up
+  under *My account*. `auth.require_two_factor` makes it mandatory;
+  administrators can reset it, also with `invoker-api reset-two-factor`.
 - *My account* lists your active sessions and ends them; administrators can sign
   a user out everywhere on the Users page.
 - The audit log can be filtered by date and exported as CSV. Exports are audited.
