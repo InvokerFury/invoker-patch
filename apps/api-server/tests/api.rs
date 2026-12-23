@@ -728,6 +728,40 @@ async fn vulnerability_endpoints(pool: PgPool) {
     assert_eq!(v["severity"], "high");
     assert!(v["first_detected_at"].is_string());
     assert_eq!(v["evidence"][0]["advisory_id"], "RLSA-2024:1");
+    // The host has not reported its repositories: do not guess.
+    assert!(v["fix_in_repositories"].is_null());
+    assert!(v.get("offered_version").is_none());
+    sqlx::query(
+        "UPDATE agents SET updates_state = 'ok', updates_refreshed_at = now() WHERE id = $1",
+    )
+    .bind(agent)
+    .execute(&pool)
+    .await
+    .expect("repositories read");
+    // Nothing offered, an update older than the fix, and the fix itself.
+    for (offered, expected) in [
+        (None, false),
+        (Some("1:3.0.7-28.el9"), false),
+        (Some("1:3.0.7-28.el9_4"), true),
+    ] {
+        if let Some(version) = offered {
+            sqlx::query(
+                "INSERT INTO package_updates (agent_id, name, arch, version) VALUES ($1, 'openssl-libs', 'x86_64', $2) \
+                 ON CONFLICT (agent_id, name, arch) DO UPDATE SET version = EXCLUDED.version",
+            )
+            .bind(agent)
+            .bind(version)
+            .execute(&pool)
+            .await
+            .expect("offered update");
+        }
+        let (_, page) = c
+            .get(&format!("/api/v1/hosts/{agent}/vulnerabilities"))
+            .await;
+        let v = &page["items"][0];
+        assert_eq!(v["fix_in_repositories"], expected, "{offered:?}");
+        assert!(v["repositories_refreshed_at"].is_string());
+    }
     let (_, page) = c
         .get(&format!(
             "/api/v1/hosts/{agent}/vulnerabilities?status=resolved"

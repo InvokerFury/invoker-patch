@@ -325,6 +325,9 @@ fn NewJobForm() -> impl IntoView {
                         prop:value=move || items.get() on:input=move |e| items.set(event_target_value(&e))></textarea>
                 </label>
             </Show>
+            <Show when=move || kind.get() == "security">
+                <p class="muted small">"Installs what the repositories of the host mark as security updates. A mirror can offer a fix before it is marked; choose \"Fix specific CVEs\" for those."</p>
+            </Show>
             <Show when=move || kind.get() == "remove">
                 <p class="notice warn">"Packages that depend on these are removed too; the plan lists every one. Hosts refuse to remove kernels and packages they need to boot, be reached or be managed. Configuration files stay on Debian and Ubuntu."</p>
             </Show>

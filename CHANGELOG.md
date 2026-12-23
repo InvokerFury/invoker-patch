@@ -4,6 +4,14 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- Findings say when a released fix is not in the repositories of the host yet.
+
+### Fixed
+- A dry-run on RHEL-family hosts could answer "nothing to change" for a released
+  fix, because it used a cached package list. It now downloads the current list
+  first, as on Debian and Ubuntu. Needs the new agent.
+
 ## [0.3.1] - 2026-12-23
 
 Fixes from the first installation on real servers. No database changes.
