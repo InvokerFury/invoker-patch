@@ -171,7 +171,7 @@ konfigurasi nginx di `/etc/nginx/conf.d/invoker-patch.conf`.
 3. Di host:
 
    ```bash
-   V=0.3.0
+   V=0.3.1
    AGENT=invoker-agent-$V-$(uname -m)-linux-musl
    BASE=https://github.com/InvokerFury/invoker-patch/releases/download/v$V
    curl -fLO $BASE/$AGENT -fLO $BASE/invoker-deploy-$V.tar.gz -fLO $BASE/SHA256SUMS

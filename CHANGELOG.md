@@ -4,6 +4,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
+Fixes from the first installation on real servers. No database changes.
+
 ### Fixed
 - The command on the Enroll Hosts page also downloads and checks the agent, and
   passes the private CA of the server. Before, it only worked for hosts that
