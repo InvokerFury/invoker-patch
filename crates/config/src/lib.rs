@@ -223,8 +223,29 @@ pub struct FeedConfig {
     pub enabled: bool,
     /// HTTPS URL of the feed. Point it at an internal mirror for air-gapped sites.
     pub url: String,
+    /// Tried when `url` fails. Unset uses the official copy, if there is one
+    /// and `url` is the standard address. Empty turns it off.
+    pub fallback_url: Option<String>,
     /// Seconds between successful synchronisations.
     pub interval_secs: u32,
+}
+
+/// CISA's KEV catalog, and the copy CISA publishes on GitHub. `cisa.gov`
+/// refuses the addresses of some cloud providers.
+const KEV_URL: &str =
+    "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
+const KEV_FALLBACK_URL: &str =
+    "https://raw.githubusercontent.com/cisagov/kev-data/main/known_exploited_vulnerabilities.json";
+
+impl FeedConfig {
+    /// The address to try when `url` fails.
+    pub fn fallback(&self) -> Option<&str> {
+        match self.fallback_url.as_deref() {
+            Some("") => None,
+            Some(url) => Some(url),
+            None => (self.url == KEV_URL).then_some(KEV_FALLBACK_URL),
+        }
+    }
 }
 
 impl Default for FeedConfig {
@@ -232,6 +253,7 @@ impl Default for FeedConfig {
         Self {
             enabled: true,
             url: String::new(),
+            fallback_url: None,
             interval_secs: 86_400,
         }
     }
@@ -366,7 +388,7 @@ impl Default for IntelConfig {
             max_attempts: 4,
             stale_after_intervals: 3,
             kev: FeedConfig {
-                url: "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json".into(),
+                url: KEV_URL.into(),
                 interval_secs: 6 * 3600,
                 ..FeedConfig::default()
             },
@@ -814,11 +836,19 @@ impl AppConfig {
                     "intel.{name}.url must be an https:// URL"
                 )));
             }
+            if feed.enabled && feed.fallback().is_some_and(|u| !u.starts_with("https://")) {
+                return Err(ConfigError::Invalid(format!(
+                    "intel.{name}.fallback_url must be an https:// URL"
+                )));
+            }
             if feed.interval_secs < 300 {
                 return Err(ConfigError::Invalid(format!(
                     "intel.{name}.interval_secs must be at least 300"
                 )));
             }
+        }
+        if self.intel.oracle.fallback().is_some() {
+            return invalid("intel.oracle.fallback_url is not supported");
         }
         let nvd = &self.intel.nvd;
         if nvd.enabled && !nvd.url.starts_with("https://") {
@@ -936,6 +966,20 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.database.url = "postgres://x/y".into();
         assert!(cfg.validate().is_ok());
+        assert_eq!(cfg.intel.kev.fallback(), Some(KEV_FALLBACK_URL));
+        assert_eq!(cfg.intel.epss.fallback(), None);
+        cfg.intel.kev.fallback_url = Some("http://mirror.local/kev.json".into());
+        assert!(cfg.validate().is_err());
+        cfg.intel.kev.fallback_url = Some(String::new());
+        assert_eq!(cfg.intel.kev.fallback(), None);
+        assert!(cfg.validate().is_ok());
+        cfg.intel.kev.fallback_url = None;
+        cfg.intel.kev.url = "https://mirror.local/kev.json".into();
+        assert_eq!(
+            cfg.intel.kev.fallback(),
+            None,
+            "an own mirror stays the only source"
+        );
         cfg.intel.kev.url = "http://mirror.local/kev.json".into();
         assert!(cfg.validate().is_err());
         cfg.intel.kev.enabled = false;

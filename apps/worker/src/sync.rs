@@ -19,6 +19,8 @@ use tokio::sync::watch;
 pub struct Feed {
     pub provider: Provider,
     pub url: String,
+    /// Tried when `url` fails (KEV and EPSS).
+    pub fallback_url: Option<String>,
     pub enabled: bool,
     pub interval_secs: u32,
 }
@@ -49,6 +51,7 @@ impl Feed {
         let osv_feeds = Ecosystem::ALL.iter().map(|e| Feed {
             provider: Provider::Osv(*e),
             url: cfg.osv.url.clone(),
+            fallback_url: None,
             enabled: cfg.enabled
                 && cfg.osv.enabled
                 && cfg.osv.ecosystems.iter().any(|n| n == e.config_name()),
@@ -58,18 +61,21 @@ impl Feed {
             Feed {
                 provider: Provider::Kev,
                 url: cfg.kev.url.clone(),
+                fallback_url: cfg.kev.fallback().map(str::to_owned),
                 enabled: cfg.enabled && cfg.kev.enabled,
                 interval_secs: cfg.kev.interval_secs,
             },
             Feed {
                 provider: Provider::Epss,
                 url: cfg.epss.url.clone(),
+                fallback_url: cfg.epss.fallback().map(str::to_owned),
                 enabled: cfg.enabled && cfg.epss.enabled,
                 interval_secs: cfg.epss.interval_secs,
             },
             Feed {
                 provider: Provider::Nvd,
                 url: cfg.nvd.url.clone(),
+                fallback_url: None,
                 enabled: cfg.enabled && cfg.nvd.enabled,
                 interval_secs: cfg.nvd.interval_secs,
             },
@@ -78,6 +84,7 @@ impl Feed {
         feeds.push(Feed {
             provider: Provider::OracleElsa,
             url: cfg.oracle.url.clone(),
+            fallback_url: None,
             enabled: cfg.enabled && cfg.oracle.enabled,
             interval_secs: cfg.oracle.interval_secs,
         });
@@ -236,11 +243,23 @@ impl Syncer {
         let validators: Validators =
             serde_json::from_value(cursor.get("http").cloned().unwrap_or(Value::Null))
                 .unwrap_or_default();
-        let fetched = self
-            .fetcher
-            .get(&feed.url, &validators)
-            .await
-            .context("downloading feed")?;
+        let mut from_fallback = false;
+        let fetched = match (
+            self.fetcher.get(&feed.url, &validators).await,
+            &feed.fallback_url,
+        ) {
+            (Err(e), Some(fallback)) => {
+                tracing::warn!(provider = feed.provider.code(), error = %e, fallback,
+                    "feed download failed, using the fallback address");
+                from_fallback = true;
+                // Validators belong to the main address.
+                self.fetcher
+                    .get(fallback, &Validators::default())
+                    .await
+                    .with_context(|| format!("downloading feed ({e}), then its fallback"))?
+            }
+            (result, _) => result.context("downloading feed")?,
+        };
         let (bytes, validators) = match fetched {
             Fetched::NotModified => {
                 return Ok(RunOutcome {
@@ -251,6 +270,7 @@ impl Syncer {
                     next_run_in_secs: None,
                 });
             }
+            Fetched::Body { bytes, .. } if from_fallback => (bytes, Validators::default()),
             Fetched::Body { bytes, validators } => (bytes, validators),
         };
         let bytes = decompress_limited(&bytes, self.max_bytes).context("decompressing feed")?;
@@ -282,6 +302,16 @@ impl Syncer {
                 data_version: Some(catalog.version),
                 cursor,
                 detail: json!({ "unchanged_version": true }),
+                next_run_in_secs: None,
+            });
+        }
+        // Versions are dates (2026.12.22). The copy on GitHub can lag behind.
+        if let Some(prev) = prev_version.filter(|p| *p > catalog.version) {
+            return Ok(RunOutcome {
+                records: None,
+                cursor: json!({ "http": {}, "version": prev }),
+                data_version: Some(prev),
+                detail: json!({ "older_version": catalog.version }),
                 next_run_in_secs: None,
             });
         }
