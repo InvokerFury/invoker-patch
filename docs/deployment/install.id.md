@@ -51,7 +51,7 @@ Ukuran ini rekomendasi yang sudah dilebihkan, berdasarkan pengukuran berikut:
 
 Semua sistem yang didukung (keluarga RHEL 8 sampai 10, Debian, Ubuntu LTS)
 dengan systemd, di x86_64 atau ARM 64-bit. Agent memakai sekitar 8 MB memori,
-dibatasi 128 MB dan seperempat core.
+dibatasi 512 MB (untuk query package manager yang dijalankannya) dan seperempat core.
 
 ### Jaringan
 

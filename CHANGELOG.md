@@ -4,6 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Fixed
+- The agent could stop for good on RHEL-family hosts with large repositories such as
+  EPEL: `dnf` exceeded the 128 MB limit of the agent's service. The limit is now 512 MB,
+  and a killed query no longer stops the agent. Run `install-agent.sh --upgrade` on
+  every host, because the signed agent update does not replace the systemd unit.
+
 ## [0.4.0] - 2026-12-23
 
 Accounts for larger teams: single sign-on, two-factor login, session control and
