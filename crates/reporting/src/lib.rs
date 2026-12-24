@@ -7,6 +7,7 @@
 //! as untrusted text: in CSV it can never start a formula, and in PDF it is
 //! written as escaped string data only (non-ASCII characters are replaced).
 
+pub mod build;
 mod pdf;
 
 pub use pdf::to_pdf;

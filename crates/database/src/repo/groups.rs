@@ -88,6 +88,17 @@ pub async fn update(
 /// is removed from them), so a rule never silently widens to "any group":
 /// a rule left with no groups is disabled. Returns the rules disabled.
 pub async fn delete(conn: &mut PgConnection, id: Uuid) -> DbResult<Vec<String>> {
+    // Without its group the report would cover every host.
+    let used: Option<String> =
+        sqlx::query_scalar("SELECT name FROM report_schedules WHERE group_id = $1 LIMIT 1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if let Some(name) = used {
+        return Err(DbError::Conflict(format!(
+            "the scheduled report \"{name}\" covers this group; change or delete it first"
+        )));
+    }
     let disabled: Vec<Option<String>> = sqlx::query_scalar(
         "UPDATE alert_rules SET group_ids = array_remove(group_ids, $1), \
            enabled = CASE WHEN group_ids = ARRAY[$1]::uuid[] THEN FALSE ELSE enabled END, \

@@ -20,7 +20,7 @@ mod email;
 pub mod telegram;
 
 pub use chat::{HookSettings, NtfySettings, WebhookAuth, WebhookSettings};
-pub use email::EmailSettings;
+pub use email::{Attachment, EmailSettings, Mail};
 pub use telegram::TelegramSettings;
 
 // ---------------------------------------------------------------- messages
@@ -328,6 +328,17 @@ impl Sender {
             telegram_api: telegram_api.trim_end_matches('/').to_owned(),
             timeout,
         })
+    }
+
+    /// Send an email with an attachment to `to`, through the server of `s`.
+    pub async fn send_mail(
+        &self,
+        s: &EmailSettings,
+        secret: Option<&str>,
+        to: &[String],
+        mail: Mail,
+    ) -> Result<(), SendError> {
+        email::send_mail(s, secret, to, mail, self.timeout).await
     }
 
     /// Deliver `msg`. `secret` is the decrypted credential.

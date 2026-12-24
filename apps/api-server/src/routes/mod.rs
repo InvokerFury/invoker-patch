@@ -19,6 +19,7 @@ pub mod intel;
 pub mod notifications;
 pub mod oidc;
 pub mod patches;
+pub mod report_schedules;
 pub mod reports;
 pub mod roles;
 pub mod sessions;
@@ -133,6 +134,20 @@ pub fn api_v1() -> Router<AppState> {
         .route("/packages/hosts", get(fleet::package_hosts))
         .route("/repositories", get(fleet::repositories))
         .route("/reports/{kind}", get(reports::export))
+        .route(
+            "/report-schedules",
+            get(report_schedules::list).post(report_schedules::create),
+        )
+        .route(
+            "/report-schedules/{id}",
+            get(report_schedules::get)
+                .put(report_schedules::update)
+                .delete(report_schedules::remove),
+        )
+        .route(
+            "/report-schedules/{id}/run",
+            post(report_schedules::run_now),
+        )
         .route("/hosts", get(hosts::list))
         .route("/hosts/summary", get(hosts::summary))
         .route("/hosts/{id}", get(hosts::get))

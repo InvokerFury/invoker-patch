@@ -18,6 +18,7 @@ pub mod health;
 pub mod integrations;
 pub mod notify;
 pub mod patching;
+pub mod reports;
 pub mod retention;
 pub mod sync;
 

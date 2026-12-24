@@ -179,6 +179,7 @@ send_timeout_secs = 30
 | `patch.completed` | Every host was patched and verified | info | Fact |
 | `patch.failed` | A job failed or completed with failures | high | Fact |
 | `patch.cancelled` | A job was cancelled | low | Fact |
+| `report.failed` | A scheduled report could not be sent | high | Fact |
 | `patch.verification_failed` | A host's packages do not match its approved plan after patching | high | Problem |
 
 `GET /api/v1/alert-kinds` lists them.

@@ -65,6 +65,7 @@ so the number of series does not grow with the fleet.
 | `invoker_inventory_reports_total` | API | `unchanged` |
 | `invoker_agent_jobs_delivered_total`, `invoker_agent_job_results_total` | API | |
 | `invoker_report_exports_total` | API | `kind`, `format` |
+| `invoker_scheduled_reports_total` | worker | `status` (`sent`, `retrying`, `failed`) |
 | `invoker_intel_sync_total`, `invoker_intel_sync_duration_seconds`, `invoker_intel_records`, `invoker_intel_last_success_timestamp_seconds` | worker | `provider`, `result` |
 | `invoker_assessments_total`, `invoker_assessment_match_seconds` | worker | `result` |
 | `invoker_patch_dispatched_total`, `invoker_patch_verified_total`, `invoker_patch_tick_errors_total` | worker | `result` |

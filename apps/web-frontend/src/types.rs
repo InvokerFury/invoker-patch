@@ -872,6 +872,32 @@ pub struct Channel {
     pub dead: i64,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ReportSchedule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub kind: String,
+    pub format: String,
+    pub group_id: Option<String>,
+    pub environment: Option<String>,
+    pub severity: Option<String>,
+    pub period_days: Option<i32>,
+    pub frequency: String,
+    pub weekday: Option<i32>,
+    pub month_day: Option<i32>,
+    pub hour: i32,
+    pub minute: i32,
+    pub timezone: String,
+    pub channel_id: String,
+    pub channel_name: String,
+    pub recipients: Vec<String>,
+    pub next_run_at: String,
+    pub last_run_at: Option<String>,
+    pub last_status: Option<String>,
+    pub last_error: Option<String>,
+}
+
 /// Channel kinds: name in the API, label, icon.
 pub const CHANNEL_KINDS: &[(&str, &str, &str)] = &[
     ("telegram", "Telegram", "send"),
