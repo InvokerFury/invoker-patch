@@ -56,6 +56,38 @@ fn yes() -> bool {
     true
 }
 
+/// Check when a schedule runs. Returns the weekday and day of the month
+/// that its frequency uses.
+pub(crate) async fn timing(
+    state: &AppState,
+    frequency: &str,
+    weekday: Option<i32>,
+    month_day: Option<i32>,
+    (hour, minute): (i32, i32),
+    timezone: &str,
+) -> ApiResult<(Option<i32>, Option<i32>)> {
+    let bad = |m: &str| Err(ApiError::validation(m));
+    if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) {
+        return bad("the time must be between 00:00 and 23:59");
+    }
+    let days = match frequency {
+        "daily" => (None, None),
+        "weekly" => match weekday {
+            Some(d) if (1..=7).contains(&d) => (Some(d), None),
+            _ => return bad("weekday must be 1 (Monday) to 7"),
+        },
+        "monthly" => match month_day {
+            Some(d) if (1..=31).contains(&d) => (None, Some(d)),
+            _ => return bad("month_day must be 1 to 31"),
+        },
+        _ => return bad("frequency must be daily, weekly or monthly"),
+    };
+    if !repo::valid_timezone(&state.pool, timezone).await? {
+        return bad("unknown time zone; use a name such as Asia/Jakarta or UTC");
+    }
+    Ok(days)
+}
+
 async fn validate(state: &AppState, b: ScheduleBody) -> ApiResult<Definition> {
     let bad = |m: &str| Err(ApiError::validation(m));
     let name = b.name.trim().to_owned();
@@ -97,24 +129,15 @@ async fn validate(state: &AppState, b: ScheduleBody) -> ApiResult<Definition> {
             return bad("the period must be 1 to 366 days");
         }
     }
-    if !(0..=23).contains(&b.hour) || !(0..=59).contains(&b.minute) {
-        return bad("the time must be between 00:00 and 23:59");
-    }
-    let (weekday, month_day) = match b.frequency.as_str() {
-        "daily" => (None, None),
-        "weekly" => match b.weekday {
-            Some(d) if (1..=7).contains(&d) => (Some(d), None),
-            _ => return bad("weekday must be 1 (Monday) to 7"),
-        },
-        "monthly" => match b.month_day {
-            Some(d) if (1..=31).contains(&d) => (None, Some(d)),
-            _ => return bad("month_day must be 1 to 31"),
-        },
-        _ => return bad("frequency must be daily, weekly or monthly"),
-    };
-    if !repo::valid_timezone(&state.pool, &b.timezone).await? {
-        return bad("unknown time zone; use a name such as Asia/Jakarta or UTC");
-    }
+    let (weekday, month_day) = timing(
+        state,
+        &b.frequency,
+        b.weekday,
+        b.month_day,
+        (b.hour, b.minute),
+        &b.timezone,
+    )
+    .await?;
     let channel = match channels::get(&state.pool, b.channel_id).await {
         Err(invoker_database::DbError::NotFound) => return bad("the channel does not exist"),
         r => r?,

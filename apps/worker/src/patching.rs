@@ -91,6 +91,7 @@ pub async fn tick(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<TickStat
         stats.timed_out = timed_out.len();
         tx.commit().await?;
     }
+    crate::patch_schedules::announce(pool).await?;
     verify_hosts(pool, now, &mut stats).await?;
     for job in patch_runs::active_jobs(pool).await? {
         advance(pool, job, now, &mut stats).await?;

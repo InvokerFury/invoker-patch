@@ -8,7 +8,8 @@ use invoker_cve_intelligence::Provider;
 use invoker_cve_intelligence::fetch::Fetcher;
 use invoker_worker::sync::{NvdOptions, OsvOptions};
 use invoker_worker::{
-    Feed, Syncer, alerting, assess, compliance, health, notify, patching, reports, retention, sync,
+    Feed, Syncer, alerting, assess, compliance, health, notify, patch_schedules, patching, reports,
+    retention, sync,
 };
 
 #[derive(Parser)]
@@ -149,6 +150,11 @@ async fn main() -> anyhow::Result<()> {
                 stop_rx.clone(),
             ));
             let rollout = tokio::spawn(patching::run_loop(pool.clone(), stop_rx.clone()));
+            let planner = tokio::spawn(patch_schedules::run_loop(
+                pool.clone(),
+                time::Duration::minutes(cfg.patching.dry_run_deadline_minutes.into()),
+                stop_rx.clone(),
+            ));
             // Notification and integration credentials are sealed with the master key.
             let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
                 .await
@@ -206,6 +212,7 @@ async fn main() -> anyhow::Result<()> {
             let _ = scheduler.await;
             let _ = assessor.await;
             let _ = rollout.await;
+            let _ = planner.await;
             let _ = scanner.await;
             let _ = snapshots.await;
             let _ = gauges.await;

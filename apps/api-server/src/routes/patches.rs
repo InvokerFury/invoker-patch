@@ -348,7 +348,8 @@ pub struct Decision {
     pub authorize_reboot: bool,
 }
 
-/// Approve the plans of a job awaiting approval.
+/// Approve the plans of a job awaiting approval. A job of a schedule with
+/// `auto_start` also starts, in its maintenance window.
 #[utoipa::path(post, path = "/api/v1/patch-jobs/{id}/approve", tag = "patching", request_body = Decision,
     responses((status = 204), (status = 403), (status = 409)))]
 pub async fn approve(
@@ -445,8 +446,56 @@ async fn decide(
         })),
     )
     .await?;
+    // The schedule's owner, who may start jobs, asked for this when saving
+    // it. If that right is gone, the job waits for someone who has it.
+    if approve
+        && job.auto_start
+        && invoker_database::repo::users::permission_codes(&mut *tx, job.created_by)
+            .await?
+            .iter()
+            .any(|p| p == Permission::PatchesExecute.code())
+    {
+        start_locked(&mut tx, &principal, &job).await?;
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Start a job that was just locked and checked.
+async fn start_locked(
+    tx: &mut sqlx::PgConnection,
+    principal: &Principal,
+    job: &patches::JobState,
+) -> ApiResult<()> {
+    let hosts = patches::start(&mut *tx, job, principal.user.id).await?;
+    invoker_audit::record(
+        &mut *tx,
+        &principal.actor(),
+        &AuditEvent::new("patch_job.start")
+            .target("patch_job", job.id.to_string())
+            .details(serde_json::json!({ "hosts": hosts })),
+    )
+    .await?;
+    let name: String = sqlx::query_scalar("SELECT name FROM patch_jobs WHERE id = $1")
+        .bind(job.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    invoker_database::repo::alerts::emit(
+        &mut *tx,
+        &invoker_database::repo::alerts::NewEvent {
+            kind: "patch.started".into(),
+            severity: "info".into(),
+            dedup_key: format!("patch.started:{}", job.id),
+            title: format!("Patch job \"{name}\" started"),
+            summary: format!("Started by {} on {hosts} host(s).", principal.user.username),
+            details: serde_json::json!({ "job": name, "hosts": hosts }),
+            patch_job_id: Some(job.id),
+            informational: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 /// Start an approved job. Hosts are patched in the maintenance window (if
@@ -467,34 +516,7 @@ pub async fn start(
             job.status.replace('_', " ")
         )));
     }
-    let hosts = patches::start(&mut tx, &job, principal.user.id).await?;
-    invoker_audit::record(
-        &mut *tx,
-        &principal.actor(),
-        &AuditEvent::new("patch_job.start")
-            .target("patch_job", id.to_string())
-            .details(serde_json::json!({ "hosts": hosts })),
-    )
-    .await?;
-    let name: String = sqlx::query_scalar("SELECT name FROM patch_jobs WHERE id = $1")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-    invoker_database::repo::alerts::emit(
-        &mut tx,
-        &invoker_database::repo::alerts::NewEvent {
-            kind: "patch.started".into(),
-            severity: "info".into(),
-            dedup_key: format!("patch.started:{id}"),
-            title: format!("Patch job \"{name}\" started"),
-            summary: format!("Started by {} on {hosts} host(s).", principal.user.username),
-            details: serde_json::json!({ "job": name, "hosts": hosts }),
-            patch_job_id: Some(id),
-            informational: true,
-            ..Default::default()
-        },
-    )
-    .await?;
+    start_locked(&mut tx, &principal, &job).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

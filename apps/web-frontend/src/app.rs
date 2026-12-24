@@ -7,7 +7,8 @@ use crate::api;
 use crate::components::{EmptyState, Shell, ToastHost, Toasts};
 use crate::pages::{
     account, agent_updates, audit, compliance, dashboard, enrollment, hosts, integrations, intel,
-    inventory, login, notifications, patching, roles, settings, two_factor, users, vulns,
+    inventory, login, notifications, patch_schedules, patching, roles, settings, two_factor, users,
+    vulns,
 };
 use crate::theme;
 use crate::types::Me;
@@ -87,6 +88,7 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/cves/:id") view=intel::CveDetailPage/>
                     <Route path=path!("/patching") view=patching::PatchJobsPage/>
                     <Route path=path!("/patching/:id") view=patching::PatchJobPage/>
+                    <Route path=path!("/patch-schedules") view=patch_schedules::PatchSchedulesPage/>
                     <Route path=path!("/maintenance-windows") view=patching::WindowsPage/>
                     <Route path=path!("/notifications") view=notifications::AlertsPage/>
                     <Route path=path!("/notifications/channels") view=notifications::ChannelsPage/>

@@ -13,7 +13,7 @@ use crate::components::{
 use crate::pages::short_time;
 use crate::types::{Channel, HostGroup, ReportSchedule};
 
-const WEEKDAYS: [&str; 7] = [
+pub(super) const WEEKDAYS: [&str; 7] = [
     "Monday",
     "Tuesday",
     "Wednesday",
@@ -24,7 +24,7 @@ const WEEKDAYS: [&str; 7] = [
 ];
 
 /// The browser's time zone, e.g. `Asia/Jakarta`.
-fn local_timezone() -> String {
+pub(super) fn local_timezone() -> String {
     let format = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), &js_sys::Object::new());
     js_sys::Reflect::get(&format.resolved_options(), &JsValue::from_str("timeZone"))
         .ok()
@@ -32,17 +32,22 @@ fn local_timezone() -> String {
         .unwrap_or_else(|| "UTC".into())
 }
 
-fn rhythm(s: &ReportSchedule) -> String {
-    let at = format!("{:02}:{:02}", s.hour, s.minute);
-    match s.frequency.as_str() {
+/// When a schedule runs, in words. `at` is its hour and minute.
+pub(super) fn rhythm(
+    frequency: &str,
+    weekday: Option<i32>,
+    month_day: Option<i32>,
+    at: (i32, i32),
+) -> String {
+    let at = format!("{:02}:{:02}", at.0, at.1);
+    match frequency {
         "weekly" => {
-            let day = s
-                .weekday
+            let day = weekday
                 .and_then(|d| WEEKDAYS.get((d - 1).max(0) as usize))
                 .unwrap_or(&"?");
             format!("{day}s at {at}")
         }
-        "monthly" => format!("Day {} of the month at {at}", s.month_day.unwrap_or(1)),
+        "monthly" => format!("Day {} of the month at {at}", month_day.unwrap_or(1)),
         _ => format!("Daily at {at}"),
     }
 }
@@ -248,7 +253,7 @@ pub fn ReportSchedules() -> impl IntoView {
                         <tr>
                             <td><strong>{s.name.clone()}</strong>
                                 <div class="muted small">{format!("{} as {}", capital(&s.kind), s.format.to_uppercase())}{(!scope.is_empty()).then(|| format!(", {scope}"))}</div></td>
-                            <td>{rhythm(&s)}<div class="muted small">{s.timezone.clone()}</div></td>
+                            <td>{rhythm(&s.frequency, s.weekday, s.month_day, (s.hour, s.minute))}<div class="muted small">{s.timezone.clone()}</div></td>
                             <td class="hide-md desc">{to}</td>
                             <td class="nowrap">{if active { format!("{} UTC", short_time(&s.next_run_at)).into_any() } else { badge("badge", "Disabled") }}</td>
                             <td>{match s.last_status.as_deref() {

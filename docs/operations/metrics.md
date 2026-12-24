@@ -68,6 +68,7 @@ so the number of series does not grow with the fleet.
 | `invoker_scheduled_reports_total` | worker | `status` (`sent`, `retrying`, `failed`) |
 | `invoker_intel_sync_total`, `invoker_intel_sync_duration_seconds`, `invoker_intel_records`, `invoker_intel_last_success_timestamp_seconds` | worker | `provider`, `result` |
 | `invoker_assessments_total`, `invoker_assessment_match_seconds` | worker | `result` |
+| `invoker_patch_schedule_runs_total` | worker | `status` (`planned`, `skipped`, `failed`, `error`) |
 | `invoker_patch_dispatched_total`, `invoker_patch_verified_total`, `invoker_patch_tick_errors_total` | worker | `result` |
 | `invoker_notifications_sent_total`, `invoker_notifications_failed_total`, `invoker_notification_deliveries` | worker | `channel`, `status` |
 | `invoker_compliance_snapshots_total`, `invoker_retention_deleted_rows_total` | worker | |
