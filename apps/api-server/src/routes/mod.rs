@@ -71,6 +71,7 @@ pub fn api_v1() -> Router<AppState> {
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}", get(users::get).patch(users::update))
         .route("/users/{id}/roles", put(users::set_roles))
+        .route("/users/{id}/host-access", put(users::set_host_access))
         .route("/users/{id}/reset-password", post(users::reset_password))
         .route("/roles", get(roles::list).post(roles::create))
         .route(

@@ -11,6 +11,8 @@ pub struct User {
     pub is_active: bool,
     pub must_change_password: bool,
     pub two_factor_enabled: bool,
+    pub restricted_to_groups: bool,
+    pub host_group_ids: Vec<String>,
     pub has_password: bool,
     pub last_login_at: Option<String>,
     pub created_at: String,

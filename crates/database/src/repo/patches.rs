@@ -262,11 +262,37 @@ pub async fn get<'e>(db: impl PgExecutor<'e>, id: Uuid) -> DbResult<PatchJob> {
     .ok_or(DbError::NotFound)
 }
 
+/// Jobs a user limited to some hosts may see: every target is one of them.
+/// A job is reviewed and approved as a whole, so a part of it is not shown.
+fn visible(param: &str) -> String {
+    format!(
+        "({param}::uuid[] IS NULL OR (EXISTS (SELECT 1 FROM patch_job_targets x WHERE x.job_id = j.id) \
+          AND NOT EXISTS (SELECT 1 FROM patch_job_targets x WHERE x.job_id = j.id AND x.agent_id <> ALL({param}))))"
+    )
+}
+
+/// Whether a job exists and covers only hosts in `allowed`.
+pub async fn is_visible<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    allowed: Option<&[Uuid]>,
+) -> DbResult<bool> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM patch_jobs j WHERE j.id = $1 AND {})",
+        visible("$2")
+    )))
+    .bind(id)
+    .bind(allowed)
+    .fetch_one(db)
+    .await?)
+}
+
 pub async fn list(
     pool: &PgPool,
     status: Option<&str>,
     search: Option<&str>,
     page: PageRequest,
+    allowed: Option<&[Uuid]>,
 ) -> DbResult<Page<PatchJob>> {
     let page = page.clamped();
     let pattern = search
@@ -275,21 +301,25 @@ pub async fn list(
         .map(crate::like_pattern);
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {JOB_COLS} WHERE ($1::text IS NULL OR j.status = $1) \
-           AND ($2::text IS NULL OR j.name ILIKE $2 OR j.id::text ILIKE $2) \
-         ORDER BY j.created_at DESC LIMIT $3 OFFSET $4"
+           AND ($2::text IS NULL OR j.name ILIKE $2 OR j.id::text ILIKE $2) AND {} \
+         ORDER BY j.created_at DESC LIMIT $3 OFFSET $4",
+        visible("$5")
     )))
     .bind(status)
     .bind(&pattern)
     .bind(page.limit)
     .bind(page.offset)
+    .bind(allowed)
     .fetch_all(pool)
     .await?;
-    let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM patch_jobs WHERE ($1::text IS NULL OR status = $1) \
-           AND ($2::text IS NULL OR name ILIKE $2 OR id::text ILIKE $2)",
-    )
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM patch_jobs j WHERE ($1::text IS NULL OR status = $1) \
+           AND ($2::text IS NULL OR name ILIKE $2 OR id::text ILIKE $2) AND {}",
+        visible("$3")
+    )))
     .bind(status)
     .bind(&pattern)
+    .bind(allowed)
     .fetch_one(pool)
     .await?;
     Ok(Page {
@@ -1122,8 +1152,8 @@ pub struct JobSummary {
     pub scheduled: i64,
 }
 
-pub async fn summary(pool: &PgPool) -> DbResult<JobSummary> {
-    Ok(sqlx::query_as(
+pub async fn summary(pool: &PgPool, allowed: Option<&[Uuid]>) -> DbResult<JobSummary> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) AS total, \
            count(*) FILTER (WHERE status = 'planning') AS planning, \
            count(*) FILTER (WHERE status = 'awaiting_approval') AS awaiting_approval, \
@@ -1135,8 +1165,10 @@ pub async fn summary(pool: &PgPool) -> DbResult<JobSummary> {
            count(*) FILTER (WHERE status IN ('cancelled', 'rejected')) AS cancelled, \
            count(*) FILTER (WHERE maintenance_window_id IS NOT NULL \
              AND status IN ('approved', 'running')) AS scheduled \
-         FROM patch_jobs",
-    )
+         FROM patch_jobs j WHERE {}",
+        visible("$1")
+    )))
+    .bind(allowed)
     .fetch_one(pool)
     .await?)
 }

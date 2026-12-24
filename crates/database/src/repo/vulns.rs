@@ -909,24 +909,28 @@ pub async fn affected_hosts(
     pool: &PgPool,
     cve_id: &str,
     page: PageRequest,
+    allowed: Option<&[Uuid]>,
 ) -> DbResult<Page<AffectedHost>> {
     let page = page.clamped();
     const FROM: &str = " FROM vulnerability_assessments v JOIN agents a ON a.id = v.agent_id \
         LEFT JOIN operating_systems os ON os.id = a.operating_system_id \
-        WHERE v.cve_id = $1 AND v.resolved_at IS NULL AND a.status = 'active'";
+        WHERE v.cve_id = $1 AND v.resolved_at IS NULL AND a.status = 'active' \
+          AND ($2::uuid[] IS NULL OR a.id = ANY($2))";
     let items = sqlx::query_as::<_, AffectedHost>(sqlx::AssertSqlSafe(format!(
         "SELECT v.agent_id, a.hostname, os.name AS os_name, v.package, v.arch, v.installed_version, \
            v.fixed_version, v.fix_available, v.fix_requires_subscription, v.state, v.confidence, \
            v.risk_score, v.risk_level, a.criticality, v.first_detected_at{FROM} \
-         ORDER BY v.risk_score DESC NULLS LAST, lower(a.hostname), v.package LIMIT $2 OFFSET $3"
+         ORDER BY v.risk_score DESC NULLS LAST, lower(a.hostname), v.package LIMIT $3 OFFSET $4"
     )))
     .bind(cve_id)
+    .bind(allowed)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
     .await?;
     let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*){FROM}")))
         .bind(cve_id)
+        .bind(allowed)
         .fetch_one(pool)
         .await?;
     Ok(Page {
@@ -968,9 +972,11 @@ pub struct VulnSummary {
     pub hosts_unassessed: i64,
 }
 
-pub async fn summary(pool: &PgPool) -> DbResult<VulnSummary> {
+/// Counts over the hosts in `allowed`, or all hosts.
+pub async fn summary(pool: &PgPool, allowed: Option<&[Uuid]>) -> DbResult<VulnSummary> {
     Ok(sqlx::query_as::<_, VulnSummary>(
-        "WITH open AS (SELECT v.* FROM vulnerability_assessments v JOIN agents a ON a.id = v.agent_id \
+        "WITH h AS (SELECT * FROM agents WHERE $1::uuid[] IS NULL OR id = ANY($1)), \
+              open AS (SELECT v.* FROM vulnerability_assessments v JOIN h a ON a.id = v.agent_id \
                        WHERE v.resolved_at IS NULL AND a.status = 'active'), \
               per_cve AS (SELECT o.cve_id, \
                 bool_or(o.fix_available AND NOT o.fix_requires_subscription) AS fixable, \
@@ -986,18 +992,19 @@ pub async fn summary(pool: &PgPool) -> DbResult<VulnSummary> {
            count(*) FILTER (WHERE p.sub_fix AND NOT p.fixable) AS fixable_with_subscription, \
            (SELECT count(*) FROM open) AS findings, \
            (SELECT count(DISTINCT agent_id) FROM open) AS affected_hosts, \
-           (SELECT count(*) FROM vulnerability_assessments \
-              WHERE resolved_at > now() - interval '30 days') AS resolved_30d, \
-           (SELECT count(*) FROM agents WHERE status = 'active' AND assessment_state = 'ok') AS hosts_assessed, \
+           (SELECT count(*) FROM vulnerability_assessments v JOIN h ON h.id = v.agent_id \
+              WHERE v.resolved_at > now() - interval '30 days') AS resolved_30d, \
+           (SELECT count(*) FROM h WHERE status = 'active' AND assessment_state = 'ok') AS hosts_assessed, \
            (SELECT count(*) FROM open WHERE risk_level = 'critical') AS risk_critical, \
            (SELECT count(*) FROM open WHERE risk_level = 'high') AS risk_high, \
            (SELECT count(*) FROM open WHERE risk_level = 'medium') AS risk_medium, \
            (SELECT count(*) FROM open WHERE risk_level = 'low') AS risk_low, \
            (SELECT count(*) FROM open WHERE sla_due_at < now()) AS overdue, \
-           (SELECT count(*) FROM agents WHERE status = 'active' \
+           (SELECT count(*) FROM h WHERE status = 'active' \
               AND (assessment_state IS NULL OR assessment_state <> 'ok')) AS hosts_unassessed \
          FROM per_cve p JOIN cves c ON c.id = p.cve_id",
     )
+    .bind(allowed)
     .fetch_one(pool)
     .await?)
 }
@@ -1049,6 +1056,7 @@ pub async fn list_fleet(
     pool: &PgPool,
     f: &FleetVulnFilter,
     page: PageRequest,
+    allowed: Option<&[Uuid]>,
 ) -> DbResult<Page<FleetVulnerability>> {
     #[derive(FromRow)]
     struct Row {
@@ -1078,7 +1086,8 @@ pub async fn list_fleet(
           AND ($1::text IS NULL OR v.cve_id ILIKE $1 OR v.package ILIKE $1) \
           AND ($2::bool IS NULL OR v.fix_available = $2) \
           AND ($3::text IS NULL OR os.distro_id = $3) \
-          AND ($4::uuid IS NULL OR v.agent_id = $4)";
+          AND ($4::uuid IS NULL OR v.agent_id = $4) \
+          AND ($9::uuid[] IS NULL OR v.agent_id = ANY($9))";
     let sql = format!(
         "WITH g AS (SELECT v.cve_id, count(DISTINCT v.agent_id) AS hosts, count(*) AS findings, \
                 max(v.risk_score) AS max_risk_score, \
@@ -1110,6 +1119,7 @@ pub async fn list_fleet(
         .bind(f.kev)
         .bind(page.limit)
         .bind(page.offset)
+        .bind(allowed)
         .fetch_all(pool)
         .await?;
     Ok(Page {

@@ -17,7 +17,7 @@ use crate::routes;
         routes::two_factor::status, routes::two_factor::setup, routes::two_factor::enable, routes::two_factor::recovery_codes, routes::two_factor::disable, routes::two_factor::reset_user,
         routes::tokens::list, routes::tokens::create, routes::tokens::revoke,
         routes::users::list, routes::users::get, routes::users::create, routes::users::update,
-        routes::users::set_roles, routes::users::reset_password,
+        routes::users::set_roles, routes::users::set_host_access, routes::users::reset_password,
         routes::events::stream,
         routes::roles::permissions, routes::roles::list, routes::roles::get, routes::roles::create,
         routes::roles::update, routes::roles::delete,

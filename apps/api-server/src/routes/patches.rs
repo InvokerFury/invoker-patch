@@ -59,8 +59,8 @@ pub async fn summary(
     State(state): State<AppState>,
     principal: Principal,
 ) -> ApiResult<Json<patches::JobSummary>> {
-    principal.require(Permission::PatchesRead)?;
-    Ok(Json(patches::summary(&state.pool).await?))
+    let allowed = principal.require_hosts(Permission::PatchesRead)?;
+    Ok(Json(patches::summary(&state.pool, allowed).await?))
 }
 
 /// Patch jobs, newest first.
@@ -72,7 +72,7 @@ pub async fn list(
     Query(filter): Query<JobFilter>,
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<patches::PatchJob>>> {
-    principal.require(Permission::PatchesRead)?;
+    let allowed = principal.require_hosts(Permission::PatchesRead)?;
     if let Some(s) = filter.status.as_deref()
         && !STATUSES.contains(&s)
     {
@@ -84,9 +84,25 @@ pub async fn list(
             filter.status.as_deref(),
             filter.search.as_deref(),
             page,
+            allowed,
         )
         .await?,
     ))
+}
+
+/// Require a permission for one job. Users limited to host groups reach only
+/// jobs whose hosts are all theirs.
+async fn require_job(
+    state: &AppState,
+    principal: &Principal,
+    permission: Permission,
+    id: Uuid,
+) -> ApiResult<()> {
+    let allowed = principal.require_hosts(permission)?;
+    if allowed.is_some() && !patches::is_visible(&state.pool, id, allowed).await? {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -153,7 +169,7 @@ pub async fn create(
     headers: HeaderMap,
     Json(body): Json<CreateJob>,
 ) -> ApiResult<(StatusCode, Json<Created>)> {
-    principal.require(Permission::PatchesPlan)?;
+    let allowed = principal.require_hosts(Permission::PatchesPlan)?;
     let name = body.name.trim();
     if name.is_empty() || name.len() > 200 {
         return Err(ApiError::validation("name must be 1 to 200 characters"));
@@ -206,7 +222,8 @@ pub async fn create(
             .map_err(|_| ApiError::validation("maintenance window not found"))?;
     }
     let hosts = patches::target_hosts(&mut *tx, &ids).await?;
-    if hosts.len() != ids.len() {
+    let hidden = |id: &Uuid| allowed.is_some_and(|a| !a.contains(id));
+    if hosts.len() != ids.len() || ids.iter().any(hidden) {
         return Err(ApiError::validation("one or more hosts do not exist"));
     }
     if let Some((id, _, _)) = hosts.iter().find(|(_, _, st)| st != "active") {
@@ -303,7 +320,7 @@ pub async fn get(
     principal: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<JobDetail>> {
-    principal.require(Permission::PatchesRead)?;
+    require_job(&state, &principal, Permission::PatchesRead, id).await?;
     let job = patches::get(&state.pool, id).await?;
     let targets = patches::targets(&state.pool, id).await?;
     let mut families: Vec<&str> = targets
@@ -333,7 +350,7 @@ pub async fn target(
     principal: Principal,
     Path((id, target_id)): Path<(Uuid, i64)>,
 ) -> ApiResult<Json<patches::TargetDetail>> {
-    principal.require(Permission::PatchesRead)?;
+    require_job(&state, &principal, Permission::PatchesRead, id).await?;
     Ok(Json(
         patches::target_detail(&state.pool, id, target_id).await?,
     ))
@@ -380,7 +397,7 @@ async fn decide(
     body: Decision,
     approve: bool,
 ) -> ApiResult<StatusCode> {
-    principal.require(Permission::PatchesApprove)?;
+    require_job(&state, &principal, Permission::PatchesApprove, id).await?;
     if body.comment.as_deref().is_some_and(|c| c.len() > 2000) {
         return Err(ApiError::validation("comment is too long"));
     }
@@ -405,7 +422,7 @@ async fn decide(
                     "this job may reboot hosts: authorize the reboot to approve it",
                 ));
             }
-            principal.require(Permission::RebootAuthorize)?;
+            principal.require_hosts(Permission::RebootAuthorize)?;
             reboot_authorized = true;
         }
         let removals: i64 = sqlx::query_scalar(
@@ -446,16 +463,17 @@ async fn decide(
         })),
     )
     .await?;
-    // The schedule's owner, who may start jobs, asked for this when saving
-    // it. If that right is gone, the job waits for someone who has it.
-    if approve
-        && job.auto_start
-        && invoker_database::repo::users::permission_codes(&mut *tx, job.created_by)
-            .await?
+    // The schedule's owner asked for this when saving it. If the owner may no
+    // longer save such a schedule, the job waits for someone who may start it.
+    if approve && job.auto_start {
+        let owner =
+            invoker_database::repo::users::permission_codes(&mut *tx, job.created_by).await?;
+        if [Permission::PatchesExecute, Permission::MaintenanceWrite]
             .iter()
-            .any(|p| p == Permission::PatchesExecute.code())
-    {
-        start_locked(&mut tx, &principal, &job).await?;
+            .all(|p| owner.iter().any(|o| o == p.code()))
+        {
+            start_locked(&mut tx, &principal, &job).await?;
+        }
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
@@ -507,7 +525,7 @@ pub async fn start(
     principal: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
-    principal.require(Permission::PatchesExecute)?;
+    require_job(&state, &principal, Permission::PatchesExecute, id).await?;
     let mut tx = state.pool.begin().await?;
     let job = patches::lock(&mut tx, id).await?;
     if job.status != "approved" {
@@ -529,9 +547,12 @@ pub async fn cancel(
     principal: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
-    if principal.require(Permission::PatchesExecute).is_err() {
-        principal.require(Permission::PatchesPlan)?;
-    }
+    let needed = if principal.permissions.contains(Permission::PatchesExecute) {
+        Permission::PatchesExecute
+    } else {
+        Permission::PatchesPlan
+    };
+    require_job(&state, &principal, needed, id).await?;
     let mut tx = state.pool.begin().await?;
     let job = patches::lock(&mut tx, id).await?;
     if !matches!(
@@ -565,7 +586,7 @@ pub async fn replan(
     principal: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
-    principal.require(Permission::PatchesPlan)?;
+    require_job(&state, &principal, Permission::PatchesPlan, id).await?;
     let mut tx = state.pool.begin().await?;
     let job = patches::lock(&mut tx, id).await?;
     if !matches!(
@@ -602,7 +623,7 @@ pub async fn retry(
     principal: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<(StatusCode, Json<Created>)> {
-    principal.require(Permission::PatchesPlan)?;
+    require_job(&state, &principal, Permission::PatchesPlan, id).await?;
     let job = patches::get(&state.pool, id).await?;
     if job.finished_at.is_none() {
         return Err(ApiError::Conflict("the job has not finished yet".into()));
@@ -645,7 +666,7 @@ pub async fn list_windows(
     State(state): State<AppState>,
     principal: Principal,
 ) -> ApiResult<Json<Vec<patches::MaintenanceWindow>>> {
-    principal.require(Permission::PatchesRead)?;
+    principal.require_hosts(Permission::PatchesRead)?;
     Ok(Json(patches::list_windows(&state.pool).await?))
 }
 

@@ -40,12 +40,48 @@ pub struct Principal {
     pub user: users::User,
     pub method: AuthMethod,
     pub permissions: PermissionSet,
+    /// The only hosts this user may see; `None` for all hosts.
+    pub allowed_hosts: Option<Vec<Uuid>>,
     pub ctx: RequestContext,
 }
 
+/// Shown to a user limited to host groups for anything that covers all hosts.
+const WHOLE_FLEET: &str = "your account is limited to some host groups";
+
 impl Principal {
+    /// Require a permission for something that is not about single hosts.
+    /// Users limited to host groups are refused, so a handler that forgets
+    /// the limit shows them nothing. Handlers that respect it call
+    /// [`Self::require_hosts`] or [`Self::require_host`]. CVE intelligence
+    /// is the same for everybody and says nothing about hosts.
     pub fn require(&self, p: Permission) -> Result<(), ApiError> {
-        Ok(self.permissions.require(p)?)
+        self.permissions.require(p)?;
+        if self.allowed_hosts.is_some() && p != Permission::CvesRead {
+            return Err(ApiError::Denied(WHOLE_FLEET.into()));
+        }
+        Ok(())
+    }
+
+    /// Require a permission and get the hosts it is limited to (`None`: all
+    /// hosts). The caller must apply the limit to everything it returns or
+    /// changes.
+    pub fn require_hosts(&self, p: Permission) -> Result<Option<&[Uuid]>, ApiError> {
+        self.permissions.require(p)?;
+        Ok(self.allowed_hosts.as_deref())
+    }
+
+    /// Require a permission for one host. A host outside the limit looks
+    /// like one that does not exist.
+    pub fn require_host(&self, p: Permission, host: Uuid) -> Result<(), ApiError> {
+        match self.require_hosts(p)? {
+            Some(allowed) if !allowed.contains(&host) => Err(ApiError::NotFound),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether a group is visible to this user.
+    pub fn sees_group(&self, group: Uuid) -> bool {
+        self.allowed_hosts.is_none() || self.user.host_group_ids.contains(&group)
     }
 
     pub fn actor(&self) -> Actor {
@@ -233,6 +269,16 @@ impl FromRequestParts<AppState> for Principal {
     }
 }
 
+async fn allowed_hosts(
+    state: &AppState,
+    user: &users::User,
+) -> Result<Option<Vec<Uuid>>, ApiError> {
+    if !user.restricted_to_groups {
+        return Ok(None);
+    }
+    Ok(Some(users::allowed_hosts(&state.pool, user.id).await?))
+}
+
 fn is_safe(m: &Method) -> bool {
     matches!(*m, Method::GET | Method::HEAD | Method::OPTIONS)
 }
@@ -252,8 +298,10 @@ async fn authenticate_session(
     let user = users::get(&state.pool, session.user_id).await?;
     let permissions =
         PermissionSet::from_codes(users::permission_codes(&state.pool, user.id).await?);
+    let allowed_hosts = allowed_hosts(state, &user).await?;
     Ok(Principal {
         user,
+        allowed_hosts,
         method: AuthMethod::Session {
             session_id: session.id,
             csrf_token: session.csrf_token,
@@ -281,8 +329,10 @@ async fn authenticate_token(
     let owner = PermissionSet::from_codes(users::permission_codes(&state.pool, user.id).await?);
     let scoped = PermissionSet::from_codes(&tok.permissions);
     let permissions = scoped.iter().filter(|p| owner.contains(*p)).collect();
+    let allowed_hosts = allowed_hosts(state, &user).await?;
     Ok(Principal {
         user,
+        allowed_hosts,
         method: AuthMethod::ApiToken { token_id: tok.id },
         permissions,
         ctx,

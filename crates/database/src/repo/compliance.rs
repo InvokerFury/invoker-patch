@@ -22,15 +22,30 @@ pub struct Scope {
     /// Distribution id, e.g. `ubuntu`, `rhel`.
     pub os_distro: Option<String>,
     pub agent_id: Option<Uuid>,
+    /// Limit of the user asking, never taken from a request.
+    #[serde(skip)]
+    #[param(ignore)]
+    pub allowed: Option<Vec<Uuid>>,
 }
 
-/// Host filter for `$1`..`$4` (group, environment, distro, host) on
+impl Scope {
+    /// Value of `$4`: the hosts allowed by `agent_id` and `allowed`.
+    pub(crate) fn host_ids(&self) -> Option<Vec<Uuid>> {
+        match (self.agent_id, &self.allowed) {
+            (Some(id), Some(a)) if !a.contains(&id) => Some(vec![]),
+            (Some(id), _) => Some(vec![id]),
+            (None, a) => a.clone(),
+        }
+    }
+}
+
+/// Host filter for `$1`..`$4` (group, environment, distro, hosts) on
 /// `agents a LEFT JOIN operating_systems os`.
 pub(crate) const SCOPE: &str = "a.status = 'active' \
     AND ($1::uuid IS NULL OR EXISTS (SELECT 1 FROM host_group_members m WHERE m.agent_id = a.id AND m.group_id = $1)) \
     AND ($2::text IS NULL OR a.environment = $2) \
     AND ($3::text IS NULL OR os.distro_id = $3) \
-    AND ($4::uuid IS NULL OR a.id = $4)";
+    AND ($4::uuid[] IS NULL OR a.id = ANY($4))";
 
 pub(crate) const HOSTS: &str =
     "agents a LEFT JOIN operating_systems os ON os.id = a.operating_system_id";
@@ -145,7 +160,7 @@ pub async fn summary(pool: &PgPool, s: &Scope) -> DbResult<ComplianceSummary> {
         .bind(s.group_id)
         .bind(s.environment.as_deref())
         .bind(s.os_distro.as_deref())
-        .bind(s.agent_id)
+        .bind(s.host_ids())
         .fetch_one(pool)
         .await?)
 }
@@ -196,7 +211,7 @@ pub async fn hosts(pool: &PgPool, s: &Scope, page: PageRequest) -> DbResult<Page
         .bind(s.group_id)
         .bind(s.environment.as_deref())
         .bind(s.os_distro.as_deref())
-        .bind(s.agent_id)
+        .bind(s.host_ids())
         .bind(page.limit)
         .bind(page.offset)
         .fetch_all(pool)
@@ -207,7 +222,7 @@ pub async fn hosts(pool: &PgPool, s: &Scope, page: PageRequest) -> DbResult<Page
     .bind(s.group_id)
     .bind(s.environment.as_deref())
     .bind(s.os_distro.as_deref())
-    .bind(s.agent_id)
+    .bind(s.host_ids())
     .fetch_one(pool)
     .await?;
     Ok(Page {
@@ -256,7 +271,7 @@ pub async fn violations(
     .bind(s.group_id)
     .bind(s.environment.as_deref())
     .bind(s.os_distro.as_deref())
-    .bind(s.agent_id)
+    .bind(s.host_ids())
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
@@ -265,7 +280,7 @@ pub async fn violations(
         .bind(s.group_id)
         .bind(s.environment.as_deref())
         .bind(s.os_distro.as_deref())
-        .bind(s.agent_id)
+        .bind(s.host_ids())
         .fetch_one(pool)
         .await?;
     Ok(Page {
@@ -315,7 +330,7 @@ pub async fn history(pool: &PgPool, s: &Scope, days: i32) -> DbResult<Vec<Histor
         .bind(s.group_id)
         .bind(s.environment.as_deref())
         .bind(s.os_distro.as_deref())
-        .bind(s.agent_id)
+        .bind(s.host_ids())
         .bind(days)
         .fetch_all(pool)
         .await?)

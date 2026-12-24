@@ -239,23 +239,25 @@ async fn approval_starts_a_scheduled_job(pool: PgPool) {
     let (s, _) = json_req(&h.app, "POST", &format!("{job}/start"), None, auth).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "no right to start by hand");
 
-    let job = format!("/api/v1/patch-jobs/{}", planned_job().await);
-    sqlx::query("DELETE FROM role_permissions WHERE permission_code = 'patches.execute'")
-        .execute(&pool)
-        .await
-        .expect("revoke");
-    let (s, _) = json_req(
-        &h.app,
-        "POST",
-        &format!("{job}/approve"),
-        Some(json!({})),
-        auth,
-    )
-    .await;
-    assert_eq!(s, StatusCode::NO_CONTENT);
-    let (_, j) = h.admin("GET", &job, None).await;
-    assert_eq!(
-        j["status"], "approved",
-        "waits for someone who may start it"
-    );
+    for revoke in [
+        // Limited to host groups: such a user cannot own a schedule.
+        "UPDATE users SET restricted_to_groups = true WHERE id = (SELECT owner_id FROM patch_schedules)",
+        "UPDATE users SET restricted_to_groups = false",
+        "DELETE FROM role_permissions WHERE permission_code = 'patches.execute'",
+    ] {
+        sqlx::query(revoke).execute(&pool).await.expect("revoke");
+        if revoke.ends_with("= false") {
+            continue;
+        }
+        let id = planned_job().await;
+        let uri = format!("/api/v1/patch-jobs/{id}/approve");
+        let (s, r) = json_req(&h.app, "POST", &uri, Some(json!({})), auth).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{r}");
+        let status: String = sqlx::query_scalar("SELECT status FROM patch_jobs WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .expect("status");
+        assert_eq!(status, "approved", "waits for someone who may start it");
+    }
 }

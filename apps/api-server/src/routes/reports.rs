@@ -80,6 +80,7 @@ fn filter(kind: &str, q: &ReportQuery) -> ApiResult<ReportFilter> {
         environment: q.environment.clone().filter(|e| !e.is_empty()),
         os_distro: q.os_distro.clone().filter(|e| !e.is_empty()),
         agent_id: q.agent_id,
+        allowed: None,
     };
     validate_scope(&scope)?;
     let from = q
@@ -151,7 +152,7 @@ pub async fn export(
     Path(kind): Path<String>,
     Query(q): Query<ReportQuery>,
 ) -> ApiResult<impl IntoResponse> {
-    principal.require(Permission::ReportsRead)?;
+    let allowed = principal.require_hosts(Permission::ReportsRead)?;
     if !KINDS.contains(&kind.as_str()) {
         return Err(ApiError::NotFound);
     }
@@ -160,7 +161,8 @@ pub async fn export(
         Some("pdf") => true,
         Some(_) => return Err(ApiError::validation("format must be csv or pdf")),
     };
-    let f = filter(&kind, &q)?;
+    let mut f = filter(&kind, &q)?;
+    f.scope.allowed = allowed.map(<[_]>::to_vec);
     let limit = if pdf { PDF_LIMIT } else { CSV_LIMIT };
     let stale = state.cfg.intel.stale_after_intervals as i32;
     let report = build(&state.pool, stale, &kind, &f, limit, pdf).await?;

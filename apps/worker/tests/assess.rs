@@ -235,7 +235,7 @@ async fn assessment_lifecycle(pool: PgPool) {
             ("CVE-2024-0004".into(), "package_removed".into()),
         ]
     );
-    let s = vulns::summary(&pool).await.expect("summary");
+    let s = vulns::summary(&pool, None).await.expect("summary");
     assert_eq!((s.findings, s.resolved_30d, s.hosts_assessed), (0, 3, 1));
 
     // A downgrade brings the finding back as a new detection.
@@ -254,6 +254,7 @@ async fn assessment_lifecycle(pool: PgPool) {
             limit: 10,
             offset: 0,
         },
+        None,
     )
     .await
     .expect("affected");
@@ -282,7 +283,7 @@ async fn unsupported_and_missing_data_are_reported_not_hidden(pool: PgPool) {
             ("arch-rolling".into(), Some("unsupported".into())),
         ]
     );
-    let s = vulns::summary(&pool).await.expect("summary");
+    let s = vulns::summary(&pool, None).await.expect("summary");
     assert_eq!((s.hosts_assessed, s.hosts_unassessed), (0, 2));
     let _ = arch;
 }

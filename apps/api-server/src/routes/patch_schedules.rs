@@ -176,8 +176,10 @@ pub async fn list(
     State(state): State<AppState>,
     principal: Principal,
 ) -> ApiResult<Json<Vec<Schedule>>> {
-    principal.require(Permission::PatchesRead)?;
-    Ok(Json(repo::list(&state.pool).await?))
+    principal.require_hosts(Permission::PatchesRead)?;
+    let mut all = repo::list(&state.pool).await?;
+    all.retain(|s| principal.sees_group(s.group_id));
+    Ok(Json(all))
 }
 
 #[utoipa::path(get, path = "/api/v1/patch-schedules/{id}", tag = "patching",
@@ -187,8 +189,12 @@ pub async fn get(
     principal: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Schedule>> {
-    principal.require(Permission::PatchesRead)?;
-    Ok(Json(repo::get(&state.pool, id).await?))
+    principal.require_hosts(Permission::PatchesRead)?;
+    let s = repo::get(&state.pool, id).await?;
+    if !principal.sees_group(s.group_id) {
+        return Err(ApiError::NotFound);
+    }
+    Ok(Json(s))
 }
 
 async fn save(

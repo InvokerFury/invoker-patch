@@ -23,6 +23,13 @@ impl Session {
             .with_untracked(|m| m.as_ref().is_some_and(|m| m.can(permission)))
     }
 
+    /// Limited to the hosts of some groups: views of the whole fleet are
+    /// not available.
+    pub fn limited(&self) -> bool {
+        self.0
+            .with_untracked(|m| m.as_ref().is_some_and(|m| m.user.restricted_to_groups))
+    }
+
     pub fn set(&self, me: Option<Me>) {
         api::set_session(me.as_ref());
         self.0.set(me);

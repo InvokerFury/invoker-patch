@@ -330,14 +330,14 @@ async fn end_of_life_is_raised_per_item_until_upgraded(pool: PgPool) {
     .await
     .expect("dates");
     assert_eq!(scan(&pool, 0.5, &[]).await.expect("scan").resolved, 2);
-    let sum = agents::summary(&pool, 300).await.expect("summary");
+    let sum = agents::summary(&pool, 300, None).await.expect("summary");
     assert_eq!((sum.end_of_life, sum.support_ending_soon), (1, 2));
     let only = |v| HostFilter {
         end_of_life: Some(v),
         ..HostFilter::default()
     };
     for (v, name) in [(true, "web01"), (false, "ok01")] {
-        let page = agents::list(&pool, &only(v), Default::default(), 300)
+        let page = agents::list(&pool, &only(v), Default::default(), 300, None)
             .await
             .expect("list");
         assert_eq!((page.total, page.items[0].hostname.as_str()), (1, name));

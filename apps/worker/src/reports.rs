@@ -146,6 +146,7 @@ impl Mailer {
         let pdf = s.format == "pdf";
         let filter = ReportFilter {
             scope: Scope {
+                allowed: None,
                 group_id: s.group_id,
                 environment: s.environment.clone(),
                 ..Scope::default()

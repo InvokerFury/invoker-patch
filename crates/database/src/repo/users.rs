@@ -18,6 +18,9 @@ pub struct User {
     pub is_active: bool,
     pub must_change_password: bool,
     pub two_factor_enabled: bool,
+    /// Limited to the hosts of `host_group_ids` (none: no host).
+    pub restricted_to_groups: bool,
+    pub host_group_ids: Vec<Uuid>,
     /// False for an account created by single sign-on that got no password.
     pub has_password: bool,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -29,7 +32,9 @@ pub struct User {
 }
 
 const USER_COLS: &str = "id, username, email, display_name, is_active, must_change_password, \
-                         has_password, last_login_at, created_at, updated_at, \
+                         has_password, restricted_to_groups, \
+                         ARRAY(SELECT h.group_id FROM user_host_groups h WHERE h.user_id = users.id \
+                               ORDER BY h.group_id) AS host_group_ids, last_login_at, created_at, updated_at, \
                          EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = users.id \
                                  AND t.confirmed_at IS NOT NULL) AS two_factor_enabled";
 
@@ -249,27 +254,103 @@ pub async fn role_names(db: impl PgExecutor<'_>, user_id: Uuid) -> DbResult<Vec<
     .await?)
 }
 
-/// Union of permission codes from all roles of an active user.
+/// What a user limited to host groups can still do. Everything else covers
+/// the whole fleet or the platform itself, such as alerts, the audit log,
+/// users or the groups that define the limit.
+pub const RESTRICTED_PERMISSIONS: &[&str] = &[
+    "hosts.read",
+    "inventory.read",
+    "cves.read",
+    "vulnerabilities.read",
+    "patches.read",
+    "patches.plan",
+    "patches.approve",
+    "patches.execute",
+    "reboot.authorize",
+    "reports.read",
+];
+
+/// Union of permission codes from all roles of an active user, without
+/// those a user limited to host groups cannot use.
 pub async fn permission_codes(db: impl PgExecutor<'_>, user_id: Uuid) -> DbResult<Vec<String>> {
     Ok(sqlx::query_scalar(
         "SELECT DISTINCT rp.permission_code FROM user_roles ur \
          JOIN role_permissions rp ON rp.role_id = ur.role_id \
          JOIN users u ON u.id = ur.user_id \
-         WHERE ur.user_id = $1 AND u.is_active",
+         WHERE ur.user_id = $1 AND u.is_active \
+           AND (NOT u.restricted_to_groups OR rp.permission_code = ANY($2))",
+    )
+    .bind(user_id)
+    .bind(RESTRICTED_PERMISSIONS)
+    .fetch_all(db)
+    .await?)
+}
+
+/// Permission codes of the user's roles, before any limit to host groups.
+pub async fn role_permission_codes(
+    db: impl PgExecutor<'_>,
+    user_id: Uuid,
+) -> DbResult<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT rp.permission_code FROM user_roles ur \
+         JOIN role_permissions rp ON rp.role_id = ur.role_id WHERE ur.user_id = $1",
     )
     .bind(user_id)
     .fetch_all(db)
     .await?)
 }
 
-/// Number of active users holding the built-in administrator role.
+/// Hosts a user limited to host groups can see.
+pub async fn allowed_hosts(db: impl PgExecutor<'_>, user_id: Uuid) -> DbResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT m.agent_id FROM user_host_groups u \
+         JOIN host_group_members m ON m.group_id = u.group_id WHERE u.user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_all(db)
+    .await?)
+}
+
+/// Limit a user to the hosts of these groups, or lift the limit.
+pub async fn set_host_access(
+    tx: &mut Transaction<'_, Postgres>,
+    user_id: Uuid,
+    restricted: bool,
+    groups: &[Uuid],
+) -> DbResult<()> {
+    let n =
+        sqlx::query("UPDATE users SET restricted_to_groups = $2, updated_at = now() WHERE id = $1")
+            .bind(user_id)
+            .bind(restricted)
+            .execute(&mut **tx)
+            .await?
+            .rows_affected();
+    if n == 0 {
+        return Err(DbError::NotFound);
+    }
+    sqlx::query("DELETE FROM user_host_groups WHERE user_id = $1")
+        .bind(user_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO user_host_groups (user_id, group_id) SELECT DISTINCT $1::uuid, g FROM unnest($2::uuid[]) g",
+    )
+    .bind(user_id)
+    .bind(groups)
+    .execute(&mut **tx)
+    .await
+    .map_err(DbError::classify)?;
+    Ok(())
+}
+
+/// Number of active, unlimited users holding the built-in administrator role.
 /// Used to refuse changes that would lock everyone out.
 pub async fn count_active_admins(db: impl PgExecutor<'_>) -> DbResult<i64> {
     Ok(sqlx::query_scalar(
         "SELECT count(DISTINCT u.id) FROM users u \
          JOIN user_roles ur ON ur.user_id = u.id \
          JOIN roles r ON r.id = ur.role_id \
-         WHERE u.is_active AND r.name = 'administrator'",
+         WHERE u.is_active AND NOT u.restricted_to_groups AND r.name = 'administrator'",
     )
     .fetch_one(db)
     .await?)
