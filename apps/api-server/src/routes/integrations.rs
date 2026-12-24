@@ -462,7 +462,7 @@ pub async fn host_context(
     principal: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<ExternalContext>> {
-    principal.require(Permission::HostsRead)?;
+    principal.require_host(Permission::HostsRead, id)?;
     agents::get(&state.pool, id, state.cfg.agent.offline_after_secs).await?;
     let (links, events) = repo::host_context(&state.pool, id, 100).await?;
     Ok(Json(ExternalContext { links, events }))

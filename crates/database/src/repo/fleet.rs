@@ -49,12 +49,12 @@ pub struct FleetOverview {
     pub os: Json<Vec<OsCount>>,
 }
 
-pub async fn overview(pool: &PgPool) -> DbResult<FleetOverview> {
+pub async fn overview(pool: &PgPool, allowed: Option<&[Uuid]>) -> DbResult<FleetOverview> {
     Ok(sqlx::query_as(
         "WITH h AS (SELECT a.*, os.distro_id, os.name AS os_name, \
                 COALESCE(a.assessment_state = 'ok', false) AS assessed \
               FROM agents a LEFT JOIN operating_systems os ON os.id = a.operating_system_id \
-              WHERE a.status = 'active'), \
+              WHERE a.status = 'active' AND ($1::uuid[] IS NULL OR a.id = ANY($1))), \
               late AS (SELECT v.agent_id, bool_or(v.risk_level IN ('critical', 'high')) AS severe \
               FROM vulnerability_assessments v \
               WHERE v.resolved_at IS NULL AND v.sla_due_at < now() GROUP BY v.agent_id) \
@@ -77,6 +77,7 @@ pub async fn overview(pool: &PgPool) -> DbResult<FleetOverview> {
               FROM (SELECT distro_id, min(os_name) AS name, count(*) AS n FROM h GROUP BY distro_id) d), '[]') AS os \
          FROM h LEFT JOIN late ON late.agent_id = h.id",
     )
+    .bind(allowed)
     .fetch_one(pool)
     .await?)
 }
@@ -164,6 +165,7 @@ pub async fn packages(
     pool: &PgPool,
     f: &PackageFilter,
     page: PageRequest,
+    allowed: Option<&[Uuid]>,
 ) -> DbResult<Page<FleetPackage>> {
     #[derive(FromRow)]
     struct Row {
@@ -189,12 +191,13 @@ pub async fn packages(
         "WITH u AS (SELECT u.name, count(DISTINCT u.agent_id) AS outdated_hosts, \
                 count(DISTINCT u.agent_id) FILTER (WHERE u.is_security) AS security_hosts \
               FROM package_updates u JOIN agents a ON a.id = u.agent_id AND a.status = 'active' \
-              WHERE u.installed_version IS NOT NULL AND ($1::text IS NULL OR u.name ILIKE $1) \
+              WHERE u.installed_version IS NOT NULL AND ($5::uuid[] IS NULL OR a.id = ANY($5)) \
+                AND ($1::text IS NULL OR u.name ILIKE $1) \
               GROUP BY u.name), \
               i AS (SELECT p.name, count(DISTINCT p.agent_id) AS hosts, \
                 count(DISTINCT (p.epoch, p.version, p.release)) AS versions \
               FROM package_inventory p JOIN agents a ON a.id = p.agent_id AND a.status = 'active' \
-              WHERE ($1::text IS NULL OR p.name ILIKE $1) \
+              WHERE ($1::text IS NULL OR p.name ILIKE $1) AND ($5::uuid[] IS NULL OR a.id = ANY($5)) \
                 AND ($2::text IS NULL OR p.name IN (SELECT name FROM u WHERE $2 = 'outdated' OR security_hosts > 0)) \
               GROUP BY p.name) \
          SELECT i.name, i.hosts, i.versions, COALESCE(u.outdated_hosts, 0) AS outdated_hosts, \
@@ -206,6 +209,7 @@ pub async fn packages(
         .bind(f.status.as_deref())
         .bind(page.limit)
         .bind(page.offset)
+        .bind(allowed)
         .fetch_all(pool)
         .await?;
     Ok(Page {
@@ -234,12 +238,13 @@ pub async fn package_hosts(
     pool: &PgPool,
     name: &str,
     page: PageRequest,
+    allowed: Option<&[Uuid]>,
 ) -> DbResult<Page<PackageHost>> {
     let page = page.clamped();
     const FROM: &str = "FROM package_inventory p JOIN agents a ON a.id = p.agent_id AND a.status = 'active' \
         LEFT JOIN operating_systems os ON os.id = a.operating_system_id \
         LEFT JOIN package_updates u ON u.agent_id = p.agent_id AND u.name = p.name AND u.arch = p.arch \
-        WHERE p.name = $1";
+        WHERE p.name = $1 AND ($2::uuid[] IS NULL OR a.id = ANY($2))";
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT p.agent_id, a.hostname, os.name AS os_name, p.arch, \
            CASE WHEN p.epoch > 0 THEN p.epoch || ':' ELSE '' END || p.version \
@@ -247,15 +252,17 @@ pub async fn package_hosts(
            u.version AS available_version, COALESCE(u.is_security, false) AS is_security, \
            COALESCE(u.repository, p.repository) AS repository \
          {FROM} ORDER BY COALESCE(u.is_security, false) DESC, u.version IS NULL, lower(a.hostname), p.arch, \
-           p.version, p.release LIMIT $2 OFFSET $3"
+           p.version, p.release LIMIT $3 OFFSET $4"
     )))
     .bind(name)
+    .bind(allowed)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
     .await?;
     let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {FROM}")))
         .bind(name)
+        .bind(allowed)
         .fetch_one(pool)
         .await?;
     Ok(Page {
@@ -284,6 +291,7 @@ pub async fn repositories(
     search: Option<&str>,
     enabled: Option<bool>,
     page: PageRequest,
+    allowed: Option<&[Uuid]>,
 ) -> DbResult<Page<FleetRepository>> {
     let page = page.clamped();
     let pattern = search
@@ -292,15 +300,17 @@ pub async fn repositories(
         .map(like_pattern);
     const FROM: &str = "FROM repositories r JOIN agents a ON a.id = r.agent_id AND a.status = 'active' \
         WHERE ($1::text IS NULL OR r.repo_id ILIKE $1 OR r.name ILIKE $1 OR r.url ILIKE $1) \
+          AND ($3::uuid[] IS NULL OR a.id = ANY($3)) \
         GROUP BY r.repo_id, r.name, r.url \
         HAVING $2::bool IS NULL OR bool_or(r.enabled) = $2";
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT r.repo_id, r.name, r.url, count(*) AS hosts, \
            count(*) FILTER (WHERE r.enabled) AS enabled_hosts, max(r.last_seen_at) AS last_seen_at \
-         {FROM} ORDER BY enabled_hosts DESC, hosts DESC, r.repo_id, r.name, r.url LIMIT $3 OFFSET $4"
+         {FROM} ORDER BY enabled_hosts DESC, hosts DESC, r.repo_id, r.name, r.url LIMIT $4 OFFSET $5"
     )))
     .bind(&pattern)
     .bind(enabled)
+    .bind(allowed)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
@@ -310,6 +320,7 @@ pub async fn repositories(
     )))
     .bind(&pattern)
     .bind(enabled)
+    .bind(allowed)
     .fetch_one(pool)
     .await?;
     Ok(Page {

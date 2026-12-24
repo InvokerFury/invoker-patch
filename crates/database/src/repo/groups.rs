@@ -222,11 +222,13 @@ pub async fn unknown_hosts(conn: &mut PgConnection, ids: &[Uuid]) -> DbResult<Ve
     .await?)
 }
 
-/// Environments in use, for filters.
-pub async fn environments(pool: &PgPool) -> DbResult<Vec<String>> {
+/// Environments in use on the hosts in `allowed` (all hosts: `None`).
+pub async fn environments(pool: &PgPool, allowed: Option<&[Uuid]>) -> DbResult<Vec<String>> {
     Ok(sqlx::query_scalar(
-        "SELECT DISTINCT environment FROM agents WHERE environment IS NOT NULL ORDER BY 1",
+        "SELECT DISTINCT environment FROM agents WHERE environment IS NOT NULL \
+           AND ($1::uuid[] IS NULL OR id = ANY($1)) ORDER BY 1",
     )
+    .bind(allowed)
     .fetch_all(pool)
     .await?)
 }

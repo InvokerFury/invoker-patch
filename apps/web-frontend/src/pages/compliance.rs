@@ -391,6 +391,7 @@ const REPORTS: &[(&str, &str, &str, &str)] = &[
 
 #[component]
 pub fn ReportsPage() -> impl IntoView {
+    let session = crate::app::use_session();
     let scope = Scope::new();
     let kind = RwSignal::new("vulnerabilities");
     let from = RwSignal::new(String::new());
@@ -504,6 +505,6 @@ pub fn ReportsPage() -> impl IntoView {
                 <a class="button" href=move || href("pdf") download=""><Icon name="download" class="icon sm"/>"Export PDF"</a>
             </div>
         </section>
-        <crate::pages::report_schedules::ReportSchedules/>
+        <Show when=move || !session.limited()><crate::pages::report_schedules::ReportSchedules/></Show>
     }
 }

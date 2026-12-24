@@ -26,9 +26,9 @@ pub async fn summary(
     State(state): State<AppState>,
     principal: Principal,
 ) -> ApiResult<Json<agents::FleetSummary>> {
-    principal.require(Permission::HostsRead)?;
+    let allowed = principal.require_hosts(Permission::HostsRead)?;
     Ok(Json(
-        agents::summary(&state.pool, offline_after(&state)).await?,
+        agents::summary(&state.pool, offline_after(&state), allowed).await?,
     ))
 }
 
@@ -41,7 +41,7 @@ pub async fn list(
     Query(filter): Query<agents::HostFilter>,
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<agents::Host>>> {
-    principal.require(Permission::HostsRead)?;
+    let allowed = principal.require_hosts(Permission::HostsRead)?;
     if filter.search.as_deref().is_some_and(|s| s.len() > 253) {
         return Err(ApiError::validation("search term too long"));
     }
@@ -68,7 +68,7 @@ pub async fn list(
         ));
     }
     Ok(Json(
-        agents::list(&state.pool, &filter, page, offline_after(&state)).await?,
+        agents::list(&state.pool, &filter, page, offline_after(&state), allowed).await?,
     ))
 }
 
@@ -79,7 +79,7 @@ pub async fn get(
     principal: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<agents::HostDetail>> {
-    principal.require(Permission::HostsRead)?;
+    principal.require_host(Permission::HostsRead, id)?;
     Ok(Json(
         agents::get(&state.pool, id, offline_after(&state)).await?,
     ))
@@ -101,7 +101,7 @@ pub async fn packages(
     Query(q): Query<PackageQuery>,
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<inventory::InstalledPackage>>> {
-    principal.require(Permission::InventoryRead)?;
+    principal.require_host(Permission::InventoryRead, id)?;
     if q.search.as_deref().is_some_and(|s| s.len() > 256) {
         return Err(ApiError::validation("search term too long"));
     }
@@ -132,7 +132,7 @@ pub async fn updates(
     Query(q): Query<UpdateQuery>,
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<inventory::AvailableUpdateRow>>> {
-    principal.require(Permission::InventoryRead)?;
+    principal.require_host(Permission::InventoryRead, id)?;
     if q.search.as_deref().is_some_and(|s| s.len() > 256) {
         return Err(ApiError::validation("search term too long"));
     }
@@ -150,7 +150,7 @@ pub async fn package_changes(
     Path(id): Path<Uuid>,
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<inventory::PackageChange>>> {
-    principal.require(Permission::InventoryRead)?;
+    principal.require_host(Permission::InventoryRead, id)?;
     Ok(Json(inventory::list_changes(&state.pool, id, page).await?))
 }
 
@@ -162,7 +162,7 @@ pub async fn repositories(
     principal: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<inventory::HostRepository>>> {
-    principal.require(Permission::InventoryRead)?;
+    principal.require_host(Permission::InventoryRead, id)?;
     Ok(Json(inventory::list_repositories(&state.pool, id).await?))
 }
 
@@ -174,7 +174,7 @@ pub async fn services(
     principal: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<inventory::HostServices>> {
-    principal.require(Permission::InventoryRead)?;
+    principal.require_host(Permission::InventoryRead, id)?;
     Ok(Json(inventory::list_services(&state.pool, id).await?))
 }
 

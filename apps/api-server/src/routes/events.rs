@@ -72,10 +72,10 @@ async fn next(mut s: Stream) -> Option<(Result<Event, Infallible>, Stream)> {
 pub async fn stream(State(state): State<AppState>, principal: Principal) -> ApiResult<Response> {
     let allowed: BTreeSet<Topic> = Topic::ALL
         .into_iter()
-        .filter(|t| principal.require(t.permission()).is_ok())
+        .filter(|t| principal.permissions.contains(t.permission()))
         .collect();
     if allowed.is_empty() {
-        principal.require(Topic::Hosts.permission())?;
+        principal.permissions.require(Topic::Hosts.permission())?;
     }
     let Some(sub) = state.live.subscribe() else {
         return Ok(StatusCode::NO_CONTENT.into_response());

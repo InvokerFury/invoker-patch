@@ -5,6 +5,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- Access per host group: limit a user to the hosts of some groups (*Users > Host access*).
+  The limit covers lists, counts, reports, patch jobs and API tokens.
 - Patch schedules: plan a patch job for a host group daily, weekly or monthly. A second
   person still approves every job; the approval can also start it in its maintenance window.
 - Alerts when a patch job waits for approval and when a patch schedule creates no job.

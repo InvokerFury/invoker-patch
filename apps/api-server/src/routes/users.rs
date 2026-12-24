@@ -300,6 +300,73 @@ pub async fn set_roles(
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HostAccessRequest {
+    /// True limits the user to the hosts of `group_ids`; false gives access
+    /// to all hosts again.
+    pub restricted: bool,
+    #[serde(default)]
+    pub group_ids: Vec<Uuid>,
+}
+
+/// Limit a user to the hosts of some groups. Permissions that cover the
+/// whole fleet stop working for that user. Takes effect at once.
+#[utoipa::path(put, path = "/api/v1/users/{id}/host-access", tag = "users", request_body = HostAccessRequest,
+    responses((status = 200, body = UserDetail), (status = 404), (status = 409), (status = 422)))]
+pub async fn set_host_access(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Json(req): Json<HostAccessRequest>,
+) -> ApiResult<Json<UserDetail>> {
+    principal.require(Permission::UsersWrite)?;
+    if id == principal.user.id {
+        return Err(ApiError::validation(
+            "you cannot change the host access of your own account",
+        ));
+    }
+    let mut groups = req.group_ids;
+    groups.sort();
+    groups.dedup();
+    if groups.len() > 200 {
+        return Err(ApiError::validation("at most 200 groups"));
+    }
+    if !req.restricted && !groups.is_empty() {
+        return Err(ApiError::validation("group_ids need restricted to be true"));
+    }
+    let mut tx = state.pool.begin().await?;
+    let before = users::get(&mut *tx, id).await?;
+    // Lifting a limit gives back what the roles grant.
+    let granted = PermissionSet::from_codes(users::role_permission_codes(&mut *tx, id).await?);
+    if !principal.permissions.is_superset_of(&granted) {
+        return Err(ApiError::Forbidden(
+            "target user holds permissions you do not".into(),
+        ));
+    }
+    let unknown = invoker_database::repo::groups::unknown_groups(&mut tx, &groups).await?;
+    if let Some(g) = unknown.first() {
+        return Err(ApiError::Validation(format!("unknown host group {g}")));
+    }
+    users::set_host_access(&mut tx, id, req.restricted, &groups).await?;
+    ensure_admin_remains(&mut tx).await?;
+    invoker_audit::record(
+        &mut *tx,
+        &principal.actor(),
+        &AuditEvent::new("users.host_access_change")
+            .target("user", id)
+            .details(serde_json::json!({
+                "before": { "restricted": before.restricted_to_groups, "group_ids": before.host_group_ids },
+                "after": { "restricted": req.restricted, "group_ids": groups },
+            })),
+    )
+    .await?;
+    let user = users::get(&mut *tx, id).await?;
+    let roles = users::role_names(&mut *tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(UserDetail { user, roles }))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct ResetPasswordRequest {
     pub new_password: String,
 }
