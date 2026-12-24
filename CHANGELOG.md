@@ -4,6 +4,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- Notification channels for Slack, Microsoft Teams (Workflows), Discord, ntfy and
+  generic webhooks with an optional HMAC signature.
+
+### Changed
+- Channel sends no longer follow HTTP redirects.
+
 ### Fixed
 - The agent could stop for good on RHEL-family hosts with large repositories such as
   EPEL: `dnf` exceeded the 128 MB limit of the agent's service. The limit is now 512 MB,

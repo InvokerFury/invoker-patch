@@ -417,6 +417,11 @@ pub fn IntegrationsPage() -> impl IntoView {
         <div class="link-cards">
             {move || channel_card("telegram", "send", "Telegram", "Alerts to a chat, group or topic through a bot.")}
             {move || channel_card("email", "mail", "SMTP email", "Alerts by email through your mail server.")}
+            {move || channel_card("slack", "send", "Slack", "Alerts to a Slack channel through an incoming webhook.")}
+            {move || channel_card("teams", "users", "Microsoft Teams", "Alerts to a Teams channel through a workflow.")}
+            {move || channel_card("discord", "send", "Discord", "Alerts to a Discord channel through a webhook.")}
+            {move || channel_card("ntfy", "bell", "ntfy", "Push messages to phones and desktops, with ntfy.sh or your own server.")}
+            {move || channel_card("webhook", "plug", "Webhook", "Alerts as signed JSON to your own system, for example a ticket tool.")}
             {info_card("key", "OpenBao", "Server setting", "Holds the key that encrypts stored credentials. Without it, the server creates a key file on first start.",
                 "Set under secrets.openbao in the server configuration. Its state is written to the server log, not shown here.")}
         </div>

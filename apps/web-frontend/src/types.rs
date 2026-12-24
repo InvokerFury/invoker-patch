@@ -872,12 +872,38 @@ pub struct Channel {
     pub dead: i64,
 }
 
+/// Channel kinds: name in the API, label, icon.
+pub const CHANNEL_KINDS: &[(&str, &str, &str)] = &[
+    ("telegram", "Telegram", "send"),
+    ("email", "Email (SMTP)", "mail"),
+    ("slack", "Slack", "send"),
+    ("teams", "Microsoft Teams", "users"),
+    ("discord", "Discord", "send"),
+    ("ntfy", "ntfy", "bell"),
+    ("webhook", "Webhook", "plug"),
+];
+
 impl Channel {
+    /// Label and icon of the kind.
+    pub fn kind_display(&self) -> (&'static str, &'static str) {
+        CHANNEL_KINDS
+            .iter()
+            .find(|(k, ..)| *k == self.kind)
+            .map_or(("Unknown", "plug"), |(_, label, icon)| (*label, *icon))
+    }
+
     /// Where messages go, for display.
     pub fn target(&self) -> String {
         let s = &self.settings;
         match self.kind.as_str() {
             "telegram" => format!("chat {}", s["chat_id"].as_str().unwrap_or("?")),
+            "slack" | "teams" | "discord" => "The channel of the webhook URL".to_owned(),
+            "ntfy" => format!(
+                "topic {} on {}",
+                s["topic"].as_str().unwrap_or("?"),
+                s["server"].as_str().unwrap_or("?")
+            ),
+            "webhook" => s["url"].as_str().unwrap_or("?").to_owned(),
             _ => {
                 let to: Vec<&str> = s["to"]
                     .as_array()

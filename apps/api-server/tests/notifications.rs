@@ -570,3 +570,111 @@ async fn alert_rules_and_feed(pool: PgPool) {
     .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
 }
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn webhook_channels(pool: PgPool) {
+    let (h, app, _) = setup(&pool, true).await;
+    const PATH: &str = "/api/v1/notification-channels";
+    let slack = "https://hooks.slack.com/services/T000/B000/SECRETVALUE";
+    let teams = "https://prod-1.westeurope.logic.azure.com/workflows/a?sig=SECRETVALUE";
+    let discord = "https://discord.com/api/webhooks/1/SECRETVALUE";
+
+    for (kind, url) in [("slack", slack), ("teams", teams), ("discord", discord)] {
+        // The URL is required and must belong to the service; the refusal
+        // does not repeat it.
+        let body = |secret: Option<&str>| json!({"name": kind, "settings": {"kind": kind}, "secret": secret});
+        let (s, _) = call(&h, &app, "POST", PATH, Some(body(None))).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        let other = "https://example.com/services/SECRETVALUE";
+        let (s, b) = call(&h, &app, "POST", PATH, Some(body(Some(other)))).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(!b.to_string().contains("SECRETVALUE"), "{b}");
+        let (s, b) = call(&h, &app, "POST", PATH, Some(body(Some(url)))).await;
+        assert_eq!(s, StatusCode::CREATED, "{b}");
+        assert_eq!(b["kind"], kind);
+    }
+
+    // A generic webhook, delivered to a local receiver.
+    let got: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let log = got.clone();
+    let hook = axum::Router::new().fallback(
+        move |headers: axum::http::HeaderMap, Json(b): Json<Value>| async move {
+            assert!(headers.contains_key("x-invoker-signature"));
+            log.lock().expect("ok").push(b);
+            StatusCode::ACCEPTED
+        },
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("ok");
+    let url = format!("http://{}/hook", l.local_addr().expect("ok"));
+    tokio::spawn(async move { axum::serve(l, hook).await });
+    let settings = json!({"kind": "webhook", "url": url, "auth": "signature"});
+    let (s, _) = call(
+        &h,
+        &app,
+        "POST",
+        PATH,
+        Some(json!({"name": "hook", "settings": settings})),
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a signing key is required"
+    );
+    let (s, c) = call(
+        &h,
+        &app,
+        "POST",
+        PATH,
+        Some(json!({"name": "hook", "settings": settings, "secret": "SECRETVALUE"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{c}");
+    let one = format!("{PATH}/{}", c["id"].as_str().expect("ok"));
+    let (_, r) = call(&h, &app, "POST", &format!("{one}/test"), None).await;
+    assert_eq!(r, json!({"sent": true, "error": null}));
+    assert_eq!(got.lock().expect("ok")[0]["title"], "Test notification");
+
+    // Switching the authentication off needs the key removed as well.
+    let off = json!({"kind": "webhook", "url": url, "auth": "none"});
+    let (s, _) = call(
+        &h,
+        &app,
+        "PUT",
+        &one,
+        Some(json!({"name": "hook", "settings": off})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, c) = call(
+        &h,
+        &app,
+        "PUT",
+        &one,
+        Some(json!({"name": "hook", "settings": off, "clear_secret": true})),
+    )
+    .await;
+    assert_eq!((s, &c["has_secret"]), (StatusCode::OK, &json!(false)));
+
+    // Internal addresses over plain http are refused.
+    let bad = json!({"kind": "webhook", "url": "http://169.254.169.254/latest"});
+    let (s, _) = call(
+        &h,
+        &app,
+        "POST",
+        PATH,
+        Some(json!({"name": "meta", "settings": bad})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (_, list) = call(&h, &app, "GET", PATH, None).await;
+    let audit: Vec<Value> = sqlx::query_scalar("SELECT details FROM audit_logs")
+        .fetch_all(&pool)
+        .await
+        .expect("ok");
+    let all = format!("{list}{audit:?}");
+    assert!(!all.contains("SECRETVALUE"), "{all}");
+}

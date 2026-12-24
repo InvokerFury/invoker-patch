@@ -1,6 +1,6 @@
 [package]
 name = "invoker-notification"
-description = "Notification messages and channel senders (Telegram Bot API, SMTP)"
+description = "Notification messages and channel senders (Telegram, SMTP, Slack, Teams, Discord, ntfy, webhooks)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,11 +8,14 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+hex.workspace = true
+hmac.workspace = true
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tokio.workspace = true
