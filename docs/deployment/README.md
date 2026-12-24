@@ -174,6 +174,23 @@ start-up (set `database.run_migrations = false` to run `invoker-api migrate` man
 Upgrade the server and the worker first, then the agents: a newer server
 accepts older agents, while an older server does not know what newer agents report.
 
+### After 0.4.0 (unreleased)
+
+Up to 0.4.0 the agent's service was limited to 128 MB. On RHEL-family hosts with large
+repositories such as EPEL, `dnf` can exceed that, and systemd then stops the agent for good.
+The limit is in the systemd unit, which the signed agent update does not replace: run
+`install-agent.sh --upgrade --binary ./invoker-agent` with the new deploy archive on every host.
+
+Until then, raise the limit on an affected host:
+
+```sh
+mkdir -p /etc/systemd/system/invoker-agent.service.d
+printf '[Service]\nMemoryMax=512M\nOOMPolicy=continue\n' > /etc/systemd/system/invoker-agent.service.d/memory.conf
+systemctl daemon-reload
+systemctl reset-failed invoker-agent
+systemctl restart invoker-agent
+```
+
 ### From 0.3.1 to 0.4.0
 
 Upgrade the server and the worker. Two migrations run at start-up; they add tables and

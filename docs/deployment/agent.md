@@ -7,6 +7,11 @@ and never accepts commands from the network (ADR-0004).
 Measured on Ubuntu 24.04 with 846 packages (release build): 8 MB resident
 memory, one thread, a full inventory collection and upload in under 100 ms.
 
+The package manager queries run inside the agent's service and count towards its
+memory limit of 512 MB. On Rocky Linux 9 with EPEL, `dnf` peaked at about 150 MB.
+A query that is killed at the limit is reported as an error of the update check,
+and the agent keeps running (systemd 243 or newer).
+
 ## Supported systems
 
 | Family | Distributions | Package query | Reboot detection |

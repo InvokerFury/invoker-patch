@@ -50,7 +50,7 @@ These sizes are recommendations with headroom, based on these measurements:
 
 Any supported system (RHEL family 8 to 10, Debian, Ubuntu LTS) with systemd, on
 x86_64 or 64-bit ARM. The agent uses about 8 MB of memory and is limited to
-128 MB and a quarter of one core.
+512 MB, for the package manager queries it runs, and a quarter of one core.
 
 ### Network
 
