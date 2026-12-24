@@ -5,6 +5,7 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- Reports can be sent by email daily, weekly or monthly, as PDF or CSV.
 - Notification channels for Slack, Microsoft Teams (Workflows), Discord, ntfy and
   generic webhooks with an optional HMAC signature.
 

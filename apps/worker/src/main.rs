@@ -8,7 +8,7 @@ use invoker_cve_intelligence::Provider;
 use invoker_cve_intelligence::fetch::Fetcher;
 use invoker_worker::sync::{NvdOptions, OsvOptions};
 use invoker_worker::{
-    Feed, Syncer, alerting, assess, compliance, health, notify, patching, retention, sync,
+    Feed, Syncer, alerting, assess, compliance, health, notify, patching, reports, retention, sync,
 };
 
 #[derive(Parser)]
@@ -165,6 +165,17 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 None
             };
+            let mailer = if cfg.notifications.enabled {
+                let m = reports::Mailer::new(
+                    pool.clone(),
+                    &cfg.notifications,
+                    cfg.intel.stale_after_intervals,
+                    secrets.clone(),
+                )?;
+                Some(tokio::spawn(reports::run_loop(m, stop_rx.clone())))
+            } else {
+                None
+            };
             let scanner = tokio::spawn(alerting::run_loop(
                 pool.clone(),
                 cfg.notifications.epss_alert_threshold,
@@ -201,6 +212,9 @@ async fn main() -> anyhow::Result<()> {
             let _ = integrations.await;
             if let Some(n) = notifier {
                 let _ = n.await;
+            }
+            if let Some(m) = mailer {
+                let _ = m.await;
             }
             let _ = retention.await;
             health.await??;

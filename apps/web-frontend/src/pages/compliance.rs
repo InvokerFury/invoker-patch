@@ -504,5 +504,6 @@ pub fn ReportsPage() -> impl IntoView {
                 <a class="button" href=move || href("pdf") download=""><Icon name="download" class="icon sm"/>"Export PDF"</a>
             </div>
         </section>
+        <crate::pages::report_schedules::ReportSchedules/>
     }
 }

@@ -147,7 +147,7 @@ pub async fn update(
     Ok(())
 }
 
-/// Delete a channel. Refused while an alert rule still sends to it.
+/// Delete a channel. Refused while an alert rule or report still uses it.
 pub async fn delete(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
     let used: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM alert_rules WHERE $1 = ANY(channel_ids) OR $1 = ANY(escalation_channel_ids))",
@@ -158,6 +158,16 @@ pub async fn delete(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
     if used {
         return Err(DbError::Conflict(
             "an alert rule still sends to this channel".into(),
+        ));
+    }
+    let used: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM report_schedules WHERE channel_id = $1)")
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?;
+    if used {
+        return Err(DbError::Conflict(
+            "a scheduled report is still sent through this channel".into(),
         ));
     }
     let n = sqlx::query("DELETE FROM notification_channels WHERE id = $1")

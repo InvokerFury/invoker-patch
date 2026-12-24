@@ -34,7 +34,7 @@ See which servers are exposed, why, and fix them with approved, verified patchin
 | 🛡️ **CVE intelligence** | NVD, CISA KEV, FIRST EPSS and vendor advisories, collected centrally. Stale sources are flagged, never hidden. |
 | 🎯 **Accurate assessment** | Matches each distribution's own advisories, so vendor backports count as fixed. Every finding shows its evidence and risk score. |
 | 📦 **Controlled patching** | Dry-run on every host, approval by a second person, maintenance windows, canary and batches, then verification from a fresh inventory. |
-| 📊 **Compliance and reports** | Remediation targets per severity, trends, and CSV or PDF export. |
+| 📊 **Compliance and reports** | Remediation targets per severity, trends, CSV or PDF export, and scheduled reports by email. |
 | 🔔 **Notifications** | Telegram, email, Slack, Teams, Discord, ntfy and webhooks, with alert rules, retries, escalation and recovery messages. |
 | 🔌 **Optional integrations** | Prometheus and Grafana, Zabbix, Wazuh and OpenBao. Nothing depends on them. |
 | 🔐 **Security by design** | Typed and signed agent jobs with no remote shell, role-based access, single sign-on (OpenID Connect), two-factor login, an audit log that cannot be edited, and signed agent updates with automatic rollback. |

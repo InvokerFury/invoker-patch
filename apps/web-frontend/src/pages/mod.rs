@@ -11,6 +11,7 @@ pub mod inventory;
 pub mod login;
 pub mod notifications;
 pub mod patching;
+pub mod report_schedules;
 pub mod roles;
 pub mod settings;
 pub mod sso;

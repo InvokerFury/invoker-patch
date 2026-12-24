@@ -67,6 +67,7 @@ pub const KINDS: &[(&str, &str)] = &[
         "patch.verification_failed",
         "A host did not match its approved plan after patching",
     ),
+    ("report.failed", "A scheduled report could not be sent"),
 ];
 
 /// Order of a severity, for comparisons (unknown = info).

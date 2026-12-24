@@ -13,6 +13,7 @@ pub mod integrations;
 pub mod inventory;
 pub mod patch_runs;
 pub mod patches;
+pub mod report_schedules;
 pub mod reports;
 pub mod roles;
 pub mod rules;
