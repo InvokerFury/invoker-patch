@@ -621,6 +621,10 @@ pub struct PatchJob {
     pub max_parallel: i32,
     pub max_failures: i32,
     pub apply_timeout_minutes: i32,
+    #[serde(default)]
+    pub schedule: Option<String>,
+    #[serde(default)]
+    pub auto_start: bool,
     pub created_by: String,
     pub created_by_name: Option<String>,
     pub created_at: String,
@@ -896,6 +900,39 @@ pub struct ReportSchedule {
     pub last_run_at: Option<String>,
     pub last_status: Option<String>,
     pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PatchSchedule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub group_id: String,
+    pub group_name: String,
+    pub selection: String,
+    pub allow_removals: bool,
+    pub reboot: String,
+    pub maintenance_window_id: Option<String>,
+    pub maintenance_window: Option<String>,
+    pub canary_count: i32,
+    pub batch_size: i32,
+    pub max_parallel: i32,
+    pub max_failures: i32,
+    pub apply_timeout_minutes: i32,
+    pub auto_start: bool,
+    pub frequency: String,
+    pub weekday: Option<i32>,
+    pub month_day: Option<i32>,
+    pub hour: i32,
+    pub minute: i32,
+    pub timezone: String,
+    pub next_run_at: String,
+    pub last_run_at: Option<String>,
+    pub last_status: Option<String>,
+    pub last_error: Option<String>,
+    pub owner_name: String,
+    pub last_job_id: Option<String>,
+    pub last_job_status: Option<String>,
 }
 
 /// Channel kinds: name in the API, label, icon.

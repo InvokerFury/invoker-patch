@@ -5,6 +5,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- Patch schedules: plan a patch job for a host group daily, weekly or monthly. A second
+  person still approves every job; the approval can also start it in its maintenance window.
+- Alerts when a patch job waits for approval and when a patch schedule creates no job.
 - Reports can be sent by email daily, weekly or monthly, as PDF or CSV.
 - Notification channels for Slack, Microsoft Teams (Workflows), Discord, ntfy and
   generic webhooks with an optional HMAC signature.

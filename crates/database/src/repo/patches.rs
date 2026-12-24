@@ -113,6 +113,17 @@ pub async fn update_window(conn: &mut PgConnection, id: Uuid, w: &WindowInput<'_
 
 /// Delete a window no job refers to (the foreign key restricts it).
 pub async fn delete_window(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
+    let used: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM patch_schedules WHERE maintenance_window_id = $1 LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(name) = used {
+        return Err(DbError::Conflict(format!(
+            "the patch schedule \"{name}\" uses this window; change or delete it first"
+        )));
+    }
     let n = sqlx::query("DELETE FROM maintenance_windows WHERE id = $1")
         .bind(id)
         .execute(conn)
@@ -166,6 +177,10 @@ pub struct PatchJob {
     pub max_parallel: i32,
     pub max_failures: i32,
     pub apply_timeout_minutes: i32,
+    /// Name of the patch schedule that created the job.
+    pub schedule: Option<String>,
+    /// The approval also starts the job.
+    pub auto_start: bool,
     pub created_by: Uuid,
     pub created_by_name: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
@@ -210,7 +225,7 @@ pub const FAILED_STATES: &[&str] = &[
 
 const JOB_COLS: &str = "j.id, j.name, j.description, j.selection, j.allow_removals, j.reboot, j.status, \
     j.status_detail, j.maintenance_window_id, w.name AS maintenance_window, j.canary_count, j.batch_size, \
-    j.max_parallel, j.max_failures, j.apply_timeout_minutes, j.created_by, cu.username AS created_by_name, \
+    j.max_parallel, j.max_failures, j.apply_timeout_minutes, ps.name AS schedule, j.auto_start, j.created_by, cu.username AS created_by_name, \
     j.created_at, au.username AS approved_by_name, j.approved_at, ru.username AS reboot_authorized_by_name, \
     j.started_at, j.finished_at, j.cancelled_at, \
     COALESCE(t.targets, 0) AS target_count, COALESCE(t.planning, 0) AS planning, COALESCE(t.planned, 0) AS planned, \
@@ -220,6 +235,7 @@ const JOB_COLS: &str = "j.id, j.name, j.description, j.selection, j.allow_remova
     COALESCE(t.planned_changes, 0) AS planned_changes, COALESCE(t.planned_removals, 0) AS planned_removals \
     FROM patch_jobs j \
     LEFT JOIN maintenance_windows w ON w.id = j.maintenance_window_id \
+    LEFT JOIN patch_schedules ps ON ps.id = j.schedule_id \
     LEFT JOIN users cu ON cu.id = j.created_by \
     LEFT JOIN users au ON au.id = j.approved_by \
     LEFT JOIN users ru ON ru.id = j.reboot_authorized_by \
@@ -450,12 +466,13 @@ pub struct JobState {
     pub max_parallel: i32,
     pub max_failures: i32,
     pub apply_timeout_minutes: i32,
+    pub auto_start: bool,
 }
 
 pub async fn lock(conn: &mut PgConnection, id: Uuid) -> DbResult<JobState> {
     sqlx::query_as(
         "SELECT id, status, created_by, reboot, allow_removals, maintenance_window_id, canary_count, \
-           batch_size, max_parallel, max_failures, apply_timeout_minutes \
+           batch_size, max_parallel, max_failures, apply_timeout_minutes, auto_start \
          FROM patch_jobs WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
@@ -638,7 +655,7 @@ pub async fn replan(conn: &mut PgConnection, job_id: Uuid, dry_run_for: Duration
     sqlx::query(
         "UPDATE patch_jobs SET status = 'planning', status_detail = NULL, approved_by = NULL, \
            approved_at = NULL, reboot_authorized_by = NULL, reboot_authorized_at = NULL, \
-           finished_at = NULL WHERE id = $1",
+           finished_at = NULL, approval_notified_at = NULL WHERE id = $1",
     )
     .bind(job_id)
     .execute(&mut *conn)

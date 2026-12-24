@@ -64,6 +64,25 @@ The check reads `/proc/<pid>/maps`, which needs `CAP_SYS_PTRACE`. The agent serv
 
 Weekly windows: days (ISO 1 = Monday … 7 = Sunday), local start time, duration (15 minutes to 24 hours) and UTC offset (e.g. +420 for WIB). Windows may cross midnight. Hosts are only handed an apply job while the window is open, and must collect it before the window closes. A disabled window pauses its jobs.
 
+## Patch schedules
+
+*Patch jobs > Schedules* creates and plans a job for a host group daily, weekly or monthly, in a time zone you choose. **A schedule never installs anything by itself.** Its job is an ordinary one: every host runs a dry-run, and a second person approves the plans.
+
+| Setting | Meaning |
+|---|---|
+| Updates | Security updates, all updates or the kernel. Named packages, CVEs, installs and removals stay manual. |
+| Plan | When the job is created. Choose a few hours to a day before the window: a host refuses to install (`plan_changed`) when its updates changed after the approval. |
+| Maintenance window | When hosts may install. |
+| Start when approved | The approval also starts the job, which then waits for its window. Needs a window, so an approval in working hours does not patch at once. Without this, someone with `patches.execute` starts the job. |
+
+- Changing a schedule needs `maintenance.write` and `patches.plan`; *Start when approved* also needs `patches.execute`. An approver of such a job does not need that permission.
+- Jobs are created in the name of the user who last saved the schedule. That user cannot approve them. If the user is deactivated or loses the permissions, runs fail until someone else saves the schedule.
+- The job covers the hosts that are in the group when it is created. Revoked hosts, and hosts without an inventory, are left out.
+- A job that nobody approved is cancelled when the next run creates a new one. A run is skipped while the previous job is approved or running.
+- `patch.approval_needed` tells approvers that plans are ready, for jobs created by hand too. `patch.schedule_missed` says why a run created no job. Add both to an alert rule to receive them.
+- Runs missed while the worker was down are made up for once.
+- A group or window that a schedule uses cannot be deleted. Deleting a schedule keeps its jobs.
+
 ## Rollback: what is and is not possible
 
 Rollback is **not** universally supported, and Invoker Patch does not attempt it automatically.

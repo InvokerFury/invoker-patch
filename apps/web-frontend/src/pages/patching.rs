@@ -37,7 +37,7 @@ const STATUSES: &[(&str, &str)] = &[
     ("cancelled", "Cancelled"),
 ];
 
-fn status_badge(status: &str) -> AnyView {
+pub(super) fn status_badge(status: &str) -> AnyView {
     badge(patch_badge(status), humanize(status))
 }
 
@@ -105,6 +105,7 @@ pub fn PatchJobsPage() -> impl IntoView {
     view! {
         <PageHeader title="Patch jobs"
             subtitle="Each job is planned with a dry-run on every host, approved by a second person, rolled out canary first, and verified from a fresh inventory.">
+            <a class="button" href="/patch-schedules"><Icon name="refresh" class="icon sm"/>"Schedules"</a>
             <a class="button" href="/maintenance-windows"><Icon name="calendar" class="icon sm"/>"Maintenance windows"</a>
             <Show when=move || session.can("patches.plan")>
                 <button type="button" on:click=move |_| creating.set(true)><Icon name="plus" class="icon sm"/>"New patch job"</button>
@@ -575,6 +576,8 @@ pub fn PatchJobPage() -> impl IntoView {
         }
     });
 
+    let auto_start =
+        Signal::derive(move || matches!(detail.get(), Some(Ok(d)) if d.job.auto_start));
     let act = move |action: &'static str, body: Option<Value>| {
         err.set(None);
         let id = id.get_untracked();
@@ -583,6 +586,9 @@ pub fn PatchJobPage() -> impl IntoView {
             match api::send::<(), Value>("POST", &path, body.as_ref()).await {
                 Ok(()) => {
                     toasts.ok(match action {
+                        "approve" if auto_start.get_untracked() => {
+                            "Approved. The rollout starts when its maintenance window opens."
+                        }
                         "approve" => "Approved.",
                         "reject" => "Rejected.",
                         "start" => "Started. The rollout begins at the next worker step.",
@@ -652,6 +658,7 @@ pub fn PatchJobPage() -> impl IntoView {
                                 <span><Icon name="wrench" class="icon sm"/>{j.selection_label()}</span>
                                 <span><Icon name="user" class="icon sm"/>{j.created_by_name.clone().unwrap_or_else(|| "Unknown".into())}</span>
                                 <span><Icon name="calendar" class="icon sm"/>{j.maintenance_window.clone().unwrap_or_else(|| "No maintenance window".into())}</span>
+                                {j.schedule.clone().map(|s| view! { <span><Icon name="refresh" class="icon sm"/><a href="/patch-schedules">{format!("Schedule {s}")}</a></span> })}
                                 <span><code>{j.id.clone()}</code></span>
                             </div>
                         </div>
@@ -675,7 +682,8 @@ pub fn PatchJobPage() -> impl IntoView {
                     {can_approve.then(|| view! {
                         <section class="card review">
                             <div class="card-head"><h2><Icon name="shield-check"/>"Review and approve"</h2></div>
-                            <p class="muted">"You approve exactly the plans below. A host refuses to apply a transaction that differs from its approved plan."</p>
+                            <p class="muted">"You approve exactly the plans below. A host refuses to apply a transaction that differs from its approved plan."
+                                {j.auto_start.then_some(" Your approval also starts this job: packages are installed when its maintenance window opens.")}</p>
                             <div class="form-grid">
                                 <label>"Comment (change ticket, reason)"
                                     <input maxlength="2000" prop:value=move || comment.get()
@@ -688,7 +696,7 @@ pub fn PatchJobPage() -> impl IntoView {
                                 <div class="page-actions">
                                     <button type="button" on:click=move |_| act("approve", Some(json!({
                                         "comment": note(), "authorize_reboot": authorize_reboot.get_untracked(),
-                                    })))>"Approve plans"</button>
+                                    })))>{if j.auto_start { "Approve and start in window" } else { "Approve plans" }}</button>
                                     <button type="button" class="ghost" on:click=move |_| act("reject", Some(json!({ "comment": note() })))>"Reject"</button>
                                 </div>
                             </div>

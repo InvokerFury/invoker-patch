@@ -12,6 +12,7 @@ pub mod identities;
 pub mod integrations;
 pub mod inventory;
 pub mod patch_runs;
+pub mod patch_schedules;
 pub mod patches;
 pub mod report_schedules;
 pub mod reports;

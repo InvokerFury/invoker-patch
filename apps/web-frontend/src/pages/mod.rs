@@ -10,6 +10,7 @@ pub mod intel;
 pub mod inventory;
 pub mod login;
 pub mod notifications;
+pub mod patch_schedules;
 pub mod patching;
 pub mod report_schedules;
 pub mod roles;

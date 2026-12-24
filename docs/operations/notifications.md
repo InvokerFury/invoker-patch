@@ -175,6 +175,8 @@ send_timeout_secs = 30
 | `vulnerability.new` | New findings on a host (since the last scan) | highest among them | Fact |
 | `vulnerability.fix_available` | A fix became available for open findings | highest among them | Fact |
 | `vulnerability.remediated` | Findings confirmed fixed by a new assessment | highest among them | Fact |
+| `patch.approval_needed` | A job is planned and waits for a second person | info | Fact |
+| `patch.schedule_missed` | A patch schedule could not create its job (high), or skipped it because the previous job is still open (medium) | medium, high | Fact |
 | `patch.started` | A patch job was started | info | Fact |
 | `patch.completed` | Every host was patched and verified | info | Fact |
 | `patch.failed` | A job failed or completed with failures | high | Fact |
