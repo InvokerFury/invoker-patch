@@ -14,6 +14,8 @@ use crate::{DbError, DbResult, Page, PageRequest, like_pattern};
 const COLLECT_WITHIN: Duration = Duration::hours(24);
 /// A scan ends itself after an hour; without a result by then it is lost.
 const LOST_AFTER: Duration = Duration::hours(2);
+/// Dry-runs that waited for a scan get at least this long afterwards.
+const DRY_RUN_GRACE: Duration = Duration::minutes(10);
 /// Scans kept per host and profile, for the course of the score.
 const KEEP: i64 = 30;
 
@@ -49,6 +51,22 @@ pub struct Requested {
 const READY: &str = "(a.scanner_openscap IS TRUE AND a.scanner_content IS NOT NULL)";
 const BUSY: &str = "EXISTS (SELECT 1 FROM benchmark_scans b WHERE b.agent_id = a.id \
     AND b.status IN ('queued', 'running'))";
+/// Patch work is under way or approved, so a scan could delay it.
+const PATCHING: &str = "EXISTS (SELECT 1 FROM patch_job_targets t JOIN patch_jobs j ON j.id = t.job_id \
+    WHERE t.agent_id = a.id AND j.status IN ('planning', 'approved', 'running') \
+      AND t.status IN ('planning', 'planned', 'queued', 'running', 'verifying'))";
+
+/// Those of `agents` with a queued or running scan. Call it with the agents
+/// locked: a query that waits for the lock still sees the scans from before.
+async fn busy(conn: &mut PgConnection, agents: &[Uuid]) -> DbResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT agent_id FROM benchmark_scans \
+         WHERE agent_id = ANY($1) AND status IN ('queued', 'running')",
+    )
+    .bind(agents)
+    .fetch_all(conn)
+    .await?)
+}
 
 /// Queue scans for `hosts` (all active hosts when `None`).
 pub async fn request(
@@ -57,20 +75,22 @@ pub async fn request(
     hosts: Option<&[Uuid]>,
     by: Option<Uuid>,
 ) -> DbResult<Requested> {
-    let rows: Vec<(Uuid, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT a.id, {READY}, {BUSY} FROM agents a \
+    let rows: Vec<(Uuid, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT a.id, {READY} FROM agents a \
          WHERE a.status = 'active' AND ($1::uuid[] IS NULL OR a.id = ANY($1)) \
          ORDER BY a.id FOR UPDATE OF a"
     )))
     .bind(hosts)
     .fetch_all(&mut *conn)
     .await?;
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
+    let busy = busy(&mut *conn, &ids).await?;
     let mut out = Requested {
         not_found: hosts.map_or(0, |h| h.len().saturating_sub(rows.len()) as u64),
         ..Default::default()
     };
-    for (agent, ready, busy) in rows {
-        if busy {
+    for (agent, ready) in rows {
+        if busy.contains(&agent) {
             out.busy += 1;
         } else if !ready {
             out.not_ready += 1;
@@ -113,24 +133,37 @@ pub(crate) async fn started(conn: &mut PgConnection, job_id: Uuid) -> DbResult<(
     Ok(())
 }
 
-/// Store the result of a scan. A result without a report is a failure, also
-/// when the agent calls it a success.
+/// Store the result of a scan. A result without a report, or with one for
+/// another profile, is a failure, also when the agent calls it a success.
 pub(crate) async fn finish(conn: &mut PgConnection, r: &JobResult) -> DbResult<()> {
-    let scan = r
+    let asked: Option<String> =
+        sqlx::query_scalar("SELECT profile FROM benchmark_scans WHERE job_id = $1")
+            .bind(r.job_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some(profile) = asked else {
+        return Ok(());
+    };
+    let sent = r
         .scan
         .as_ref()
         .filter(|_| r.outcome == JobOutcome::Succeeded);
+    let scan = sent.filter(|s| s.profile.as_str() == profile);
     let count = |k| scan.map(|s| s.count(k) as i32);
     let error = scan.is_none().then(|| {
-        r.error
-            .clone()
-            .unwrap_or_else(|| "The host sent no result.".into())
+        r.error.clone().unwrap_or_else(|| {
+            match sent {
+                Some(_) => "The host sent the result of another profile.",
+                None => "The host sent no result.",
+            }
+            .into()
+        })
     });
-    let row: Option<(Uuid, String)> = sqlx::query_as(
+    let agent: Uuid = sqlx::query_scalar(
         "UPDATE benchmark_scans SET status = CASE WHEN $2::text IS NULL THEN 'completed' ELSE 'failed' END, \
            finished_at = now(), error = $2, benchmark = $3, content_version = $4, score = $5, \
            passed = $6, failed = $7, unclear = $8, not_applicable = $9 \
-         WHERE job_id = $1 RETURNING agent_id, profile",
+         WHERE job_id = $1 RETURNING agent_id",
     )
     .bind(r.job_id)
     .bind(error)
@@ -141,21 +174,30 @@ pub(crate) async fn finish(conn: &mut PgConnection, r: &JobResult) -> DbResult<(
     .bind(count(RuleResult::Fail))
     .bind(count(RuleResult::Unclear))
     .bind(scan.map(|s| s.not_applicable as i32))
-    .fetch_optional(&mut *conn)
+    .fetch_one(&mut *conn)
     .await?;
-    let Some((agent, profile)) = row else {
-        return Ok(());
-    };
     if let Some(s) = scan {
         replace_rules(&mut *conn, agent, &profile, s).await?;
     }
+    // The latest completed scan stays: its rules and score are the result.
     sqlx::query(
         "DELETE FROM benchmark_scans WHERE id IN (SELECT id FROM benchmark_scans \
-           WHERE agent_id = $1 AND profile = $2 ORDER BY requested_at DESC OFFSET $3)",
+             WHERE agent_id = $1 AND profile = $2 ORDER BY requested_at DESC OFFSET $3) \
+           AND id IS DISTINCT FROM (SELECT id FROM benchmark_scans WHERE agent_id = $1 \
+             AND profile = $2 AND status = 'completed' ORDER BY requested_at DESC LIMIT 1)",
     )
     .bind(agent)
     .bind(&profile)
     .bind(KEEP)
+    .execute(&mut *conn)
+    .await?;
+    // The agent runs one job at a time, so dry-runs may have waited for it.
+    sqlx::query(
+        "UPDATE agent_jobs SET deadline = greatest(deadline, now() + $2) \
+         WHERE agent_id = $1 AND kind = 'dry_run' AND status = 'queued'",
+    )
+    .bind(agent)
+    .bind(DRY_RUN_GRACE)
     .execute(conn)
     .await?;
     Ok(())
@@ -258,7 +300,8 @@ pub async fn set_schedule(db: impl PgExecutor<'_>, s: Option<&Schedule>) -> DbRe
 
 /// Queue up to `limit` scans that the schedule asks for: hosts that are
 /// online and ready, whose last scan of the profile was asked for
-/// `interval_days` ago or never. A failed scan also waits for the interval.
+/// `interval_days` ago or never. A failed scan also waits for the interval,
+/// and a host with patch work until that is done.
 pub async fn request_due(conn: &mut PgConnection, limit: i64) -> DbResult<u64> {
     let Some(s) = schedule(&mut *conn).await? else {
         return Ok(0);
@@ -268,6 +311,7 @@ pub async fn request_due(conn: &mut PgConnection, limit: i64) -> DbResult<u64> {
     };
     let due: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT a.id FROM agents a WHERE a.status = 'active' AND {READY} AND NOT {BUSY} \
+           AND NOT {PATCHING} \
            AND a.last_seen_at > now() - interval '10 minutes' \
            AND NOT EXISTS (SELECT 1 FROM benchmark_scans b WHERE b.agent_id = a.id AND b.profile = $1 \
              AND b.requested_at > now() - make_interval(days => $2)) \
@@ -278,10 +322,13 @@ pub async fn request_due(conn: &mut PgConnection, limit: i64) -> DbResult<u64> {
     .bind(limit)
     .fetch_all(&mut *conn)
     .await?;
-    for agent in &due {
+    let busy = busy(&mut *conn, &due).await?;
+    let mut queued = 0;
+    for agent in due.iter().filter(|a| !busy.contains(a)) {
         queue(&mut *conn, *agent, profile, None).await?;
+        queued += 1;
     }
-    Ok(due.len() as u64)
+    Ok(queued)
 }
 
 // ------------------------------------------------------------------ results

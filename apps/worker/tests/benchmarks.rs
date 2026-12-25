@@ -1,7 +1,7 @@
 //! Scheduled CIS benchmark scans.
 
-use invoker_agent_protocol::benchmark::BenchmarkProfile;
-use invoker_agent_protocol::jobs::Operation;
+use invoker_agent_protocol::benchmark::{BenchmarkProfile, ScanReport};
+use invoker_agent_protocol::jobs::{JobOutcome, JobResult, Operation};
 use invoker_database::repo::{benchmarks, patches};
 use invoker_worker::benchmarks::tick;
 use sqlx::PgPool;
@@ -117,4 +117,185 @@ async fn unanswered_scans_are_closed_and_patch_jobs_go_first(pool: PgPool) {
     .await;
     tick(&pool).await.expect("tick");
     assert_eq!(statuses(&pool).await, ["failed", "failed"]);
+}
+
+const PROFILE: BenchmarkProfile = BenchmarkProfile::CisLevel1Server;
+
+/// Request a scan, let the host collect it and answer with `scan`.
+async fn scan(pool: &PgPool, agent: Uuid, scan: Option<BenchmarkProfile>) {
+    let mut tx = pool.begin().await.expect("tx");
+    benchmarks::request(&mut tx, PROFILE, Some(&[agent]), None)
+        .await
+        .expect("request");
+    let (job_id, ..) = patches::take_next(&mut tx, agent)
+        .await
+        .expect("take")
+        .expect("job");
+    tx.commit().await.expect("commit");
+    answer(pool, agent, job_id, scan).await;
+}
+
+async fn answer(pool: &PgPool, agent: Uuid, job_id: Uuid, scan: Option<BenchmarkProfile>) {
+    let r = JobResult {
+        job_id,
+        outcome: JobOutcome::Succeeded,
+        started_at: 1,
+        finished_at: 2,
+        exit_code: None,
+        plan: None,
+        transaction: vec![],
+        reboot_required: false,
+        output: String::new(),
+        error: None,
+        scan: scan.map(|profile| ScanReport {
+            profile,
+            benchmark: "Guide".into(),
+            content_version: "1".into(),
+            score: 50.0,
+            not_applicable: 0,
+            rules: vec![],
+        }),
+    };
+    let mut tx = pool.begin().await.expect("tx");
+    patches::complete(&mut tx, agent, &r)
+        .await
+        .expect("complete")
+        .expect("stored");
+    tx.commit().await.expect("commit");
+}
+
+async fn patch_target(pool: &PgPool, agent: Uuid, job_status: &str) -> i64 {
+    let job: Uuid = sqlx::query_scalar(
+        "WITH u AS (INSERT INTO users (username, password_hash) VALUES ('patcher', 'x') RETURNING id) \
+         INSERT INTO patch_jobs (name, selection, status, created_by) \
+         SELECT 'p', '{\"kind\":\"all\"}', $1, id FROM u RETURNING id",
+    )
+    .bind(job_status)
+    .fetch_one(pool)
+    .await
+    .expect("job");
+    sqlx::query_scalar(
+        "INSERT INTO patch_job_targets (job_id, agent_id, status) VALUES ($1, $2, 'planning') RETURNING id",
+    )
+    .bind(job)
+    .bind(agent)
+    .fetch_one(pool)
+    .await
+    .expect("target")
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn failures_never_remove_the_last_good_result(pool: PgPool) {
+    let a = host(&pool, "a", true).await;
+    scan(&pool, a, Some(PROFILE)).await;
+    for _ in 0..32 {
+        scan(&pool, a, None).await;
+    }
+    let all = statuses(&pool).await;
+    assert_eq!(all[0], "completed");
+    assert_eq!(all.len(), 31);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_result_for_another_profile_is_a_failure(pool: PgPool) {
+    let a = host(&pool, "a", true).await;
+    scan(&pool, a, Some(BenchmarkProfile::CisLevel2Server)).await;
+    let (status, error, score): (String, String, Option<f64>) =
+        sqlx::query_as("SELECT status, error, score FROM benchmark_scans")
+            .fetch_one(&pool)
+            .await
+            .expect("scan");
+    assert_eq!((status.as_str(), score), ("failed", None));
+    assert!(error.contains("another profile"), "{error}");
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_second_request_at_the_same_moment_counts_the_host_as_busy(pool: PgPool) {
+    let a = host(&pool, "a", true).await;
+    let mut first = pool.begin().await.expect("tx");
+    benchmarks::request(&mut first, PROFILE, Some(&[a]), None)
+        .await
+        .expect("first");
+    let other = pool.clone();
+    let second = tokio::spawn(async move {
+        let mut tx = other.begin().await.expect("tx");
+        benchmarks::request(&mut tx, PROFILE, Some(&[a]), None).await
+    });
+    // The second one has to be waiting for the lock before the first commits.
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+             AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("activity");
+        if waiting > 0 {
+            break;
+        }
+        assert!(!second.is_finished(), "the second request did not wait");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    first.commit().await.expect("commit");
+    let r = second.await.expect("join").expect("second");
+    assert_eq!((r.queued, r.busy), (0, 1));
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn scheduled_scans_wait_for_patch_work(pool: PgPool) {
+    let a = host(&pool, "a", true).await;
+    let daily = benchmarks::Schedule {
+        profile: "cis_level1_server".into(),
+        interval_days: 1,
+    };
+    benchmarks::set_schedule(&pool, Some(&daily))
+        .await
+        .expect("schedule");
+    patch_target(&pool, a, "approved").await;
+    assert_eq!(tick(&pool).await.expect("tick"), 0);
+    sql(&pool, "UPDATE patch_jobs SET status = 'completed'").await;
+    assert_eq!(tick(&pool).await.expect("tick"), 1);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_dry_run_outlives_a_running_scan(pool: PgPool) {
+    let a = host(&pool, "a", true).await;
+    let mut tx = pool.begin().await.expect("tx");
+    benchmarks::request(&mut tx, PROFILE, Some(&[a]), None)
+        .await
+        .expect("request");
+    let (scan_id, ..) = patches::take_next(&mut tx, a)
+        .await
+        .expect("take")
+        .expect("scan");
+    tx.commit().await.expect("commit");
+    let target = patch_target(&pool, a, "planning").await;
+    sqlx::query(
+        "INSERT INTO agent_jobs (agent_id, target_id, kind, operation, deadline) \
+         VALUES ($1, $2, 'dry_run', '{\"op\":\"refresh_metadata\"}', now() - interval '1 minute')",
+    )
+    .bind(a)
+    .bind(target)
+    .execute(&pool)
+    .await
+    .expect("dry-run");
+    let mut c = pool.acquire().await.expect("conn");
+    assert_eq!(
+        patches::expire_queued(&mut c, None).await.expect("expire"),
+        0
+    );
+    answer(&pool, a, scan_id, None).await;
+    assert_eq!(
+        patches::expire_queued(&mut c, None).await.expect("expire"),
+        0
+    );
+    sql(
+        &pool,
+        "UPDATE agent_jobs SET deadline = now() - interval '1 minute' WHERE kind = 'dry_run'",
+    )
+    .await;
+    assert_eq!(
+        patches::expire_queued(&mut c, None).await.expect("expire"),
+        1
+    );
 }
