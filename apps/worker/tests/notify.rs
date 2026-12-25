@@ -478,7 +478,7 @@ async fn one_ticket_for_one_problem(pool: PgPool) {
             "POST /rest/api/2/search" => serde_json::json!({"issues": []}),
             "POST /rest/api/2/issue" => serde_json::json!({"key": format!("OPS-{}", n + 1)}),
             _ => {
-                serde_json::json!({"key": "OPS-1", "fields": {"status": {"statusCategory": {"key": "new"}}}})
+                serde_json::json!({"key": line.split('/').nth(5), "fields": {"status": {"statusCategory": {"key": "new"}}}})
             }
         })
     }
