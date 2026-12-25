@@ -34,14 +34,14 @@ pub struct AgentClient {
 }
 
 impl AgentClient {
-    pub fn new(state: &State) -> anyhow::Result<Self> {
+    pub fn new(state: &State, proxy: Option<invoker_egress::Proxy>) -> anyhow::Result<Self> {
         let identity = reqwest::Identity::from_pem(
             format!("{}\n{}", state.cert_pem, state.key_pem).as_bytes(),
         )
         .context("loading agent certificate and key")?;
         let ca =
             reqwest::Certificate::from_pem(state.ca_pem.as_bytes()).context("loading agent CA")?;
-        let http = reqwest::Client::builder()
+        let mut http = reqwest::Client::builder()
             .tls_backend_rustls()
             .tls_certs_only([ca])
             .identity(identity)
@@ -51,9 +51,11 @@ impl AgentClient {
             // Drop pooled connections before the server's idle timeout (30 s by
             // default) closes them, so a request never races a closing socket.
             .pool_idle_timeout(Duration::from_secs(20))
-            .user_agent(concat!("invoker-agent/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .context("building mTLS client")?;
+            .user_agent(concat!("invoker-agent/", env!("CARGO_PKG_VERSION")));
+        if let Some(p) = proxy {
+            http = http.proxy(p.into_reqwest());
+        }
+        let http = http.build().context("building mTLS client")?;
         Ok(Self {
             http,
             base: state

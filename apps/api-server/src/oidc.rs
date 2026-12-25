@@ -104,6 +104,7 @@ impl Provider {
             .user_agent(concat!("invoker-patch/", env!("CARGO_PKG_VERSION")))
             .timeout(TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
+            .proxy(invoker_egress::proxy())
             .tls_backend_rustls();
         if let Some(path) = &cfg.ca_file {
             let pem = std::fs::read(path)

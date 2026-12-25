@@ -15,6 +15,12 @@ pub struct AgentConfigFile {
     pub release_keys: Vec<String>,
     /// The installed agent executable that self-update replaces.
     pub binary_path: PathBuf,
+    /// Proxy to the Invoker Patch server, `http://proxy.example.com:3128`.
+    pub proxy: Option<String>,
+    /// Proxy for the package manager. The settings of dnf and apt win.
+    pub package_proxy: Option<String>,
+    /// Names, addresses and networks reached without either proxy.
+    pub no_proxy: Vec<String>,
 }
 
 impl Default for AgentConfigFile {
@@ -24,6 +30,9 @@ impl Default for AgentConfigFile {
             command_timeout_secs: 300,
             release_keys: Vec::new(),
             binary_path: PathBuf::from("/usr/local/bin/invoker-agent"),
+            proxy: None,
+            package_proxy: None,
+            no_proxy: Vec::new(),
         }
     }
 }
@@ -33,6 +42,30 @@ impl AgentConfigFile {
         std::time::Duration::from_secs(self.command_timeout_secs.clamp(10, 3600))
     }
 
+    /// The proxy to the server; `None` leaves it to the environment.
+    pub fn server_proxy(&self) -> anyhow::Result<Option<invoker_egress::Proxy>> {
+        self.check("proxy", self.proxy.as_deref())
+    }
+
+    /// Environment of the package manager.
+    pub fn package_env(&self) -> anyhow::Result<Vec<(&'static str, String)>> {
+        let Some(url) = self.package_proxy.as_deref() else {
+            return Ok(vec![]);
+        };
+        self.check("package_proxy", Some(url))?;
+        Ok(vec![
+            ("http_proxy", url.trim().to_owned()),
+            ("https_proxy", url.trim().to_owned()),
+            ("no_proxy", self.no_proxy.join(",")),
+        ])
+    }
+
+    fn check(&self, key: &str, url: Option<&str>) -> anyhow::Result<Option<invoker_egress::Proxy>> {
+        url.map(|u| invoker_egress::Proxy::new(u, None, &self.no_proxy))
+            .transpose()
+            .map_err(|e| anyhow::anyhow!("{key} in agent.toml: {e}"))
+    }
+
     /// Load the file if it exists; otherwise use defaults.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         match std::fs::read_to_string(path) {
@@ -40,5 +73,39 @@ impl AgentConfigFile {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxies_come_from_the_local_file() {
+        let cfg: AgentConfigFile = toml::from_str(
+            r#"
+            proxy = "http://proxy:3128"
+            package_proxy = "http://u:hunter2@proxy:3128"
+            no_proxy = ["localhost", "10.0.0.0/8"]
+            "#,
+        )
+        .expect("config");
+        let p = cfg.server_proxy().expect("valid").expect("set");
+        assert_eq!(p.address().as_deref(), Some("proxy:3128"));
+        assert_eq!(
+            cfg.package_env().expect("env"),
+            [
+                ("http_proxy", "http://u:hunter2@proxy:3128".to_owned()),
+                ("https_proxy", "http://u:hunter2@proxy:3128".to_owned()),
+                ("no_proxy", "localhost,10.0.0.0/8".to_owned()),
+            ]
+        );
+        let none = AgentConfigFile::default();
+        assert!(none.server_proxy().expect("valid").is_none());
+        assert!(none.package_env().expect("env").is_empty());
+        let bad: AgentConfigFile =
+            toml::from_str(r#"package_proxy = "u:hunter2@proxy""#).expect("config");
+        let e = bad.package_env().expect_err("no scheme").to_string();
+        assert!(e.contains("package_proxy") && !e.contains("hunter2"), "{e}");
     }
 }

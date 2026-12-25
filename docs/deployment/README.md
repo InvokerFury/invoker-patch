@@ -44,8 +44,8 @@ a health check on `/health/ready`. Migrations run automatically at start-up.
    ```
 8. Install `deploy/systemd/invoker-worker.service` and `systemctl enable --now invoker-worker`.
    The worker needs outbound HTTPS to the intelligence feeds (or internal mirrors, see
-   [CVE intelligence](../operations/cve-intelligence.md)). Set `HTTPS_PROXY` in
-   `/etc/invoker/invoker.env` if egress goes through a proxy, and optionally
+   [CVE intelligence](../operations/cve-intelligence.md)). Without direct internet access, set a
+   [proxy](../operations/proxy.md), and optionally
    `INVOKER_INTEL__NVD__API_KEY` for a higher NVD rate limit.
 
 ## Live updates behind a proxy

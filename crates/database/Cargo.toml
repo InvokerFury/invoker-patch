@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+invoker-egress.workspace = true
 invoker-config.workspace = true
 invoker-integrations.workspace = true
 invoker-agent-protocol.workspace = true

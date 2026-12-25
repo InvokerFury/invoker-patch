@@ -23,6 +23,7 @@ pub mod notifications;
 pub mod oidc;
 pub mod patch_schedules;
 pub mod patches;
+pub mod proxy;
 pub mod report_schedules;
 pub mod reports;
 pub mod restarts;
@@ -73,6 +74,8 @@ pub fn api_v1() -> Router<AppState> {
             axum::routing::delete(sessions::revoke_user),
         )
         .route("/branding", get(branding::get).put(branding::set))
+        .route("/proxy", get(proxy::get).put(proxy::set))
+        .route("/proxy/test", post(proxy::test))
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}", get(users::get).patch(users::update))
         .route("/users/{id}/roles", put(users::set_roles))

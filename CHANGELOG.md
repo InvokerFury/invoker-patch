@@ -14,6 +14,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Health checks after patching: name the services and ports of a host group that must work.
   A host that fails them after the update counts as failed and stops the rollout. New alert
   `patch.health_failed`. Needs agent 0.6.
+- Outbound proxy: *Settings > Outbound proxy* for the feeds, notifications, integrations and
+  single sign-on, with a password, exceptions and a test. Agents can reach the server and
+  their package repositories through a proxy (`install-agent.sh --proxy`, `--package-proxy`).
 
 ### Changed
 - A patched host that reboots must be back before the next batch starts, within 30 minutes.

@@ -185,6 +185,7 @@ fn main() -> anyhow::Result<()> {
         .build()?;
     rt.block_on(async move {
         let cfg = config::AgentConfigFile::load(&cli.config)?;
+        exec::set_package_env(cfg.package_env()?);
         match cli.command {
             Command::Collect => {
                 let report = collect::inventory_report(cfg.command_timeout()).await?;
@@ -195,6 +196,9 @@ fn main() -> anyhow::Result<()> {
                 let st = state::State::load(&cfg.state_dir).context("agent is not enrolled")?;
                 println!("agent id:       {}", st.identity.agent_id);
                 println!("agent endpoint: {}", st.identity.agent_endpoint);
+                if let Some(p) = cfg.server_proxy()?.and_then(|p| p.address()) {
+                    println!("proxy:          {p}");
+                }
                 println!("cert expires:   {}", st.cert_not_after()?);
                 println!(
                     "heartbeat:      {}s",

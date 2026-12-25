@@ -41,6 +41,9 @@ pub async fn enroll(
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(60))
         .user_agent(concat!("invoker-agent/", env!("CARGO_PKG_VERSION")));
+    if let Some(p) = cfg.server_proxy()? {
+        builder = builder.proxy(p.into_reqwest());
+    }
     if let Some(path) = api_ca_file {
         let pem = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         builder = builder.add_root_certificate(reqwest::Certificate::from_pem(&pem)?);

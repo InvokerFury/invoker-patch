@@ -21,6 +21,7 @@ pub mod integrations;
 pub mod notify;
 pub mod patch_schedules;
 pub mod patching;
+pub mod proxy;
 pub mod reports;
 pub mod restarts;
 pub mod retention;

@@ -335,6 +335,7 @@ impl Sender {
             .connect_timeout(Duration::from_secs(15))
             // A redirect would take the credential to another address.
             .redirect(reqwest::redirect::Policy::none())
+            .proxy(invoker_egress::proxy())
             .tls_backend_rustls()
             .build()
             .map_err(|e| e.to_string())?;

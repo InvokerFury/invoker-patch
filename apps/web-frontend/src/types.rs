@@ -1512,6 +1512,25 @@ pub struct RecentChange {
     pub change: CveChange,
 }
 
+/// The proxy of the server and the worker.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct ProxySetting {
+    pub url: Option<String>,
+    pub username: Option<String>,
+    pub has_password: bool,
+    pub direct: Vec<String>,
+    /// From the environment of the server, used without a setting.
+    pub environment: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ProxyTest {
+    pub ok: bool,
+    pub target: String,
+    pub via: Option<String>,
+    pub detail: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Branding {
     pub organization: Option<String>,
