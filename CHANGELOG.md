@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
+Notifications to chat tools, reports by email, planned patching, access per host group,
+Docker monitoring, CIS benchmark scans and your own branding. Seven database migrations.
+
 ### Added
 - CIS benchmark scans with OpenSCAP: Level 1 and Level 2 Server, on request or on a
   schedule, with score, failed rules, course over time and a report. A scan never changes

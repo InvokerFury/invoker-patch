@@ -9,7 +9,7 @@
 See which servers are exposed, why, and fix them with approved, verified patching.
 
 [![CI](https://github.com/InvokerFury/invoker-patch/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/InvokerFury/invoker-patch/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.4.0-2563eb)
+![Version](https://img.shields.io/badge/version-0.5.0-2563eb)
 ![Rust](https://img.shields.io/badge/Rust-1.97-b7410e?logo=rust&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15%2B-336791?logo=postgresql&logoColor=white)
 ![Agent](https://img.shields.io/badge/agent-x86__64%20Linux-171f2b?logo=linux&logoColor=white)
@@ -35,6 +35,7 @@ See which servers are exposed, why, and fix them with approved, verified patchin
 | 🎯 **Accurate assessment** | Matches each distribution's own advisories, so vendor backports count as fixed. Every finding shows its evidence and risk score. |
 | 📦 **Controlled patching** | Dry-run on every host, approval by a second person, schedules per host group, maintenance windows, canary and batches, then verification from a fresh inventory. |
 | 📊 **Compliance and reports** | Remediation targets per severity, trends, CSV or PDF export, and scheduled reports by email. |
+| 📋 **CIS benchmarks** | OpenSCAP scans against CIS Level 1 and 2 Server, on request or on a schedule, with score and failed rules. A scan never changes a host. |
 | 🔔 **Notifications** | Telegram, email, Slack, Teams, Discord, ntfy and webhooks, with alert rules, retries, escalation and recovery messages. |
 | 🔌 **Optional integrations** | Prometheus and Grafana, Zabbix, Wazuh and OpenBao. Nothing depends on them. |
 | 🔐 **Security by design** | Typed and signed agent jobs with no remote shell, role-based access, access per host group, single sign-on (OpenID Connect), two-factor login, an audit log that cannot be edited, and signed agent updates with automatic rollback. |
