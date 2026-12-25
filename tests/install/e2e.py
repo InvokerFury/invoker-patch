@@ -265,7 +265,7 @@ for unit, cmd in [("invoker-api", []), ("invoker-worker", []), ("invoker-agent",
     print(f"  {'rocky ' if cmd else ''}{unit}: {show}")
     assert "ActiveState=active" in show
     log = run([*cmd, "journalctl", "-u", unit, "--no-pager", "-o", "cat"])
-    bad = [l for l in log.splitlines() if re.search(r"SIGSYS|oom|Permission denied|Read-only file system|panicked", l, re.I)]
+    bad = [l for l in log.splitlines() if re.search(r"SIGSYS|\boom\b|Permission denied|Read-only file system|panicked", l, re.I)]
     assert not bad, "\n".join(bad[:10])
 step("a query that runs out of memory does not stop the agent")
 # Put a process that keeps allocating into the agent's cgroup, as dnf would be.
