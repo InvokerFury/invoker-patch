@@ -621,11 +621,13 @@ pub async fn start(conn: &mut PgConnection, job: &JobState, user: Uuid) -> DbRes
 }
 
 /// Cancel: nothing new starts. Queued agent jobs are withdrawn; a host
-/// already applying finishes (interrupting a package transaction is unsafe).
+/// already applying finishes (interrupting a package transaction is unsafe),
+/// and its health checks still run, because they only read.
 pub async fn cancel(conn: &mut PgConnection, job_id: Uuid, user: Uuid) -> DbResult<u64> {
     sqlx::query(
         "UPDATE agent_jobs SET status = 'cancelled', completed_at = now() \
-         WHERE status = 'queued' AND target_id IN (SELECT id FROM patch_job_targets WHERE job_id = $1)",
+         WHERE status = 'queued' AND kind <> 'check_health' \
+           AND target_id IN (SELECT id FROM patch_job_targets WHERE job_id = $1)",
     )
     .bind(job_id)
     .execute(&mut *conn)
@@ -960,14 +962,15 @@ pub async fn take_next(
 
 /// Close queued jobs past their deadline; their targets fail with a reason.
 /// A dry-run is not late while its host is busy with a benchmark scan, and a
-/// service restart not while its host is busy with any other job.
+/// service restart, reboot or health check not while its host is busy with
+/// any other job.
 pub async fn expire_queued(conn: &mut PgConnection, agent_id: Option<Uuid>) -> DbResult<u64> {
     let expired: Vec<(Option<i64>, String)> = sqlx::query_as(
         "UPDATE agent_jobs q SET status = 'expired', completed_at = now() \
          WHERE q.status = 'queued' AND q.deadline <= now() AND ($1::uuid IS NULL OR q.agent_id = $1) \
            AND NOT (q.kind = 'dry_run' AND EXISTS (SELECT 1 FROM agent_jobs s \
              WHERE s.agent_id = q.agent_id AND s.kind = 'benchmark_scan' AND s.status = 'delivered')) \
-           AND NOT (q.kind = 'restart_services' AND EXISTS (SELECT 1 FROM agent_jobs s \
+           AND NOT (q.kind IN ('restart_services', 'reboot', 'check_health') AND EXISTS (SELECT 1 FROM agent_jobs s \
              WHERE s.agent_id = q.agent_id AND s.status = 'delivered' AND s.delivered_at > now() - interval '1 day')) \
          RETURNING q.target_id, q.kind",
     )
@@ -1038,10 +1041,11 @@ pub async fn complete(
     let Some((kind, target_id)) = row else {
         return Ok(None);
     };
-    // The agent runs one job at a time, so a restart may have waited for this.
+    // The agent runs one job at a time, so these may have waited for this one.
     sqlx::query(
         "UPDATE agent_jobs SET deadline = greatest(deadline, now() + $2) \
-         WHERE agent_id = $1 AND kind = 'restart_services' AND status = 'queued'",
+         WHERE agent_id = $1 AND status = 'queued' \
+           AND kind IN ('restart_services', 'reboot', 'check_health')",
     )
     .bind(agent_id)
     .bind(super::restarts::GRACE)

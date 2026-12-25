@@ -428,7 +428,7 @@ pub async fn schedule_reboot(
         agent_id,
         Some(target_id),
         &Operation::Reboot { delay_secs },
-        Duration::hours(1),
+        Duration::minutes(75),
     )
     .await?;
     sqlx::query(
@@ -452,28 +452,33 @@ pub struct Checking {
     pub checks: Json<Vec<HealthCheck>>,
     pub before: Option<Json<Vec<HealthResult>>>,
     pub after: Option<Json<Vec<HealthResult>>>,
-    pub checking_since: OffsetDateTime,
     pub health_job_id: Option<Uuid>,
     /// Status of the health job; `None` when it was deleted.
     pub health_job: Option<String>,
     pub health_job_at: Option<OffsetDateTime>,
-    /// Null without a reboot, else whether the host has started again.
-    pub rebooted: Option<bool>,
+    /// Status of the reboot job; `None` without a reboot.
+    pub reboot_job: Option<String>,
+    pub reboot_job_at: Option<OffsetDateTime>,
+    pub reboot_outcome: Option<String>,
+    pub reboot_error: Option<String>,
+    /// The host has started again since it collected the reboot.
+    pub rebooted: bool,
 }
 
 pub async fn checking(pool: &PgPool, limit: i64) -> DbResult<Vec<Checking>> {
     // Containers show the uptime of their host, so a host that no longer
-    // asks for the reboot also counts.
+    // asks for the reboot also counts. The result of the reboot job can come
+    // after the first inventory, so what counts is when it was collected.
     Ok(sqlx::query_as(
         "SELECT t.id AS target_id, t.job_id, t.agent_id, \
            CASE WHEN t.health ? 'skipped' THEN '[]' ELSE t.health_checks END AS checks, \
            t.health->'before' AS before, t.health->'after' AS after, \
-           COALESCE(t.checking_since, now()) AS checking_since, t.health_job_id, h.status AS health_job, \
-           COALESCE(h.delivered_at, h.created_at) AS health_job_at, \
-           CASE WHEN t.verification ? 'reboot_job' THEN \
-             COALESCE(r.status = 'completed' AND a.last_inventory_at > r.completed_at \
-               AND (NOT a.reboot_required OR a.last_inventory_at \
-                 - make_interval(secs => COALESCE((a.facts->>'uptime_secs')::float8, 1e9)) > r.completed_at), FALSE) END AS rebooted \
+           t.health_job_id, h.status AS health_job, h.delivered_at AS health_job_at, \
+           r.status AS reboot_job, r.delivered_at AS reboot_job_at, r.outcome AS reboot_outcome, \
+           r.result->>'error' AS reboot_error, \
+           COALESCE(a.last_inventory_at > r.delivered_at \
+             AND (NOT a.reboot_required OR a.last_inventory_at \
+               - make_interval(secs => COALESCE((a.facts->>'uptime_secs')::float8, 1e9)) > r.delivered_at), FALSE) AS rebooted \
          FROM patch_job_targets t JOIN agents a ON a.id = t.agent_id \
          LEFT JOIN agent_jobs h ON h.id = t.health_job_id \
          LEFT JOIN agent_jobs r ON r.id::text = t.verification->>'reboot_job' \

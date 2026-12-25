@@ -8,7 +8,7 @@ A patch job can install the right packages and still leave a website down. Healt
 
 | Check | Passes when |
 |---|---|
-| Service | systemd reports the service as active |
+| Service | systemd reports the service as active, or its socket waits to start it |
 | TCP port | Something listens on the port and accepts a connection from the host itself |
 
 Checks are typed. There is no way to run a command or script, or to reach another address. A firewall or load balancer in front of the host is not covered: the check says that the service answers on the host, not that users can reach it.
@@ -16,11 +16,13 @@ Checks are typed. There is no way to run a command or script, or to reach anothe
 ## What happens in a patch job
 
 1. The agent runs the checks just before the update and records the result.
-2. After the update, the packages are verified as before. If a reboot was authorised and is needed, the host reboots and has 30 minutes to come back. This part also applies to hosts without checks.
-3. The agent runs the checks again. A service gets up to two minutes to start.
-4. The host is **Verified** when everything works. If something that worked before fails now, or the host gives no answer within 15 minutes, it is **Health failed**.
+2. After the update, the packages are verified as before. If a reboot was authorised and is needed, the host reboots and has 30 minutes to come back after it collected the reboot. This part also applies to hosts without checks.
+3. The agent runs the checks again. Services get up to two minutes to start, and everything must then keep working for 15 seconds, so a service that crashes again and again fails.
+4. The host is **Verified** when everything works. If something that worked before fails now, or the host gives no answer, it is **Health failed**.
 
 A host with *Health failed* counts toward *Maximum failures* of the job. With the default of 0, no further host is patched. The alert `patch.health_failed` names the check, and the host's panel in the job shows the results before and after.
+
+Cancelling a job withdraws a reboot the host has not collected yet. Hosts that are already patched are still checked.
 
 A check that already failed before the update is shown but does not stop the rollout, because patching did not cause it. The packages stay installed: nothing is rolled back automatically.
 

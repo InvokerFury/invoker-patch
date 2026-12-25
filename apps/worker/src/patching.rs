@@ -34,8 +34,10 @@ const VERIFY_GIVE_UP_AFTER: Duration = Duration::minutes(60);
 /// A host that has not come back from its reboot by then counts as failed.
 /// Physical servers can take long to start.
 const BACK_WITHIN: Duration = Duration::minutes(30);
-/// Time to collect the health checks, and again to answer them.
-const CHECK_WITHIN: Duration = Duration::minutes(15);
+/// Time to collect the health checks. Agents may check in only once an hour.
+const CHECK_WITHIN: Duration = Duration::minutes(75);
+/// Time to answer them after that.
+const ANSWER_WITHIN: Duration = Duration::minutes(15);
 /// Delay before an authorised reboot, so the result reaches the server.
 const REBOOT_DELAY_SECS: u32 = 60;
 
@@ -402,23 +404,36 @@ enum Step {
 }
 
 fn health_step(t: &Checking, now: OffsetDateTime) -> Step {
-    if t.rebooted == Some(false) && t.health_job_id.is_none() {
-        return if now - t.checking_since > BACK_WITHIN {
-            Step::Failed(format!(
-                "The host did not come back within {} minutes of its reboot.",
-                BACK_WITHIN.whole_minutes()
-            ))
+    // The checks follow the reboot, so then it is over.
+    if t.health_job_id.is_none() {
+        match (t.reboot_job.as_deref(), t.reboot_outcome.as_deref()) {
+            // None was needed, or it was withdrawn with the job.
+            (None | Some("cancelled"), _) => {}
+            (Some("queued"), _) => return Step::Wait,
+            (Some("expired"), _) => {
+                return Step::Failed("The host did not collect its reboot (offline?).".into());
+            }
+            (_, Some("failed" | "rejected")) => {
+                return Step::Failed(format!(
+                    "The host could not reboot: {}.",
+                    t.reboot_error.as_deref().unwrap_or("no reason given")
+                ));
+            }
+            _ if t.rebooted => {}
+            _ if t.reboot_job_at.is_none_or(|at| now - at > BACK_WITHIN) => {
+                return Step::Failed(format!(
+                    "The host did not come back within {} minutes of its reboot.",
+                    BACK_WITHIN.whole_minutes()
+                ));
+            }
+            _ => return Step::Wait,
+        }
+        return if t.checks.is_empty() {
+            Step::Healthy
         } else {
-            Step::Wait
+            Step::Ask
         };
     }
-    if t.checks.is_empty() {
-        return Step::Healthy;
-    }
-    if t.health_job_id.is_none() {
-        return Step::Ask;
-    }
-    let late = t.health_job_at.is_none_or(|at| now - at > CHECK_WITHIN);
     match t.health_job.as_deref() {
         Some("completed") => {
             let list = |r: &Option<_>| r.as_ref().map_or(vec![], |j: &Json<Vec<_>>| j.0.clone());
@@ -427,7 +442,11 @@ fn health_step(t: &Checking, now: OffsetDateTime) -> Step {
                 Some(e) => Step::Failed(e),
             }
         }
-        Some("queued" | "delivered") if !late => Step::Wait,
+        // Expires by itself when the host does not collect it.
+        Some("queued") => Step::Wait,
+        Some("delivered") if t.health_job_at.is_some_and(|at| now - at <= ANSWER_WITHIN) => {
+            Step::Wait
+        }
         _ => Step::Failed("The host did not answer the health checks after patching.".into()),
     }
 }

@@ -529,7 +529,7 @@ async fn what_failed_before_does_not_stop_the_rollout(pool: PgPool) {
     assert_eq!(tick(&pool, now).await.expect("tick").dispatched, 1);
     // The second host never answers.
     patched(&pool, b, true, true).await;
-    tick(&pool, now + Duration::minutes(10))
+    tick(&pool, now + Duration::minutes(14))
         .await
         .expect("tick");
     assert_eq!(
@@ -580,4 +580,115 @@ async fn a_host_that_stays_down_stops_the_rollout(pool: PgPool) {
         statuses(&pool, s.job).await,
         st(&[("a", "health_failed"), ("b", "skipped")])
     );
+}
+
+/// One host whose reboot is queued and that has health checks.
+async fn before_reboot(pool: &PgPool) -> (Setup, Uuid) {
+    let a = host(pool, "a", "low").await;
+    group_with_checks(pool, &[a]).await;
+    let s = started_job(pool, vec![a], 0, None, true).await;
+    let now = OffsetDateTime::now_utc();
+    tick(pool, now).await.expect("tick");
+    let (id, _) = take(pool, a).await.expect("apply");
+    let mut r = healthy(id, true, true);
+    r.reboot_required = true;
+    report(pool, a, r).await;
+    set_openssl(pool, a, "27.el9").await;
+    tick(pool, now).await.expect("tick");
+    assert_eq!(statuses(pool, s.job).await, st(&[("a", "checking")]));
+    (s, a)
+}
+
+/// Cancelling withdraws the reboot; the patched host is still checked and
+/// does not count as failed.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn cancelling_before_the_reboot_is_no_failure(pool: PgPool) {
+    let (s, a) = before_reboot(&pool).await;
+    let now = OffsetDateTime::now_utc();
+    let user: Uuid = sqlx::query_scalar("SELECT created_by FROM patch_jobs WHERE id = $1")
+        .bind(s.job)
+        .fetch_one(&pool)
+        .await
+        .expect("user");
+    for round in 0..2 {
+        // Again while the health checks are queued.
+        let mut c = pool.acquire().await.expect("conn");
+        patches::cancel(&mut c, s.job, user).await.expect("cancel");
+        tick(&pool, now).await.expect("tick");
+        assert_eq!(
+            statuses(&pool, s.job).await,
+            st(&[("a", "checking")]),
+            "{round}"
+        );
+    }
+    let (id, op) = take(&pool, a).await.expect("health job");
+    assert!(matches!(op, Operation::CheckHealth { .. }), "{op:?}");
+    report(&pool, a, healthy(id, true, true)).await;
+    tick(&pool, now).await.expect("tick");
+    assert_eq!(statuses(&pool, s.job).await, st(&[("a", "verified")]));
+}
+
+/// The reason is shown at once when the host cannot reboot.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_failed_reboot_says_why(pool: PgPool) {
+    let (s, a) = before_reboot(&pool).await;
+    let (id, _) = take(&pool, a).await.expect("reboot");
+    let mut r = result(id, JobOutcome::Failed, None, true);
+    r.error = Some("shutdown is masked".into());
+    report(&pool, a, r).await;
+    tick(&pool, OffsetDateTime::now_utc()).await.expect("tick");
+    assert_eq!(statuses(&pool, s.job).await, st(&[("a", "health_failed")]));
+    let error: String = sqlx::query_scalar("SELECT error FROM patch_job_targets")
+        .fetch_one(&pool)
+        .await
+        .expect("error");
+    assert_eq!(error, "The host could not reboot: shutdown is masked.");
+}
+
+/// The first inventory after the start can arrive before the result of the
+/// reboot job, and a host may be busy or slow to ask for its jobs.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_slow_host_is_not_a_failed_host(pool: PgPool) {
+    let (s, a) = before_reboot(&pool).await;
+    let now = OffsetDateTime::now_utc();
+    // Not collected yet: the 30 minutes have not started.
+    tick(&pool, now + Duration::minutes(40))
+        .await
+        .expect("tick");
+    assert_eq!(statuses(&pool, s.job).await, st(&[("a", "checking")]));
+    let (id, _) = take(&pool, a).await.expect("reboot");
+    sqlx::query(
+        "UPDATE agents SET reboot_required = false, last_inventory_at = now() WHERE id = $1",
+    )
+    .bind(a)
+    .execute(&pool)
+    .await
+    .expect("back");
+    report(&pool, a, result(id, JobOutcome::Succeeded, None, true)).await;
+    tick(&pool, now).await.expect("tick");
+    // Another job of the host runs: the checks may wait longer than usual.
+    let scan: Uuid = sqlx::query_scalar(
+        "INSERT INTO agent_jobs (agent_id, kind, operation, status, delivered_at, deadline) \
+         VALUES ($1, 'benchmark_scan', '{}', 'delivered', now(), now() + interval '1 hour') RETURNING id",
+    )
+    .bind(a)
+    .fetch_one(&pool)
+    .await
+    .expect("scan");
+    sqlx::query(
+        "UPDATE agent_jobs SET deadline = now() - interval '1 minute' WHERE kind = 'check_health'",
+    )
+    .execute(&pool)
+    .await
+    .expect("late");
+    tick(&pool, now).await.expect("tick");
+    assert_eq!(statuses(&pool, s.job).await, st(&[("a", "checking")]));
+    // The scan is over and the host still does not ask.
+    sqlx::query("UPDATE agent_jobs SET status = 'completed' WHERE id = $1")
+        .bind(scan)
+        .execute(&pool)
+        .await
+        .expect("done");
+    tick(&pool, now).await.expect("tick");
+    assert_eq!(statuses(&pool, s.job).await, st(&[("a", "health_failed")]));
 }
