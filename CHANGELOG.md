@@ -28,8 +28,15 @@ Docker monitoring, CIS benchmark scans and your own branding. Seven database mig
 
 ### Changed
 - Channel sends no longer follow HTTP redirects.
+- A stored channel credential must be entered again when the server of the channel changes.
+
+### Security
+- The password or two-factor login of a disabled user can only be reset by someone who holds
+  the permissions of that user's roles, as for active users.
+- Changing the server of an email channel could send its stored password to the new server.
 
 ### Fixed
+- A mail server that stops answering no longer blocks email until the worker restarts.
 - With Docker Compose the worker used the database while the server was still creating the
   tables, which could make a first installation or an upgrade fail with a deadlock. The
   worker now waits for the server.
