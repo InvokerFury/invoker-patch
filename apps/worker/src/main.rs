@@ -63,6 +63,12 @@ async fn main() -> anyhow::Result<()> {
         invoker_database::migrate(&pool)
             .await
             .context("running migrations")?;
+    } else if let Command::Run = command {
+        invoker_database::wait_for_migrations(&pool, Duration::from_secs(2))
+            .await
+            .context("waiting for migrations")?;
+    } else if invoker_database::pending_migrations(&pool).await? > 0 {
+        bail!("the database is not up to date; start the API server or run `invoker-api migrate`");
     }
     let intel = &cfg.intel;
     let fetcher = Fetcher::new(
