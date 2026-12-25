@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "ask": [
+      "Bash(git push * main)",
+      "Bash(git push *:main)",
+      "Bash(git push *--force*)",
+      "Bash(git push -f *)",
+      "Bash(git push *--tags*)",
+      "Bash(git push * v*)",
+      "Bash(gh release *)",
+      "Bash(gh workflow run *)",
+      "Bash(*deploy/scripts/install-server.sh *)",
+      "Bash(*deploy/scripts/restore.sh *)"
+    ]
+  }
+}
