@@ -127,7 +127,10 @@ What gets one ticket:
 
 While the ticket is open, what follows is added as a comment (Jira) or work
 note (ServiceNow), also the end of the problem. **People close tickets; Invoker
-Patch never does.** If the problem returns after that, a new ticket is opened.
+Patch never does.** A resolved
+or closed ticket counts as finished: if the problem returns, a new one is
+opened. After a change of the project, new tickets go there. A problem that
+ended before its ticket could be opened gets none.
 The alert and *Notifications > Deliveries* link to the ticket.
 
 Setting up:

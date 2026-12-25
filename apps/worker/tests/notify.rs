@@ -522,11 +522,50 @@ async fn one_ticket_for_one_problem(pool: PgPool) {
         1,
         "the end of one"
     );
+    // Ended before the ticket system was reachable: no ticket.
+    emit(&pool, &event("CVE-2024-0003", "critical")).await;
+    let mut tx = pool.begin().await.expect("tx");
+    alerts::resolve(
+        &mut tx,
+        "CVE-2024-0003",
+        &event("CVE-2024-0003", "critical"),
+    )
+    .await
+    .expect("resolve");
+    tx.commit().await.expect("commit");
+    n.tick().await.expect("tick");
+    assert_eq!(count("POST /rest/api/2/issue"), 2);
+
+    // Two alerts about one host share a ticket, and a worker waits while
+    // another one opens it.
+    let host: Uuid = sqlx::query_scalar(
+        "INSERT INTO agents (machine_id, hostname, agent_version) VALUES ('m', 'web01', '1') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("host");
+    for i in 0..2 {
+        let mut e = event(&format!("CVE-2024-001{i}"), "critical");
+        e.agent_id = Some(host);
+        emit(&pool, &e).await;
+    }
+    let other = alerts::lock_ticket(&pool, ch, &format!("vulnerability.new:{host}"))
+        .await
+        .expect("lock");
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert_eq!(count("POST /rest/api/2/issue"), 2, "waits");
+        other.commit().await.expect("release");
+    };
+    let (sent, ()) = tokio::join!(n.tick(), release);
+    assert_eq!(sent.expect("tick").sent, 2);
+    assert_eq!(count("POST /rest/api/2/issue"), 3);
+
     let labels: Vec<Option<String>> =
         sqlx::query_scalar("SELECT ticket_label FROM notification_deliveries ORDER BY id")
             .fetch_all(&pool)
             .await
             .expect("labels");
     let labels: Vec<_> = labels.iter().flatten().map(String::as_str).collect();
-    assert_eq!(labels, ["OPS-1", "OPS-2", "OPS-1"]);
+    assert_eq!(labels, ["OPS-1", "OPS-2", "OPS-1", "OPS-3", "OPS-3"]);
 }

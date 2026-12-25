@@ -71,9 +71,21 @@ impl Notifier {
             }
         }
         stats.escalated = alerts::escalate_due(&self.pool).await?.len();
-        let lock = i64::try_from(self.cfg.send_timeout_secs.saturating_mul(2)).unwrap_or(600) + 30;
+        // A ticket takes up to three requests.
+        let lock = i64::try_from(self.cfg.send_timeout_secs.saturating_mul(4)).unwrap_or(600) + 30;
         let claimed = alerts::claim_due(&self.pool, BATCH, lock).await?;
         for d in claimed {
+            // Two workers must not open two tickets for one problem.
+            let _ticket = if matches!(d.channel_kind.as_str(), "jira" | "servicenow") {
+                Some(alerts::lock_ticket(&self.pool, d.channel_id, &ticket_subject(&d)).await?)
+            } else {
+                None
+            };
+            // The locks of a batch start together, and the ones before may
+            // have been slow.
+            if !alerts::renew(&self.pool, &d, lock).await? {
+                continue;
+            }
             match self.deliver(&d).await {
                 Ok(()) => {
                     alerts::mark_sent(&self.pool, d.id, d.channel_id).await?;
@@ -145,6 +157,7 @@ impl Notifier {
             // Another channel or installation has its own tickets.
             key: &format!("{}:{key}", d.channel_id),
             known: known.as_deref(),
+            over: d.over,
         };
         let ticket = self
             .sender

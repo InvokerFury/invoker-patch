@@ -145,6 +145,8 @@ pub struct Subject<'a> {
     pub key: &'a str,
     /// `reference` of the ticket that was used last.
     pub known: Option<&'a str>,
+    /// The problem has ended meanwhile: do not open a ticket for it.
+    pub over: bool,
 }
 
 /// The ticket system with its credential.
@@ -278,7 +280,7 @@ impl Client<'_> {
                 self.comment(&t, msg).await?;
                 Ok(Some(t))
             }
-            None if msg.purpose == Purpose::Recovery => Ok(None),
+            None if subject.over || msg.purpose == Purpose::Recovery => Ok(None),
             None => self.create(msg, Some(&mark)).await.map(Some),
         }
     }
@@ -335,10 +337,7 @@ impl Client<'_> {
                 let done = issue["fields"]["status"]["statusCategory"]["key"] == "done";
                 Ok((!done).then(|| self.jira_ticket(&issue)).flatten())
             }
-            System::ServiceNow(s) => {
-                self.snow_find(s.table, &format!("sys_id={reference}^active=true"))
-                    .await
-            }
+            System::ServiceNow(s) => self.snow_find(s.table, "sys_id", reference).await,
         }
     }
 
@@ -362,26 +361,39 @@ impl Client<'_> {
                     .ok_or_else(|| self.missing())?;
                 Ok(self.jira_ticket(&found["issues"][0]))
             }
-            System::ServiceNow(s) => {
-                self.snow_find(s.table, &format!("correlation_id={mark}^active=true"))
-                    .await
-            }
+            System::ServiceNow(s) => self.snow_find(s.table, "correlation_id", mark).await,
         }
     }
 
+    /// The open ticket whose `field` is `value`.
     async fn snow_find(
         &self,
         table: ServiceNowTable,
-        query: &str,
+        field: &str,
+        value: &str,
     ) -> Result<Option<Ticket>, SendError> {
+        // A resolved incident stays active until it is closed days later.
+        let unresolved = match table {
+            ServiceNowTable::Incident => "^state!=6",
+            ServiceNowTable::ChangeRequest => "",
+        };
+        let query = format!("{field}={value}^active=true{unresolved}");
         let mut url = self.url(&format!("/api/now/table/{}", table.name()))?;
         url.query_pairs_mut()
-            .append_pair("sysparm_query", query)
-            .append_pair("sysparm_fields", "sys_id,number")
+            .append_pair("sysparm_query", &query)
+            .append_pair("sysparm_fields", "sys_id,number,correlation_id")
             .append_pair("sysparm_limit", "1");
         // "No record found" is a 404 on some versions.
         let found = self.call(self.http.get(url)).await?.unwrap_or_default();
-        Ok(self.snow_ticket(table, &found["result"][0]))
+        let row = &found["result"][0];
+        // ServiceNow leaves out a condition on a field that the account may
+        // not read, and then answers with any other ticket.
+        if !row.is_null() && row[field] != value {
+            return Err(permanent(format!(
+                "the ServiceNow account cannot search by {field}; give it read access to that field"
+            )));
+        }
+        Ok(self.snow_ticket(table, row))
     }
 
     async fn create(&self, msg: &Message, mark: Option<&str>) -> Result<Ticket, SendError> {
@@ -537,6 +549,8 @@ mod tests {
         seen: Seen,
         /// What a search or a look at the ticket finds.
         open: Arc<Mutex<bool>>,
+        /// ServiceNow: `correlation_id` of the ticket that a search finds.
+        correlation: Arc<Mutex<String>>,
     }
 
     const SYS_ID: &str = "0123456789abcdef0123456789abcdef";
@@ -560,7 +574,8 @@ mod tests {
             .expect("lock")
             .push((line.clone(), auth, body.clone()));
         let open = *f.open.lock().expect("lock");
-        let row = json!({"sys_id": SYS_ID, "number": "INC0001"});
+        let row = json!({"sys_id": SYS_ID, "number": "INC0001",
+            "correlation_id": *f.correlation.lock().expect("lock")});
         let v = if line.contains("/search") {
             json!({"issues": if open { json!([{"key": "OPS-1"}]) } else { json!([]) }})
         } else if line.starts_with("GET /jira/rest/api/2/issue/") {
@@ -624,6 +639,7 @@ mod tests {
             Some(Subject {
                 key: "problem",
                 known,
+                over: false,
             })
         };
         let t = sender
@@ -678,6 +694,17 @@ mod tests {
             .expect("sent");
         assert_eq!(none, None);
 
+        let late = Subject {
+            key: "problem",
+            known: None,
+            over: true,
+        };
+        let none = sender
+            .send_ticket(&s, Some("tok"), &msg(), Some(late))
+            .await
+            .expect("sent");
+        assert_eq!(none, None, "a late retry of a problem that has ended");
+
         // Jira's reason helps with the setup; the rest is not shown.
         let s = channel(
             "jira",
@@ -710,7 +737,13 @@ mod tests {
             json!({"url": base, "assignment_group": SYS_ID}),
         );
         let sender = sender();
-        let about = |known| Some(Subject { key: "p", known });
+        let about = |known| {
+            Some(Subject {
+                key: "p",
+                known,
+                over: false,
+            })
+        };
         let t = sender
             .send_ticket(&s, Some("tok"), &msg(), about(None))
             .await
@@ -737,7 +770,17 @@ mod tests {
             .expect("sent");
         let l = lines(&f);
         assert_eq!(l.len(), 2, "{l:?}");
+        assert!(l[0].contains("state%21%3D6"), "{}", l[0]);
         assert!(l[1].starts_with(&format!("PATCH /api/now/table/incident/{SYS_ID}")));
+
+        // The search condition was ignored: this is somebody else's ticket.
+        *f.correlation.lock().expect("lock") = "other".into();
+        let e = sender
+            .send_ticket(&s, Some("tok"), &msg(), about(None))
+            .await
+            .expect_err("not ours");
+        assert!(e.message.contains("correlation_id"), "{}", e.message);
+        assert_eq!(lines(&f).len(), 1, "nothing was written");
     }
 
     #[test]
@@ -775,10 +818,21 @@ mod tests {
         v["project"] = json!("SEC");
         assert!(a.same_destination(&jira(v.clone()).expect("ok")));
         v["url"] = json!("https://evil.example");
+        assert!(!a.same_destination(&jira(v.clone()).expect("ok")));
+        v["url"] = json!("https://x.atlassian.net");
+        v["username"] = json!("other@b.c");
         assert!(!a.same_destination(&jira(v).expect("ok")));
         let snow =
             |v| ChannelSettings::from_stored("servicenow", &v).and_then(|s| s.validate(true));
         assert!(snow(json!({"url": "https://x.service-now.com"})).is_ok());
+        let stored = |url: &str, user: &str| {
+            ChannelSettings::from_stored("servicenow", &json!({"url": url, "username": user}))
+                .expect("settings")
+        };
+        let a = stored("https://x.service-now.com", "u");
+        assert!(a.same_destination(&stored("https://x.service-now.com", "u")));
+        assert!(!a.same_destination(&stored("https://evil.example", "u")));
+        assert!(!a.same_destination(&stored("https://x.service-now.com", "")));
         assert!(snow(json!({"url": "https://x.service-now.com", "table": "sys_user"})).is_err());
         assert!(
             snow(json!({"url": "https://x.service-now.com", "assignment_group": "Ops"})).is_err()

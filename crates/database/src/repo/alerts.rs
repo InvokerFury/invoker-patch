@@ -395,6 +395,8 @@ pub struct Claimed {
     pub kev: bool,
     pub occurrences: i32,
     pub recovery_of: Option<i64>,
+    /// The problem has ended since the event.
+    pub over: bool,
     pub event_created_at: OffsetDateTime,
     pub channel_id: Uuid,
     pub channel_name: String,
@@ -417,6 +419,7 @@ pub async fn claim_due(pool: &PgPool, limit: i64, lock_secs: i64) -> DbResult<Ve
            RETURNING d.id, d.attempts, d.purpose, d.event_id, d.channel_id) \
          SELECT c.id, c.attempts, c.purpose, e.id AS event_id, e.kind, e.dedup_key, e.severity, e.title, e.summary, \
            e.agent_id, a.hostname, e.cve_id, e.patch_job_id, e.kev, e.occurrences, e.recovery_of, \
+           EXISTS (SELECT 1 FROM alert_events r WHERE r.recovery_of = e.id) AS over, \
            e.created_at AS event_created_at, ch.id AS channel_id, ch.name AS channel_name, \
            ch.kind AS channel_kind, ch.settings, ch.secret \
          FROM c JOIN alert_events e ON e.id = c.event_id \
@@ -428,6 +431,37 @@ pub async fn claim_due(pool: &PgPool, limit: i64, lock_secs: i64) -> DbResult<Ve
     .bind(lock_secs as f64)
     .fetch_all(pool)
     .await?)
+}
+
+/// Hold a claimed delivery for `lock_secs` more. False when another worker
+/// has taken it, because this one was too slow.
+pub async fn renew(pool: &PgPool, d: &Claimed, lock_secs: i64) -> DbResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE notification_deliveries SET locked_until = now() + make_interval(secs => $3) \
+         WHERE id = $1 AND status = 'sending' AND attempts = $2",
+    )
+    .bind(d.id)
+    .bind(d.attempts)
+    .bind(lock_secs as f64)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// Wait until no other worker opens or changes the ticket of this subject.
+/// The lock ends with the transaction.
+pub async fn lock_ticket(
+    pool: &PgPool,
+    channel: Uuid,
+    subject: &str,
+) -> DbResult<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("ticket:{channel}:{subject}"))
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
 }
 
 /// The ticket that was used last for this subject on this server.

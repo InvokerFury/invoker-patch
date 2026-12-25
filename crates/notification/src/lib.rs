@@ -283,7 +283,7 @@ impl ChannelSettings {
     /// is not used again.
     pub fn ticket_server(&self) -> Option<String> {
         match self {
-            ChannelSettings::Jira(j) => Some(j.url.clone()),
+            ChannelSettings::Jira(j) => Some(format!("{} {}", j.url, j.project)),
             ChannelSettings::ServiceNow(s) => Some(format!("{} {:?}", s.url, s.table)),
             _ => None,
         }
