@@ -17,8 +17,9 @@ const BATCH: i64 = 200;
 /// Short interruptions, such as a restart of the receiver, are normal.
 const ALERT_AFTER: time::Duration = time::Duration::minutes(5);
 
-#[derive(Default)]
 pub struct Forwarder {
+    /// Serve the destination in use, or the earlier ones.
+    current: bool,
     open: Option<(Destination, Syslog)>,
 }
 
@@ -29,17 +30,21 @@ pub struct Sent {
 }
 
 impl Forwarder {
+    pub fn new(current: bool) -> Self {
+        Self {
+            current,
+            open: None,
+        }
+    }
+
     /// Send one batch.
     pub async fn tick(&mut self, pool: &PgPool) -> anyhow::Result<Sent> {
         let mut tx = pool.begin().await?;
-        let Some(d) = forward::claim(&mut tx).await? else {
-            self.open = None;
+        let Some(claimed) = forward::claim(&mut tx, self.current).await? else {
             return Ok(Sent::default());
         };
-        let (ids, records) = forward::waiting(&mut tx, BATCH).await?;
-        if ids.is_empty() {
-            return Ok(Sent::default());
-        }
+        let (id, d) = (claimed.id, claimed.destination);
+        let (ids, records) = forward::waiting(&mut tx, id, BATCH).await?;
         let host = syslog::hostname();
         let messages: Vec<String> = records
             .iter()
@@ -48,14 +53,14 @@ impl Forwarder {
         let done = self.send(&d, &messages).await;
         let failed = match done {
             Ok(()) => {
-                forward::sent(&mut tx, &ids).await?;
+                forward::sent(&mut tx, id, &ids).await?;
                 metrics::counter!("invoker_audit_forwarded_total").increment(messages.len() as u64);
                 false
             }
             Err(error) => {
                 self.open = None;
                 tracing::warn!(host = d.host, port = d.port, %error, "the audit log could not be forwarded");
-                if forward::failed(&mut tx, &error, ALERT_AFTER).await? && d.enabled {
+                if forward::failed(&mut tx, id, &error, ALERT_AFTER).await? {
                     alerts::emit(&mut tx, &alert(&d, &error)).await?;
                 }
                 true
@@ -104,31 +109,71 @@ fn alert(d: &Destination, error: &str) -> NewEvent {
     }
 }
 
-pub async fn run_loop(pool: PgPool, mut stop: watch::Receiver<bool>) {
-    let mut forwarder = Forwarder::default();
+pub async fn run_loop(pool: PgPool, stop: watch::Receiver<bool>) {
+    // Apart, so that an earlier destination that is gone delays nothing.
+    tokio::join!(
+        serve(&pool, Forwarder::new(true), stop.clone()),
+        serve(&pool, Forwarder::new(false), stop),
+    );
+}
+
+/// How long to wait after a tick.
+fn next_wait(last: Duration, sent: &Sent) -> Duration {
+    if sent.failed {
+        (last.max(TICK) * 2).min(MAX_WAIT)
+    } else if sent.records as i64 == BATCH {
+        // More may wait.
+        Duration::ZERO
+    } else {
+        TICK
+    }
+}
+
+async fn give_up(pool: &PgPool) -> anyhow::Result<u64> {
+    let mut conn = pool.acquire().await?;
+    Ok(forward::give_up(&mut conn).await?)
+}
+
+async fn serve(pool: &PgPool, mut forwarder: Forwarder, mut stop: watch::Receiver<bool>) {
     let mut wait = TICK;
     loop {
-        match forwarder.tick(&pool).await {
-            Ok(s) if s.failed => wait = (wait * 2).min(MAX_WAIT),
-            // More may wait.
-            Ok(s) if s.records as i64 == BATCH => wait = Duration::ZERO,
-            Ok(_) => wait = TICK,
+        match forwarder.tick(pool).await {
+            Ok(sent) => wait = next_wait(wait, &sent),
             Err(e) => {
                 tracing::warn!(error = %format!("{e:#}"), "forwarding the audit log failed");
                 wait = MAX_WAIT;
             }
         }
-        match forward::give_up(&pool).await {
-            Ok(0) => {}
-            Ok(records) => tracing::warn!(
-                records,
-                "audit records from before forwarding was turned off were not sent"
-            ),
-            Err(e) => tracing::warn!(error = %e, "could not tidy the audit outbox"),
+        if !forwarder.current {
+            match give_up(pool).await {
+                Ok(0) => {}
+                Ok(records) => tracing::warn!(
+                    records,
+                    "audit records for a destination that is no longer used were not sent"
+                ),
+                Err(e) => tracing::warn!(error = %e, "could not tidy the audit outbox"),
+            }
         }
         tokio::select! {
             _ = tokio::time::sleep(wait) => {}
             _ = stop.changed() => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_longer_after_each_failure_also_during_a_backlog() {
+        let sent = |records, failed| Sent { records, failed };
+        let mut wait = next_wait(TICK, &sent(BATCH as usize, false));
+        assert_eq!(wait, Duration::ZERO);
+        for expected in [4, 8, 16, 32, 60, 60] {
+            wait = next_wait(wait, &sent(0, true));
+            assert_eq!(wait.as_secs(), expected);
+        }
+        assert_eq!(next_wait(wait, &sent(1, false)), TICK);
     }
 }

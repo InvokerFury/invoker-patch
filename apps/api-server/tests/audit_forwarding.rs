@@ -73,6 +73,13 @@ async fn audit_forwarding_setting(pool: PgPool) {
         "turned on, and turned off"
     );
 
+    // Whoever may not read the audit log may not send it away either.
+    sqlx::query("DELETE FROM role_permissions WHERE permission_code = 'audit.read'")
+        .execute(&pool)
+        .await
+        .expect("permission");
+    let (s, e) = call("PUT", "/api/v1/audit-forwarding", Some(good.clone())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
     sqlx::query("DELETE FROM user_roles")
         .execute(&pool)
         .await

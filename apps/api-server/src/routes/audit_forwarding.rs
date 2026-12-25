@@ -26,30 +26,38 @@ pub struct ForwardingTest {
     pub error: Option<String>,
 }
 
+/// The destination gets every audit record, so reading them is needed too.
+fn allowed(principal: &Principal) -> ApiResult<()> {
+    principal.require(Permission::SettingsWrite)?;
+    principal.require(Permission::AuditRead)
+}
+
 #[utoipa::path(get, path = "/api/v1/audit-forwarding", tag = "audit",
     responses((status = 200, body = ForwardingView), (status = 403)))]
 pub async fn get(
     State(state): State<AppState>,
     principal: Principal,
 ) -> ApiResult<Json<ForwardingView>> {
-    principal.require(Permission::SettingsWrite)?;
+    allowed(&principal)?;
     Ok(Json(ForwardingView {
         destination: forward::get(&state.pool).await?,
         status: forward::status(&state.pool).await?,
     }))
 }
 
-fn checked(mut d: Destination) -> ApiResult<Destination> {
+/// The cleaned destination, and the fingerprints of its CA certificates.
+fn checked(mut d: Destination) -> ApiResult<(Destination, Vec<String>)> {
     d.host = d.host.trim().to_owned();
     d.ca_pem = d
         .ca_pem
         .map(|p| p.trim().to_owned())
         .filter(|p| !p.is_empty() && d.transport == "tls");
     d.validate().map_err(ApiError::Validation)?;
-    if let Some(pem) = &d.ca_pem {
-        syslog::check_ca(pem).map_err(ApiError::Validation)?;
-    }
-    Ok(d)
+    let ca = match &d.ca_pem {
+        Some(pem) => syslog::check_ca(pem).map_err(ApiError::Validation)?,
+        None => vec![],
+    };
+    Ok((d, ca))
 }
 
 /// Replace the destination, or turn forwarding on or off. Records from
@@ -61,23 +69,17 @@ pub async fn set(
     principal: Principal,
     Json(body): Json<Destination>,
 ) -> ApiResult<Json<ForwardingView>> {
-    principal.require(Permission::SettingsWrite)?;
-    let new = checked(body)?;
+    allowed(&principal)?;
+    let (new, ca) = checked(body)?;
     let event = AuditEvent::new("audit_forwarding.update")
         .target("audit_forwarding", "audit_forwarding")
         .details(serde_json::json!({
             "enabled": new.enabled, "host": new.host, "port": new.port,
-            "transport": new.transport, "format": new.format, "own_ca": new.ca_pem.is_some(),
+            "transport": new.transport, "format": new.format, "framing": new.framing,
+            "ca_sha256": ca,
         }));
     let mut tx = state.pool.begin().await?;
-    // In this order the SIEM also hears that it is turned off.
-    if new.enabled {
-        forward::set(&mut *tx, &new).await?;
-        invoker_audit::record(&mut *tx, &principal.actor(), &event).await?;
-    } else {
-        invoker_audit::record(&mut *tx, &principal.actor(), &event).await?;
-        forward::set(&mut *tx, &new).await?;
-    }
+    forward::change(&mut tx, &new, &principal.actor(), &event).await?;
     tx.commit().await?;
     get(State(state), principal).await
 }
@@ -91,8 +93,8 @@ pub async fn test(
     principal: Principal,
     Json(body): Json<Destination>,
 ) -> ApiResult<Json<ForwardingTest>> {
-    principal.require(Permission::SettingsWrite)?;
-    let d = checked(body)?;
+    allowed(&principal)?;
+    let (d, _) = checked(body)?;
     let error = send_test(&d, &principal.actor()).await.err();
     invoker_audit::record(
         &state.pool,

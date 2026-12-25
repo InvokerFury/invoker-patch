@@ -18,6 +18,15 @@ async fn write(pool: &PgPool, target: &str) {
     .expect("record");
 }
 
+async fn set(pool: &PgPool, d: &Destination) {
+    let mut tx = pool.begin().await.expect("tx");
+    let event = AuditEvent::new("audit_forwarding.update").target("setting", "change");
+    forward::change(&mut tx, d, &Actor::system(), &event)
+        .await
+        .expect("change");
+    tx.commit().await.expect("commit");
+}
+
 fn to(port: u16, enabled: bool) -> Destination {
     Destination {
         enabled,
@@ -49,12 +58,10 @@ async fn targets(
 async fn records_are_delayed_but_not_lost(pool: PgPool) {
     let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = l.local_addr().expect("addr");
-    let mut f = Forwarder::default();
+    let mut f = Forwarder::new(true);
     write(&pool, "before").await;
     assert_eq!(f.tick(&pool).await.expect("tick").records, 0);
-    forward::set(&pool, &to(addr.port(), true))
-        .await
-        .expect("set");
+    set(&pool, &to(addr.port(), true)).await;
 
     // The first record gets its id first but is committed last.
     let mut slow = pool.begin().await.expect("tx");
@@ -66,10 +73,10 @@ async fn records_are_delayed_but_not_lost(pool: PgPool) {
     .await
     .expect("record");
     write(&pool, "quick").await;
-    assert_eq!(f.tick(&pool).await.expect("tick").records, 1);
+    assert_eq!(f.tick(&pool).await.expect("tick").records, 2);
     let (s, _) = l.accept().await.expect("accept");
     let mut lines = BufReader::new(s).lines();
-    assert_eq!(targets(&mut lines, 1).await, ["quick"]);
+    assert_eq!(targets(&mut lines, 2).await, ["change", "quick"]);
     slow.commit().await.expect("commit");
     assert_eq!(f.tick(&pool).await.expect("tick").records, 1);
     assert_eq!(targets(&mut lines, 1).await, ["slow"]);
@@ -102,14 +109,59 @@ async fn records_are_delayed_but_not_lost(pool: PgPool) {
 
     // It returns, and forwarding is turned off: what waited still arrives.
     let l = TcpListener::bind(addr).await.expect("bind again");
-    forward::set(&pool, &to(addr.port(), false))
-        .await
-        .expect("off");
+    set(&pool, &to(addr.port(), false)).await;
     write(&pool, "after").await;
-    assert_eq!(f.tick(&pool).await.expect("tick").records, 2);
+    assert_eq!(f.tick(&pool).await.expect("tick").records, 3);
     let (s, _) = l.accept().await.expect("accept");
     let mut lines = BufReader::new(s).lines();
-    assert_eq!(targets(&mut lines, 2).await, ["a", "b"]);
+    assert_eq!(targets(&mut lines, 3).await, ["a", "b", "change"]);
     let st = forward::status(&pool).await.expect("status").expect("row");
     assert_eq!((st.waiting, st.last_error), (0, None));
+}
+
+/// Whoever points the log elsewhere cannot do it unseen, also when forwarding
+/// is turned off in the same step.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn the_old_receiver_hears_that_it_was_replaced(pool: PgPool) {
+    let old = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let new = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = |l: &TcpListener| l.local_addr().expect("addr").port();
+    let (mut current, mut earlier) = (Forwarder::new(true), Forwarder::new(false));
+    set(&pool, &to(port(&old), true)).await;
+    write(&pool, "waits").await;
+    set(&pool, &to(port(&new), true)).await;
+    write(&pool, "later").await;
+
+    assert_eq!(earlier.tick(&pool).await.expect("tick").records, 3);
+    let (s, _) = old.accept().await.expect("accept");
+    let mut lines = BufReader::new(s).lines();
+    assert_eq!(
+        targets(&mut lines, 3).await,
+        ["change", "waits", "change"],
+        "the old receiver"
+    );
+    assert_eq!(current.tick(&pool).await.expect("tick").records, 4);
+    let (s, _) = new.accept().await.expect("accept");
+    let mut lines = BufReader::new(s).lines();
+    assert_eq!(
+        targets(&mut lines, 4).await,
+        ["change", "waits", "change", "later"]
+    );
+
+    // Off and elsewhere at once: only the receiver in use hears of it.
+    set(&pool, &to(port(&old), false)).await;
+    write(&pool, "unsent").await;
+    assert_eq!(current.tick(&pool).await.expect("tick").records, 0);
+    assert_eq!(earlier.tick(&pool).await.expect("tick").records, 1);
+    let (s, _) = new.accept().await.expect("accept");
+    let mut lines = BufReader::new(s).lines();
+    assert_eq!(targets(&mut lines, 1).await, ["change"]);
+
+    let mut conn = pool.acquire().await.expect("conn");
+    assert_eq!(forward::give_up(&mut conn).await.expect("tidy"), 0);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_forwarding")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(left, 1, "earlier destinations go once they have everything");
 }

@@ -4,7 +4,7 @@ Every login, change, approval and refused request is in the audit log. Invoker P
 
 ## Set it up
 
-*Audit log > Send to a SIEM*, needs `settings.write`.
+*Audit log > Send to a SIEM*, needs `settings.write` and `audit.read`.
 
 | Field | Choice |
 |---|---|
@@ -28,9 +28,9 @@ Facility 13 (log audit); severity 6 for `success`, 4 for `failure` and `denied`.
 
 A record waits until it was sent. The worker tries again after a few seconds, later once a minute, and sends the alert `audit.forwarding_failed` after 5 minutes. The panel shows the error and how many records wait.
 
-- Syslog has no confirmation. If the receiver crashes, records it had taken but not stored are lost there. UDP loses records without a sign.
+- A record counts as sent when the receiver's machine has acknowledged the data. Syslog itself has no confirmation: if the receiver crashes, records it had taken but not stored are lost there. UDP loses records without a sign.
 - A record can arrive twice after an interruption. Its `id` (`externalId` in CEF) is unique.
-- Turning forwarding off is recorded and sent as the last record. What still waits then is tried for one more day.
+- Turning forwarding off is recorded and sent as the last record. After a change of the destination, the old one still gets that record and what waited for it, and the new one gets the same. A destination that is no longer used is tried for one more day.
 - [Retention](retention.md) deletes old audit records also when they still wait, after at least 90 days.
 
 The worker connects directly, not through the [outbound proxy](proxy.md). Client certificates are not supported.

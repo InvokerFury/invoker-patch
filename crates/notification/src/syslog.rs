@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 
@@ -28,9 +29,12 @@ trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
 
 enum Kind {
-    Stream(Box<dyn Stream>, Framing),
+    Stream(Box<dyn Stream>, Framing, Ports),
     Udp(UdpSocket),
 }
+
+/// The local and the remote port of a connection.
+type Ports = (u16, u16);
 
 /// An open connection.
 pub struct Syslog(Kind);
@@ -70,9 +74,20 @@ fn tls(ca_pem: Option<&str>) -> Result<Arc<rustls::ClientConfig>, String> {
     Ok(Arc::new(config))
 }
 
-/// Whether the certificates can be used, before they are stored.
-pub fn check_ca(ca_pem: &str) -> Result<(), String> {
-    tls(Some(ca_pem)).map(drop)
+/// Whether the certificates can be used, before they are stored. Returns
+/// their SHA-256 fingerprints.
+pub fn check_ca(ca_pem: &str) -> Result<Vec<String>, String> {
+    let sections = ca_pem.matches("-----BEGIN ").count();
+    if sections != ca_pem.matches("-----BEGIN CERTIFICATE-----").count() {
+        return Err("only certificates belong here; do not paste a private key".into());
+    }
+    tls(Some(ca_pem))?;
+    CertificateDer::pem_slice_iter(ca_pem.as_bytes())
+        .map(|c| {
+            c.map(|c| hex::encode(Sha256::digest(&c)))
+                .map_err(|e| e.to_string())
+        })
+        .collect()
 }
 
 /// This machine's name, for the message header.
@@ -121,6 +136,10 @@ impl Syslog {
             return Ok(Self(Kind::Udp(s)));
         }
         let tcp = within("connect", TcpStream::connect((host, port))).await?;
+        let ports = tcp
+            .local_addr()
+            .and_then(|l| Ok((l.port(), tcp.peer_addr()?.port())))
+            .map_err(|e| format!("connect: {e}"))?;
         let stream: Box<dyn Stream> = match transport {
             Transport::Tls(ca) => {
                 let name = ServerName::try_from(host.to_owned())
@@ -134,7 +153,7 @@ impl Syslog {
             }
             _ => Box::new(tcp),
         };
-        Ok(Self(Kind::Stream(stream, framing)))
+        Ok(Self(Kind::Stream(stream, framing, ports)))
     }
 
     /// Send the messages. On an error none may be taken as received.
@@ -145,7 +164,7 @@ impl Syslog {
                     within("send", s.send(m.as_bytes())).await?;
                 }
             }
-            Kind::Stream(s, framing) => {
+            Kind::Stream(s, framing, ports) => {
                 still_open(s).await?;
                 let mut buf = Vec::new();
                 for m in messages {
@@ -165,6 +184,7 @@ impl Syslog {
                     s.flush().await
                 })
                 .await?;
+                arrived(*ports).await?;
                 still_open(s).await?;
             }
         }
@@ -176,15 +196,66 @@ impl Syslog {
 /// closed connection; without this check the first batch after it would be
 /// lost.
 async fn still_open(s: &mut Box<dyn Stream>) -> Result<(), String> {
-    let mut buf = [0u8; 256];
-    loop {
-        match tokio::time::timeout(Duration::from_millis(50), s.read(&mut buf)).await {
-            Err(_) => return Ok(()),
-            Ok(Ok(0)) => return Err("the server closed the connection".into()),
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => return Err(format!("the connection is broken: {e}")),
+    let read = async {
+        let mut buf = [0u8; 256];
+        loop {
+            match s.read(&mut buf).await {
+                Ok(0) => return "the server closed the connection".to_owned(),
+                Ok(_) => {}
+                Err(e) => return format!("the connection is broken: {e}"),
+            }
         }
+    };
+    // One limit for all reads: the server may talk without end.
+    match tokio::time::timeout(Duration::from_millis(50), read).await {
+        Err(_) => Ok(()),
+        Ok(error) => Err(error),
     }
+}
+
+/// Wait until the other machine has acknowledged all data. A write succeeds
+/// also when the network is gone, because the kernel keeps the data and tries
+/// for many minutes.
+async fn arrived(ports: Ports) -> Result<(), String> {
+    let start = std::time::Instant::now();
+    loop {
+        let table = |name| std::fs::read_to_string(format!("/proc/self/net/{name}"));
+        let mut open = String::new();
+        for name in ["tcp", "tcp6"] {
+            // Without IPv6 the second one does not exist.
+            open.push_str(&table(name).unwrap_or_default());
+        }
+        if unacknowledged(&open, ports) == 0 {
+            return Ok(());
+        }
+        if start.elapsed() > TIMEOUT {
+            return Err(format!(
+                "the network does not confirm the data within {} s",
+                TIMEOUT.as_secs()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The bytes that wait in the kernel, from the format of `/proc/net/tcp`.
+fn unacknowledged(table: &str, (local, remote): Ports) -> u64 {
+    let port = |field: Option<&str>| {
+        field
+            .and_then(|f| f.rsplit_once(':'))
+            .and_then(|(_, p)| u16::from_str_radix(p, 16).ok())
+    };
+    table
+        .lines()
+        .filter_map(|line| {
+            let mut f = line.split_whitespace().skip(1);
+            if port(f.next()) != Some(local) || port(f.next()) != Some(remote) {
+                return None;
+            }
+            let (tx, _) = f.nth(1)?.split_once(':')?;
+            u64::from_str_radix(tx, 16).ok()
+        })
+        .sum()
 }
 
 /// The certificate mistakes that administrators meet, in words.
@@ -297,8 +368,64 @@ mod tests {
         assert_eq!(&server.await.expect("server"), b"audit\n");
     }
 
+    /// A listener whose machine acknowledges nothing cannot be made here, but
+    /// one that does not read fills the buffers, with the same effect.
+    #[tokio::test]
+    async fn data_that_stays_in_the_kernel_is_not_sent() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = l.local_addr().expect("addr").port();
+        let mut c = Syslog::connect("127.0.0.1", port, Transport::Tcp, Framing::Newline)
+            .await
+            .expect("connect");
+        let (_silent, _) = l.accept().await.expect("accept");
+        c.send(&msgs(&["fits"])).await.expect("acknowledged");
+        let big = "x".repeat(1_000_000);
+        let mut last = Ok(());
+        for _ in 0..20 {
+            last = c.send(std::slice::from_ref(&big)).await;
+            if last.is_err() {
+                break;
+            }
+        }
+        assert!(last.is_err());
+    }
+
+    #[test]
+    fn reads_the_queue_of_the_right_connection() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr\n\
+             0: 0100007F:9C40 0200007F:1972 01 0000001F:00000002 01:00000014\n\
+             1: 0100007F:9C41 0200007F:1972 01 00000000:00000005 00:00000000\n";
+        assert_eq!(unacknowledged(table, (0x9C40, 6514)), 31);
+        assert_eq!(unacknowledged(table, (0x9C41, 6514)), 0);
+        assert_eq!(unacknowledged(table, (1, 6514)), 0);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_talks_without_end_does_not_block() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = l.local_addr().expect("addr").port();
+        let mut c = Syslog::connect("127.0.0.1", port, Transport::Tcp, Framing::Newline)
+            .await
+            .expect("connect");
+        let (mut s, _) = l.accept().await.expect("accept");
+        tokio::spawn(async move { while s.write_all(&[b'x'; 4096]).await.is_ok() {} });
+        tokio::time::timeout(Duration::from_secs(5), c.send(&msgs(&["one"])))
+            .await
+            .expect("returns")
+            .expect("sent");
+    }
+
     #[test]
     fn a_ca_must_be_a_certificate() {
+        let own = rcgen::generate_simple_self_signed(vec!["ca".to_owned()]).expect("cert");
+        let cert = own.cert.pem();
+        assert_eq!(check_ca(&cert).expect("valid")[0].len(), 64);
+        let with_key = format!("{cert}{}", own.signing_key.serialize_pem());
+        assert!(check_ca(&with_key).is_err_and(|e| e.contains("private key")));
         assert!(check_ca("nonsense").is_err());
         assert!(check_ca("-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----").is_err());
     }

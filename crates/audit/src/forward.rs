@@ -7,7 +7,7 @@ use sqlx::{FromRow, PgConnection, PgExecutor};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::AuditRecord;
+use crate::{Actor, AuditEvent, AuditRecord};
 
 /// Longer messages lose their details: many receivers cut them anyway.
 const MAX_BYTES: usize = 32 * 1024;
@@ -81,66 +81,139 @@ impl Destination {
     }
 }
 
+const COLUMNS: &str = "enabled, host, port, transport, format, framing, ca_pem";
+
 pub async fn get<'e>(db: impl PgExecutor<'e>) -> DbResult<Option<Destination>> {
-    Ok(sqlx::query_as(
-        "SELECT enabled, host, port, transport, format, framing, ca_pem FROM audit_forwarding",
-    )
-    .fetch_optional(db)
-    .await?)
+    let sql = format!("SELECT {COLUMNS} FROM audit_forwarding WHERE current");
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .fetch_optional(db)
+        .await?)
 }
 
 pub async fn status<'e>(db: impl PgExecutor<'e>) -> DbResult<Option<Status>> {
     Ok(sqlx::query_as(
         "SELECT last_sent_at, failing_since, last_error, \
-           (SELECT count(*) FROM audit_outbox) AS waiting FROM audit_forwarding",
+           (SELECT count(*) FROM audit_outbox o WHERE o.destination_id = f.id) AS waiting \
+         FROM audit_forwarding f WHERE current",
     )
     .fetch_optional(db)
     .await?)
 }
 
-pub async fn set<'e>(db: impl PgExecutor<'e>, d: &Destination) -> DbResult<()> {
-    sqlx::query(
-        "INSERT INTO audit_forwarding (enabled, host, port, transport, format, framing, ca_pem) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) \
-         ON CONFLICT (id) DO UPDATE SET enabled = EXCLUDED.enabled, host = EXCLUDED.host, \
-           port = EXCLUDED.port, transport = EXCLUDED.transport, format = EXCLUDED.format, \
-           framing = EXCLUDED.framing, ca_pem = EXCLUDED.ca_pem, updated_at = now(), \
-           failing_since = NULL, last_error = NULL, alerted = FALSE",
-    )
-    .bind(d.enabled)
-    .bind(&d.host)
-    .bind(d.port)
-    .bind(&d.transport)
-    .bind(&d.format)
-    .bind(&d.framing)
-    .bind(&d.ca_pem)
-    .execute(db)
-    .await?;
+/// Change the destination and record `event`. The record goes to the old
+/// destination if that was in use, and to the new one if that is.
+pub async fn change(
+    conn: &mut PgConnection,
+    new: &Destination,
+    actor: &Actor,
+    event: &AuditEvent,
+) -> DbResult<()> {
+    // Waits for transactions that have just written an audit record.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('audit_forwarding'))")
+        .execute(&mut *conn)
+        .await?;
+    let old = get(&mut *conn).await?;
+    let was_enabled = old.as_ref().is_some_and(|o| o.enabled);
+    if was_enabled {
+        crate::record(&mut *conn, actor, event).await?;
+    }
+    let same_place = old.as_ref().is_some_and(|o| {
+        Destination {
+            enabled: new.enabled,
+            ..o.clone()
+        } == *new
+    });
+    if same_place {
+        sqlx::query(
+            "UPDATE audit_forwarding SET enabled = $1, updated_at = now(), \
+               failing_since = NULL, last_error = NULL, alerted = FALSE WHERE current",
+        )
+        .bind(new.enabled)
+        .execute(&mut *conn)
+        .await?;
+    } else {
+        let retired: Option<i64> = sqlx::query_scalar(
+            "UPDATE audit_forwarding SET current = FALSE, updated_at = now() WHERE current \
+             RETURNING id",
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO audit_forwarding (enabled, host, port, transport, format, framing, ca_pem) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+        )
+        .bind(new.enabled)
+        .bind(&new.host)
+        .bind(new.port)
+        .bind(&new.transport)
+        .bind(&new.format)
+        .bind(&new.framing)
+        .bind(&new.ca_pem)
+        .fetch_one(&mut *conn)
+        .await?;
+        if new.enabled {
+            // The old address may be wrong: what waits goes to both.
+            sqlx::query(
+                "INSERT INTO audit_outbox (destination_id, audit_id) \
+                 SELECT $1, audit_id FROM audit_outbox WHERE destination_id = $2",
+            )
+            .bind(id)
+            .bind(retired)
+            .execute(&mut *conn)
+            .await?;
+        }
+    }
+    if !was_enabled {
+        crate::record(&mut *conn, actor, event).await?;
+    }
     Ok(())
 }
 
-/// Lock the setting, so that one worker sends at a time. `None` while
-/// another one does, or without a setting.
-pub async fn claim(conn: &mut PgConnection) -> DbResult<Option<Destination>> {
-    Ok(sqlx::query_as(
-        "SELECT enabled, host, port, transport, format, framing, ca_pem FROM audit_forwarding \
-         FOR NO KEY UPDATE SKIP LOCKED",
-    )
-    .fetch_optional(conn)
-    .await?)
+/// A destination for which this transaction is the only sender.
+#[derive(FromRow)]
+pub struct Claimed {
+    pub id: i64,
+    #[sqlx(flatten)]
+    pub destination: Destination,
+}
+
+/// The current destination, or the earlier one that was tried longest ago.
+/// `None` without one, or while another worker sends. No row is locked, so
+/// the setting can be changed during a slow delivery.
+pub async fn claim(conn: &mut PgConnection, current: bool) -> DbResult<Option<Claimed>> {
+    let free: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext('audit_sender'), $1)")
+            .bind(i32::from(current))
+            .fetch_one(&mut *conn)
+            .await?;
+    if !free {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT id, {COLUMNS} FROM audit_forwarding f WHERE current = $1 \
+           AND EXISTS (SELECT 1 FROM audit_outbox o WHERE o.destination_id = f.id) \
+         ORDER BY last_tried_at NULLS FIRST LIMIT 1"
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(current)
+        .fetch_optional(conn)
+        .await?)
 }
 
 /// The oldest records that wait, and the ids to remove once they are sent
 /// (also of records that retention has deleted meanwhile).
 pub async fn waiting(
     conn: &mut PgConnection,
+    destination: i64,
     limit: i64,
 ) -> DbResult<(Vec<i64>, Vec<AuditRecord>)> {
-    let ids: Vec<i64> =
-        sqlx::query_scalar("SELECT audit_id FROM audit_outbox ORDER BY audit_id LIMIT $1")
-            .bind(limit)
-            .fetch_all(&mut *conn)
-            .await?;
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT audit_id FROM audit_outbox WHERE destination_id = $1 ORDER BY audit_id LIMIT $2",
+    )
+    .bind(destination)
+    .bind(limit)
+    .fetch_all(&mut *conn)
+    .await?;
     let records = sqlx::query_as(
         "SELECT id, occurred_at, actor_type, actor_id, actor_name, action, target_type, target_id, \
          outcome, host(client_ip) AS client_ip, request_id, details FROM audit_logs \
@@ -152,51 +225,67 @@ pub async fn waiting(
     Ok((ids, records))
 }
 
-pub async fn sent(conn: &mut PgConnection, ids: &[i64]) -> DbResult<()> {
-    sqlx::query("DELETE FROM audit_outbox WHERE audit_id = ANY($1)")
+pub async fn sent(conn: &mut PgConnection, destination: i64, ids: &[i64]) -> DbResult<()> {
+    sqlx::query("DELETE FROM audit_outbox WHERE destination_id = $1 AND audit_id = ANY($2)")
+        .bind(destination)
         .bind(ids)
         .execute(&mut *conn)
         .await?;
     sqlx::query(
-        "UPDATE audit_forwarding SET last_sent_at = now(), failing_since = NULL, \
-           last_error = NULL, alerted = FALSE",
+        "UPDATE audit_forwarding SET last_sent_at = now(), last_tried_at = now(), \
+           failing_since = NULL, last_error = NULL, alerted = FALSE WHERE id = $1",
     )
+    .bind(destination)
     .execute(conn)
     .await?;
     Ok(())
 }
 
-/// Record a failure. True once per outage, when it has lasted `alert_after`.
+/// Record a failure. True once per outage of the destination in use, when it
+/// has lasted `alert_after`.
 pub async fn failed(
     conn: &mut PgConnection,
+    destination: i64,
     error: &str,
     alert_after: time::Duration,
 ) -> DbResult<bool> {
     let error: String = error.chars().take(500).collect();
-    let alert: Option<bool> = sqlx::query_scalar(
-        "UPDATE audit_forwarding f SET last_error = $1, failing_since = COALESCE(f.failing_since, now()), \
-           alerted = f.alerted OR COALESCE(f.failing_since <= now() - $2, FALSE) \
-         FROM (SELECT alerted FROM audit_forwarding) old \
-         RETURNING f.alerted AND NOT old.alerted",
+    sqlx::query(
+        "UPDATE audit_forwarding SET last_error = $2, last_tried_at = now(), \
+           failing_since = COALESCE(failing_since, now()) WHERE id = $1",
     )
+    .bind(destination)
     .bind(error)
+    .execute(&mut *conn)
+    .await?;
+    let alert = sqlx::query(
+        "UPDATE audit_forwarding SET alerted = TRUE WHERE id = $1 AND current AND enabled \
+           AND NOT alerted AND failing_since <= now() - $2",
+    )
+    .bind(destination)
     .bind(alert_after)
-    .fetch_optional(conn)
-    .await?
-    .flatten();
-    Ok(alert.unwrap_or(false))
+    .execute(conn)
+    .await?;
+    Ok(alert.rows_affected() == 1)
 }
 
-/// After forwarding was turned off, records from before are still tried for
-/// a day. Returns how many were given up.
-pub async fn give_up<'e>(db: impl PgExecutor<'e>) -> DbResult<u64> {
-    Ok(sqlx::query(
-        "DELETE FROM audit_outbox WHERE EXISTS (SELECT 1 FROM audit_forwarding \
-           WHERE NOT enabled AND updated_at < now() - interval '1 day')",
+/// A destination that is no longer used is still tried for a day. Returns how
+/// many records were given up.
+pub async fn give_up(conn: &mut PgConnection) -> DbResult<u64> {
+    let lost = sqlx::query(
+        "DELETE FROM audit_outbox o USING audit_forwarding f WHERE f.id = o.destination_id \
+           AND NOT (f.current AND f.enabled) AND f.updated_at < now() - interval '1 day'",
     )
-    .execute(db)
+    .execute(&mut *conn)
     .await?
-    .rows_affected())
+    .rows_affected();
+    sqlx::query(
+        "DELETE FROM audit_forwarding f WHERE NOT current \
+           AND NOT EXISTS (SELECT 1 FROM audit_outbox o WHERE o.destination_id = f.id)",
+    )
+    .execute(conn)
+    .await?;
+    Ok(lost)
 }
 
 /// Printable ASCII without spaces, for the syslog header.
@@ -212,7 +301,10 @@ pub fn message(r: &AuditRecord, d: &Destination, hostname: &str, version: &str) 
     let header = format!(
         "<{}>1 {} {} invoker-patch - {} -",
         FACILITY * 8 + severity,
+        // The RFC allows six digits after the second.
         r.occurred_at
+            .replace_microsecond(r.occurred_at.microsecond())
+            .unwrap_or(r.occurred_at)
             .format(&Rfc3339)
             .unwrap_or_else(|_| "-".into()),
         token(hostname, 255),
@@ -342,6 +434,14 @@ mod tests {
             m.contains("suser=eve <13>1 forged|a\\=b\\\\ src=10.0.0.9"),
             "{m}"
         );
+    }
+
+    #[test]
+    fn the_time_has_at_most_six_digits() {
+        let mut r = record(serde_json::Value::Null);
+        r.occurred_at += time::Duration::nanoseconds(123_456_789);
+        let m = message(&r, &to("tcp", "json"), "h", "1");
+        assert!(m.starts_with("<108>1 2027-01-15T08:00:00.123456Z "), "{m}");
     }
 
     #[test]
