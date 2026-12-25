@@ -101,6 +101,7 @@ fn result(job_id: Uuid, outcome: JobOutcome, plan: Option<Plan>) -> JobResult {
         reboot_required: false,
         output: "simulated".into(),
         error: None,
+        scan: None,
     }
 }
 

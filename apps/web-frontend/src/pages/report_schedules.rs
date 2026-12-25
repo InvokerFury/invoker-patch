@@ -290,6 +290,7 @@ pub fn ReportSchedules() -> impl IntoView {
                             <option value="compliance">"Patch compliance"</option>
                             <option value="vulnerabilities">"Vulnerabilities"</option>
                             <option value="patches">"Patch execution"</option>
+                            <option value="benchmark">"CIS benchmarks"</option>
                             <option value="inventory">"Host inventory"</option>
                         </select>
                     </label>

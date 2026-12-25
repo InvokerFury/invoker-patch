@@ -1,6 +1,7 @@
 pub mod account;
 pub mod agent_updates;
 pub mod audit;
+pub mod benchmarks;
 pub mod compliance;
 pub mod dashboard;
 pub mod docker;

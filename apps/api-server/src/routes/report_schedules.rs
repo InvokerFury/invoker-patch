@@ -25,7 +25,7 @@ pub struct ScheduleBody {
     pub name: String,
     #[serde(default = "yes")]
     pub enabled: bool,
-    /// vulnerabilities, compliance, patches or inventory.
+    /// vulnerabilities, compliance, patches, inventory or benchmark.
     pub kind: String,
     /// csv or pdf.
     pub format: String,
@@ -95,7 +95,7 @@ async fn validate(state: &AppState, b: ScheduleBody) -> ApiResult<Definition> {
         return bad("name must be 1-100 characters");
     }
     if !invoker_reporting::build::KINDS.contains(&b.kind.as_str()) {
-        return bad("kind must be vulnerabilities, compliance, patches or inventory");
+        return bad("kind must be vulnerabilities, compliance, patches, inventory or benchmark");
     }
     if !matches!(b.format.as_str(), "csv" | "pdf") {
         return bad("format must be csv or pdf");

@@ -311,6 +311,7 @@ pub fn report(packages: Vec<Package>, hash: char) -> InventoryReport {
         inventory_hash: hash.to_string().repeat(64),
         services: None,
         docker: None,
+        scanner: None,
         updates: vec![],
         update_status: None,
     }

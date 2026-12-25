@@ -176,6 +176,11 @@ async fn csv_and_pdf_reports(pool: PgPool) {
             .join(" / ")
     );
 
+    // Benchmark results do not depend on the CVE sources.
+    let r = get(&h, "/api/v1/reports/benchmark?format=pdf").await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(!String::from_utf8_lossy(&r.body).contains("not current"));
+
     let r = get(&h, "/api/v1/reports/compliance?format=pdf").await;
     assert_eq!(r.status, StatusCode::OK);
     assert!(String::from_utf8_lossy(&r.body).contains("Patch compliance report"));
@@ -221,7 +226,7 @@ async fn csv_and_pdf_reports(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .expect("audit");
-    assert_eq!(exports, 9);
+    assert_eq!(exports, 10);
 
     // Without a session: 401.
     let req = Request::builder()

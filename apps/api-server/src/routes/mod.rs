@@ -8,6 +8,7 @@ pub mod agent_releases;
 pub mod alerts;
 pub mod audit;
 pub mod auth;
+pub mod benchmarks;
 pub mod branding;
 pub mod compliance;
 pub mod events;
@@ -127,6 +128,12 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/host-groups/{id}/members", put(groups::set_members))
         .route("/host-environments", get(groups::environments))
+        .route("/benchmarks/summary", get(benchmarks::summary))
+        .route("/benchmarks/hosts", get(benchmarks::hosts))
+        .route("/benchmarks/rules", get(benchmarks::rules))
+        .route("/benchmarks/scans", post(benchmarks::scan))
+        .route("/benchmarks/schedule", put(benchmarks::set_schedule))
+        .route("/hosts/{id}/benchmark", get(benchmarks::host))
         .route("/compliance/summary", get(compliance::summary))
         .route("/compliance/hosts", get(compliance::hosts))
         .route("/compliance/history", get(compliance::history))

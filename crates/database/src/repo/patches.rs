@@ -914,7 +914,7 @@ pub async fn has_queued<'e>(db: impl PgExecutor<'e>, agent_id: Uuid) -> DbResult
 }
 
 /// The next job for an agent, marked delivered. Expired queued jobs are
-/// closed first.
+/// closed first. Benchmark scans wait until nothing else is queued.
 pub async fn take_next(
     conn: &mut PgConnection,
     agent_id: Uuid,
@@ -923,7 +923,7 @@ pub async fn take_next(
     let row: Option<(Uuid, Json<Operation>, OffsetDateTime)> = sqlx::query_as(
         "UPDATE agent_jobs SET status = 'delivered', delivered_at = now() \
          WHERE id = (SELECT id FROM agent_jobs WHERE agent_id = $1 AND status = 'queued' \
-                     ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) \
+                     ORDER BY kind = 'benchmark_scan', created_at LIMIT 1 FOR UPDATE SKIP LOCKED) \
          RETURNING id, operation, deadline",
     )
     .bind(agent_id)
@@ -936,18 +936,22 @@ pub async fn take_next(
              FROM agent_jobs aj WHERE aj.id = $1 AND t.id = aj.target_id AND aj.kind = 'apply'",
         )
         .bind(id)
-        .execute(conn)
+        .execute(&mut *conn)
         .await?;
+        super::benchmarks::started(conn, *id).await?;
     }
     Ok(row.map(|(id, op, deadline)| (id, op.0, deadline)))
 }
 
 /// Close queued jobs past their deadline; their targets fail with a reason.
+/// A dry-run is not late while its host is busy with a benchmark scan.
 pub async fn expire_queued(conn: &mut PgConnection, agent_id: Option<Uuid>) -> DbResult<u64> {
     let expired: Vec<(Option<i64>, String)> = sqlx::query_as(
-        "UPDATE agent_jobs SET status = 'expired', completed_at = now() \
-         WHERE status = 'queued' AND deadline <= now() AND ($1::uuid IS NULL OR agent_id = $1) \
-         RETURNING target_id, kind",
+        "UPDATE agent_jobs q SET status = 'expired', completed_at = now() \
+         WHERE q.status = 'queued' AND q.deadline <= now() AND ($1::uuid IS NULL OR q.agent_id = $1) \
+           AND NOT (q.kind = 'dry_run' AND EXISTS (SELECT 1 FROM agent_jobs s \
+             WHERE s.agent_id = q.agent_id AND s.kind = 'benchmark_scan' AND s.status = 'delivered')) \
+         RETURNING q.target_id, q.kind",
     )
     .bind(agent_id)
     .fetch_all(&mut *conn)
@@ -1016,6 +1020,9 @@ pub async fn complete(
     let Some((kind, target_id)) = row else {
         return Ok(None);
     };
+    if kind == "benchmark_scan" {
+        super::benchmarks::finish(&mut *conn, r).await?;
+    }
     let Some(target_id) = target_id else {
         return Ok(Some(Completed {
             kind,

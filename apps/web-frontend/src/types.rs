@@ -1452,3 +1452,88 @@ pub struct HostDocker {
     pub containers: Vec<Container>,
     pub images: Vec<ContainerImage>,
 }
+
+// -------------------------------------------------------- CIS benchmarks
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct BenchmarkSchedule {
+    pub profile: String,
+    pub interval_days: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct BenchmarkSummary {
+    pub hosts: i64,
+    pub hosts_ready: i64,
+    pub hosts_scanned: i64,
+    pub average_score: Option<f64>,
+    pub active: i64,
+    pub schedule: Option<BenchmarkSchedule>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct BenchmarkHost {
+    pub agent_id: String,
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub ready: bool,
+    pub openscap: Option<bool>,
+    pub active: Option<String>,
+    pub scanned_at: Option<String>,
+    pub score: Option<f64>,
+    pub passed: Option<i32>,
+    pub failed: Option<i32>,
+    pub failed_high: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FailedRule {
+    pub rule_id: String,
+    pub title: String,
+    pub section: Option<String>,
+    pub severity: String,
+    pub hosts: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct BenchmarkRule {
+    pub rule_id: String,
+    pub title: String,
+    pub section: Option<String>,
+    pub severity: String,
+    pub result: String,
+    pub since: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct BenchmarkScan {
+    pub status: String,
+    pub requested_at: String,
+    pub requested_by: Option<String>,
+    pub finished_at: Option<String>,
+    pub error: Option<String>,
+    pub benchmark: Option<String>,
+    pub content_version: Option<String>,
+    pub score: Option<f64>,
+    pub passed: Option<i32>,
+    pub failed: Option<i32>,
+    pub unclear: Option<i32>,
+    pub not_applicable: Option<i32>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostBenchmark {
+    pub ready: bool,
+    pub openscap: Option<bool>,
+    pub scans: Vec<BenchmarkScan>,
+    pub rules: Vec<BenchmarkRule>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ScansRequested {
+    pub queued: u64,
+    pub busy: u64,
+    pub not_ready: u64,
+    pub not_found: u64,
+}

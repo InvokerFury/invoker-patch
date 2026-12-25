@@ -416,6 +416,7 @@ pub fn rejected(job_id: Uuid, reason: String, now: i64) -> JobResult {
         reboot_required: false,
         output: String::new(),
         error: Some(reason),
+        scan: None,
     }
 }
 
@@ -480,6 +481,18 @@ pub async fn execute(op: &Operation, timeout: Duration) -> Outcome {
             allow_removals,
         } => patch::apply(host, selection, expected_plan, *allow_removals, timeout).await,
         Operation::Reboot { delay_secs } => patch::schedule_reboot(*delay_secs).await,
+        Operation::BenchmarkScan { profile } => match crate::benchmark::run(*profile).await {
+            Ok(report) => Outcome {
+                outcome: Some(JobOutcome::Succeeded),
+                scan: Some(report),
+                ..Default::default()
+            },
+            Err(e) => Outcome {
+                outcome: Some(JobOutcome::Failed),
+                error: Some(format!("{e:#}")),
+                ..Default::default()
+            },
+        },
         Operation::UpdateAgent { .. } => Outcome {
             outcome: Some(JobOutcome::Rejected),
             error: Some("self-update runs only through the systemd exec unit".into()),
@@ -519,6 +532,7 @@ pub fn into_result(
         error: o
             .error
             .map(|e| e.chars().filter(|c| !c.is_control()).take(4000).collect()),
+        scan: o.scan,
     }
 }
 

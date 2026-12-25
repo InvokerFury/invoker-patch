@@ -5,6 +5,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- CIS benchmark scans with OpenSCAP: Level 1 and Level 2 Server, on request or on a
+  schedule, with score, failed rules, course over time and a report. A scan never changes
+  a host. New permission `benchmarks.scan`. Needs the new agent and OpenSCAP on the host.
 - Docker monitoring: containers and images of every host, read-only, with an alert when a
   container fails its health check or keeps restarting. Needs the new agent.
 - Branding: the name and logo of your organization in the menu, on the login page and on PDF

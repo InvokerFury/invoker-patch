@@ -12,6 +12,7 @@
 
 pub mod alerting;
 pub mod assess;
+pub mod benchmarks;
 pub mod compliance;
 pub mod fleet_metrics;
 pub mod health;

@@ -376,6 +376,12 @@ const REPORTS: &[(&str, &str, &str, &str)] = &[
         "Compliance figures and, per host, target status, overdue findings, risk counts and reboot state.",
     ),
     (
+        "benchmark",
+        "list-checks",
+        "CIS benchmarks",
+        "Latest CIS benchmark result per host and profile: score, passed and failed rules. Hosts without a result are listed too.",
+    ),
+    (
         "inventory",
         "server",
         "Host inventory",

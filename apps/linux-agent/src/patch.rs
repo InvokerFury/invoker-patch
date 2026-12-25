@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use invoker_agent_protocol::PackageManager;
+use invoker_agent_protocol::benchmark::ScanReport;
 use invoker_agent_protocol::jobs::{
     ChangeAction, JobOutcome, PackageChange, PackageName, PackageSelection, Plan, output_tail,
 };
@@ -62,6 +63,7 @@ pub struct Outcome {
     pub transaction: Vec<PackageChange>,
     pub output: String,
     pub error: Option<String>,
+    pub scan: Option<ScanReport>,
 }
 
 impl Outcome {
@@ -654,6 +656,7 @@ pub async fn apply(
         transaction,
         output: output_tail(&log),
         error: err,
+        scan: None,
     }
 }
 

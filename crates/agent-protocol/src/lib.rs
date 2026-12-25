@@ -10,6 +10,7 @@
 //! - Requests carry a timestamp and nonce ([`replay`]) on top of mTLS.
 //! - Everything received from an agent is untrusted: call `validate()`.
 
+pub mod benchmark;
 pub mod docker;
 pub mod enroll;
 pub mod facts;

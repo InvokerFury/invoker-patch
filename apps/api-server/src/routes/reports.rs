@@ -139,8 +139,8 @@ fn filter(kind: &str, q: &ReportQuery) -> ApiResult<ReportFilter> {
     })
 }
 
-/// Export a report. `kind` is `vulnerabilities`, `compliance`, `patches` or
-/// `inventory`.
+/// Export a report. `kind` is `vulnerabilities`, `compliance`, `patches`,
+/// `inventory` or `benchmark`.
 #[utoipa::path(get, path = "/api/v1/reports/{kind}", tag = "reports", params(ReportQuery),
     responses(
         (status = 200, content_type = "text/csv", body = String),

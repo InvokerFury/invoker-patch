@@ -464,6 +464,11 @@ pub fn HostDetailPage() -> impl IntoView {
             ("repositories", "Repositories".to_owned()),
             ("services", "Services".to_owned()),
             ("docker", "Docker".to_owned()),
+        ]);
+        if session.can("vulnerabilities.read") {
+            t.push(("benchmark", "CIS benchmark".into()));
+        }
+        t.extend([
             ("system", "System".to_owned()),
             ("monitoring", "Monitoring & security".to_owned()),
         ]);
@@ -511,6 +516,7 @@ pub fn HostDetailPage() -> impl IntoView {
                 "repositories" => view! { <ReposTab id=id detail=detail/> }.into_any(),
                 "services" => view! { <ServicesTab id=id/> }.into_any(),
                 "docker" => view! { <crate::pages::docker::DockerTab id=id/> }.into_any(),
+                "benchmark" => view! { <crate::pages::benchmarks::BenchmarkTab id=id/> }.into_any(),
                 "system" => view! { <FactsTab detail=detail/> }.into_any(),
                 "monitoring" => view! { <ExternalTab id=id/> }.into_any(),
                 _ => view! { <OverviewTab detail=detail tab=tab/> }.into_any(),

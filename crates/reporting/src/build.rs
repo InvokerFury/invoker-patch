@@ -12,7 +12,13 @@ use uuid::Uuid;
 use crate::{Column, Report};
 
 /// Report kinds.
-pub const KINDS: &[&str] = &["vulnerabilities", "compliance", "patches", "inventory"];
+pub const KINDS: &[&str] = &[
+    "vulnerabilities",
+    "compliance",
+    "patches",
+    "inventory",
+    "benchmark",
+];
 /// Rows in a PDF.
 pub const PDF_LIMIT: i64 = 2_000;
 
@@ -131,7 +137,7 @@ pub async fn build(
         format!("Generated {}", short(now)),
         describe(pool, kind, f).await?,
     ];
-    if !matches!(kind, "patches" | "inventory") {
+    if !matches!(kind, "patches" | "inventory" | "benchmark") {
         context.push(freshness_line(pool, stale_after_intervals).await?);
     }
     let report = match kind {
@@ -440,6 +446,73 @@ pub async fn build(
                             yes_no(r.reboot_required),
                             ts(r.last_seen_at),
                             ts(r.last_inventory_at),
+                        ]
+                    })
+                    .collect(),
+                omitted_rows: (total - rows.len() as i64).max(0) as u64,
+            }
+        }
+        "benchmark" => {
+            let (rows, total) = reports::benchmark(pool, f, limit).await?;
+            let scores: Vec<f64> = rows.iter().filter_map(|r| r.score).collect();
+            let number = |n: Option<i32>| n.map(|n| n.to_string()).unwrap_or_default();
+            Report {
+                title: "CIS benchmark report".into(),
+                context,
+                summary: vec![
+                    ("Results listed".into(), scores.len().to_string()),
+                    (
+                        "Average score".into(),
+                        if scores.is_empty() {
+                            "n/a".into()
+                        } else {
+                            format!("{:.1}", scores.iter().sum::<f64>() / scores.len() as f64)
+                        },
+                    ),
+                    (
+                        "Hosts without a result".into(),
+                        (rows.len() - scores.len()).to_string(),
+                    ),
+                    (
+                        "Failed rules".into(),
+                        rows.iter()
+                            .map(|r| i64::from(r.failed.unwrap_or(0)))
+                            .sum::<i64>()
+                            .to_string(),
+                    ),
+                ],
+                columns: vec![
+                    Column::new("Host", 1.6),
+                    Column::new("OS", 1.5),
+                    Column::new("Environment", 1.0),
+                    Column::new("Groups", 1.4),
+                    Column::new("Profile", 1.4),
+                    Column::new("Score", 0.6),
+                    Column::new("Passed", 0.6),
+                    Column::new("Failed", 0.6),
+                    Column::new("Not decided", 0.9),
+                    Column::new("Content version", 1.1),
+                    Column::new("Scanned", 1.3),
+                ],
+                rows: rows
+                    .iter()
+                    .map(|r| {
+                        vec![
+                            r.hostname.clone(),
+                            opt(&r.os_name),
+                            opt(&r.environment),
+                            r.groups.clone(),
+                            match r.profile.as_deref() {
+                                Some("cis_level1_server") => "CIS Level 1 Server".into(),
+                                Some("cis_level2_server") => "CIS Level 2 Server".into(),
+                                _ => "not scanned".into(),
+                            },
+                            r.score.map(|s| format!("{s:.1}")).unwrap_or_default(),
+                            number(r.passed),
+                            number(r.failed),
+                            number(r.unclear),
+                            opt(&r.content_version),
+                            ts(r.finished_at),
                         ]
                     })
                     .collect(),
