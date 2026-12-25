@@ -956,6 +956,8 @@ pub struct AlertEvent {
     pub escalated_at: Option<String>,
     pub deliveries_sent: i64,
     pub deliveries_failed: i64,
+    #[serde(default)]
+    pub tickets: Vec<TicketLink>,
     pub read: bool,
 }
 
@@ -1034,6 +1036,12 @@ pub struct PatchSchedule {
     pub last_job_status: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TicketLink {
+    pub label: String,
+    pub url: Option<String>,
+}
+
 /// Channel kinds: name in the API, label, icon.
 pub const CHANNEL_KINDS: &[(&str, &str, &str)] = &[
     ("telegram", "Telegram", "send"),
@@ -1043,6 +1051,8 @@ pub const CHANNEL_KINDS: &[(&str, &str, &str)] = &[
     ("discord", "Discord", "send"),
     ("ntfy", "ntfy", "bell"),
     ("webhook", "Webhook", "plug"),
+    ("jira", "Jira", "check"),
+    ("servicenow", "ServiceNow", "check"),
 ];
 
 impl Channel {
@@ -1064,6 +1074,20 @@ impl Channel {
                 "topic {} on {}",
                 s["topic"].as_str().unwrap_or("?"),
                 s["server"].as_str().unwrap_or("?")
+            ),
+            "jira" => format!(
+                "project {} on {}",
+                s["project"].as_str().unwrap_or("?"),
+                s["url"].as_str().unwrap_or("?")
+            ),
+            "servicenow" => format!(
+                "{} on {}",
+                if s["table"] == "change_request" {
+                    "change requests"
+                } else {
+                    "incidents"
+                },
+                s["url"].as_str().unwrap_or("?")
             ),
             "webhook" => s["url"].as_str().unwrap_or("?").to_owned(),
             _ => {
@@ -1143,6 +1167,8 @@ pub struct Delivery {
     pub status: String,
     pub attempts: i32,
     pub next_attempt_at: String,
+    pub ticket_label: Option<String>,
+    pub ticket_url: Option<String>,
     pub last_error: Option<String>,
     pub sent_at: Option<String>,
     pub created_at: String,

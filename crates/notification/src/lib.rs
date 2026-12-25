@@ -19,10 +19,12 @@ mod chat;
 mod email;
 pub mod syslog;
 pub mod telegram;
+mod ticket;
 
 pub use chat::{HookSettings, NtfySettings, WebhookAuth, WebhookSettings};
 pub use email::{Attachment, EmailSettings, Mail};
 pub use telegram::TelegramSettings;
+pub use ticket::{JiraSettings, ServiceNowSettings, Subject, Ticket};
 
 // ---------------------------------------------------------------- messages
 
@@ -189,6 +191,9 @@ pub enum ChannelSettings {
     Discord(HookSettings),
     Ntfy(NtfySettings),
     Webhook(WebhookSettings),
+    Jira(JiraSettings),
+    #[serde(rename = "servicenow")]
+    ServiceNow(ServiceNowSettings),
 }
 
 impl ChannelSettings {
@@ -201,6 +206,8 @@ impl ChannelSettings {
             ChannelSettings::Discord(_) => "discord",
             ChannelSettings::Ntfy(_) => "ntfy",
             ChannelSettings::Webhook(_) => "webhook",
+            ChannelSettings::Jira(_) => "jira",
+            ChannelSettings::ServiceNow(_) => "servicenow",
         }
     }
 
@@ -243,6 +250,8 @@ impl ChannelSettings {
             ChannelSettings::Email(e) => e.validate(has_secret),
             ChannelSettings::Ntfy(n) => n.validate(),
             ChannelSettings::Webhook(w) => w.validate(has_secret),
+            ChannelSettings::Jira(j) => j.validate(has_secret),
+            ChannelSettings::ServiceNow(s) => s.validate(has_secret),
             ChannelSettings::Slack(_) | ChannelSettings::Teams(_) | ChannelSettings::Discord(_) => {
                 if has_secret {
                     Ok(())
@@ -257,14 +266,26 @@ impl ChannelSettings {
     /// server in the same way. Otherwise it has to be entered again, so that
     /// nobody can have a stored credential sent to a server of their own.
     pub fn same_destination(&self, new: &Self) -> bool {
-        use ChannelSettings::{Email, Ntfy, Webhook};
+        use ChannelSettings::{Email, Jira, Ntfy, ServiceNow, Webhook};
         match (self, new) {
             (Email(a), Email(b)) => a.host.trim() == b.host.trim() && a.port == b.port,
             (Ntfy(a), Ntfy(b)) => a.server == b.server,
             (Webhook(a), Webhook(b)) => a.url == b.url && a.auth == b.auth,
+            (Jira(a), Jira(b)) => a.url == b.url && a.username == b.username,
+            (ServiceNow(a), ServiceNow(b)) => a.url == b.url && a.username == b.username,
             // Telegram has one server; the others keep the address in the
             // credential.
             _ => self.kind() == new.kind(),
+        }
+    }
+
+    /// For a ticket system: where its tickets are. A ticket of another place
+    /// is not used again.
+    pub fn ticket_server(&self) -> Option<String> {
+        match self {
+            ChannelSettings::Jira(j) => Some(j.url.clone()),
+            ChannelSettings::ServiceNow(s) => Some(format!("{} {:?}", s.url, s.table)),
+            _ => None,
         }
     }
 
@@ -360,6 +381,29 @@ impl Sender {
         email::send_mail(s, secret, to, mail, self.timeout).await
     }
 
+    /// Open a ticket for `msg` or add to the open one of the same `subject`.
+    /// Without a subject (a test) it always opens one.
+    pub async fn send_ticket(
+        &self,
+        settings: &ChannelSettings,
+        secret: Option<&str>,
+        msg: &Message,
+        subject: Option<Subject<'_>>,
+    ) -> Result<Option<Ticket>, SendError> {
+        let system = match settings {
+            ChannelSettings::Jira(j) => ticket::System::Jira(j),
+            ChannelSettings::ServiceNow(s) => ticket::System::ServiceNow(s),
+            _ => return Err(SendError::permanent("this channel has no tickets")),
+        };
+        ticket::Client {
+            http: &self.http,
+            system,
+            secret: secret.ok_or_else(|| SendError::permanent("the credential is not set"))?,
+        }
+        .deliver(msg, subject)
+        .await
+    }
+
     /// Deliver `msg`. `secret` is the decrypted credential.
     pub async fn send(
         &self,
@@ -376,6 +420,10 @@ impl Sender {
             ChannelSettings::Email(e) => email::send(e, secret, msg, self.timeout).await,
             ChannelSettings::Ntfy(n) => chat::send_ntfy(&self.http, n, secret, msg).await,
             ChannelSettings::Webhook(w) => chat::send_webhook(&self.http, w, secret, msg).await,
+            ChannelSettings::Jira(_) | ChannelSettings::ServiceNow(_) => self
+                .send_ticket(settings, secret, msg, None)
+                .await
+                .map(|_| ()),
             ChannelSettings::Slack(_) | ChannelSettings::Teams(_) | ChannelSettings::Discord(_) => {
                 match (settings.hook(), secret) {
                     (Some(service), Some(url)) => {

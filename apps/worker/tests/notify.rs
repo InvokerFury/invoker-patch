@@ -110,6 +110,17 @@ async fn notifier(pool: &PgPool, api: &str, secrets: &Arc<SecretBox>) -> Notifie
 }
 
 async fn channel(pool: &PgPool, secrets: &SecretBox, name: &str, chat: &str) -> Uuid {
+    let settings = serde_json::json!({ "chat_id": chat });
+    channel_of(pool, secrets, name, "telegram", settings).await
+}
+
+async fn channel_of(
+    pool: &PgPool,
+    secrets: &SecretBox,
+    name: &str,
+    kind: &str,
+    settings: serde_json::Value,
+) -> Uuid {
     let id = Uuid::new_v4();
     let sealed = secrets.seal(&channel_context(id), TOKEN).expect("ok");
     let mut conn = pool.acquire().await.expect("ok");
@@ -126,9 +137,9 @@ async fn channel(pool: &PgPool, secrets: &SecretBox, name: &str, chat: &str) -> 
         &NewChannel {
             id,
             name,
-            kind: "telegram",
+            kind,
             enabled: true,
-            settings: serde_json::json!({"chat_id": chat}),
+            settings,
             sealed_secret: Some(sealed),
             secret_hint: Some(invoker_secrets::mask(TOKEN)),
             created_by,
@@ -445,4 +456,77 @@ async fn undecryptable_credentials_are_dead_lettered_without_leaking(pool: PgPoo
         .await
         .expect("ok");
     assert!(err.contains("cannot be decrypted"), "{err}");
+}
+
+/// One ticket for each problem: what follows is added to it, and the alert
+/// shows a link.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn one_ticket_for_one_problem(pool: PgPool) {
+    type Seen = Arc<Mutex<Vec<String>>>;
+    async fn jira(
+        axum::extract::State(seen): axum::extract::State<Seen>,
+        req: axum::extract::Request,
+    ) -> axum::Json<serde_json::Value> {
+        let line = format!("{} {}", req.method(), req.uri().path());
+        let mut seen = seen.lock().expect("lock");
+        let n = seen
+            .iter()
+            .filter(|l| *l == "POST /rest/api/2/issue")
+            .count();
+        seen.push(line.clone());
+        axum::Json(match line.as_str() {
+            "POST /rest/api/2/search" => serde_json::json!({"issues": []}),
+            "POST /rest/api/2/issue" => serde_json::json!({"key": format!("OPS-{}", n + 1)}),
+            _ => {
+                serde_json::json!({"key": "OPS-1", "fields": {"status": {"statusCategory": {"key": "new"}}}})
+            }
+        })
+    }
+    let seen = Seen::default();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", l.local_addr().expect("addr"));
+    let app = axum::Router::new().fallback(jira).with_state(seen.clone());
+    tokio::spawn(async move { axum::serve(l, app).await });
+
+    let secrets = Arc::new(SecretBox::new(Some(&key()), &[]).expect("ok"));
+    let n = notifier(&pool, "https://unused.example", &secrets).await;
+    let settings = serde_json::json!({ "url": base, "project": "OPS" });
+    let ch = channel_of(&pool, &secrets, "jira", "jira", settings).await;
+    rule(&pool, "tickets", &[ch], false).await;
+
+    emit(&pool, &event("CVE-2024-0001", "critical")).await;
+    emit(&pool, &event("CVE-2024-0002", "critical")).await;
+    assert_eq!(n.tick().await.expect("tick").sent, 2);
+    let mut tx = pool.begin().await.expect("tx");
+    alerts::resolve(
+        &mut tx,
+        "CVE-2024-0001",
+        &event("CVE-2024-0001", "critical"),
+    )
+    .await
+    .expect("resolve");
+    tx.commit().await.expect("commit");
+    assert_eq!(n.tick().await.expect("tick").sent, 1);
+    let count = |what: &str| {
+        seen.lock()
+            .expect("lock")
+            .iter()
+            .filter(|l| *l == what)
+            .count()
+    };
+    assert_eq!(count("POST /rest/api/2/issue"), 2, "two problems");
+    assert_eq!(
+        count("POST /rest/api/2/issue/OPS-1/comment"),
+        1,
+        "the end of one"
+    );
+    let labels: Vec<Option<String>> =
+        sqlx::query_scalar("SELECT ticket_label FROM notification_deliveries ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .expect("labels");
+    let labels: Vec<_> = labels.iter().flatten().map(String::as_str).collect();
+    assert_eq!(labels, ["OPS-1", "OPS-2", "OPS-1"]);
 }
