@@ -3,7 +3,7 @@
 
 use axum::Json;
 use axum::extract::{Query, State};
-use invoker_database::repo::fleet;
+use invoker_database::repo::{docker, fleet};
 use invoker_database::{Page, PageRequest};
 use invoker_rbac::Permission;
 use serde::Deserialize;
@@ -111,6 +111,30 @@ pub struct RepositoryQuery {
     pub search: Option<String>,
     /// Only repositories enabled on some host (or, with false, on none).
     pub enabled: Option<bool>,
+}
+
+/// Docker containers on active hosts, those with a problem first.
+#[utoipa::path(get, path = "/api/v1/containers", tag = "hosts", params(docker::ContainerFilter, PageRequest),
+    responses((status = 200, body = Page<docker::Container>)))]
+pub async fn containers(
+    State(state): State<AppState>,
+    principal: Principal,
+    Query(q): Query<docker::ContainerFilter>,
+    Query(page): Query<PageRequest>,
+) -> ApiResult<Json<Page<docker::Container>>> {
+    let allowed = principal.require_hosts(Permission::InventoryRead)?;
+    if q.search.as_deref().is_some_and(|s| s.len() > 256) {
+        return Err(ApiError::validation("search term too long"));
+    }
+    if q.status
+        .as_deref()
+        .is_some_and(|s| !docker::STATUSES.contains(&s))
+    {
+        return Err(ApiError::validation(
+            "status must be problem, running or stopped",
+        ));
+    }
+    Ok(Json(docker::list(&state.pool, &q, page, allowed).await?))
 }
 
 /// Repositories configured on active hosts, one row per id, name and URL.

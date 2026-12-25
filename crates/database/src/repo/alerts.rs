@@ -54,6 +54,10 @@ pub const KINDS: &[(&str, &str)] = &[
     ),
     ("host.service_failed", "A systemd service on a host failed"),
     (
+        "host.container_unhealthy",
+        "A Docker container fails its health check or keeps restarting",
+    ),
+    (
         "patch.approval_needed",
         "A patch job is planned and waits for approval",
     ),

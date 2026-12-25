@@ -637,6 +637,8 @@ async fn split_fleet(h: &Harness, pool: &PgPool) -> (String, Hidden) {
             "INSERT INTO package_updates (agent_id, name, arch, version, installed_version, is_security) VALUES ($1, $2 || '-pkg', 'x86_64', '2', '1', true)",
             "INSERT INTO repositories (agent_id, repo_id, name, enabled) VALUES ($1, $2 || '-repo', $2, true)",
             "INSERT INTO host_services (agent_id, name, state) VALUES ($1, $2 || '.service', 'failed')",
+            "INSERT INTO host_containers (agent_id, container_id, name, image, image_id, state) VALUES ($1, $2, $2 || '-app', $2, $2, 'restarting')",
+            "INSERT INTO host_images (agent_id, image_id, tags, size_bytes) VALUES ($1, $2, ARRAY[$2], 1)",
             "INSERT INTO host_compliance_daily (day, agent_id, compliant, assessed, open_findings, overdue_findings, risk_critical, risk_high, kev_findings, reboot_required) VALUES ((now() AT TIME ZONE 'UTC')::date, $1, $2 <> '', true, 1, 0, 0, 1, 0, true)",
             "INSERT INTO alert_events (agent_id, kind, severity, dedup_key, title, summary) VALUES ($1, 'host.reboot_required', 'low', $2, $2, $2)",
             "INSERT INTO audit_logs (actor_type, action, outcome, target_type, target_id) SELECT 'system', 'x.y', 'success', 'agent', $2 WHERE $1::uuid IS NOT NULL",

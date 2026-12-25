@@ -104,6 +104,13 @@ const NAV: &[(&str, &[NavItem])] = &[
                 &[],
             ),
             item("/packages", "package", "Packages", "inventory.read", &[]),
+            item(
+                "/containers",
+                "container",
+                "Containers",
+                "inventory.read",
+                &[],
+            ),
         ],
     ),
     (

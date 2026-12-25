@@ -582,6 +582,7 @@ async fn send_inventory(a: &mut Agent, args: &Args) -> anyhow::Result<()> {
         ],
         inventory_hash: hex::encode(hasher.finalize()),
         services: None,
+        docker: None,
         updates: vec![],
         update_status: None,
     };

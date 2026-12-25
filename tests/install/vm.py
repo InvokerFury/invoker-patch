@@ -34,6 +34,15 @@ assert h["updates_state"] == "ok", h
 assert h["services_to_restart"] is not None, h
 print(f"    {h['os_name']}, kernel {h['kernel_version']}, updates {h['update_count']} ({h['security_update_count']} security)")
 
+docker = admin("GET", f"/hosts/{h['id']}/docker")
+if METHOD == "docker":
+    # The agent reads the engine from its sandbox, with SELinux enforcing.
+    names = {c["name"]: c["state"] for c in docker["containers"]}
+    print(f"    Docker {docker['version']}: {names}")
+    assert docker["error"] is None and names.get("invoker-patch-api-1") == "running", docker
+else:
+    assert docker["reported_at"] is None, docker
+
 step("kernel update with an authorised reboot")
 old_kernel, old_boot = vm("uname -r"), vm("cat /proc/sys/kernel/random/boot_id")
 assert h["kernel_version"] == old_kernel, h

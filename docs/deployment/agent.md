@@ -32,6 +32,11 @@ DNF is preferred over YUM where both exist. The distribution is read from
 - Running and failed systemd services: name, description and state. Units
   started with `systemd-run` are sent without a description, because systemd
   puts their command line there.
+- Docker containers and images, when `/run/docker.sock` exists: names, image,
+  state, health, published ports, Compose project, image tags, size and date.
+  The agent only makes three fixed read requests to the local engine. It
+  leaves out environment variables, commands, mounts and other labels,
+  because they often hold credentials.
 - Configured repositories from `/etc/yum.repos.d/*.repo`,
   `/etc/apt/sources.list`, `sources.list.d/*.list` and deb822 `*.sources`.
   Credentials and query strings are removed from URLs before sending.

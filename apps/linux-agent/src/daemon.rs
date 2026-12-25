@@ -71,6 +71,8 @@ struct Agent {
     /// so that a restart shows without waiting for the inventory interval.
     reported_outdated: BTreeSet<String>,
     next_outdated_check: Instant,
+    /// Containers with a problem in that report.
+    reported_containers: BTreeSet<String>,
     next_heartbeat: Instant,
     next_inventory: Instant,
     next_renew_check: Instant,
@@ -151,6 +153,7 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         reboot_required: false,
         reported_failures: None,
         reported_outdated: BTreeSet::new(),
+        reported_containers: BTreeSet::new(),
         next_outdated_check: Instant::now(),
         next_heartbeat: now,
         next_inventory: now,
@@ -557,12 +560,20 @@ impl Agent {
                 self.next_inventory = Instant::now();
             }
         }
+        if let Some(d) = collect::docker::report(SERVICE_CHECK_TIMEOUT).await
+            && d.error.is_none()
+            && collect::docker::problems(&d) != self.reported_containers
+        {
+            tracing::info!("container problems changed; sending the inventory now");
+            self.next_inventory = Instant::now();
+        }
     }
 
     async fn inventory(&mut self) {
         let path = self.state.spool_path();
         let mut failures = None;
         let mut outdated = BTreeSet::new();
+        let mut containers = BTreeSet::new();
         // A spooled report is delivered only if a fresh collection fails;
         // otherwise the fresh one supersedes it.
         let body = match collect::inventory_report(self.cfg.command_timeout()).await {
@@ -572,6 +583,11 @@ impl Agent {
                     .services
                     .as_deref()
                     .map(collect::services::failed_names);
+                containers = report
+                    .docker
+                    .as_ref()
+                    .map(collect::docker::problems)
+                    .unwrap_or_default();
                 outdated = collect::stale::names(report.services.as_deref().unwrap_or_default());
                 match encode(&report) {
                     Ok(gz) => {
@@ -618,6 +634,7 @@ impl Agent {
                 self.inv_failures = 0;
                 self.reported_failures = failures.map(|f| (f, Instant::now()));
                 self.reported_outdated = outdated;
+                self.reported_containers = containers;
                 self.next_inventory = Instant::now() + self.inv_interval();
             }
             Err(SendError::Refused { status, message }) => {
