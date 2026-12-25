@@ -95,7 +95,8 @@ assert j["targets"][0]["status"] == "verified", j
 assert vm("cat /proc/sys/kernel/random/boot_id") != old_boot, "completed before the reboot"
 detail = admin("GET", f"{path}/targets/{j['targets'][0]['id']}")
 for phase in ("before", "after"):
-    assert [(r["check"], r["ok"]) for r in detail["health"][phase]] == [(c, True) for c in checks], detail["health"]
+    found = {r["check"].get("name") or r["check"]["port"]: r["ok"] for r in detail["health"][phase]}
+    assert found == {"sshd": True, 22: True}, detail["health"]
 
 step("the machine reboots into the new kernel")
 
