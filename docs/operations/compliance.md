@@ -71,6 +71,26 @@ vulnerabilities, finish date for patch results), `group_id`, `environment`,
 - Vulnerability and compliance reports state whether the vulnerability
   intelligence is current, and name the sources that are stale or failing.
 
+
+### Scheduled reports
+
+Under *Reports > Scheduled reports*, or with `/api/v1/report-schedules`, a report is
+sent by email daily, weekly or monthly:
+
+- The time is local time in the time zone of the schedule. A monthly report on day
+  29 to 31 is sent on the last day of a shorter month.
+- It is sent through an existing email channel (*Notifications > Channels*), to
+  the recipients of that channel or to its own list of up to 50 addresses.
+- The mail holds the headline figures; the report is attached as PDF (2,000 rows) or
+  CSV (50,000 rows). An attachment over 7 MB is refused: limit the report to a
+  group, an environment, a severity or a period.
+- Temporary failures are retried like notifications. When a report is given
+  up, the schedule shows the reason and a `report.failed` alert is raised.
+- Reports missed while the worker was down are sent once.
+- Seeing schedules needs `reports.read`; changing them also needs
+  `notifications.write`, because a schedule sends data out of the platform. A
+  recipient needs no account. Changes and sends are in the audit log.
+- A host group or channel that a schedule uses cannot be deleted.
 ## Dashboard
 
 - **Overview** shows the compliance tiles first (for users with

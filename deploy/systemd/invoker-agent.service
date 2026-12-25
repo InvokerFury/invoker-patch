@@ -24,7 +24,12 @@ RestartSec=10
 TimeoutStopSec=20
 Nice=10
 IOSchedulingClass=idle
-MemoryMax=128M
+# The agent itself needs about 10 MB. The rest is for dnf, which runs in this
+# unit for the hourly inventory: with EPEL its metadata takes about 150 MB.
+MemoryMax=512M
+# If a query is killed at the limit, that inventory reports the error and the
+# agent keeps running. The default would stop the whole service.
+OOMPolicy=continue
 CPUQuota=25%
 
 NoNewPrivileges=yes

@@ -596,3 +596,349 @@ async fn metrics_token_is_enforced_when_set(pool: PgPool) {
     );
     assert_eq!(get(Some(format!("Bearer {token}"))).await, StatusCode::OK);
 }
+
+/// Everything about hosts outside a limited user's groups carries this.
+const MARK: &str = "zzhidden";
+
+struct Hidden {
+    host: String,
+    job: String,
+    mixed_job: String,
+    target: String,
+    group: String,
+    schedule: String,
+}
+
+/// Two hosts, `web-1` in group `web` and one outside it, each with
+/// packages, updates, repositories, findings and patch jobs.
+async fn split_fleet(h: &Harness, pool: &PgPool) -> (String, Hidden) {
+    let mut ids = vec![];
+    for (host, mark, group) in [("web-1", "shown", "web"), ("zzhidden-1", MARK, "zzhidden")] {
+        let id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO agents (machine_id, hostname, agent_version, package_manager, environment, \
+               last_seen_at, last_inventory_at, updates_state, update_count, security_update_count, \
+               assessment_state, vulnerability_count, reboot_required, services_reported_at) \
+             VALUES (md5($1), $1, '0.4.0', 'dnf', $2, now(), now(), 'ok', 1, 1, 'ok', 1, true, now()) \
+             RETURNING id",
+        )
+        .bind(host)
+        .bind(mark)
+        .fetch_one(pool)
+        .await
+        .expect("agent");
+        let cve = if mark == MARK {
+            "CVE-2024-7777"
+        } else {
+            "CVE-2024-1111"
+        };
+        for sql in [
+            "INSERT INTO package_inventory (agent_id, name, arch, version, release) VALUES ($1, $2 || '-pkg', 'x86_64', '1', '1')",
+            "INSERT INTO package_updates (agent_id, name, arch, version, installed_version, is_security) VALUES ($1, $2 || '-pkg', 'x86_64', '2', '1', true)",
+            "INSERT INTO repositories (agent_id, repo_id, name, enabled) VALUES ($1, $2 || '-repo', $2, true)",
+            "INSERT INTO host_services (agent_id, name, state) VALUES ($1, $2 || '.service', 'failed')",
+            "INSERT INTO host_compliance_daily (day, agent_id, compliant, assessed, open_findings, overdue_findings, risk_critical, risk_high, kev_findings, reboot_required) VALUES ((now() AT TIME ZONE 'UTC')::date, $1, $2 <> '', true, 1, 0, 0, 1, 0, true)",
+            "INSERT INTO alert_events (agent_id, kind, severity, dedup_key, title, summary) VALUES ($1, 'host.reboot_required', 'low', $2, $2, $2)",
+            "INSERT INTO audit_logs (actor_type, action, outcome, target_type, target_id) SELECT 'system', 'x.y', 'success', 'agent', $2 WHERE $1::uuid IS NOT NULL",
+        ] {
+            sqlx::query(sql)
+                .bind(id)
+                .bind(mark)
+                .execute(pool)
+                .await
+                .expect(sql);
+        }
+        sqlx::query("INSERT INTO cves (id, severity, cvss_score) VALUES ($1, 'high', 7.5)")
+            .bind(cve)
+            .execute(pool)
+            .await
+            .expect("cve");
+        sqlx::query(
+            "INSERT INTO vulnerability_assessments (agent_id, cve_id, package, arch, installed_version, \
+               fix_available, state, confidence, distro, distro_version, risk_level, sla_due_at) \
+             VALUES ($1, $2, $3 || '-pkg', 'x86_64', '1', true, 'vulnerable', 'high', 'rocky', '9', 'high', now() - interval '1 day')",
+        )
+        .bind(id)
+        .bind(cve)
+        .bind(mark)
+        .execute(pool)
+        .await
+        .expect("finding");
+        let (s, g) = h
+            .admin("POST", "/api/v1/host-groups", Some(json!({"name": group})))
+            .await;
+        assert_eq!(s, StatusCode::CREATED, "{g}");
+        let g = g["id"].as_str().expect("id").to_owned();
+        let (s, r) = h
+            .admin(
+                "PUT",
+                &format!("/api/v1/host-groups/{g}/members"),
+                Some(json!({"agent_ids": [id]})),
+            )
+            .await;
+        assert!(s.is_success(), "{r}");
+        ids.push((id, g));
+    }
+    let job = async |name: &str, hosts: &[uuid::Uuid]| -> String {
+        let id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO patch_jobs (name, selection, status, created_by) \
+             SELECT $1, '{\"kind\": \"all\"}', 'awaiting_approval', id FROM users LIMIT 1 RETURNING id",
+        )
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .expect("job");
+        sqlx::query(
+            "INSERT INTO patch_job_targets (job_id, agent_id, status, plan_digest, finished_at) \
+             SELECT $1, a, 'planned', repeat('a', 64), now() FROM unnest($2::uuid[]) a",
+        )
+        .bind(id)
+        .bind(hosts)
+        .execute(pool)
+        .await
+        .expect("targets");
+        id.to_string()
+    };
+    let (web, web_group) = ids[0].clone();
+    let (host, group) = ids[1].clone();
+    job("shown-job", &[web]).await;
+    let hidden_job = job("zzhidden-job", &[host]).await;
+    let mixed_job = job("zzhidden-mixed", &[web, host]).await;
+    job("zzhidden-empty", &[]).await;
+    let target: i64 =
+        sqlx::query_scalar("SELECT id FROM patch_job_targets WHERE job_id = $1::uuid")
+            .bind(&hidden_job)
+            .fetch_one(pool)
+            .await
+            .expect("target");
+    let schedule = json!({"name": "zzhidden-schedule", "group_id": group, "selection": "all",
+        "frequency": "daily", "hour": 1, "minute": 0, "timezone": "UTC"});
+    let (s, r) = h
+        .admin("POST", "/api/v1/patch-schedules", Some(schedule))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+    let hidden = Hidden {
+        host: host.to_string(),
+        job: hidden_job,
+        mixed_job,
+        target: target.to_string(),
+        group,
+        schedule: r["id"].as_str().expect("id").to_owned(),
+    };
+    (web_group, hidden)
+}
+
+/// An administrator limited to `group`: the widest role under the limit.
+async fn limited_admin(h: &Harness, pool: &PgPool, group: &str) -> (String, (String, String)) {
+    let role: uuid::Uuid = sqlx::query_scalar("SELECT id FROM roles WHERE name = 'administrator'")
+        .fetch_one(pool)
+        .await
+        .expect("role");
+    let (s, u) = h
+        .admin(
+            "POST",
+            "/api/v1/users",
+            Some(json!({"username": "limited", "password": "Initial-Passw0rd-123", "role_ids": [role]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{u}");
+    sqlx::query("UPDATE users SET must_change_password = false WHERE username = 'limited'")
+        .execute(pool)
+        .await
+        .expect("password");
+    let access = format!(
+        "/api/v1/users/{}/host-access",
+        u["id"].as_str().expect("id")
+    );
+    let (s, r) = h
+        .admin(
+            "PUT",
+            &access,
+            Some(json!({"restricted": true, "group_ids": [group]})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["host_group_ids"], json!([group]));
+    (
+        access,
+        login(&h.app, "limited", "Initial-Passw0rd-123").await,
+    )
+}
+
+/// No route shows a limited user anything about other hosts, whatever id
+/// or filter is asked for. New routes are covered without a change here.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn limited_users_see_only_their_hosts(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let (web_group, x) = split_fleet(&h, &pool).await;
+    let (_, (cookie, csrf)) = limited_admin(&h, &pool, &web_group).await;
+    let all_ids = [&x.host, &x.job, &x.mixed_job, &x.group, &x.schedule];
+    let mut served = 0;
+    for r in openapi_routes(&h).await {
+        if r.method != "GET" || r.template == "/api/v1/events" {
+            continue;
+        }
+        let mut uris: Vec<String> = all_ids.iter().map(|i| r.with_ids(i, &x.target)).collect();
+        uris.push(r.template.replace("/cves/{id}", "/cves/CVE-2024-7777"));
+        uris.sort();
+        uris.dedup();
+        for uri in uris {
+            for query in [
+                String::new(),
+                format!(
+                    "?agent_id={}&name=zzhidden-pkg&limit=100&status=all",
+                    x.host
+                ),
+                format!("?group_id={}&limit=100&days=7", x.group),
+                "?search=zzhidden&environment=zzhidden".to_owned(),
+            ] {
+                let uri = format!("{uri}{query}");
+                let (s, _, body) = raw(&h, "GET", &uri, Some(&cookie), None, None).await;
+                assert!(!s.is_server_error(), "{uri}: {s}");
+                let text = String::from_utf8_lossy(&body);
+                assert!(!text.contains(MARK), "{uri} ({s}) shows {text}");
+                if s.is_success() {
+                    served += 1;
+                    // CVE facts are public; that a host has one is not.
+                    if !r.template.contains("/cves") {
+                        assert!(!text.contains("CVE-2024-7777"), "{uri} shows {text}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        served > 40,
+        "only {served} answers: the test sees too little"
+    );
+
+    // Their own hosts are there, and the counts leave the others out.
+    let auth = Some((cookie.as_str(), csrf.as_str()));
+    let get = async |uri: &str| {
+        let (s, v) = json_req(&h.app, "GET", uri, None, auth).await;
+        assert_eq!(s, StatusCode::OK, "{uri}: {v}");
+        v
+    };
+    for (uri, field) in [
+        ("/api/v1/hosts", "total"),
+        ("/api/v1/hosts/summary", "total"),
+        ("/api/v1/fleet/overview", "hosts"),
+        ("/api/v1/packages", "total"),
+        ("/api/v1/packages/hosts?name=shown-pkg", "total"),
+        ("/api/v1/repositories", "total"),
+        ("/api/v1/vulnerabilities", "total"),
+        ("/api/v1/vulnerabilities/summary", "affected_hosts"),
+        ("/api/v1/vulnerabilities/summary", "hosts_assessed"),
+        ("/api/v1/cves/CVE-2024-1111/hosts", "total"),
+        ("/api/v1/compliance/summary", "hosts"),
+        ("/api/v1/compliance/hosts", "total"),
+        ("/api/v1/compliance/violations", "total"),
+        ("/api/v1/patch-jobs", "total"),
+        ("/api/v1/patch-jobs/summary", "total"),
+    ] {
+        assert_eq!(get(uri).await[field], 1, "{uri} {field}");
+    }
+    assert_eq!(get("/api/v1/cves/CVE-2024-7777/hosts").await["total"], 0);
+    assert_eq!(get("/api/v1/compliance/history").await[0]["hosts"], 1);
+    for kind in ["vulnerabilities", "compliance", "patches", "inventory"] {
+        let uri = format!("/api/v1/reports/{kind}");
+        let (s, _, body) = raw(&h, "GET", &uri, Some(&cookie), None, None).await;
+        assert_eq!(s, StatusCode::OK, "{uri}");
+        assert!(String::from_utf8_lossy(&body).contains("web-1"), "{uri}");
+    }
+}
+
+/// A limited user changes nothing outside the limit, and not the limit.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn limited_users_change_only_their_hosts(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let (web_group, x) = split_fleet(&h, &pool).await;
+    let (access, (cookie, csrf)) = limited_admin(&h, &pool, &web_group).await;
+    let auth = Some((cookie.as_str(), csrf.as_str()));
+    for r in openapi_routes(&h).await {
+        if r.method == "GET"
+            || SELF_SERVICE.contains(&(&r.method, &r.template))
+            || PUBLIC.contains(&(&r.method, &r.template))
+        {
+            continue;
+        }
+        for id in [&x.host, &x.job, &x.mixed_job, &x.group, &x.schedule] {
+            let uri = r.with_ids(id, &x.target);
+            let (s, v) = json_req(&h.app, &r.method, &uri, Some(json!({})), auth).await;
+            assert!(s.is_client_error(), "{} {uri}: {s} {v}", r.method);
+        }
+    }
+    let job =
+        |hosts: Vec<&str>| json!({"name": "j", "agent_ids": hosts, "selection": {"kind": "all"}});
+    let web: uuid::Uuid = sqlx::query_scalar("SELECT id FROM agents WHERE hostname = 'web-1'")
+        .fetch_one(&pool)
+        .await
+        .expect("host");
+    let web = web.to_string();
+    let jobs = "/api/v1/patch-jobs";
+    let (s, r) = json_req(&h.app, "POST", jobs, Some(job(vec![&web, &x.host])), auth).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{r}");
+    let (s, r) = json_req(&h.app, "POST", jobs, Some(job(vec![&web])), auth).await;
+    assert_eq!(s, StatusCode::CREATED, "{r}");
+
+    // Not even with the rights of an administrator can they widen it.
+    let all = json!({"restricted": false});
+    let (s, _) = json_req(&h.app, "PUT", &access, Some(all.clone()), auth).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let members = format!("/api/v1/host-groups/{web_group}/members");
+    let (s, _) = json_req(
+        &h.app,
+        "PUT",
+        &members,
+        Some(json!({"agent_ids": [x.host]})),
+        auth,
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // An API token is limited like its owner.
+    let token = json!({"name": "t", "permissions": ["hosts.read"]});
+    let (s, t) = json_req(&h.app, "POST", "/api/v1/auth/tokens", Some(token), auth).await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let secret = t
+        .as_object()
+        .expect("object")
+        .values()
+        .find_map(|v| v.as_str().filter(|s| s.len() > 40))
+        .expect("secret")
+        .to_owned();
+    let req = Request::get(format!("/api/v1/hosts/{}", x.host))
+        .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+        .body(Body::empty())
+        .expect("req");
+    let s = h.app.clone().oneshot(req).await.expect("resp").status();
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // Without its last group the user sees no host, rather than every host.
+    for g in [web_group.as_str(), x.group.as_str()] {
+        sqlx::query("DELETE FROM patch_schedules")
+            .execute(&pool)
+            .await
+            .expect("schedules");
+        let (s, r) = h
+            .admin("DELETE", &format!("/api/v1/host-groups/{g}"), None)
+            .await;
+        assert!(s.is_success(), "{r}");
+    }
+    let (s, l) = json_req(&h.app, "GET", "/api/v1/hosts", None, auth).await;
+    assert_eq!((s, &l["total"]), (StatusCode::OK, &json!(0)));
+    let (s, _) = h.admin("PUT", &access, Some(all)).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, l) = json_req(&h.app, "GET", "/api/v1/hosts", None, auth).await;
+    assert_eq!(l["total"], 2, "the limit is lifted at once");
+
+    // The last unlimited administrator stays one.
+    let (_, me) = h.admin("GET", "/api/v1/auth/me", None).await;
+    let own = format!(
+        "/api/v1/users/{}/host-access",
+        me["user"]["id"].as_str().expect("id")
+    );
+    let (s, _) = h
+        .admin("PUT", &own, Some(json!({"restricted": true})))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+}

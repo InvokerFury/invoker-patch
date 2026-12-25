@@ -35,9 +35,11 @@ pub(crate) fn validate_scope(s: &Scope) -> ApiResult<()> {
 pub async fn summary(
     State(state): State<AppState>,
     principal: Principal,
-    Query(scope): Query<Scope>,
+    Query(mut scope): Query<Scope>,
 ) -> ApiResult<Json<ComplianceSummary>> {
-    principal.require(Permission::ReportsRead)?;
+    scope.allowed = principal
+        .require_hosts(Permission::ReportsRead)?
+        .map(<[_]>::to_vec);
     validate_scope(&scope)?;
     Ok(Json(compliance::summary(&state.pool, &scope).await?))
 }
@@ -47,10 +49,12 @@ pub async fn summary(
 pub async fn hosts(
     State(state): State<AppState>,
     principal: Principal,
-    Query(scope): Query<Scope>,
+    Query(mut scope): Query<Scope>,
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<HostCompliance>>> {
-    principal.require(Permission::ReportsRead)?;
+    scope.allowed = principal
+        .require_hosts(Permission::ReportsRead)?
+        .map(<[_]>::to_vec);
     validate_scope(&scope)?;
     Ok(Json(compliance::hosts(&state.pool, &scope, page).await?))
 }
@@ -61,10 +65,12 @@ pub async fn hosts(
 pub async fn violations(
     State(state): State<AppState>,
     principal: Principal,
-    Query(scope): Query<Scope>,
+    Query(mut scope): Query<Scope>,
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<SlaViolation>>> {
-    principal.require(Permission::ReportsRead)?;
+    scope.allowed = principal
+        .require_hosts(Permission::ReportsRead)?
+        .map(<[_]>::to_vec);
     validate_scope(&scope)?;
     Ok(Json(
         compliance::violations(&state.pool, &scope, page).await?,
@@ -87,7 +93,7 @@ pub async fn policy(
     State(state): State<AppState>,
     principal: Principal,
 ) -> ApiResult<Json<SlaPolicy>> {
-    principal.require(Permission::ReportsRead)?;
+    principal.require_hosts(Permission::ReportsRead)?;
     let s = state.cfg.risk.sla;
     Ok(Json(SlaPolicy {
         critical_days: s.critical_days,
@@ -108,10 +114,12 @@ pub struct HistoryQuery {
 pub async fn history(
     State(state): State<AppState>,
     principal: Principal,
-    Query(scope): Query<Scope>,
+    Query(mut scope): Query<Scope>,
     Query(q): Query<HistoryQuery>,
 ) -> ApiResult<Json<Vec<HistoryPoint>>> {
-    principal.require(Permission::ReportsRead)?;
+    scope.allowed = principal
+        .require_hosts(Permission::ReportsRead)?
+        .map(<[_]>::to_vec);
     validate_scope(&scope)?;
     let days = q.days.unwrap_or(90);
     if !(1..=730).contains(&days) {

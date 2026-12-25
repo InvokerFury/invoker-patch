@@ -1,6 +1,7 @@
 # Notifications
 
-Invoker Patch sends alerts to **Telegram** and **SMTP email** channels and
+Invoker Patch sends alerts to **Telegram**, **email (SMTP)**, **Slack**,
+**Microsoft Teams**, **Discord**, **ntfy** and **webhook** channels, and
 keeps every alert in the dashboard. Delivery is built so that an alert is
 never silently lost.
 
@@ -24,7 +25,7 @@ never silently lost.
    (several workers can run) and sent. On failure:
    - Network errors, HTTP 5xx and rate limits are retried with exponential
      backoff (`base_backoff_secs` doubling up to `max_backoff_secs`, ±20 %
-     jitter; Telegram's `retry_after` is honoured).
+     jitter; `retry_after` from Telegram and `Retry-After` headers are honoured).
    - Refusals that retrying cannot fix (bad token, bot removed from the
      chat, SMTP permanent errors, credential that cannot be decrypted) go
      straight to the dead-letter state.
@@ -43,7 +44,8 @@ never silently lost.
 
 ## Channel credentials
 
-Telegram bot tokens and SMTP passwords are **write-only**:
+Bot tokens, passwords, signing keys and the webhook URLs of Slack, Teams and
+Discord are **write-only**:
 
 - They are encrypted (XChaCha20-Poly1305) with a master key before they
   are stored; the ciphertext is bound to its channel, so it cannot be
@@ -87,6 +89,15 @@ re-encrypted, remove the old key.
 |---|---|---|
 | `telegram` | `chat_id` (numeric id or `@channel`), optional `message_thread_id` | Bot token from @BotFather |
 | `email` | `host`, `port`, `tls` (`tls`, `starttls`, `none`), optional `username`, `from`, `to` (list) | SMTP password (when `username` is set) |
+| `slack` | none | Incoming webhook URL (`https://hooks.slack.com/services/...`) |
+| `teams` | none | URL of a workflow that posts when a webhook request is received (Workflows app). The older Office 365 connectors were retired by Microsoft |
+| `discord` | none | Webhook URL (`https://discord.com/api/webhooks/...`) |
+| `ntfy` | `server` (default `https://ntfy.sh`), `topic` | Access token (optional) |
+| `webhook` | `url`, `auth` (`none`, `signature`, `bearer`) | Signing key or bearer token |
+
+Addresses must use https; plain http is accepted only to localhost. Redirects
+are not followed. A server with a private CA works when that CA is in the
+system trust store of the machines that run the API and the worker.
 
 `tls = "none"` is only accepted for a relay on `localhost`.
 `POST /api/v1/notification-channels/{id}/test` sends a test message now and
@@ -94,7 +105,41 @@ returns the channel's answer.
 
 Content from external data (CVE descriptions, package and host names) is
 treated as text: control characters are removed, header injection is
-impossible, and Telegram markup is escaped.
+impossible, and markup is escaped or sent as plain text. Mentions such as
+`@everyone` or `<!channel>` in such content notify nobody.
+
+### Webhook format
+
+A `webhook` channel receives a JSON `POST` and must answer with a 2xx status:
+
+```json
+{
+  "version": 1,
+  "event_id": 1042,
+  "purpose": "alert",
+  "severity": "critical",
+  "title": "web01: 2 vulnerabilities in CISA KEV",
+  "summary": "...",
+  "host": "web01",
+  "cve_id": null,
+  "kev": true,
+  "occurrences": 1,
+  "link": "https://patch.example.com/hosts/..."
+}
+```
+
+`purpose` is `alert`, `escalation` or `recovery`. `event_id` is null for a test
+message. A message can arrive twice when the answer was lost: use `event_id`
+with `purpose` to recognise it. New fields may be added within version 1.
+
+With `auth = "signature"` two headers are added:
+
+- `X-Invoker-Timestamp`: Unix time in seconds.
+- `X-Invoker-Signature`: `v1=` and the hex HMAC-SHA256 of
+  `<timestamp>.<raw body>`, keyed with the signing key.
+
+Compute the same value over the raw body, compare it in constant time, and refuse
+timestamps more than five minutes old.
 
 ## Configuration
 
@@ -130,10 +175,13 @@ send_timeout_secs = 30
 | `vulnerability.new` | New findings on a host (since the last scan) | highest among them | Fact |
 | `vulnerability.fix_available` | A fix became available for open findings | highest among them | Fact |
 | `vulnerability.remediated` | Findings confirmed fixed by a new assessment | highest among them | Fact |
+| `patch.approval_needed` | A job is planned and waits for a second person | info | Fact |
+| `patch.schedule_missed` | A patch schedule could not create its job (high), or skipped it because the previous job is still open (medium) | medium, high | Fact |
 | `patch.started` | A patch job was started | info | Fact |
 | `patch.completed` | Every host was patched and verified | info | Fact |
 | `patch.failed` | A job failed or completed with failures | high | Fact |
 | `patch.cancelled` | A job was cancelled | low | Fact |
+| `report.failed` | A scheduled report could not be sent | high | Fact |
 | `patch.verification_failed` | A host's packages do not match its approved plan after patching | high | Problem |
 
 `GET /api/v1/alert-kinds` lists them.
@@ -199,7 +247,7 @@ alerts) has four tabs:
 
 - **Alerts**: the feed, updated as alerts open and close, filtered by state and
   severity, with acknowledgement.
-- **Channels**: create and edit Telegram and email channels, send a test
+- **Channels**: create and edit channels, send a test
   message, see each channel's last result and dead letters. A stored
   credential is shown only as its last four characters; leave the field
   empty when editing to keep it.

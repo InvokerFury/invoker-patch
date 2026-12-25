@@ -302,6 +302,7 @@ fn compliance(f: &FleetOverview) -> AnyView {
 
 #[component]
 fn PackageTrends(tick: RwSignal<u32>) -> impl IntoView {
+    let session = use_session();
     let days = RwSignal::new("30".to_owned());
     // Installed packages are counted in thousands and updates in tens, so
     // they are separate views instead of two scales in one plot.
@@ -325,6 +326,10 @@ fn PackageTrends(tick: RwSignal<u32>) -> impl IntoView {
             {move || match data.get() {
                 None => loading_block(),
                 Some(Err(e)) => error_box(&e),
+                Some(Ok(p)) if p.is_empty() && session.limited() => view! {
+                    <EmptyState icon="activity" title="Not available"
+                        text="The trend is recorded for the whole fleet, and your account is limited to some host groups."/>
+                }.into_any(),
                 Some(Ok(p)) if p.is_empty() => view! {
                     <EmptyState icon="activity" title="No trend recorded yet"
                         text="The worker records package totals every hour. The first points appear within an hour."/>

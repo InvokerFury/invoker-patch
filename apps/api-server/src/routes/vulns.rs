@@ -23,8 +23,8 @@ pub async fn summary(
     State(state): State<AppState>,
     principal: Principal,
 ) -> ApiResult<Json<vulns::VulnSummary>> {
-    principal.require(Permission::VulnerabilitiesRead)?;
-    Ok(Json(vulns::summary(&state.pool).await?))
+    let allowed = principal.require_hosts(Permission::VulnerabilitiesRead)?;
+    Ok(Json(vulns::summary(&state.pool, allowed).await?))
 }
 
 /// CVEs with open findings on active hosts, one row per CVE.
@@ -37,7 +37,7 @@ pub async fn list(
     Query(f): Query<vulns::FleetVulnFilter>,
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<vulns::FleetVulnerability>>> {
-    principal.require(Permission::VulnerabilitiesRead)?;
+    let allowed = principal.require_hosts(Permission::VulnerabilitiesRead)?;
     if f.search.as_deref().is_some_and(|s| s.len() > 128)
         || f.os_distro.as_deref().is_some_and(|s| s.len() > 64)
     {
@@ -57,7 +57,9 @@ pub async fn list(
             "sort must be risk, cvss, epss, hosts, newest or cve",
         ));
     }
-    Ok(Json(vulns::list_fleet(&state.pool, &f, page).await?))
+    Ok(Json(
+        vulns::list_fleet(&state.pool, &f, page, allowed).await?,
+    ))
 }
 
 /// Findings for one host, with source scores and the evidence behind each.
@@ -71,7 +73,7 @@ pub async fn host_findings(
     Query(filter): Query<vulns::VulnFilter>,
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<vulns::HostVulnerability>>> {
-    principal.require(Permission::VulnerabilitiesRead)?;
+    principal.require_host(Permission::VulnerabilitiesRead, id)?;
     validate(&filter)?;
     Ok(Json(
         vulns::list_for_host(&state.pool, id, &filter, page).await?,
@@ -87,7 +89,7 @@ pub async fn request_assessment(
     principal: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
-    principal.require(Permission::VulnerabilitiesRead)?;
+    principal.require_host(Permission::VulnerabilitiesRead, id)?;
     principal.require(Permission::HostsWrite)?;
     let mut tx = state.pool.begin().await?;
     if !vulns::request(&mut *tx, id).await? {
@@ -112,9 +114,11 @@ pub async fn affected_hosts(
     Path(id): Path<String>,
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<vulns::AffectedHost>>> {
-    principal.require(Permission::VulnerabilitiesRead)?;
+    let allowed = principal.require_hosts(Permission::VulnerabilitiesRead)?;
     let id = invoker_cve_intelligence::normalize_cve_id(&id).ok_or(ApiError::NotFound)?;
-    Ok(Json(vulns::affected_hosts(&state.pool, &id, page).await?))
+    Ok(Json(
+        vulns::affected_hosts(&state.pool, &id, page, allowed).await?,
+    ))
 }
 
 /// Business context that feeds the platform risk score.
@@ -269,7 +273,7 @@ pub async fn export_host_findings(
     Path(id): Path<Uuid>,
     Query(filter): Query<vulns::VulnFilter>,
 ) -> ApiResult<impl IntoResponse> {
-    principal.require(Permission::VulnerabilitiesRead)?;
+    principal.require_host(Permission::VulnerabilitiesRead, id)?;
     validate(&filter)?;
     // NotFound for an unknown host; the hostname names the file.
     let hostname = invoker_database::repo::agents::get(&state.pool, id, 0)

@@ -133,7 +133,7 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "wrench",
                 "Patch Jobs",
                 "patches.read",
-                &["/maintenance-windows"],
+                &["/patch-schedules", "/maintenance-windows"],
             ),
             item(
                 "/compliance",
@@ -198,6 +198,7 @@ fn is_active(i: &NavItem, path: &str) -> bool {
 fn child_title(path: &str) -> Option<&'static str> {
     Some(match path {
         "/host-groups" => "Host groups",
+        "/patch-schedules" => "Patch schedules",
         "/maintenance-windows" => "Maintenance windows",
         "/notifications/channels" => "Channels",
         "/notifications/rules" => "Alert rules",

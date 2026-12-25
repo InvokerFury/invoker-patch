@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use lettre::message::{Mailbox, header::ContentType};
+use lettre::message::{Mailbox, MessageBuilder, MultiPart, SinglePart, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use serde::{Deserialize, Serialize};
@@ -71,30 +71,81 @@ impl EmailSettings {
     }
 }
 
-pub(crate) async fn send(
-    s: &EmailSettings,
-    password: Option<&str>,
-    msg: &Message,
-    timeout: Duration,
-) -> Result<(), SendError> {
+pub struct Attachment {
+    pub name: String,
+    /// MIME type.
+    pub content_type: &'static str,
+    pub body: Vec<u8>,
+}
+
+/// An email that is not an alert, such as a report.
+pub struct Mail {
+    pub subject: String,
+    pub text: String,
+    pub attachment: Attachment,
+}
+
+fn headers(s: &EmailSettings, to: &[String], subject: &str) -> Result<MessageBuilder, SendError> {
     let from: Mailbox = s
         .from
         .parse()
         .map_err(|_| SendError::permanent("invalid sender address"))?;
     let mut builder = lettre::Message::builder()
         .from(from)
-        .subject(msg.subject())
-        .header(ContentType::TEXT_PLAIN);
-    for t in &s.to {
+        .subject(crate::one_line(subject));
+    for t in to {
         let to: Mailbox = t
             .parse()
             .map_err(|_| SendError::permanent(format!("invalid recipient {t}")))?;
         builder = builder.to(to);
     }
-    let email = builder
-        .body(msg.text())
-        .map_err(|e| SendError::permanent(format!("building the email: {e}")))?;
+    Ok(builder)
+}
 
+fn build_error(e: impl std::fmt::Display) -> SendError {
+    SendError::permanent(format!("building the email: {e}"))
+}
+
+pub(crate) async fn send(
+    s: &EmailSettings,
+    password: Option<&str>,
+    msg: &Message,
+    timeout: Duration,
+) -> Result<(), SendError> {
+    let email = headers(s, &s.to, &msg.subject())?
+        .header(ContentType::TEXT_PLAIN)
+        .body(msg.text())
+        .map_err(build_error)?;
+    transmit(s, password, email, timeout).await
+}
+
+pub(crate) async fn send_mail(
+    s: &EmailSettings,
+    password: Option<&str>,
+    to: &[String],
+    mail: Mail,
+    timeout: Duration,
+) -> Result<(), SendError> {
+    let kind = ContentType::parse(mail.attachment.content_type).map_err(build_error)?;
+    let email = headers(s, to, &mail.subject)?
+        .multipart(
+            MultiPart::mixed()
+                .singlepart(SinglePart::plain(mail.text))
+                .singlepart(
+                    lettre::message::Attachment::new(mail.attachment.name)
+                        .body(mail.attachment.body, kind),
+                ),
+        )
+        .map_err(build_error)?;
+    transmit(s, password, email, timeout).await
+}
+
+async fn transmit(
+    s: &EmailSettings,
+    password: Option<&str>,
+    email: lettre::Message,
+    timeout: Duration,
+) -> Result<(), SendError> {
     let host = s.host.trim();
     let mut transport = match s.tls {
         TlsMode::Tls => AsyncSmtpTransport::<Tokio1Executor>::relay(host),

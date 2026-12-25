@@ -4,6 +4,25 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- Access per host group: limit a user to the hosts of some groups (*Users > Host access*).
+  The limit covers lists, counts, reports, patch jobs and API tokens.
+- Patch schedules: plan a patch job for a host group daily, weekly or monthly. A second
+  person still approves every job; the approval can also start it in its maintenance window.
+- Alerts when a patch job waits for approval and when a patch schedule creates no job.
+- Reports can be sent by email daily, weekly or monthly, as PDF or CSV.
+- Notification channels for Slack, Microsoft Teams (Workflows), Discord, ntfy and
+  generic webhooks with an optional HMAC signature.
+
+### Changed
+- Channel sends no longer follow HTTP redirects.
+
+### Fixed
+- The agent could stop for good on RHEL-family hosts with large repositories such as
+  EPEL: `dnf` exceeded the 128 MB limit of the agent's service. The limit is now 512 MB,
+  and a killed query no longer stops the agent. Run `install-agent.sh --upgrade` on
+  every host, because the signed agent update does not replace the systemd unit.
+
 ## [0.4.0] - 2026-12-23
 
 Accounts for larger teams: single sign-on, two-factor login, session control and

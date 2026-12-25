@@ -6,3 +6,4 @@
 config.local.toml
 *.pem
 *.key
+__pycache__/

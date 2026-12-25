@@ -1974,11 +1974,14 @@ name = "invoker-notification"
 version = "0.4.0"
 dependencies = [
  "axum",
+ "hex",
+ "hmac",
  "lettre",
  "reqwest",
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "time",
  "tokio",
@@ -2051,7 +2054,11 @@ dependencies = [
 name = "invoker-reporting"
 version = "0.4.0"
 dependencies = [
+ "invoker-database",
  "pdf-writer",
+ "sqlx",
+ "time",
+ "uuid",
 ]
 
 [[package]]
@@ -2119,6 +2126,7 @@ dependencies = [
  "invoker-observability",
  "invoker-package-inventory",
  "invoker-patch-engine",
+ "invoker-reporting",
  "invoker-secrets",
  "invoker-vulnerability-engine",
  "metrics",

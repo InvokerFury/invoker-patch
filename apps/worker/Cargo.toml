@@ -25,6 +25,7 @@ invoker-notification.workspace = true
 invoker-observability.workspace = true
 invoker-package-inventory.workspace = true
 invoker-patch-engine.workspace = true
+invoker-reporting.workspace = true
 invoker-secrets.workspace = true
 invoker-vulnerability-engine.workspace = true
 

@@ -18,6 +18,7 @@ the ability to change packages on every managed server.
 | Session theft via XSS | HttpOnly cookie, strict CSP without inline script, Leptos escaping | manual header check |
 | CSRF | SameSite=Strict + per-session token header on unsafe methods | `login_session_and_csrf` |
 | Privilege escalation via role/user admin | Grantor must hold every granted permission; built-in roles immutable; password reset requires superset | `privilege_escalation_is_blocked` |
+| User seeing or patching hosts of another team | Users limited to host groups; handlers refuse limited users unless they apply the limit | `limited_users_see_only_their_hosts` and `limited_users_change_only_their_hosts` walk every route |
 | Lock-out of all admins | Last active administrator cannot be demoted or deactivated | `last_administrator_is_protected` |
 | Token over-reach | Token scope ∩ owner's current permissions; tokens cannot mint tokens | `api_tokens_are_scoped` |
 | Repudiation | Audit row written in the same transaction; UPDATE blocked by trigger | `audit_log_records_actions` |
