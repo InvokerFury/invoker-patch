@@ -9,7 +9,7 @@ An update replaces files on disk, but a running service keeps the old ones in me
 3. The host collects the job when it checks in, normally within a minute, and restarts the services one after the other. Each is interrupted for a moment.
 4. The result is shown per service: *Restarted* (and still running five seconds later), *Not needed*, *Refused by the host* or *Failed*. A new inventory follows and shows whether old files are still in use.
 
-An approval is valid for one hour. A host that is offline longer restarts nothing when it comes back. A request nobody decides closes after 7 days. A host has one open request at a time.
+An approval is valid for one hour, or a little longer while the host still works on another job. A host that is offline longer restarts nothing when it comes back. A request nobody decides closes after 7 days. A host has one open request at a time.
 
 ## What it cannot do
 

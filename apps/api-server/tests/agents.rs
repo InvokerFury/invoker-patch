@@ -123,7 +123,10 @@ async fn enrollment_heartbeat_inventory_and_revocation(pool: PgPool) {
     // Services are stored although the inventory hash stays the same.
     let uri = format!("/api/v1/hosts/{id}/services");
     let (_, s) = h.admin("GET", &uri, None).await;
-    assert_eq!(s, json!({"reported_at": null, "services": []}));
+    assert_eq!(
+        s,
+        json!({"reported_at": null, "can_restart": false, "services": []})
+    );
     let service = |name: &str, state| Service {
         name: name.into(),
         description: format!("{name} daemon"),

@@ -17,6 +17,9 @@ use crate::{DbError, DbResult, Page, PageRequest};
 const COLLECT_WITHIN: Duration = Duration::hours(1);
 /// 50 services with five minutes each.
 const LOST_AFTER: Duration = Duration::hours(5);
+/// A restart that waited for another job of the host gets at least this long
+/// afterwards.
+pub(super) const GRACE: Duration = Duration::minutes(10);
 /// Requests nobody decided are closed after this many days.
 const DECIDE_WITHIN_DAYS: i32 = 7;
 
@@ -120,6 +123,18 @@ pub async fn get(conn: &mut PgConnection, id: Uuid, lock: bool) -> DbResult<Rest
     .fetch_optional(conn)
     .await?
     .ok_or(DbError::NotFound)
+}
+
+/// Lock the job of a request. Before [`get`] with a lock, because the agent
+/// also takes the job first and then the request.
+pub async fn lock_job(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
+    sqlx::query(
+        "SELECT 1 FROM agent_jobs WHERE id = (SELECT job_id FROM service_restarts WHERE id = $1) FOR UPDATE",
+    )
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Whether the host's agent can do this, and its services that use replaced
@@ -284,6 +299,7 @@ pub(super) async fn finish(conn: &mut PgConnection, r: &JobResult) -> DbResult<(
 /// Close what will not finish any more: requests nobody decided, jobs no
 /// host collected in time, and jobs without an answer.
 pub async fn close_stale(conn: &mut PgConnection) -> DbResult<u64> {
+    super::patches::expire_queued(&mut *conn, None).await?;
     sqlx::query(
         "UPDATE agent_jobs SET status = 'expired', completed_at = now() \
          WHERE kind = 'restart_services' AND status = 'delivered' AND delivered_at + $1 < now()",
@@ -301,7 +317,7 @@ pub async fn close_stale(conn: &mut PgConnection) -> DbResult<u64> {
          FROM agents a WHERE a.id = r.agent_id AND ( \
            (r.status = 'requested' AND (a.status <> 'active' OR r.requested_at < now() - make_interval(days => $1))) \
            OR (r.status = 'queued' AND NOT EXISTS (SELECT 1 FROM agent_jobs j \
-             WHERE j.id = r.job_id AND j.status = 'queued' AND j.deadline > now())) \
+             WHERE j.id = r.job_id AND j.status = 'queued')) \
            OR (r.status = 'running' AND NOT EXISTS (SELECT 1 FROM agent_jobs j \
              WHERE j.id = r.job_id AND j.status = 'delivered')))",
     )

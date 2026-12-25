@@ -55,6 +55,11 @@ impl From<ServiceName> for String {
 pub fn protected(name: &str) -> Option<&'static str> {
     // An instance is as sensitive as its template.
     let base = name.split('@').next().unwrap_or(name);
+    // Packages from the snap store: `snap.docker.dockerd`.
+    let base = match base.strip_prefix("snap.") {
+        Some(s) => s.split('.').next().unwrap_or(s),
+        None => base,
+    };
     match base {
         "dbus" | "dbus-broker" | "messagebus" | "auditd" => {
             Some("the running system depends on it: reboot the host instead")
@@ -63,11 +68,15 @@ pub fn protected(name: &str) -> Option<&'static str> {
             Some("the running system depends on it: reboot the host instead")
         }
         "NetworkManager" | "network" | "networking" | "wpa_supplicant" | "netplan" | "wicked"
-        | "iscsid" | "iscsi" | "multipathd" | "lvm2-monitor" | "lvm2-lvmetad" => {
+        | "wickedd" | "connman" | "dhcpcd" | "dhclient" | "iwd" | "ovs-vswitchd"
+        | "ovsdb-server" | "openvswitch" | "openvswitch-switch" | "iscsid" | "iscsi"
+        | "multipathd" | "lvm2-monitor" | "lvm2-lvmetad" | "zfs-zed" | "drbd" => {
             Some("the host could lose its network or disks: reboot the host instead")
         }
-        "docker" | "containerd" | "crio" | "podman" | "kubelet" | "k3s" | "k3s-agent"
-        | "libvirtd" | "virtqemud" | "lxc" | "lxd" => {
+        "docker" | "containerd" | "crio" | "cri-docker" | "podman" | "kubelet" | "k3s"
+        | "k3s-agent" | "rke2-server" | "rke2-agent" | "k0scontroller" | "k0sworker"
+        | "microk8s" | "nomad" | "libvirtd" | "virtqemud" | "virtlxcd" | "lxc" | "lxd"
+        | "incus" | "xenstored" => {
             Some("it can stop the containers or virtual machines of the host")
         }
         "getty" | "serial-getty" | "console-getty" | "autovt" | "user" | "user-runtime-dir"
@@ -163,6 +172,10 @@ mod tests {
             "systemd-logind",
             "NetworkManager",
             "docker",
+            "snap.docker.dockerd",
+            "snap.lxd.daemon",
+            "rke2-server",
+            "ovs-vswitchd",
             "getty@tty1",
             "user@1000",
             "invoker-agent",

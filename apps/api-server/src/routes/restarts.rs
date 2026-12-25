@@ -161,6 +161,9 @@ async fn change(
     };
     principal.require_hosts(needed)?;
     let mut tx = state.pool.begin().await?;
+    if matches!(action, Action::Cancel) {
+        repo::lock_job(&mut tx, id).await?;
+    }
     let r = repo::get(&mut tx, id, true).await?;
     principal.require_host(needed, r.agent_id)?;
     let me = (principal.user.id, principal.user.username.as_str());
@@ -179,8 +182,14 @@ async fn change(
             ));
         }
         Action::Approve => {
-            if repo::candidates(&mut tx, r.agent_id).await?.is_none() {
-                return Err(ApiError::Conflict("the host was revoked".into()));
+            match repo::candidates(&mut tx, r.agent_id).await? {
+                None => return Err(ApiError::Conflict("the host was revoked".into())),
+                Some((false, _)) => {
+                    return Err(ApiError::Conflict(
+                        "the agent of this host can no longer restart services".into(),
+                    ));
+                }
+                Some((true, _)) => {}
             }
             repo::approve(&mut tx, &r, me).await?;
             "service_restart.approve"

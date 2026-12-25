@@ -582,11 +582,20 @@ async fn scan_outdated_services(pool: &PgPool, stats: &mut ScanStats) -> anyhow:
     )
     .fetch_all(&mut *tx)
     .await?;
+    // Without a check there is no news: an open problem stays open.
+    let unchecked: HashSet<Uuid> = sqlx::query_scalar(
+        "SELECT s.agent_id FROM host_services s JOIN agents a ON a.id = s.agent_id AND a.status = 'active' \
+         WHERE s.state = 'running' GROUP BY s.agent_id HAVING count(s.outdated_files) = 0",
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .collect();
     let mut now: HashMap<Uuid, (String, Vec<String>)> =
         rows.into_iter().map(|(id, h, s)| (id, (h, s))).collect();
     for ev in alerts::open_problems(&mut tx, KIND).await? {
         let Some(agent) = ev.agent_id else { continue };
-        if now.remove(&agent).is_some() {
+        if now.remove(&agent).is_some() || unchecked.contains(&agent) {
             continue;
         }
         let host = ev.details.0["hostname"].as_str().unwrap_or("host");
@@ -595,8 +604,10 @@ async fn scan_outdated_services(pool: &PgPool, stats: &mut ScanStats) -> anyhow:
             &ev.dedup_key,
             &NewEvent {
                 kind: KIND.into(),
-                title: format!("{host}: all services run the updated files"),
-                summary: "They were restarted, or the host was rebooted.".into(),
+                title: format!("{host}: no service needs a restart any more"),
+                summary:
+                    "The services were restarted or stopped, or the host was rebooted or revoked."
+                        .into(),
                 details: serde_json::json!({ "hostname": host }),
                 ..NewEvent::default()
             },

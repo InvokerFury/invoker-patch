@@ -172,6 +172,11 @@ async fn a_second_person_restarts_outdated_services(pool: PgPool) {
     };
     let (s, _) = post(&planner, format!("{one}/approve")).await;
     assert_eq!(s, StatusCode::FORBIDDEN, "not without the permission");
+    // An older agent was installed again since the request.
+    inventory(false).await;
+    let (s, _) = post(&approver, format!("{one}/approve")).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    inventory(true).await;
     let (s, r) = post(&approver, format!("{one}/approve")).await;
     assert_eq!((s, &r["status"]), (StatusCode::OK, &json!("queued")), "{r}");
     let (s, _) = post(&approver, format!("{one}/approve")).await;

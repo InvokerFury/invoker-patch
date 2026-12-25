@@ -11,11 +11,13 @@ use crate::components::{
     DataTable, DetailPanel, FilterDropdown, Icon, PageHeader, Pager, ago, badge, options,
     table_rows, use_toasts,
 };
-use crate::live::{self, use_live};
+use crate::live::{self, every, use_live};
 use crate::pages::short_time;
 use crate::types::{HostService, Page, ServiceRestart};
 
 const PAGE: i64 = 50;
+/// The most services in one request.
+const MAX: usize = 50;
 
 const STATUSES: &[(&str, &str)] = &[
     ("open", "Waiting and running"),
@@ -109,11 +111,12 @@ pub fn ServiceRestartsPage() -> impl IntoView {
             }
         });
     };
-    // An open panel follows the request while the host works on it, also when
-    // the list no longer shows it.
-    Effect::new(move || {
-        reload.track();
-        let Some(r) = shown.get_untracked().filter(|_| panel.get_untracked()) else {
+    // Lists do not reload behind an open panel, so it follows its request
+    // itself while the host works on it.
+    every(4, move || {
+        let Some(r) = shown.get_untracked().filter(|r| {
+            panel.get_untracked() && matches!(r.status.as_str(), "requested" | "queued" | "running")
+        }) else {
             return;
         };
         spawn_local(async move {
@@ -125,7 +128,7 @@ pub fn ServiceRestartsPage() -> impl IntoView {
                 return;
             };
             if let Some(new) = p.items.into_iter().find(|x| x.id == r.id)
-                && shown.with_untracked(|s| s.as_ref().is_some_and(|s| s.id == new.id))
+                && shown.with_untracked(|s| s.as_ref() == Some(&r) && r != new)
             {
                 shown.set(Some(new));
             }
@@ -222,7 +225,8 @@ pub fn RequestRestart(
     let blocked = StoredValue::new(blocked);
     let host = StoredValue::new(host);
     let form = RwSignal::new(false);
-    let picked = RwSignal::new(names.get_value());
+    let first = move || names.with_value(|n| n.iter().take(MAX).cloned().collect::<Vec<_>>());
+    let picked = RwSignal::new(first());
     let note = RwSignal::new(String::new());
     let err = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
@@ -273,7 +277,7 @@ pub fn RequestRestart(
             }.into_any(),
             Some(None) => view! {
                 <button type="button" on:click=move |_| {
-                    picked.set(names.get_value());
+                    picked.set(first());
                     err.set(None);
                     form.set(true);
                 }><Icon name="refresh" class="icon sm"/>"Request restart"</button>
@@ -294,6 +298,9 @@ pub fn RequestRestart(
                         }
                     }).collect_view()}
                 </fieldset>
+                {(names.with_value(Vec::len) > MAX).then(|| view! {
+                    <p class="muted small">{move || format!("{} of at most {MAX} selected. Ask for the others afterwards.", picked.with(Vec::len))}</p>
+                })}
                 {(!blocked.with_value(Vec::is_empty)).then(|| view! {
                     <div class="muted small">"Not restarted from here:"
                         <ul>{blocked.get_value().into_iter().map(|s| view! {
@@ -305,7 +312,7 @@ pub fn RequestRestart(
                         on:input=move |ev| note.set(event_target_value(&ev))></textarea></label>
                 <p class="muted small">"Each service is interrupted for a moment. The agent restarts only those that still use replaced files at that time, and checks that they run afterwards."</p>
                 <div class="form-row">
-                    <button type="submit" disabled=move || busy.get() || picked.with(Vec::is_empty)>"Request"</button>
+                    <button type="submit" disabled=move || busy.get() || picked.with(|p| p.is_empty() || p.len() > MAX)>"Request"</button>
                 </div>
             </form>
         </DetailPanel>

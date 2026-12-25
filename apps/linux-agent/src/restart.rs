@@ -34,6 +34,11 @@ pub async fn run(services: &[ServiceName], timeout: Duration) -> Outcome {
     for s in services {
         let (result, detail) = match decide(s, &outdated) {
             Some((result, why)) => (result, Some(why.to_owned())),
+            // Restarting the ones before took time.
+            None if state(s).await.is_ok_and(|s| s == "inactive") => (
+                RestartResult::NotNeeded,
+                Some("it was stopped meanwhile".to_owned()),
+            ),
             None => match restart(s).await {
                 Ok(()) => {
                     started = true;
@@ -118,10 +123,14 @@ async fn restart(s: &ServiceName) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn running(s: &ServiceName) -> anyhow::Result<()> {
+async fn state(s: &ServiceName) -> anyhow::Result<String> {
     let args = [Arg::Lit("is-active"), Arg::Service(s.clone())];
     let out = exec::run_typed("systemctl", &args, &[], Some(Duration::from_secs(30))).await?;
-    match out.stdout.trim() {
+    Ok(out.stdout.trim().to_owned())
+}
+
+async fn running(s: &ServiceName) -> anyhow::Result<()> {
+    match state(s).await?.as_str() {
         "active" | "reloading" => Ok(()),
         state => anyhow::bail!(
             "it was restarted but is now {state:?}; `journalctl -u` on the host shows why"

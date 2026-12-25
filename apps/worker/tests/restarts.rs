@@ -113,6 +113,17 @@ async fn outdated_services_alert_until_restarted(pool: PgPool) {
     assert_eq!(scan().await, Default::default(), "one alert per host");
     exec(
         &pool,
+        "UPDATE host_services SET outdated_files = NULL WHERE agent_id = $1",
+        web,
+    )
+    .await;
+    assert_eq!(
+        scan().await,
+        Default::default(),
+        "a failed check is no recovery"
+    );
+    exec(
+        &pool,
         "UPDATE host_services SET outdated_files = '{}' WHERE agent_id = $1",
         web,
     )
@@ -125,4 +136,30 @@ async fn outdated_services_alert_until_restarted(pool: PgPool) {
     .await
     .expect("event");
     assert_eq!(title, "web: 2 service(s) need a restart");
+}
+
+/// The agent runs one job at a time.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_busy_host_is_not_late(pool: PgPool) {
+    let web = host(&pool, "web").await;
+    exec(
+        &pool,
+        "WITH busy AS (INSERT INTO agent_jobs (agent_id, kind, operation, deadline, status, delivered_at) \
+           VALUES ($1, 'apply', '{}', now(), 'delivered', now() - interval '2 hours')), \
+         j AS (INSERT INTO agent_jobs (agent_id, kind, operation, deadline) \
+           VALUES ($1, 'restart_services', '{}', now() - interval '1 hour') RETURNING id) \
+         INSERT INTO service_restarts (agent_id, services, requester_name, status, job_id) \
+         SELECT $1, '{nginx}', 'alice', 'queued', id FROM j",
+        web,
+    )
+    .await;
+    assert_eq!(restarts::tick(&pool).await.expect("tick"), 0);
+    assert_eq!(status(&pool, web).await, "queued");
+    exec(
+        &pool,
+        "UPDATE agent_jobs SET status = 'completed' WHERE agent_id = $1 AND kind = 'apply'",
+        web,
+    )
+    .await;
+    assert_eq!(restarts::tick(&pool).await.expect("tick"), 1);
 }
