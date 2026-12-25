@@ -1412,3 +1412,10 @@ pub struct RecentChange {
     #[serde(flatten)]
     pub change: CveChange,
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct Branding {
+    pub organization: Option<String>,
+    /// PNG as base64.
+    pub logo: Option<String>,
+}

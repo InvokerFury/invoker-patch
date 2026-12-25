@@ -26,6 +26,7 @@ const PUBLIC: &[(&str, &str)] = &[
     ("GET", "/health/ready"),
     ("POST", "/api/v1/auth/login"),
     ("GET", "/api/v1/auth/methods"),
+    ("GET", "/api/v1/branding"),
     ("GET", "/api/v1/auth/oidc/login"),
     ("GET", "/api/v1/auth/oidc/callback"),
     ("POST", "/api/v1/agents/enroll"),

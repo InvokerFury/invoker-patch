@@ -8,6 +8,7 @@ pub mod agent_releases;
 pub mod alerts;
 pub mod audit;
 pub mod auth;
+pub mod branding;
 pub mod compliance;
 pub mod events;
 pub mod fleet;
@@ -68,6 +69,7 @@ pub fn api_v1() -> Router<AppState> {
             "/users/{id}/sessions",
             axum::routing::delete(sessions::revoke_user),
         )
+        .route("/branding", get(branding::get).put(branding::set))
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}", get(users::get).patch(users::update))
         .route("/users/{id}/roles", put(users::set_roles))

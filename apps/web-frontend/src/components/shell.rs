@@ -5,7 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_location, use_navigate};
 
-use super::icon::{BrandMark, Icon};
+use super::icon::{BrandMark, BrandOrg, Icon};
 use super::overlay::{Menu, Toasts, use_toasts};
 use super::ui::{EmptyState, ago, error_box, humanize, thousands};
 use crate::app::{Session, use_session};
@@ -363,7 +363,7 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
     view! {
         <aside class="sidebar">
             <a class="brand" href="/" aria-label="Invoker Patch dashboard">
-                <BrandMark/><span class="word">"INVOKER " <span class="thin">"PATCH"</span></span>
+                <BrandMark/><span class="word">"INVOKER " <span class="thin">"PATCH"</span><BrandOrg/></span>
             </a>
             <button type="button" class="collapse"
                 aria-label=move || if collapsed.get() { "Expand sidebar" } else { "Collapse sidebar" }

@@ -192,8 +192,12 @@ impl Mailer {
 
         let rows = report.rows.len();
         let (body, content_type) = if pdf {
+            let brand = invoker_database::repo::branding::get(&self.pool)
+                .await
+                .map_err(db)?
+                .into();
             (
-                invoker_reporting::to_pdf(&report, &build::short(now)),
+                invoker_reporting::to_pdf(&report, &build::short(now), &brand),
                 "application/pdf",
             )
         } else {

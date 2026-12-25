@@ -5,6 +5,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- Branding: the name and logo of your organization in the menu, on the login page and on PDF
+  reports (*Settings > Branding*).
 - Access per host group: limit a user to the hosts of some groups (*Users > Host access*).
   The limit covers lists, counts, reports, patch jobs and API tokens.
 - Patch schedules: plan a patch job for a host group daily, weekly or monthly. A second

@@ -2,6 +2,7 @@ pub mod agent_releases;
 pub mod agents;
 pub mod alerts;
 pub mod api_tokens;
+pub mod branding;
 pub mod channels;
 pub mod compliance;
 pub mod cves;

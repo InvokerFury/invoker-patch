@@ -11,7 +11,15 @@ use crate::pages::{
     vulns,
 };
 use crate::theme;
-use crate::types::Me;
+use crate::types::{Branding, Me};
+
+/// The organization's own name and logo, shown next to the product's.
+#[derive(Clone, Copy)]
+pub struct Brand(pub RwSignal<Branding>);
+
+pub fn use_brand() -> Brand {
+    expect_context::<Brand>()
+}
 
 /// Session state shared through context.
 #[derive(Clone, Copy)]
@@ -46,6 +54,14 @@ pub fn App() -> impl IntoView {
     let session = Session(RwSignal::new(None));
     provide_context(session);
     provide_context(Toasts::new());
+    let brand = Brand(RwSignal::new(Branding::default()));
+    provide_context(brand);
+    spawn_local(async move {
+        // Without it, the product's own mark is shown.
+        if let Ok(b) = api::get::<Branding>("/branding").await {
+            brand.0.set(b);
+        }
+    });
     let loaded = RwSignal::new(false);
     spawn_local(async move {
         if let Ok(me) = api::get::<Me>("/auth/me").await {
