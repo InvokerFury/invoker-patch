@@ -5,6 +5,8 @@ use std::io::Cursor;
 
 /// Largest accepted file.
 pub const MAX_BYTES: usize = 256 * 1024;
+/// Largest logo that is stored, written again from its pixels.
+pub const MAX_STORED: usize = 512 * 1024;
 /// Largest accepted width and height.
 pub const MAX_SIDE: u32 = 1024;
 
@@ -25,6 +27,8 @@ pub enum LogoError {
     Dimensions,
     #[error("the logo is not a readable PNG file")]
     Unreadable,
+    #[error("the logo has too much detail for its size; use one with fewer pixels")]
+    TooDetailed,
 }
 
 impl Logo {
@@ -34,6 +38,17 @@ impl Logo {
             return Err(LogoError::Size);
         }
         Self::decode(png)
+    }
+
+    /// The file to store for an upload.
+    pub fn sanitize(png: &[u8]) -> Result<Vec<u8>, LogoError> {
+        let out = Self::from_upload(png)?
+            .encode()
+            .map_err(|_| LogoError::Unreadable)?;
+        if out.len() > MAX_STORED {
+            return Err(LogoError::TooDetailed);
+        }
+        Ok(out)
     }
 
     /// Decode a PNG file.
@@ -123,6 +138,31 @@ mod tests {
             .encode()
             .expect("encode");
         assert!(!again.windows(7).any(|w| w == b"<script"));
+    }
+
+    /// 256 colours in random order: one byte per pixel in the upload, about
+    /// four when it is written again.
+    #[test]
+    fn a_picture_that_grows_too_much_is_refused() {
+        let mut x = 1u32;
+        let mut noise = |n: usize| -> Vec<u8> {
+            let next = || {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as u8
+            };
+            std::iter::repeat_with(next).take(n).collect()
+        };
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, 500, 500);
+        e.set_color(png::ColorType::Indexed);
+        e.set_palette(noise(768));
+        let mut w = e.write_header().expect("header");
+        w.write_image_data(&noise(500 * 500)).expect("data");
+        w.finish().expect("finish");
+        assert!(Logo::from_upload(&out).is_ok());
+        assert!(matches!(Logo::sanitize(&out), Err(LogoError::TooDetailed)));
     }
 
     #[test]

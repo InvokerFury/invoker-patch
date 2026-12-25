@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use invoker_config::AppConfig;
 use metrics_exporter_prometheus::PrometheusHandle;
@@ -29,6 +29,8 @@ pub struct AppState {
     pub live: Arc<LiveHub>,
     /// Single sign-on, when configured.
     pub oidc: Option<Arc<crate::oidc::Provider>>,
+    /// The public answer with the organization's name and logo.
+    pub branding: Arc<tokio::sync::Mutex<Option<(Instant, axum::body::Bytes)>>>,
 }
 
 /// Agent-channel state: CA, replay cache and enrollment rate limiter.
@@ -67,6 +69,7 @@ impl AppState {
             secrets: Arc::new(invoker_secrets::SecretBox::disabled()),
             live: Arc::default(),
             oidc: None,
+            branding: Arc::default(),
         }
     }
 

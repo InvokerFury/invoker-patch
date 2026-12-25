@@ -4,7 +4,7 @@
 Enrolls the machine as its own first host, updates its kernel through a patch
 job, lets the job reboot it, and checks that everything comes back.
 """
-import http.client, re, sys
+import http.client, json, re, sys
 
 from common import BASE, WORK, Api, run, step, wait
 
@@ -40,6 +40,23 @@ if METHOD == "docker":
     names = {c["name"]: c["state"] for c in docker["containers"]}
     print(f"    Docker {docker['version']}: {names}")
     assert docker["error"] is None and names.get("invoker-patch-api-1") == "running", docker
+
+    step("a stopped Docker stays stopped, although its socket would start it")
+    vm("systemctl stop docker.service && systemctl is-active docker.socket")
+    seen = json.loads(vm("/usr/local/bin/invoker-agent collect"))["docker"]
+    print(f"    the agent says: {seen['error']}")
+    assert "not running" in seen["error"], seen
+    state = vm("systemctl is-active docker.service || true")
+    vm("systemctl start docker.service")
+    assert state.strip() == "inactive", state
+
+    def back():
+        try:
+            return bool(admin("GET", "/hosts?limit=5")["items"]), None
+        except (OSError, http.client.HTTPException, SystemExit, AssertionError) as e:
+            return False, repr(e)
+
+    wait("the server is back", back, 300)
 else:
     assert docker["reported_at"] is None, docker
 

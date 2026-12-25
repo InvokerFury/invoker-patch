@@ -200,12 +200,28 @@ fn read_base64(file: &web_sys::File, out: RwSignal<Option<String>>) {
     let _ = reader.read_as_data_url(file);
 }
 
-/// Name and logo of the organization.
+/// Name and logo of the organization. The form appears once the stored
+/// values are there: saving it replaces both.
 #[component]
 fn BrandingCard() -> impl IntoView {
+    let stored = LocalResource::new(|| async { api::get::<Branding>("/branding").await });
+    view! {
+        <section class="card">
+            <div class="card-head"><h2>"Branding"</h2></div>
+            <p class="muted">"Shown in the menu, on the login page and on PDF reports. Everyone who can open the login page sees it."</p>
+            {move || match stored.get() {
+                None => loading_block(),
+                Some(Err(e)) => error_box(&e),
+                Some(Ok(current)) => view! { <BrandingForm current/> }.into_any(),
+            }}
+        </section>
+    }
+}
+
+#[component]
+fn BrandingForm(current: Branding) -> impl IntoView {
     let brand = use_brand();
     let toasts = use_toasts();
-    let current = brand.0.get_untracked();
     let name = RwSignal::new(current.organization.unwrap_or_default());
     let logo = RwSignal::new(current.logo);
     let err = RwSignal::new(None::<String>);
@@ -245,9 +261,6 @@ fn BrandingCard() -> impl IntoView {
         });
     };
     view! {
-        <section class="card">
-            <div class="card-head"><h2>"Branding"</h2></div>
-            <p class="muted">"Shown in the menu, on the login page and on PDF reports. Everyone who can open the login page sees it."</p>
             <form on:submit=save>
                 <ErrorBanner err=err/>
                 <label>"Organization"
@@ -264,7 +277,6 @@ fn BrandingCard() -> impl IntoView {
                 })}
                 <p><button type="submit" disabled=busy>"Save"</button></p>
             </form>
-        </section>
     }
 }
 

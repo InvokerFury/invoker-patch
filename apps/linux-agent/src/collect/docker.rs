@@ -3,6 +3,9 @@
 //! Only three fixed GET requests are made. Nothing is ever started, stopped,
 //! pulled or removed. Environment variables, commands and labels stay on
 //! the host, except for the name of the Compose project.
+//!
+//! systemd starts a stopped Docker as soon as something connects to its
+//! socket, so the agent asks systemd first and leaves a stopped one alone.
 
 use std::collections::BTreeSet;
 use std::os::unix::fs::FileTypeExt;
@@ -16,6 +19,8 @@ use invoker_agent_protocol::docker::{
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+
+use crate::exec;
 
 const SOCKETS: &[&str] = &["/run/docker.sock", "/var/run/docker.sock"];
 const MAX_ANSWER: usize = 16 * 1024 * 1024;
@@ -78,15 +83,66 @@ struct ApiImage {
     size: i64,
 }
 
+/// What systemd knows about `docker.service`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unit {
+    Running,
+    Stopped,
+    /// No such unit: no Docker, or one that is not run by it (Podman, snap).
+    Absent,
+}
+
+fn parse_unit(show: &str) -> Unit {
+    let has = |line: &str| show.lines().any(|l| l.trim() == line);
+    if !has("LoadState=loaded") {
+        Unit::Absent
+    } else if has("ActiveState=active") || has("ActiveState=reloading") {
+        Unit::Running
+    } else {
+        Unit::Stopped
+    }
+}
+
+async fn unit(timeout: Duration) -> anyhow::Result<Unit> {
+    if !Path::new("/run/systemd/system").is_dir() {
+        return Ok(Unit::Absent);
+    }
+    let args = ["show", "--property=LoadState,ActiveState", "docker.service"];
+    let out = exec::run("systemctl", &args, timeout).await?;
+    if out.status != 0 {
+        bail!("systemctl show exited with status {}", out.status);
+    }
+    Ok(parse_unit(&out.stdout))
+}
+
 /// `None` when the host has no Docker.
 pub async fn report(timeout: Duration) -> Option<DockerReport> {
     let socket = SOCKETS
         .iter()
         .map(Path::new)
-        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.file_type().is_socket()))?;
-    let result = tokio::time::timeout(timeout, query(socket))
-        .await
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer within {timeout:?}")));
+        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.file_type().is_socket()));
+    read(unit(timeout).await, socket, timeout).await
+}
+
+async fn read(
+    unit: anyhow::Result<Unit>,
+    socket: Option<&Path>,
+    timeout: Duration,
+) -> Option<DockerReport> {
+    let result = match (unit, socket) {
+        (Ok(Unit::Stopped), _) => Err(anyhow::anyhow!("Docker is installed but not running")),
+        (Ok(Unit::Running), None) => Err(anyhow::anyhow!("Docker runs without its usual socket")),
+        (Ok(Unit::Absent) | Err(_), None) => return None,
+        (Err(e), Some(_)) => Err(e.context("cannot tell if Docker is running")),
+        (Ok(_), Some(socket)) => tokio::time::timeout(timeout, query(socket))
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer within {timeout:?}"))),
+    };
+    // Bad data from Docker must not hold back the rest of the inventory.
+    let result = result.and_then(|r| {
+        r.validate().context("unexpected data from Docker")?;
+        Ok(r)
+    });
     Some(result.unwrap_or_else(|e| {
         tracing::warn!(error = %format!("{e:#}"), "Docker query failed");
         DockerReport {
@@ -139,8 +195,16 @@ async fn get<T: DeserializeOwned>(client: &reqwest::Client, path: &str) -> anyho
     serde_json::from_slice(&body).context("unexpected answer from Docker")
 }
 
+/// Without control characters and at most `max` bytes long.
 fn clean(s: &str, max: usize) -> String {
-    s.chars().filter(|c| !c.is_control()).take(max).collect()
+    let mut out = String::new();
+    for c in s.chars().filter(|c| !c.is_control()) {
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn convert(v: ApiVersion, containers: Vec<ApiContainer>, images: Vec<ApiImage>) -> DockerReport {
@@ -305,6 +369,108 @@ mod tests {
             BTreeSet::from(["aa11".to_owned(), "cc33".to_owned()])
         );
         assert!(r.images[1].tags.is_empty());
+    }
+
+    #[test]
+    fn long_names_are_cut_by_bytes() {
+        let c = serde_json::json!([{
+            "Id": "aa11", "Names": [format!("/{}", "名".repeat(300))], "State": "running",
+            "Image": "像".repeat(300),
+            "Labels": {"com.docker.compose.project": "项".repeat(90)},
+        }]);
+        let r = convert(
+            ApiVersion {
+                version: "é".repeat(60),
+            },
+            serde_json::from_value(c).expect("containers"),
+            vec![],
+        );
+        r.validate().expect("valid");
+        assert!(r.containers[0].name.starts_with('名'));
+    }
+
+    #[test]
+    fn systemd_tells_a_stopped_engine_from_none() {
+        for (show, want) in [
+            ("LoadState=loaded\nActiveState=active\n", Unit::Running),
+            ("LoadState=loaded\nActiveState=inactive\n", Unit::Stopped),
+            ("LoadState=loaded\nActiveState=failed\n", Unit::Stopped),
+            (
+                "LoadState=loaded\nActiveState=deactivating\n",
+                Unit::Stopped,
+            ),
+            ("LoadState=not-found\nActiveState=inactive\n", Unit::Absent),
+        ] {
+            assert_eq!(parse_unit(show), want, "{show}");
+        }
+    }
+
+    /// A fake engine that records the request lines it gets.
+    fn engine(path: &Path) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let listener = tokio::net::UnixListener::bind(path).expect("bind");
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut stream = BufReader::new(stream);
+                let mut first = String::new();
+                stream.read_line(&mut first).await.expect("request");
+                let mut line = first.clone();
+                while line != "\r\n" {
+                    line.clear();
+                    stream.read_line(&mut line).await.expect("header");
+                }
+                let body = match first.split(['?', ' ']).nth(1) {
+                    Some("/version") => r#"{"Version":"29.1.3"}"#,
+                    Some("/containers/json") => CONTAINERS,
+                    _ => IMAGES,
+                };
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(answer.as_bytes()).await.expect("answer");
+                log.lock().expect("log").push(first.trim_end().to_owned());
+            }
+        });
+        seen
+    }
+
+    #[tokio::test]
+    async fn only_reads_and_never_wakes_a_stopped_engine() {
+        tls();
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("docker.sock");
+        let seen = engine(&path);
+        let limit = Duration::from_secs(5);
+
+        let r = read(Ok(Unit::Stopped), Some(&path), limit).await;
+        assert!(
+            r.expect("report")
+                .error
+                .expect("error")
+                .contains("not running")
+        );
+        let r = read(Err(anyhow::anyhow!("bus")), Some(&path), limit).await;
+        assert!(r.expect("report").error.is_some());
+        assert!(seen.lock().expect("log").is_empty(), "it connected");
+        // Stopped together with its socket is still not "no Docker".
+        let r = read(Ok(Unit::Stopped), None, limit).await;
+        assert!(r.expect("report").error.is_some());
+        assert!(read(Ok(Unit::Absent), None, limit).await.is_none());
+
+        let r = read(Ok(Unit::Running), Some(&path), limit).await;
+        let r = r.expect("report");
+        assert_eq!((r.error, r.containers.len()), (None, 3));
+        assert_eq!(
+            *seen.lock().expect("log"),
+            [
+                "GET /version HTTP/1.1",
+                "GET /containers/json?all=true&limit=1000 HTTP/1.1",
+                "GET /images/json HTTP/1.1",
+            ]
+        );
     }
 
     /// Runs against the real engine when asked to.
