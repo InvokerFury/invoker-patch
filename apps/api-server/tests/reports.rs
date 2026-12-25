@@ -231,3 +231,66 @@ async fn csv_and_pdf_reports(pool: PgPool) {
     let resp = h.app.clone().oneshot(req).await.expect("resp");
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn branding(pool: PgPool) {
+    use base64::Engine;
+    use serde_json::json;
+    const URI: &str = "/api/v1/branding";
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let h = Harness::new(&pool).await;
+    let logo = invoker_reporting::logo::Logo {
+        width: 3,
+        height: 1,
+        rgb: vec![9; 9],
+        alpha: vec![255, 128, 0],
+    };
+    let mut png = logo.encode().expect("png");
+    let clean = b64(&png);
+    png.extend(b"<script>alert(1)</script>");
+
+    for bad in [
+        json!({"organization": "x".repeat(61), "logo": null}),
+        json!({"organization": "a\u{202e}b", "logo": null}),
+        json!({"organization": null, "logo": "not base64!"}),
+        json!({"organization": null, "logo": b64(b"<svg onload='alert(1)'/>")}),
+        json!({"organization": null, "logo": null, "product_name": "Other"}),
+    ] {
+        let (s, r) = h.admin("PUT", URI, Some(bad.clone())).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{bad} {r}");
+    }
+    let good = json!({"organization": " Example Corp ", "logo": b64(&png)});
+    let (s, r) = h.admin("PUT", URI, Some(good)).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    // Stored from the pixels, so what was appended is gone.
+    let want = json!({"organization": "Example Corp", "logo": clean});
+    assert_eq!(r, want);
+    // The login page reads it without a session; saving it again keeps it.
+    let (s, r) = common::json_req(&h.app, "GET", URI, None, None).await;
+    assert_eq!((s, &r), (StatusCode::OK, &want));
+    let (s, r) = h.admin("PUT", URI, Some(want.clone())).await;
+    assert_eq!((s, r), (StatusCode::OK, want));
+
+    let r = get(&h, "/api/v1/reports/compliance?format=pdf").await;
+    let text = String::from_utf8_lossy(&r.body).into_owned();
+    assert!(text.contains("Example Corp - Invoker Patch") && text.contains("/Logo Do"));
+
+    let (s, r) = h
+        .admin("PUT", URI, Some(json!({"organization": "", "logo": null})))
+        .await;
+    assert_eq!(
+        (s, r),
+        (StatusCode::OK, json!({"organization": null, "logo": null}))
+    );
+    let details: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT details FROM audit_logs WHERE action = 'branding.update' ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("audit");
+    assert_eq!(details.len(), 3);
+    assert_eq!(
+        details[0],
+        json!({"organization": "Example Corp", "logo": true})
+    );
+}

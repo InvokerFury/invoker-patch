@@ -194,8 +194,11 @@ pub async fn export(
         .format(format_description!("[year][month][day]-[hour][minute]"))
         .unwrap_or_default();
     let (body, ctype, ext) = if pdf {
+        let brand = invoker_database::repo::branding::get(&state.pool)
+            .await?
+            .into();
         (
-            invoker_reporting::to_pdf(&report, &short(now)),
+            invoker_reporting::to_pdf(&report, &short(now), &brand),
             "application/pdf",
             "pdf",
         )

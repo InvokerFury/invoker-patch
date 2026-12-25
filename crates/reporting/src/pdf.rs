@@ -1,8 +1,12 @@
 //! A4 landscape PDF tables with the standard Helvetica fonts.
 
-use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
+use std::io::Write;
 
-use crate::Report;
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
+
+use crate::{Brand, Report};
 
 const PAGE_W: f32 = 842.0;
 const PAGE_H: f32 = 595.0;
@@ -13,6 +17,16 @@ const CELL_PAD: f32 = 3.0;
 
 const REGULAR: Name<'static> = Name(b"F1");
 const BOLD: Name<'static> = Name(b"F2");
+const LOGO: Name<'static> = Name(b"Logo");
+/// Largest size of the logo in the top right corner, in points.
+const LOGO_W: f32 = 150.0;
+const LOGO_H: f32 = 30.0;
+
+fn deflate(data: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
+    e.write_all(data)?;
+    e.finish()
+}
 
 /// Helvetica advance widths (1/1000 em) for ASCII 32..=126.
 const HELVETICA: [u16; 95] = [
@@ -119,7 +133,12 @@ impl PageText {
 }
 
 /// Render the report. `generated` is shown in the footer of every page.
-pub fn to_pdf(report: &Report, generated: &str) -> Vec<u8> {
+pub fn to_pdf(report: &Report, generated: &str, brand: &Brand) -> Vec<u8> {
+    // Compressed pixels and transparency, with the size of the picture.
+    let logo = brand
+        .logo
+        .as_ref()
+        .and_then(|l| Some((l, deflate(&l.rgb).ok()?, deflate(&l.alpha).ok()?)));
     let usable = PAGE_W - 2.0 * MARGIN;
     let total_weight: f32 = report.columns.iter().map(|c| c.weight.max(0.1)).sum();
     let widths: Vec<f32> = report
@@ -144,6 +163,20 @@ pub fn to_pdf(report: &Report, generated: &str) -> Vec<u8> {
     let mut page = PageText::new();
     let mut y = PAGE_H - MARGIN - 12.0;
     page.text(MARGIN, y, &report.title, 16.0, true, 0.05);
+    if let Some((l, ..)) = &logo {
+        let (w, h) = (l.width as f32, l.height as f32);
+        let scale = (LOGO_W / w).min(LOGO_H / h);
+        let (w, h) = (w * scale, h * scale);
+        let c = &mut page.content;
+        c.save_state();
+        c.transform([w, 0.0, 0.0, h, PAGE_W - MARGIN - w, PAGE_H - MARGIN - h]);
+        c.x_object(LOGO);
+        c.restore_state();
+    } else if let Some(o) = &brand.organization {
+        let (t, _) = fit(o, usable / 2.0, 11.0, true);
+        let x = PAGE_W - MARGIN - width(&t, 11.0, true);
+        page.text(x, y, &t, 11.0, true, 0.25);
+    }
     y -= 16.0;
     for line in &report.context {
         let (t, _) = fit(line, usable, 8.5, false);
@@ -227,6 +260,9 @@ pub fn to_pdf(report: &Report, generated: &str) -> Vec<u8> {
     for (i, p) in pages.iter_mut().enumerate() {
         p.line(MARGIN, MARGIN + 10.0, PAGE_W - MARGIN, MARGIN + 10.0, 0.75);
         let mut left = format!("Invoker Patch - generated {generated}");
+        if let Some(o) = &brand.organization {
+            left.insert_str(0, &format!("{o} - "));
+        }
         if truncated {
             left.push_str(" - long values are shortened; the CSV export has them in full");
         }
@@ -243,15 +279,17 @@ pub fn to_pdf(report: &Report, generated: &str) -> Vec<u8> {
         );
     }
 
-    // Object ids: 1 catalog, 2 page tree, 3/4 fonts, 5 info, then two per
+    // Object ids: 1 catalog, 2 page tree, 3/4 fonts, 5 info, 6/7 logo, then two per
     // page (page, content).
     let catalog = Ref::new(1);
     let tree = Ref::new(2);
     let font_regular = Ref::new(3);
     let font_bold = Ref::new(4);
     let info = Ref::new(5);
-    let page_ref = |i: usize| Ref::new(6 + 2 * i as i32);
-    let content_ref = |i: usize| Ref::new(7 + 2 * i as i32);
+    let logo_rgb = Ref::new(6);
+    let logo_alpha = Ref::new(7);
+    let page_ref = |i: usize| Ref::new(8 + 2 * i as i32);
+    let content_ref = |i: usize| Ref::new(9 + 2 * i as i32);
 
     let mut pdf = Pdf::new();
     pdf.catalog(catalog).pages(tree);
@@ -267,9 +305,26 @@ pub fn to_pdf(report: &Report, generated: &str) -> Vec<u8> {
         res.fonts()
             .pair(REGULAR, font_regular)
             .pair(BOLD, font_bold);
+        if logo.is_some() && i == 0 {
+            res.x_objects().pair(LOGO, logo_rgb);
+        }
         res.finish();
         page.finish();
         pdf.stream(content_ref(i), &p.content.finish());
+    }
+    if let Some((l, rgb, alpha)) = &logo {
+        let (w, h) = (l.width as i32, l.height as i32);
+        let mut image = pdf.image_xobject(logo_rgb, rgb);
+        image.filter(Filter::FlateDecode);
+        image.width(w).height(h).bits_per_component(8);
+        image.color_space().device_rgb();
+        image.s_mask(logo_alpha);
+        image.finish();
+        let mut mask = pdf.image_xobject(logo_alpha, alpha);
+        mask.filter(Filter::FlateDecode);
+        mask.width(w).height(h).bits_per_component(8);
+        mask.color_space().device_gray();
+        mask.finish();
     }
     for (id, name) in [
         (font_regular, &b"Helvetica"[..]),
@@ -318,7 +373,7 @@ mod tests {
 
     #[test]
     fn renders_a_valid_multi_page_pdf() {
-        let bytes = to_pdf(&report(120), "2026-12-21 12:00 UTC");
+        let bytes = to_pdf(&report(120), "2026-12-21 12:00 UTC", &Brand::default());
         assert!(bytes.starts_with(b"%PDF-"));
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("/Count 3"), "expected 3 pages");
@@ -329,7 +384,7 @@ mod tests {
 
     #[test]
     fn empty_report_still_renders() {
-        let bytes = to_pdf(&report(0), "now");
+        let bytes = to_pdf(&report(0), "now", &Brand::default());
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("No rows match"));
         assert!(text.contains("/Count 1"));
@@ -341,8 +396,35 @@ mod tests {
         // Parentheses and backslashes are escaped by the string writer.
         let mut r = report(1);
         r.rows[0][0] = ") Tj /F1 99 Tf (\\".into();
-        let bytes = to_pdf(&r, "now");
+        let bytes = to_pdf(&r, "now", &Brand::default());
         assert!(bytes.starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn name_and_logo_are_on_the_report() {
+        let logo = crate::logo::Logo {
+            width: 2,
+            height: 1,
+            rgb: vec![255, 0, 0, 0, 0, 255],
+            alpha: vec![255, 128],
+        };
+        let mut brand = Brand {
+            organization: Some("Example Corp".into()),
+            logo: None,
+        };
+        let count = |b: &Brand| {
+            let bytes = to_pdf(&report(120), "now", b);
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            (
+                text.matches("(Example Corp)").count(),
+                text.matches("(Example Corp - Invoker Patch").count(),
+                text.matches("/Logo Do").count(),
+                text.matches("/SMask").count(),
+            )
+        };
+        assert_eq!(count(&brand), (1, 3, 0, 0));
+        brand.logo = Some(logo);
+        assert_eq!(count(&brand), (0, 3, 1, 1));
     }
 
     #[test]

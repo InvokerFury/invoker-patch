@@ -9,8 +9,11 @@ publish.workspace = true
 
 [dependencies]
 invoker-database.workspace = true
+flate2.workspace = true
 pdf-writer = "0.16"
+png = "0.18"
 sqlx.workspace = true
+thiserror.workspace = true
 time.workspace = true
 uuid.workspace = true
 

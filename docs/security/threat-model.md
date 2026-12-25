@@ -17,6 +17,7 @@ the ability to change packages on every managed server.
 | Password guessing | Argon2id, per-user+IP and per-IP rate limits, generic errors, dummy hash for unknown users | `failed_logins_are_rate_limited_and_audited` |
 | Session theft via XSS | HttpOnly cookie, strict CSP without inline script, Leptos escaping | manual header check |
 | CSRF | SameSite=Strict + per-session token header on unsafe methods | `login_session_and_csrf` |
+| Hostile file uploaded as logo | PNG only, decoded with limits on file size, pixels and memory; the stored file is written again from the pixels; SVG refused; changes need `settings.write` and are audited | `branding`, `reporting::logo` unit tests |
 | Privilege escalation via role/user admin | Grantor must hold every granted permission; built-in roles immutable; password reset requires superset | `privilege_escalation_is_blocked` |
 | User seeing or patching hosts of another team | Users limited to host groups; handlers refuse limited users unless they apply the limit | `limited_users_see_only_their_hosts` and `limited_users_change_only_their_hosts` walk every route |
 | Lock-out of all admins | Last active administrator cannot be demoted or deactivated | `last_administrator_is_protected` |

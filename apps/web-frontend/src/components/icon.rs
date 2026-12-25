@@ -102,12 +102,37 @@ pub fn Icon(
 }
 
 /// Product mark: a shield holding an upward patch arrow.
+/// The organization's logo, or the product's mark when there is none.
 #[component]
 pub fn BrandMark() -> impl IntoView {
+    let brand = crate::app::use_brand();
+    move || match brand.0.with(|b| b.logo.clone()) {
+        Some(logo) => {
+            view! { <img class="mark own" alt="" src=format!("data:image/png;base64,{logo}")/> }
+                .into_any()
+        }
+        None => view! { <ProductMark/> }.into_any(),
+    }
+}
+
+#[component]
+fn ProductMark() -> impl IntoView {
     view! {
         <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
             <path d="M16 2.5l11.5 4.2v8.8c0 6.7-4.5 11.7-11.5 14-7-2.3-11.5-7.3-11.5-14V6.7z" fill="#2563eb"/>
             <path d="M16 23v-11M10.8 16.2L16 11l5.2 5.2" fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
+    }
+}
+
+/// Name of the organization under the product name.
+#[component]
+pub fn BrandOrg() -> impl IntoView {
+    let brand = crate::app::use_brand();
+    move || {
+        brand
+            .0
+            .with(|b| b.organization.clone())
+            .map(|o| view! { <span class="org" title=o.clone()>{o.clone()}</span> })
     }
 }

@@ -67,6 +67,12 @@ pre { background: var(--bg-deep); border: 1px solid var(--border); border-radius
 .brand { display: flex; align-items: center; gap: .7rem; height: var(--topbar-h); padding: 0 1.1rem; border-bottom: 1px solid var(--border); font-weight: 700; letter-spacing: .06em; font-size: .92rem; color: var(--text); white-space: nowrap; overflow: hidden; flex: none; }
 .brand:hover { text-decoration: none; }
 .brand .mark { width: 30px; height: 30px; flex: none; }
+.brand .mark.own { width: auto; max-width: 64px; object-fit: contain; }
+.brand .word { min-width: 0; }
+.brand .org { display: block; overflow: hidden; text-overflow: ellipsis; font-size: .72rem; font-weight: 500; letter-spacing: 0; color: var(--muted); }
+.collapsed .brand .mark.own { max-width: 30px; }
+.logo-preview { display: flex; align-items: center; justify-content: space-between; gap: .75rem; min-height: 64px; padding: .75rem; border: 1px solid var(--border); border-radius: 8px; margin: .5rem 0; }
+.logo-preview img { min-width: 0; max-width: 60%; max-height: 64px; object-fit: contain; }
 .brand .thin { color: var(--accent); }
 .nav-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; padding: .6rem .65rem 1rem; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 .nav-group { padding-top: .55rem; margin-top: .5rem; border-top: 1px solid var(--border); }
