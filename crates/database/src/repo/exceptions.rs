@@ -81,7 +81,8 @@ pub struct ExceptionFilter {
 const COVERS: &str = "v.cve_id = e.cve_id AND v.resolved_at IS NULL \
     AND (e.package IS NULL OR e.package = v.package) \
     AND (e.scope = 'all' OR v.agent_id = e.agent_id \
-      OR EXISTS (SELECT 1 FROM host_group_members m WHERE m.group_id = e.group_id AND m.agent_id = v.agent_id))";
+      OR (EXISTS (SELECT 1 FROM host_group_members m WHERE m.group_id = e.group_id AND m.agent_id = v.agent_id) \
+        AND (e.status = 'requested' OR v.agent_id = ANY(e.host_ids))))";
 
 fn select(filter: &str) -> String {
     format!(
@@ -204,7 +205,9 @@ pub async fn decide(
     }
     sqlx::query(
         "UPDATE vulnerability_exceptions e SET status = $2, decided_by = $3, decider_name = $4, \
-           decided_at = now(), decision_comment = $5, kev_at_decision = c.kev \
+           decided_at = now(), decision_comment = $5, kev_at_decision = c.kev, \
+           host_ids = CASE WHEN e.scope = 'group' THEN \
+             ARRAY(SELECT m.agent_id FROM host_group_members m WHERE m.group_id = e.group_id) END \
          FROM cves c WHERE e.id = $1 AND c.id = e.cve_id",
     )
     .bind(id)
@@ -216,6 +219,17 @@ pub async fn decide(
     .await
     .map_err(DbError::classify)?;
     Ok(())
+}
+
+/// Hosts with findings that an exception covers or was applied to.
+pub async fn hosts(conn: &mut PgConnection, id: Uuid) -> DbResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT v.agent_id FROM vulnerability_exceptions e JOIN vulnerability_assessments v ON {COVERS} WHERE e.id = $1 \
+         UNION SELECT agent_id FROM vulnerability_assessments WHERE exception_id = $1 AND resolved_at IS NULL"
+    )))
+    .bind(id)
+    .fetch_all(conn)
+    .await?)
 }
 
 pub async fn revoke(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
@@ -236,7 +250,8 @@ pub async fn end_due(conn: &mut PgConnection) -> DbResult<Vec<Exception>> {
         "UPDATE vulnerability_exceptions SET status = 'ended', ended_at = now(), \
            end_reason = CASE WHEN expires_at <= now() THEN 'expired' ELSE 'scope_removed' END \
          WHERE status = 'requested' AND (expires_at <= now() \
-           OR (scope = 'host' AND agent_id IS NULL) OR (scope = 'group' AND group_id IS NULL))",
+           OR (scope = 'group' AND group_id IS NULL) \
+           OR (scope = 'host' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id = agent_id AND a.status = 'active')))",
     )
     .execute(&mut *conn)
     .await?;
@@ -246,7 +261,8 @@ pub async fn end_due(conn: &mut PgConnection) -> DbResult<Vec<Exception>> {
              WHEN c.kev AND NOT e.kev_at_decision THEN 'exploited' ELSE 'scope_removed' END \
          FROM cves c WHERE c.id = e.cve_id AND e.status = 'approved' AND (e.expires_at <= now() \
            OR (c.kev AND NOT e.kev_at_decision) \
-           OR (e.scope = 'host' AND e.agent_id IS NULL) OR (e.scope = 'group' AND e.group_id IS NULL)) \
+           OR (e.scope = 'group' AND e.group_id IS NULL) \
+           OR (e.scope = 'host' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.id = e.agent_id AND a.status = 'active'))) \
          RETURNING e.id",
     )
     .fetch_all(&mut *conn)

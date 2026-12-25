@@ -274,6 +274,16 @@ async fn a_second_person_accepts(pool: PgPool) {
         .admin("POST", PATH, Some(ask(json!({"scope": "all"}))))
         .await;
     assert_eq!(on_all["findings"], 2);
+    // A rule for the group is told about the request for the group.
+    let told: Vec<String> = sqlx::query_scalar(
+        "SELECT details->>'scope' FROM alert_events WHERE kind = 'exception.approval_needed' \
+           AND agent_id IS NULL AND $1 = ANY(host_ids) ORDER BY 1",
+    )
+    .bind(web)
+    .fetch_all(&pool)
+    .await
+    .expect("events");
+    assert_eq!(told, ["All hosts", "web"]);
     let (_, l) = json_req(
         &h.app,
         "GET",

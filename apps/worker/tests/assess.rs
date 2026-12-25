@@ -581,8 +581,9 @@ async fn exception(
 ) {
     sqlx::query(
         "INSERT INTO vulnerability_exceptions (cve_id, scope, agent_id, group_id, scope_name, kind, reason, \
-           status, expires_at, requester_name) \
-         VALUES ($1, $2, $3, $4, 'x', 'accepted_risk', 'not reachable here', 'approved', now() + interval '1 day', 'ana')",
+           status, expires_at, requester_name, host_ids) \
+         VALUES ($1, $2, $3, $4, 'x', 'accepted_risk', 'not reachable here', 'approved', now() + interval '1 day', 'ana', \
+           ARRAY(SELECT agent_id FROM host_group_members WHERE group_id = $4))",
     )
     .bind(cve)
     .bind(scope)
@@ -678,6 +679,17 @@ async fn exceptions_apply_and_end(pool: PgPool) {
         .expect("rescore");
     assert_eq!(counts(&pool, a).await.1, 2);
 
+    // Nobody decided about a host that joins the group later.
+    let join = "INSERT INTO host_group_members (group_id, agent_id) VALUES ($1, $2)";
+    sqlx::query(join)
+        .bind(group)
+        .bind(b)
+        .execute(&pool)
+        .await
+        .expect("join");
+    assert_eq!(exceptions::tick(&pool).await.expect("tick"), 0);
+    assert_eq!(counts(&pool, b).await.1, 1);
+
     // Leaving the group: only the exception for all hosts still covers it.
     sqlx::query("DELETE FROM host_group_members")
         .execute(&pool)
@@ -708,6 +720,15 @@ async fn exceptions_apply_and_end(pool: PgPool) {
     .fetch_all(&pool)
     .await
     .expect("ended");
+    // Rules limited to these hosts must see it.
+    let told: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM alert_events WHERE kind = 'exception.ended' AND $1 = ANY(host_ids)",
+    )
+    .bind(a)
+    .fetch_one(&pool)
+    .await
+    .expect("hosts");
+    assert_eq!(told, 1, "the one for all hosts");
     let want = |c: &str, r: &str, s: &str| (c.to_owned(), r.to_owned(), s.to_owned());
     assert_eq!(
         ended,
@@ -733,4 +754,20 @@ async fn exceptions_apply_and_end(pool: PgPool) {
         .expect("expire");
     exceptions::tick(&pool).await.expect("tick");
     assert_eq!(counts(&pool, a).await.1, 0);
+
+    // A revoked host ends its exception.
+    exception(&pool, cves[0], "host", Some(b), None).await;
+    sqlx::query("UPDATE agents SET status = 'revoked', revoked_at = now() WHERE id = $1")
+        .bind(b)
+        .execute(&pool)
+        .await
+        .expect("revoke");
+    exceptions::tick(&pool).await.expect("tick");
+    let open: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM vulnerability_exceptions WHERE status = 'approved'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("open");
+    assert_eq!(open, 0);
 }

@@ -1102,6 +1102,8 @@ pub struct ComplianceSummary {
     pub hosts_assessed: i64,
     pub hosts_compliant: i64,
     pub compliance_percent: Option<f64>,
+    #[serde(default)]
+    pub accepted_findings: i64,
     pub open_findings: i64,
     pub kev_open: i64,
     pub open_critical: i64,

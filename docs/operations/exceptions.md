@@ -4,7 +4,7 @@ Some CVEs stay unpatched on purpose: the service is not reachable, another contr
 
 ## How it works
 
-1. Someone with `vulnerabilities.triage` opens *Vulnerabilities > Accepted CVEs* (or *Accept this finding* in a finding's details) and gives the scope, a reason and an end after 1 to 365 days. The scope is one host, a host group or all hosts, for one package or every affected package.
+1. Someone with `vulnerabilities.triage` opens *Vulnerabilities > Accepted CVEs* (or *Accept this finding* in a finding's details) and gives the scope, a reason and an end after 1 to 365 days. The scope is one host, a host group or all hosts, for one package or every affected package. A group means its members at the time of the approval: a host added later is not covered, because nobody decided about it. *All hosts* also covers hosts you enroll later.
 2. A second person with the same permission approves or rejects it. The requester cannot, unless `patching.allow_self_approval` is on.
 3. Within a minute the findings are marked as accepted.
 
@@ -17,9 +17,9 @@ The findings count as open again when
 - the end date is reached,
 - someone with `vulnerabilities.triage` ends it,
 - the CVE enters the CISA KEV catalogue after it was accepted. It can be accepted again, knowingly,
-- the host or group is deleted, or a host leaves the group (for that host).
+- the host is revoked, the group is deleted, or a host leaves the group (for that host).
 
-The original detection date is kept, so a finding can be past its target at once. Except for the manual end, the alert `exception.ended` tells you. `exception.approval_needed` tells approvers about a new request. Both are normal event kinds for [alert rules](notifications.md).
+The original detection date is kept, so a finding can be past its target at once. Except for the manual end, the alert `exception.ended` tells you. An alert rule limited to hosts, groups or environments matches when the exception touches one of them. `exception.approval_needed` tells approvers about a new request. Both are normal event kinds for [alert rules](notifications.md).
 
 To extend an exception, request the same one again. Approving it replaces the old one.
 

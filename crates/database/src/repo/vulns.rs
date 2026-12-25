@@ -510,6 +510,13 @@ pub struct RescoreStats {
 /// Recompute the platform risk of a host's open findings from current
 /// source data and host context. Only changed rows are written.
 pub async fn rescore_host(pool: &PgPool, agent_id: Uuid, sla: &Sla) -> DbResult<RescoreStats> {
+    let mut tx = pool.begin().await?;
+    // The same lock as an assessment, so the counts below are never older
+    // than what another transaction just wrote.
+    sqlx::query("SELECT 1 FROM agents WHERE id = $1 FOR UPDATE")
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
     let rows = sqlx::query_as::<_, RiskRow>(
         // Highest vendor severity per finding, aggregated once per host
         // (a correlated subquery per row was ~50x slower on real data).
@@ -529,7 +536,7 @@ pub async fn rescore_host(pool: &PgPool, agent_id: Uuid, sla: &Sla) -> DbResult<
          WHERE v.agent_id = $1 AND v.resolved_at IS NULL",
     )
     .bind(agent_id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let mut ids = Vec::new();
@@ -571,7 +578,6 @@ pub async fn rescore_host(pool: &PgPool, agent_id: Uuid, sla: &Sla) -> DbResult<
         factors.push(f);
         dues.push(due);
     }
-    let mut tx = pool.begin().await?;
     for i in (0..ids.len()).step_by(2000) {
         let j = (i + 2000).min(ids.len());
         sqlx::query(

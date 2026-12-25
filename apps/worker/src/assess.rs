@@ -191,14 +191,6 @@ pub async fn run_loop(pool: PgPool, sla: Sla, mut stop: watch::Receiver<bool>) {
             _ = stop.changed() => break,
         }
         tokio::select! {
-            r = crate::exceptions::tick(&pool) => match r {
-                Ok(0) => {}
-                Ok(findings) => tracing::info!(findings, "exceptions applied"),
-                Err(e) => tracing::warn!(error = %format!("{e:#}"), "could not apply exceptions"),
-            },
-            _ = stop.changed() => break,
-        }
-        tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(10)) => {}
             _ = stop.changed() => break,
         }

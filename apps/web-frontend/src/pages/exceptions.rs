@@ -13,7 +13,7 @@ use crate::components::{
 };
 use crate::live::{self, use_live};
 use crate::pages::short_time;
-use crate::types::{Exception, Host, HostGroup, Page};
+use crate::types::{Exception, Host, HostDetail, HostGroup, Page};
 
 const PAGE: i64 = 50;
 
@@ -86,11 +86,28 @@ pub fn ExceptionsPage() -> impl IntoView {
     let (host, group, kind) = (text(""), text(""), text("accepted_risk"));
     let (reason, days) = (text(""), text("90"));
     let busy = RwSignal::new(false);
-    let hosts = LocalResource::new(|| async {
-        api::get::<Page<Host>>("/hosts?limit=200")
-            .await
-            .map(|p| p.items)
-            .unwrap_or_default()
+    // Searched on the server; the host a link names is always offered.
+    let find = text("");
+    let linked = text("");
+    let hosts = LocalResource::new(move || {
+        let url = format!("/hosts?limit=200&search={}", api::enc(find.get().trim()));
+        let link = linked.get();
+        async move {
+            let mut all = api::get::<Page<Host>>(&url)
+                .await
+                .map(|p| (p.items, p.total))
+                .unwrap_or_default();
+            if !link.is_empty()
+                && !all.0.iter().any(|h| h.id == link)
+                && let Ok(d) = api::get::<HostDetail>(&format!("/hosts/{}", api::enc(&link))).await
+            {
+                all.0.insert(0, d.host);
+            }
+            all
+        }
+    });
+    let many = Memo::new(move |was: Option<&bool>| {
+        was == Some(&true) || hosts.get().is_some_and(|(_, total)| total > 200)
     });
     let groups = LocalResource::new(|| async {
         api::get::<Vec<HostGroup>>("/host-groups")
@@ -99,6 +116,8 @@ pub fn ExceptionsPage() -> impl IntoView {
     });
     let open_form = move |c: String, h: String, p: String| {
         cve.set(c);
+        linked.set(h.clone());
+        find.set(String::new());
         host.set(h);
         package.set(p);
         group.set(String::new());
@@ -288,11 +307,15 @@ pub fn ExceptionsPage() -> impl IntoView {
                             <option value="group">"A host group"</option>
                             <option value="all">"All hosts"</option>
                         </select></label>
+                    <Show when=move || scope.get() == "host" && many.get()>
+                        <label>"Find host" <input type="search" placeholder="Hostname or IP" prop:value=move || find.get()
+                            on:change=move |e| find.set(event_target_value(&e))/></label>
+                    </Show>
                     <Show when=move || scope.get() == "host">
                         <label>"Host"
                             <select required prop:value=move || { hosts.track(); host.get() } on:change=move |e| host.set(event_target_value(&e))>
                                 <option value="">"Choose a host"</option>
-                                {move || hosts.get().unwrap_or_default().into_iter().map(|h| {
+                                {move || hosts.get().unwrap_or_default().0.into_iter().map(|h| {
                                     let id = h.id.clone();
                                     view! { <option value=h.id selected=move || host.get() == id>{h.hostname}</option> }
                                 }).collect_view()}
@@ -320,6 +343,9 @@ pub fn ExceptionsPage() -> impl IntoView {
                 <label>"Reason" <textarea required rows="5" minlength="10" maxlength="2000"
                     placeholder="Why it stays unpatched, and what protects the hosts until then"
                     prop:value=move || reason.get() on:input=move |e| reason.set(event_target_value(&e))></textarea></label>
+                <Show when=move || scope.get() == "group">
+                    <p class="muted small">"Covers the hosts that are in the group when it is approved. Hosts added later need a new request."</p>
+                </Show>
                 <p class="muted small">"Someone else has to approve it. It ends early if the CVE becomes known to be exploited."</p>
                 <div><button type="submit" disabled=move || busy.get()>"Request approval"</button></div>
             </form>

@@ -85,7 +85,7 @@ pub struct ComplianceSummary {
     pub unpatched_critical_assets: i64,
     pub reboot_pending: i64,
     /// Findings resolved in the last 30 days, and how many of those were
-    /// resolved by their SLA target.
+    /// resolved by their SLA target or while they were accepted.
     pub remediated_30d: i64,
     pub remediated_within_sla_30d: i64,
     /// Mean days from detection to resolution, findings resolved in the
@@ -146,7 +146,7 @@ pub async fn summary(pool: &PgPool, s: &Scope) -> DbResult<ComplianceSummary> {
            (SELECT count(*) FROM h WHERE reboot_required) AS reboot_pending, \
            (SELECT count(*) FROM r WHERE resolved_at > now() - interval '30 days') AS remediated_30d, \
            (SELECT count(*) FROM r WHERE resolved_at > now() - interval '30 days' \
-              AND (sla_due_at IS NULL OR resolved_at <= sla_due_at)) AS remediated_within_sla_30d, \
+              AND (sla_due_at IS NULL OR exception_id IS NOT NULL OR resolved_at <= sla_due_at)) AS remediated_within_sla_30d, \
            (SELECT round((avg(extract(epoch FROM resolved_at - first_detected_at)) / 86400)::numeric, 1)::float8 \
               FROM r) AS mean_days_to_remediate_90d, \
            (SELECT count(*) FROM t) AS patch_targets_30d, \

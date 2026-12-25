@@ -155,6 +155,10 @@ async fn main() -> anyhow::Result<()> {
                 invoker_database::repo::vulns::sla_from(&cfg.risk.sla),
                 stop_rx.clone(),
             ));
+            let exceptions = tokio::spawn(invoker_worker::exceptions::run_loop(
+                pool.clone(),
+                stop_rx.clone(),
+            ));
             let rollout = tokio::spawn(patching::run_loop(pool.clone(), stop_rx.clone()));
             let scans = tokio::spawn(benchmarks::run_loop(pool.clone(), stop_rx.clone()));
             let planner = tokio::spawn(patch_schedules::run_loop(
@@ -218,6 +222,7 @@ async fn main() -> anyhow::Result<()> {
             let _ = stop_tx.send(true);
             let _ = scheduler.await;
             let _ = assessor.await;
+            let _ = exceptions.await;
             let _ = rollout.await;
             let _ = planner.await;
             let _ = scans.await;

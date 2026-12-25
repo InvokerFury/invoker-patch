@@ -118,12 +118,19 @@ pub async fn create(
     if !(1..=MAX_DAYS).contains(&b.days) {
         return bad("days must be 1 to 365");
     }
+    // Before the transaction, so a request never needs two connections.
+    let host = match b.agent_id {
+        None => None,
+        Some(id) => match agents::get(&state.pool, id, 0).await {
+            Err(DbError::NotFound) => None,
+            r => Some(r?.host).filter(|h| h.status == "active"),
+        },
+    };
     let mut tx = state.pool.begin().await?;
     let scope_name = match (b.scope.as_str(), b.agent_id, b.group_id) {
-        ("host", Some(id), None) => match agents::get(&state.pool, id, 0).await {
-            Ok(h) if covers(&principal, "host", Some(id), None) => h.host.hostname,
-            Ok(_) | Err(DbError::NotFound) => return bad("the host does not exist"),
-            Err(e) => return Err(e.into()),
+        ("host", Some(id), None) => match host {
+            Some(h) if covers(&principal, "host", Some(id), None) => h.hostname,
+            _ => return bad("the host does not exist"),
         },
         ("group", None, Some(id)) => match groups::get(&mut tx, id).await {
             Ok(g) if covers(&principal, "group", None, Some(id)) => g.name,
@@ -176,6 +183,7 @@ pub async fn create(
         &event("vulnerability_exception.request", &e),
     )
     .await?;
+    let host_ids = repo::hosts(&mut tx, id).await?;
     alerts::emit(
         &mut tx,
         &NewEvent {
@@ -189,6 +197,7 @@ pub async fn create(
             ),
             details: serde_json::json!({ "exception": id, "scope": scope_name }),
             agent_id: b.agent_id,
+            host_ids,
             cve_id: Some(cve),
             informational: true,
             ..NewEvent::default()
