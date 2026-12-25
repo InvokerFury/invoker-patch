@@ -20,6 +20,7 @@ pub mod patch_schedules;
 pub mod patches;
 pub mod report_schedules;
 pub mod reports;
+pub mod restarts;
 pub mod roles;
 pub mod rules;
 pub mod sessions;

@@ -8,6 +8,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Accepted CVEs: request to leave a CVE unpatched, with a reason and an end date. A second
   person approves. Accepted findings stay visible but leave the counts, targets and alerts,
   and count again when the exception ends or the CVE becomes known to be exploited.
+- Service restarts: ask to restart services that still run files an update replaced. A second
+  person approves, the agent checks again and restarts only those that need it. New alert
+  `host.services_outdated`. Needs agent 0.6.
 
 ## [0.5.0] - 2026-12-25
 

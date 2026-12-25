@@ -167,20 +167,45 @@ print(f"    open findings: {before} -> {after}, resolved: {findings('resolved')}
 for f in admin("GET", f"/hosts/{rocky_id}/vulnerabilities?status=open&limit=20")["items"]:
     print("    still open:", json.dumps(f)[:700])
 
-step("a service that runs a replaced program is reported until it is restarted")
+step("services that run a replaced program are reported and restarted on request")
 for name, cmd in HOSTS.items():
     # Not a copy of sleep: Rocky images have one coreutils program that looks at
     # the name it is started with.
     unit = "[Service]\\nExecStart=/opt/stale-test -c \"sleep infinity; :\"\\n"
-    run([*cmd, "sh", "-c", f"cp /usr/bin/bash /opt/stale-test && printf '{unit}' > /etc/systemd/system/stale-test.service"
-         " && systemctl daemon-reload && systemctl start stale-test && sleep 1"
+    run([*cmd, "sh", "-c", f"cp /usr/bin/bash /opt/stale-test && printf '{unit}' | tee /etc/systemd/system/stale-test.service > /etc/systemd/system/stale-bad.service"
+         " && systemctl daemon-reload && systemctl start stale-test stale-bad && sleep 1"
+         # This one runs, but does not survive a restart.
+         " && sed -i 's|^ExecStart=.*|ExecStart=/bin/false|' /etc/systemd/system/stale-bad.service && systemctl daemon-reload"
          " && cp /usr/bin/bash /opt/stale-test.new && mv -f /opt/stale-test.new /opt/stale-test"
          " && systemctl restart invoker-agent"])
 for name in HOSTS:
     seen = wait(f"{name} reports it", lambda: ("stale-test" in (o := outdated(name)), o), 120)
     assert seen["stale-test"] == ["/opt/stale-test"], seen
+
+
+def restart(name, services):
+    r = admin("POST", "/service-restarts", {"agent_id": host(name)["id"], "services": services})
+    path = f"/service-restarts/{r['id']}"
+    admin("POST", f"{path}/approve", {}, expect=403)
+    approver("POST", f"{path}/approve", {})
+
+    def ended():
+        items = admin("GET", f"/service-restarts?agent_id={r['agent_id']}")["items"]
+        now = next(x for x in items if x["id"] == r["id"])
+        return now["finished_at"] is not None, now
+
+    done = wait(f"{name} answers", ended, 240)
+    return done["status"], {x["service"]: x["result"] for x in done["results"]}
+
+
 for name, cmd in HOSTS.items():
-    run([*cmd, "systemctl", "restart", "stale-test"])
+    pid = run([*cmd, "systemctl", "show", "-p", "MainPID", "stale-test"])
+    admin("POST", "/service-restarts", {"agent_id": host(name)["id"], "services": ["invoker-agent"]}, expect=422)
+    result = restart(name, ["stale-test"])
+    assert result == ("completed", {"stale-test": "restarted"}), result
+    assert pid != run([*cmd, "systemctl", "show", "-p", "MainPID", "stale-test"])
+    result = restart(name, ["stale-bad"])
+    assert result == ("failed", {"stale-bad": "failed"}), result
 for name, cmd in HOSTS.items():
     wait(f"{name} reports the restart early", lambda: ("stale-test" not in (o := outdated(name)), o), 480)
     run([*cmd, "systemctl", "stop", "stale-test"])

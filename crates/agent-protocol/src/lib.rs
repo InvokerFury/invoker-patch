@@ -4,7 +4,8 @@
 //! - The agent only ever executes [`jobs::Operation`] variants. There is no
 //!   variant that carries a command line or script.
 //! - Every string the agent will hand to a package manager is a validated
-//!   newtype ([`jobs::PackageName`], [`jobs::AdvisoryId`]).
+//!   newtype ([`jobs::PackageName`], [`jobs::AdvisoryId`],
+//!   [`services::ServiceName`] for systemd).
 //! - Jobs are signed by the server (Ed25519) and bound to one agent and an
 //!   expiry; agents refuse unsigned, expired or misaddressed jobs.
 //! - Requests carry a timestamp and nonce ([`replay`]) on top of mTLS.
@@ -17,6 +18,7 @@ pub mod facts;
 pub mod jobs;
 pub mod release;
 pub mod replay;
+pub mod services;
 
 pub use enroll::*;
 pub use facts::*;

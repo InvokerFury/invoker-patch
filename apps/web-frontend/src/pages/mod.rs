@@ -16,6 +16,7 @@ pub mod notifications;
 pub mod patch_schedules;
 pub mod patching;
 pub mod report_schedules;
+pub mod restarts;
 pub mod roles;
 pub mod settings;
 pub mod sso;

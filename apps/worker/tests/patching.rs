@@ -94,6 +94,7 @@ fn result(id: Uuid, outcome: JobOutcome, plan: Option<Plan>, reboot: bool) -> Jo
         output: String::new(),
         error: (outcome != JobOutcome::Succeeded).then(|| "transaction failed".into()),
         scan: None,
+        restarts: vec![],
     }
 }
 

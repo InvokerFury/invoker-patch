@@ -347,12 +347,35 @@ pub struct HostService {
     pub since: String,
     #[serde(default)]
     pub outdated_files: Option<Vec<String>>,
+    /// Why it cannot be restarted from the dashboard.
+    #[serde(default)]
+    pub protected: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct HostServices {
     pub reported_at: Option<String>,
+    #[serde(default)]
+    pub can_restart: bool,
     pub services: Vec<HostService>,
+}
+
+/// A request to restart services that still use replaced files.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ServiceRestart {
+    pub id: String,
+    pub agent_id: String,
+    pub hostname: String,
+    pub services: Vec<String>,
+    pub note: Option<String>,
+    pub status: String,
+    pub requester_name: String,
+    pub requested_at: String,
+    pub decider_name: Option<String>,
+    pub decided_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub error: Option<String>,
+    pub results: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

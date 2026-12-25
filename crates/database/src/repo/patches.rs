@@ -938,7 +938,8 @@ pub async fn take_next(
         .bind(id)
         .execute(&mut *conn)
         .await?;
-        super::benchmarks::started(conn, *id).await?;
+        super::benchmarks::started(&mut *conn, *id).await?;
+        super::restarts::started(conn, *id).await?;
     }
     Ok(row.map(|(id, op, deadline)| (id, op.0, deadline)))
 }
@@ -1022,6 +1023,9 @@ pub async fn complete(
     };
     if kind == "benchmark_scan" {
         super::benchmarks::finish(&mut *conn, r).await?;
+    }
+    if kind == "restart_services" {
+        super::restarts::finish(&mut *conn, r).await?;
     }
     let Some(target_id) = target_id else {
         return Ok(Some(Completed {

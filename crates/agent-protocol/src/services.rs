@@ -1,0 +1,183 @@
+//! Restarting services that still use files an update replaced.
+//!
+//! The server names services; the agent restarts one only when its own check
+//! finds that the service still uses replaced files and the service is not
+//! [`protected`]. There is no operation to start, stop or change a service.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{ValidationError, check_text, invalid};
+
+/// Most services in one request.
+pub const MAX_RESTARTS: usize = 50;
+
+/// The name of a system service without `.service`, safe to pass as one
+/// argument to systemctl: no option, glob or path, and never another kind of
+/// unit.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ServiceName(String);
+
+impl ServiceName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ServiceName {
+    type Error = ValidationError;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        let ok = s.len() <= 200
+            && s.bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && s.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'.' | b'_' | b'-' | b'@' | b':' | b'\\' | b'+')
+            })
+            && !s.ends_with(".service");
+        if ok {
+            Ok(Self(s))
+        } else {
+            Err(invalid("service_name", "not a valid service name"))
+        }
+    }
+}
+
+impl From<ServiceName> for String {
+    fn from(s: ServiceName) -> String {
+        s.0
+    }
+}
+
+/// Why a service is never restarted this way, or `None`. Restarting these
+/// breaks the running system or ends the workloads and sessions on it.
+pub fn protected(name: &str) -> Option<&'static str> {
+    // An instance is as sensitive as its template.
+    let base = name.split('@').next().unwrap_or(name);
+    match base {
+        "dbus" | "dbus-broker" | "messagebus" | "auditd" => {
+            Some("the running system depends on it: reboot the host instead")
+        }
+        _ if base.starts_with("systemd-") => {
+            Some("the running system depends on it: reboot the host instead")
+        }
+        "NetworkManager" | "network" | "networking" | "wpa_supplicant" | "netplan" | "wicked"
+        | "iscsid" | "iscsi" | "multipathd" | "lvm2-monitor" | "lvm2-lvmetad" => {
+            Some("the host could lose its network or disks: reboot the host instead")
+        }
+        "docker" | "containerd" | "crio" | "podman" | "kubelet" | "k3s" | "k3s-agent"
+        | "libvirtd" | "virtqemud" | "lxc" | "lxd" => {
+            Some("it can stop the containers or virtual machines of the host")
+        }
+        "getty" | "serial-getty" | "console-getty" | "autovt" | "user" | "user-runtime-dir"
+        | "gdm" | "gdm3" | "lightdm" | "sddm" | "display-manager" => {
+            Some("it ends the sessions of logged-in users")
+        }
+        _ if base.starts_with("invoker-agent") => {
+            Some("the agent cannot restart itself: update or restart it on the host")
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestartResult {
+    /// Restarted, and running afterwards.
+    Restarted,
+    /// It no longer uses replaced files, so nothing was done.
+    NotNeeded,
+    /// Protected on the host; nothing was done.
+    Refused,
+    /// The restart failed or the service did not stay up.
+    Failed,
+}
+
+impl RestartResult {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RestartResult::Restarted => "restarted",
+            RestartResult::NotNeeded => "not_needed",
+            RestartResult::Refused => "refused",
+            RestartResult::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceRestart {
+    pub service: ServiceName,
+    pub result: RestartResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl ServiceRestart {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        self.detail
+            .as_deref()
+            .map_or(Ok(()), |d| check_text("restarts.detail", d, 1024))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_plain_service_names() {
+        for good in [
+            "nginx",
+            "php8.2-fpm",
+            "openvpn@office",
+            r"dev-disk\x2dby",
+            "_x",
+        ] {
+            assert!(ServiceName::try_from(good.to_owned()).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "-H",
+            "--force",
+            "ngin*",
+            "ngin?",
+            "a b",
+            "/etc/x",
+            "nginx.service",
+            "a\nb",
+            "a;b",
+            "$(x)",
+            "[a]",
+        ] {
+            assert!(ServiceName::try_from(bad.to_owned()).is_err(), "{bad}");
+        }
+        assert!(serde_json::from_str::<ServiceName>("\"--now\"").is_err());
+        assert!(ServiceName::try_from("x".repeat(201)).is_err());
+    }
+
+    #[test]
+    fn services_the_system_needs_are_protected() {
+        for name in [
+            "dbus",
+            "systemd-logind",
+            "NetworkManager",
+            "docker",
+            "getty@tty1",
+            "user@1000",
+            "invoker-agent",
+            "invoker-agent-exec@1",
+        ] {
+            assert!(protected(name).is_some(), "{name}");
+        }
+        for name in [
+            "nginx",
+            "sshd",
+            "postgresql@16-main",
+            "crond",
+            "invoker-api",
+        ] {
+            assert!(protected(name).is_none(), "{name}");
+        }
+    }
+}

@@ -89,7 +89,8 @@ pub fn names(services: &[Service]) -> BTreeSet<String> {
         .collect()
 }
 
-async fn check(timeout: Duration) -> anyhow::Result<Outdated> {
+/// The services of this host that use replaced files, looked up now.
+pub async fn check(timeout: Duration) -> anyhow::Result<Outdated> {
     if can_read_all() {
         return scan(Path::new("/proc"));
     }
