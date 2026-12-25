@@ -44,7 +44,8 @@ pub struct ChannelBody {
     pub settings: serde_json::Value,
     /// Bot token, SMTP password, ntfy token, signing key or bearer token; for
     /// Slack, Teams and Discord the webhook URL. Write-only. On update, leave out to keep
-    /// the stored one.
+    /// the stored one; it is needed again when the server or the kind of
+    /// authentication changes.
     #[serde(default)]
     pub secret: Option<String>,
     /// On update: remove the stored credential.
@@ -207,6 +208,18 @@ pub async fn update_channel(
     p.settings
         .validate(has_secret)
         .map_err(ApiError::Validation)?;
+    if has_secret && matches!(change, channels::SecretChange::Keep) {
+        let (kind, stored, _) = channels::secret(&mut *tx, id).await?;
+        let same = ChannelSettings::from_stored(&kind, &stored.0)
+            .is_ok_and(|s| s.same_destination(&p.settings));
+        if !same {
+            return Err(ApiError::Validation(
+                "enter the credential again: the stored one is not sent to another server or \
+                 used in another way"
+                    .into(),
+            ));
+        }
+    }
     channels::update(
         &mut tx,
         id,

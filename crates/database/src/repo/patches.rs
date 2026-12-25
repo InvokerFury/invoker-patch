@@ -264,7 +264,7 @@ pub async fn get<'e>(db: impl PgExecutor<'e>, id: Uuid) -> DbResult<PatchJob> {
 
 /// Jobs a user limited to some hosts may see: every target is one of them.
 /// A job is reviewed and approved as a whole, so a part of it is not shown.
-fn visible(param: &str) -> String {
+pub(crate) fn visible(param: &str) -> String {
     format!(
         "({param}::uuid[] IS NULL OR (EXISTS (SELECT 1 FROM patch_job_targets x WHERE x.job_id = j.id) \
           AND NOT EXISTS (SELECT 1 FROM patch_job_targets x WHERE x.job_id = j.id AND x.agent_id <> ALL({param}))))"

@@ -23,6 +23,8 @@ the ability to change packages on every managed server.
 | Hostile file uploaded as logo | PNG only, decoded with limits on file size, pixels and memory; the stored file is written again from the pixels, at most 512 KB, and the public answer is cached; SVG refused; changes need `settings.write` and are audited | `branding`, `reporting::logo` unit tests |
 | Privilege escalation via role/user admin | Grantor must hold every granted permission; built-in roles immutable; password reset requires superset | `privilege_escalation_is_blocked` |
 | User seeing or patching hosts of another team | Users limited to host groups; handlers refuse limited users unless they apply the limit | `limited_users_see_only_their_hosts` and `limited_users_change_only_their_hosts` walk every route |
+| Taking over a limited administrator through a password or 2FA reset | These need every permission of the account's roles, also those its limit switches off | `a_limited_administrator_is_protected_like_one` |
+| Stored channel credential sent to an attacker's server | It must be entered again when the server, URL or kind of authentication changes | `webhook_channels` |
 | Lock-out of all admins | Last active administrator cannot be demoted or deactivated | `last_administrator_is_protected` |
 | Token over-reach | Token scope ∩ owner's current permissions; tokens cannot mint tokens | `api_tokens_are_scoped` |
 | Repudiation | Audit row written in the same transaction; UPDATE blocked by trigger | `audit_log_records_actions` |

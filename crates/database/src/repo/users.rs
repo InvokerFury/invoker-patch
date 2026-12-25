@@ -286,7 +286,9 @@ pub async fn permission_codes(db: impl PgExecutor<'_>, user_id: Uuid) -> DbResul
     .await?)
 }
 
-/// Permission codes of the user's roles, before any limit to host groups.
+/// Permission codes of the user's roles, before any limit to host groups and
+/// also for a disabled user. Use it to decide who may act on an account: the
+/// limit can be lifted later.
 pub async fn role_permission_codes(
     db: impl PgExecutor<'_>,
     user_id: Uuid,

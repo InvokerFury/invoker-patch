@@ -326,7 +326,7 @@ pub async fn reset_user(
         ));
     }
     users::get(&state.pool, id).await?;
-    let target = PermissionSet::from_codes(users::permission_codes(&state.pool, id).await?);
+    let target = PermissionSet::from_codes(users::role_permission_codes(&state.pool, id).await?);
     if !principal.permissions.is_superset_of(&target) {
         return Err(ApiError::Forbidden(
             "target user holds permissions you do not".into(),
