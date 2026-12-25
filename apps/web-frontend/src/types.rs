@@ -1419,3 +1419,36 @@ pub struct Branding {
     /// PNG as base64.
     pub logo: Option<String>,
 }
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Container {
+    pub agent_id: String,
+    pub hostname: String,
+    pub name: String,
+    pub image: String,
+    pub image_created_at: Option<String>,
+    pub state: String,
+    pub health: Option<String>,
+    pub problem: bool,
+    pub project: Option<String>,
+    pub ports: Vec<String>,
+    pub since: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ContainerImage {
+    pub image_id: String,
+    pub tags: Vec<String>,
+    pub size_bytes: i64,
+    pub created_at: Option<String>,
+    pub containers: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostDocker {
+    pub reported_at: Option<String>,
+    pub version: Option<String>,
+    pub error: Option<String>,
+    pub containers: Vec<Container>,
+    pub images: Vec<ContainerImage>,
+}

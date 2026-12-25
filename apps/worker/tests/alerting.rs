@@ -291,6 +291,50 @@ async fn failed_service_until_it_runs_again(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn containers_with_a_problem_raise_and_recover(pool: PgPool) {
+    let web = host(&pool, "web01").await;
+    let set = |sql: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(sql)
+                .bind(web)
+                .execute(&pool)
+                .await
+                .expect("containers");
+        }
+    };
+    set(
+        "INSERT INTO host_containers (agent_id, container_id, name, image, image_id, state, health) \
+         VALUES ($1, 'a', 'shop', 'shop:1', 'x', 'running', 'unhealthy'), \
+           ($1, 'b', 'loop', 'loop:1', 'x', 'restarting', NULL), \
+           ($1, 'c', 'ok', 'ok:1', 'x', 'running', 'healthy'), \
+           ($1, 'd', 'plain', 'plain:1', 'x', 'running', NULL), \
+           ($1, 'e', 'old', 'old:1', 'x', 'exited', 'unhealthy')",
+    )
+    .await;
+    let run = || scan(&pool, 0.5, &[]);
+    assert_eq!(run().await.expect("scan").raised, 2);
+    assert_eq!(run().await.expect("scan"), Default::default());
+    // Created again under the same name and still failing: the same alert.
+    set("UPDATE host_containers SET container_id = 'a2' WHERE agent_id = $1 AND name = 'shop'")
+        .await;
+    assert_eq!(run().await.expect("scan"), Default::default());
+    set("UPDATE host_containers SET health = 'healthy' WHERE agent_id = $1 AND name = 'shop'")
+        .await;
+    set("DELETE FROM host_containers WHERE agent_id = $1 AND name = 'loop'").await;
+    assert_eq!(run().await.expect("scan").resolved, 2);
+    let ev = events(&pool, "host.container_unhealthy").await;
+    assert!(
+        ev.iter()
+            .any(|e| e.title == "web01: container shop fails its health check")
+    );
+    assert!(
+        ev.iter()
+            .any(|e| e.title == "web01: container loop keeps restarting")
+    );
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
 async fn end_of_life_is_raised_per_item_until_upgraded(pool: PgPool) {
     use invoker_database::repo::agents::{self, HostFilter};
     let web = host(&pool, "web01").await;

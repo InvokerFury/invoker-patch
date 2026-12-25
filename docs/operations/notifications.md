@@ -172,6 +172,7 @@ send_timeout_secs = 30
 | `host.reboot_required` | A host reports a pending reboot | medium | Problem |
 | `host.end_of_life` | The OS release or an installed module stream is past the end of vendor support; one alert per item | high | Problem |
 | `host.service_failed` | A systemd service is in the `failed` state; one alert per service | high | Problem |
+| `host.container_unhealthy` | A Docker container fails its health check or keeps restarting; one alert per container | high | Problem |
 | `vulnerability.new` | New findings on a host (since the last scan) | highest among them | Fact |
 | `vulnerability.fix_available` | A fix became available for open findings | highest among them | Fact |
 | `vulnerability.remediated` | Findings confirmed fixed by a new assessment | highest among them | Fact |

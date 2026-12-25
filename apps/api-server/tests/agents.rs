@@ -5,6 +5,9 @@ mod common;
 
 use axum::http::StatusCode;
 use common::*;
+use invoker_agent_protocol::docker::{
+    Container, ContainerHealth, ContainerImage, ContainerState, DockerReport,
+};
 use invoker_agent_protocol::{
     AdvisoryRef, AvailableUpdate, EnrollResponse, Service, ServiceState, UpdateStatus, paths,
 };
@@ -198,6 +201,97 @@ async fn enrollment_heartbeat_inventory_and_revocation(pool: PgPool) {
         let (_, host) = h.admin("GET", &host_uri, None).await;
         assert_eq!(host["services_to_restart"], count);
     }
+
+    // Docker, stored next to the services.
+    let uri = format!("/api/v1/hosts/{id}/docker");
+    let send = async |d: Option<DockerReport>| -> Value {
+        let mut r = r2.clone();
+        r.docker = d;
+        agent_post(&c, port, paths::INVENTORY, &r, &nonce())
+            .await
+            .expect("inv")
+            .error_for_status()
+            .expect("accepted");
+        h.admin("GET", &uri, None).await.1
+    };
+    assert!(send(None).await["reported_at"].is_null());
+    let container = |name: &str, state, health| Container {
+        id: name.repeat(8),
+        name: name.into(),
+        image: "shop:1".into(),
+        image_id: "sha256:01".into(),
+        state,
+        health,
+        project: None,
+        ports: vec!["0.0.0.0:80->80/tcp".into(), "[::]:80->80/tcp".into()],
+        created_at: 1_766_600_000,
+    };
+    let mut d = DockerReport {
+        version: "29.1.3".into(),
+        error: None,
+        containers: vec![
+            container("api", ContainerState::Running, None),
+            container(
+                "web",
+                ContainerState::Running,
+                Some(ContainerHealth::Healthy),
+            ),
+        ],
+        images: vec![ContainerImage {
+            id: "sha256:01".into(),
+            tags: vec!["shop:1".into(), "shop:latest".into()],
+            size_bytes: 5_000_000_000,
+            created_at: -62_135_596_800,
+        }],
+    };
+    let first = send(Some(d.clone())).await;
+    assert_eq!(first["images"][0]["containers"], 2);
+    assert_eq!(first["images"][0]["tags"], json!(["shop:1", "shop:latest"]));
+    assert!(first["images"][0]["created_at"].is_null(), "year 1");
+    assert_eq!(
+        first["containers"][0]["ports"].as_array().map(Vec::len),
+        Some(2)
+    );
+    d.containers[1].health = Some(ContainerHealth::Unhealthy);
+    let second = send(Some(d.clone())).await;
+    assert_eq!(second["containers"][0]["name"], "web", "problems first");
+    assert_eq!(second["containers"][0]["problem"], true);
+    assert_ne!(
+        second["containers"][0]["since"],
+        first["containers"][1]["since"]
+    );
+    assert_eq!(
+        second["containers"][1]["since"],
+        first["containers"][0]["since"]
+    );
+    for (query, total) in [
+        ("", 2),
+        ("?status=problem", 1),
+        ("?status=stopped", 0),
+        ("?search=SHOP&status=running", 2),
+        ("?search=nothing", 0),
+    ] {
+        let (_, l) = h
+            .admin("GET", &format!("/api/v1/containers{query}"), None)
+            .await;
+        assert_eq!(l["total"], total, "{query}");
+    }
+    let (s, _) = h.admin("GET", "/api/v1/containers?status=x", None).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    // Docker that does not answer says nothing about its containers.
+    let failed = send(Some(DockerReport {
+        error: Some("no answer".into()),
+        ..DockerReport::default()
+    }))
+    .await;
+    assert_eq!(failed["error"], "no answer");
+    assert_eq!(failed["containers"], second["containers"]);
+    // Docker was removed.
+    let gone = send(None).await;
+    assert_eq!(
+        gone,
+        json!({"reported_at": null, "version": null, "error": null, "containers": [], "images": []})
+    );
 
     // Available updates: one security update with an advisory, one bugfix.
     let mut r3 = r2.clone();

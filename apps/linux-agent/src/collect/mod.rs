@@ -2,10 +2,12 @@
 //!
 //! Collectors read procfs, os-release and repository files directly and run
 //! only the read-only package query tools (`rpm -qa`, `dpkg-query -W`,
-//! `needs-restarting -r`, `systemctl list-units`) with fixed arguments. [`stale`] starts
+//! `needs-restarting -r`, `systemctl list-units`) with fixed arguments. [`docker`]
+//! asks the local Docker engine. [`stale`] starts
 //! this binary again through `systemd-run`.
 
 pub mod deb;
+pub mod docker;
 pub mod os;
 pub mod repos;
 pub mod rpm;
@@ -24,6 +26,9 @@ use invoker_package_inventory::{Package, PackageFormat};
 use sha2::{Digest, Sha256};
 
 use crate::exec;
+
+/// Docker answers from memory; one that hangs must not hold up the inventory.
+pub const DOCKER_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Facts that are cheap to read on every heartbeat.
 pub struct LiveFacts {
@@ -102,6 +107,7 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
         updates: detected.updates,
         update_status: Some(detected.status),
         services,
+        docker: docker::report(timeout.min(DOCKER_TIMEOUT)).await,
     };
     report
         .validate()

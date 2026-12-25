@@ -78,6 +78,9 @@ fn path(name: &str) -> &'static str {
             "M12 21c-3.9 0-6.5-2.5-6.5-6 0-2.6 1.5-4.3 3-6 .3 1.5 1 2.3 2 2.8C10.3 8 11.5 5 14 3c0 3 4.5 6 4.5 12 0 3.5-2.6 6-6.5 6z"
         }
         "calendar" => "M4 6h16v14H4zM4 10.5h16M8 3.5V8M16 3.5V8",
+        "container" => {
+            "M12 2.8l8.5 4.6v9.2L12 21.2l-8.5-4.6V7.4zM3.5 7.4l8.5 4.7 8.5-4.7M12 12.1v9.1"
+        }
         "layers" => "M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 16.5l9 5 9-5",
         "columns" => "M4 4h16v16H4zM12 4v16",
         "mail" => "M3.5 5.5h17v13h-17zM3.5 7l8.5 6 8.5-6",
@@ -101,7 +104,6 @@ pub fn Icon(
     }
 }
 
-/// Product mark: a shield holding an upward patch arrow.
 /// The organization's logo, or the product's mark when there is none.
 #[component]
 pub fn BrandMark() -> impl IntoView {
@@ -115,6 +117,7 @@ pub fn BrandMark() -> impl IntoView {
     }
 }
 
+/// Product mark: a shield holding an upward patch arrow.
 #[component]
 fn ProductMark() -> impl IntoView {
     view! {

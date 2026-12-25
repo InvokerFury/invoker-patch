@@ -6,6 +6,7 @@ pub mod branding;
 pub mod channels;
 pub mod compliance;
 pub mod cves;
+pub mod docker;
 pub mod enrollment_tokens;
 pub mod fleet;
 pub mod groups;

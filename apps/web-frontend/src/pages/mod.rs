@@ -3,6 +3,7 @@ pub mod agent_updates;
 pub mod audit;
 pub mod compliance;
 pub mod dashboard;
+pub mod docker;
 pub mod enrollment;
 pub mod hosts;
 pub mod integrations;

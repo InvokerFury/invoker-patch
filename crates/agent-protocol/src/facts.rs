@@ -265,6 +265,10 @@ pub struct InventoryReport {
     /// `inventory_hash`: services change without any package changing.
     #[serde(default)]
     pub services: Option<Vec<Service>>,
+    /// `None` from older agents and on hosts without Docker. Not part of
+    /// `inventory_hash` either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker: Option<crate::docker::DockerReport>,
 }
 
 impl InventoryReport {
@@ -372,6 +376,9 @@ impl InventoryReport {
                 }
             }
         }
+        if let Some(d) = &self.docker {
+            d.validate()?;
+        }
         for r in &self.repositories {
             check_text("repositories.id", &r.id, 256)?;
             check_text("repositories.name", &r.name, 512)?;
@@ -446,6 +453,7 @@ mod tests {
             }],
             inventory_hash: "a".repeat(64),
             services: None,
+            docker: None,
             updates: vec![AvailableUpdate {
                 name: "bash".into(),
                 arch: "x86_64".into(),

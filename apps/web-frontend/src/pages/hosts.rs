@@ -36,7 +36,7 @@ fn opt(s: &Option<String>) -> String {
     s.clone().unwrap_or_else(|| "—".into())
 }
 
-fn bytes(n: u64) -> String {
+pub(crate) fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut v = n as f64;
     let mut u = 0;
@@ -463,6 +463,7 @@ pub fn HostDetailPage() -> impl IntoView {
             ("history", "Package history".to_owned()),
             ("repositories", "Repositories".to_owned()),
             ("services", "Services".to_owned()),
+            ("docker", "Docker".to_owned()),
             ("system", "System".to_owned()),
             ("monitoring", "Monitoring & security".to_owned()),
         ]);
@@ -509,6 +510,7 @@ pub fn HostDetailPage() -> impl IntoView {
                 "history" => view! { <ChangesTab id=id/> }.into_any(),
                 "repositories" => view! { <ReposTab id=id detail=detail/> }.into_any(),
                 "services" => view! { <ServicesTab id=id/> }.into_any(),
+                "docker" => view! { <crate::pages::docker::DockerTab id=id/> }.into_any(),
                 "system" => view! { <FactsTab detail=detail/> }.into_any(),
                 "monitoring" => view! { <ExternalTab id=id/> }.into_any(),
                 _ => view! { <OverviewTab detail=detail tab=tab/> }.into_any(),

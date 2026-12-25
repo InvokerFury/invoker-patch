@@ -126,6 +126,7 @@ pub async fn apply_report(
     if let Some(services) = &report.services {
         replace_services(tx, agent_id, services).await?;
     }
+    super::docker::replace(tx, agent_id, report.docker.as_ref()).await?;
 
     if prev_hash.as_deref() == Some(report.inventory_hash.as_str()) {
         return Ok(IngestOutcome {

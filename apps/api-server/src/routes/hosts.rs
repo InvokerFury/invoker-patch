@@ -5,7 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use invoker_audit::AuditEvent;
 use invoker_auth::token::{self, TokenKind};
-use invoker_database::repo::{agents, enrollment_tokens, inventory};
+use invoker_database::repo::{agents, docker, enrollment_tokens, inventory};
 use invoker_database::{Page, PageRequest};
 use invoker_rbac::Permission;
 use serde::{Deserialize, Serialize};
@@ -164,6 +164,18 @@ pub async fn repositories(
 ) -> ApiResult<Json<Vec<inventory::HostRepository>>> {
     principal.require_host(Permission::InventoryRead, id)?;
     Ok(Json(inventory::list_repositories(&state.pool, id).await?))
+}
+
+/// Docker containers and images of a host.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/docker", tag = "hosts",
+    responses((status = 200, body = docker::HostDocker), (status = 404)))]
+pub async fn docker(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<docker::HostDocker>> {
+    principal.require_host(Permission::InventoryRead, id)?;
+    Ok(Json(docker::host(&state.pool, id).await?))
 }
 
 /// Running and failed systemd services of a host.

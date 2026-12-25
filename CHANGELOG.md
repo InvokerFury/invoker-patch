@@ -5,6 +5,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- Docker monitoring: containers and images of every host, read-only, with an alert when a
+  container fails its health check or keeps restarting. Needs the new agent.
 - Branding: the name and logo of your organization in the menu, on the login page and on PDF
   reports (*Settings > Branding*).
 - Access per host group: limit a user to the hosts of some groups (*Users > Host access*).

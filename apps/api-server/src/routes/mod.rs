@@ -137,6 +137,7 @@ pub fn api_v1() -> Router<AppState> {
         .route("/packages", get(fleet::packages))
         .route("/packages/hosts", get(fleet::package_hosts))
         .route("/repositories", get(fleet::repositories))
+        .route("/containers", get(fleet::containers))
         .route("/reports/{kind}", get(reports::export))
         .route(
             "/report-schedules",
@@ -160,6 +161,7 @@ pub fn api_v1() -> Router<AppState> {
         .route("/hosts/{id}/package-changes", get(hosts::package_changes))
         .route("/hosts/{id}/repositories", get(hosts::repositories))
         .route("/hosts/{id}/services", get(hosts::services))
+        .route("/hosts/{id}/docker", get(hosts::docker))
         .route("/hosts/{id}/revoke", post(hosts::revoke))
         .route(
             "/enrollment-tokens",
