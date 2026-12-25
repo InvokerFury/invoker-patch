@@ -12,7 +12,7 @@ If hosts reach the server directly, they need only the last one, or an internal 
 
 ## Server and worker
 
-*Settings > Outbound proxy* needs `settings.write`. The change applies at once in the API and within 15 seconds in the worker, without a restart.
+*Settings > Outbound proxy* needs `settings.write`. The change applies to new connections, at once in the API and within 15 seconds in the worker, without a restart. A feed download that is already running finishes on its open connection.
 
 - **Address**: `http://proxy.example.com:3128`. `https://` also works when the proxy has a publicly trusted certificate. SOCKS is not supported.
 - **User and password** are optional (Basic authentication). The password is encrypted like other credentials, never shown again, and needed again when the address or the user changes.
@@ -42,6 +42,8 @@ Leave out what you do not need. An empty value (`--proxy ""`) removes a setting.
 
 - The agent's connection stays mutual TLS from end to end. The proxy must allow `CONNECT` to port 8443 and must not open the connection.
 - The package manager gets the proxy through its environment. A proxy in `dnf.conf`, a repository file or apt's configuration wins. It applies only when the agent runs the package manager, not to your own `dnf` or `apt` commands.
+- `--no-proxy` takes names and addresses. Networks such as `10.0.0.0/8` count for the connection to the server, but older versions of dnf and apt ignore them: add the name of your mirror.
+- The script checks the new configuration before it replaces anything. `invoker-agent check-config` does the same after a change by hand.
 - The settings are only on the host. The server cannot see or change them, so nobody can redirect a host's packages from the dashboard.
 
 `invoker-agent status` shows the proxy in use.

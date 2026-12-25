@@ -70,11 +70,18 @@ async fn main() -> anyhow::Result<()> {
     } else if invoker_database::pending_migrations(&pool).await? > 0 {
         bail!("the database is not up to date; start the API server or run `invoker-api migrate`");
     }
-    // Notification, integration and proxy credentials are sealed with the master key.
-    let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
-        .await
-        .context("loading the secrets master key")?;
-    tracing::info!(%source, key_id = secrets.key_id(), "secrets master key loaded");
+    // Notification, integration and proxy credentials are sealed with the
+    // master key. A command that runs once needs it only for the proxy.
+    let secrets =
+        if matches!(command, Command::Run) || invoker_worker::proxy::needs_key(&pool).await? {
+            let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
+                .await
+                .context("loading the secrets master key")?;
+            tracing::info!(%source, key_id = secrets.key_id(), "secrets master key loaded");
+            secrets
+        } else {
+            invoker_secrets::SecretBox::disabled()
+        };
     let secrets = std::sync::Arc::new(secrets);
     invoker_worker::proxy::refresh(&pool, &secrets)
         .await

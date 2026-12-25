@@ -117,7 +117,7 @@ pub async fn rotate_secrets(
             n += 1;
         }
     }
-    let sealed = proxy::get(&mut *tx).await?.and_then(|p| p.password);
+    let sealed = proxy::lock(&mut *tx).await?.and_then(|p| p.password);
     if let Some(sealed) = sealed.filter(|s| secrets.needs_rotation(s)) {
         let resealed = secrets
             .open(proxy::SEAL_CONTEXT, &sealed)

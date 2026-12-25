@@ -113,7 +113,7 @@ pub async fn set(
 ) -> ApiResult<Json<ProxyView>> {
     principal.require(Permission::SettingsWrite)?;
     let mut tx = state.pool.begin().await?;
-    let current = proxy::get(&mut *tx).await?;
+    let current = proxy::lock(&mut *tx).await?;
     let new = match text(body.url) {
         None => None,
         Some(url) => {

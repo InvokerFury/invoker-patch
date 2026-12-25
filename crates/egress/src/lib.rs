@@ -113,8 +113,10 @@ impl Proxy {
     pub fn new(url: &str, login: Option<(&str, &str)>, direct: &[String]) -> Result<Self, String> {
         let mut url = parse_url(url)?;
         if let Some((user, password)) = login {
-            url.set_username(user)
-                .and_then(|()| url.set_password(Some(password)))
+            // The rest is encoded by the URL, but not what looks encoded already.
+            let raw = |s: &str| s.replace('%', "%25");
+            url.set_username(&raw(user))
+                .and_then(|()| url.set_password(Some(&raw(password))))
                 .map_err(|()| "the proxy address cannot hold a login".to_owned())?;
         }
         if direct.len() > MAX_DIRECT {
@@ -143,7 +145,18 @@ impl Proxy {
             } else {
                 format!("http://{v}")
             };
-            parse_url(&v).ok()
+            let parsed = Url::parse(&v).ok().and_then(|mut u| {
+                // Ignored, as other programs do.
+                u.set_path("");
+                u.set_query(None);
+                parse_url(u.as_str()).ok()
+            });
+            if parsed.is_none() {
+                tracing::warn!(
+                    "{name} or ALL_PROXY is set but is not a proxy address that can be used"
+                );
+            }
+            parsed
         };
         Self {
             http: url("HTTP_PROXY"),
@@ -280,7 +293,7 @@ mod tests {
     #[test]
     fn the_environment_still_counts() {
         let p = Proxy::from_env(|k| match k {
-            "https_proxy" => Some("proxy:3128".into()),
+            "https_proxy" => Some("proxy:3128/path".into()),
             "NO_PROXY" => Some("localhost, .corp.example,".into()),
             _ => None,
         });
@@ -316,15 +329,15 @@ mod tests {
             .expect("client");
         let (at, seen) =
             fake_proxy("HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
-        let p = Proxy::new(&at, Some(("svc", "p@ss:w/rd%")), &[]).expect("proxy");
+        let p = Proxy::new(&at, Some(("svc", "p@ss:w/%41")), &[]).expect("proxy");
         assert!(set(Some(p.clone())));
         assert!(!set(Some(p)));
         let r = client.get("http://feed.invalid/a").send().await;
         assert_eq!(r.expect("answer").status(), 200);
         let seen = seen.await.expect("seen").to_lowercase();
         assert!(seen.starts_with("get http://feed.invalid/a"), "{seen}");
-        // svc:p@ss:w/rd%
-        let login = "proxy-authorization: basic c3ZjOnBAc3M6dy9yZCU=".to_lowercase();
+        // svc:p@ss:w/%41
+        let login = "proxy-authorization: basic c3ZjOnBAc3M6dy8lNDE=".to_lowercase();
         assert!(seen.contains(&login), "{seen}");
 
         // The same client, after a change: HTTPS is tunnelled, never sent open.

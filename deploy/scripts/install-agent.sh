@@ -83,37 +83,49 @@ case "$NO_PROXY_LIST" in keep) ;; *)
     printf '%s' "$NO_PROXY_LIST" | grep -Eq '^[][A-Za-z0-9.,:/_*-]*$' || { echo "--no-proxy is a list of names and addresses with commas" >&2; exit 2; } ;;
 esac
 
-# set_key NAME VALUE: replace, add or (with an empty value) remove a line.
+SRC_DIR=$(dirname "$0")
+install -d -m 0755 /etc/invoker-agent
+TOML=/etc/invoker-agent/agent.toml
+[ -f "$TOML" ] || install -m 0644 "$SRC_DIR/../agent/agent.example.toml" "$TOML"
+
+# Changes go into a copy, which must be valid before anything is replaced.
+NEW=$(mktemp "$TOML.XXXXXX")
+trap 'rm -f "$NEW"' EXIT
+cat "$TOML" > "$NEW"
+[ -z "$(tail -c1 "$NEW")" ] || echo >> "$NEW"
+
+# set_key NAME VALUE: replace, add or (with an empty value) remove a setting,
+# also a list over several lines.
 set_key() {
-    sed -i "/^$1 *=/d" /etc/invoker-agent/agent.toml
-    [ -z "$2" ] || printf '%s = %s\n' "$1" "$2" >> /etc/invoker-agent/agent.toml
+    awk -v key="$1" '
+        skip { if ($0 ~ /\]/) skip = 0; next }
+        $0 ~ "^[ \t]*" key "[ \t]*=" { if ($0 ~ /=[ \t]*\[/ && $0 !~ /\]/) skip = 1; next }
+        { print }' "$NEW" > "$NEW.2"
+    cat "$NEW.2" > "$NEW"
+    rm -f "$NEW.2"
+    [ -z "$2" ] || printf '%s = %s\n' "$1" "$2" >> "$NEW"
 }
 
-SRC_DIR=$(dirname "$0")
-install -m 0755 "$BINARY" /usr/local/bin/invoker-agent
-install -d -m 0755 /etc/invoker-agent
-[ -f /etc/invoker-agent/agent.toml ] || install -m 0644 "$SRC_DIR/../agent/agent.example.toml" /etc/invoker-agent/agent.toml
-install -m 0644 "$SRC_DIR/../systemd/invoker-agent.service" /etc/systemd/system/invoker-agent.service
-install -m 0644 "$SRC_DIR/../systemd/invoker-agent-exec@.service" /etc/systemd/system/invoker-agent-exec@.service
-install -m 0644 "$SRC_DIR/../systemd/invoker-agent-rollback.service" /etc/systemd/system/invoker-agent-rollback.service
 if [ -n "$RELEASE_KEYS" ]; then
     list=""
     for k in $RELEASE_KEYS; do list="$list${list:+, }\"$k\""; done
-    if grep -q '^release_keys' /etc/invoker-agent/agent.toml; then
-        sed -i "s|^release_keys.*|release_keys = [$list]|" /etc/invoker-agent/agent.toml
-    else
-        printf 'release_keys = [%s]\n' "$list" >> /etc/invoker-agent/agent.toml
-    fi
+    set_key release_keys "[$list]"
 fi
-
-# The addresses may hold a password. Only root reads this file.
-[ "$PROXY$PACKAGE_PROXY" = keepkeep ] || chmod 0600 /etc/invoker-agent/agent.toml
 [ "$PROXY" = keep ] || set_key proxy "${PROXY:+\"$PROXY\"}"
 [ "$PACKAGE_PROXY" = keep ] || set_key package_proxy "${PACKAGE_PROXY:+\"$PACKAGE_PROXY\"}"
 if [ "$NO_PROXY_LIST" != keep ]; then
     list=$(printf '%s' "$NO_PROXY_LIST" | tr ',' '\n' | sed '/^$/d; s/.*/"&"/' | paste -sd, -)
     set_key no_proxy "${list:+[$list]}"
 fi
+"$BINARY" --config "$NEW" check-config || { echo "nothing was changed" >&2; exit 2; }
+# The proxy addresses may hold a password: then only root reads the file.
+if [ "$PROXY$PACKAGE_PROXY" = keepkeep ]; then chmod --reference="$TOML" "$NEW"; else chmod 0600 "$NEW"; fi
+mv -f "$NEW" "$TOML"
+
+install -m 0755 "$BINARY" /usr/local/bin/invoker-agent
+install -m 0644 "$SRC_DIR/../systemd/invoker-agent.service" /etc/systemd/system/invoker-agent.service
+install -m 0644 "$SRC_DIR/../systemd/invoker-agent-exec@.service" /etc/systemd/system/invoker-agent-exec@.service
+install -m 0644 "$SRC_DIR/../systemd/invoker-agent-rollback.service" /etc/systemd/system/invoker-agent-rollback.service
 
 if [ -n "$UPGRADE" ]; then
     systemctl daemon-reload

@@ -56,8 +56,24 @@ impl AgentConfigFile {
         Ok(vec![
             ("http_proxy", url.trim().to_owned()),
             ("https_proxy", url.trim().to_owned()),
-            ("no_proxy", self.no_proxy.join(",")),
+            ("no_proxy", {
+                // libcurl and apt know `.example.com`, not `*.example.com`.
+                let list = self.no_proxy.iter().map(|d| match d.trim() {
+                    "*" => "*",
+                    d => d.strip_prefix('*').unwrap_or(d),
+                });
+                list.collect::<Vec<_>>().join(",")
+            }),
         ])
+    }
+
+    /// Networks in `no_proxy`, which old versions of libcurl and apt ignore.
+    pub fn networks_for_packages(&self) -> impl Iterator<Item = &str> {
+        let list = self.package_proxy.as_ref().map(|_| self.no_proxy.iter());
+        list.into_iter()
+            .flatten()
+            .map(String::as_str)
+            .filter(|d| d.contains('/'))
     }
 
     fn check(&self, key: &str, url: Option<&str>) -> anyhow::Result<Option<invoker_egress::Proxy>> {
@@ -86,7 +102,7 @@ mod tests {
             r#"
             proxy = "http://proxy:3128"
             package_proxy = "http://u:hunter2@proxy:3128"
-            no_proxy = ["localhost", "10.0.0.0/8"]
+            no_proxy = ["localhost", "10.0.0.0/8", "*.lan"]
             "#,
         )
         .expect("config");
@@ -97,8 +113,12 @@ mod tests {
             [
                 ("http_proxy", "http://u:hunter2@proxy:3128".to_owned()),
                 ("https_proxy", "http://u:hunter2@proxy:3128".to_owned()),
-                ("no_proxy", "localhost,10.0.0.0/8".to_owned()),
+                ("no_proxy", "localhost,10.0.0.0/8,.lan".to_owned()),
             ]
+        );
+        assert_eq!(
+            cfg.networks_for_packages().collect::<Vec<_>>(),
+            ["10.0.0.0/8"]
         );
         let none = AgentConfigFile::default();
         assert!(none.server_proxy().expect("valid").is_none());

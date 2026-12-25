@@ -105,6 +105,8 @@ impl Provider {
             .timeout(TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .proxy(invoker_egress::proxy())
+            // An open connection keeps its way out: a new one each time.
+            .pool_max_idle_per_host(0)
             .tls_backend_rustls();
         if let Some(path) = &cfg.ca_file {
             let pem = std::fs::read(path)

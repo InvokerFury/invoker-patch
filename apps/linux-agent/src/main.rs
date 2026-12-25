@@ -66,6 +66,8 @@ enum Command {
     Collect,
     /// Show enrollment state.
     Status,
+    /// Check the configuration file and exit.
+    CheckConfig,
     /// Simulate updates on this host and print the plan as JSON. Changes no
     /// packages (APT and DNF may refresh their metadata caches).
     Plan {
@@ -187,6 +189,16 @@ fn main() -> anyhow::Result<()> {
         let cfg = config::AgentConfigFile::load(&cli.config)?;
         exec::set_package_env(cfg.package_env()?);
         match cli.command {
+            Command::CheckConfig => {
+                cfg.server_proxy()?;
+                for net in cfg.networks_for_packages() {
+                    eprintln!(
+                        "note: dnf and apt may not understand {net} in no_proxy; add the mirror's name or address"
+                    );
+                }
+                println!("configuration OK");
+                Ok(())
+            }
             Command::Collect => {
                 let report = collect::inventory_report(cfg.command_timeout()).await?;
                 println!("{}", serde_json::to_string_pretty(&report)?);

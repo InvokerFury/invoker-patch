@@ -14,7 +14,9 @@ command_timeout_secs = 300
 # dnf.conf or in apt's configuration wins.
 # package_proxy = "http://proxy.example.com:3128"
 
-# Reached without either proxy: names (with everything below them), addresses.
+# Reached without either proxy: names (with everything below them) and
+# addresses. Networks such as 10.0.0.0/8 count for the server connection only:
+# dnf and apt may ignore them.
 # no_proxy = ["localhost", "mirror.example.com"]
 
 # Self-update. Public Ed25519 keys (base64) allowed to sign agent releases,

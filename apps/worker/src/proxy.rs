@@ -9,6 +9,13 @@ use tokio::sync::watch;
 
 const TICK: Duration = Duration::from_secs(15);
 
+/// Whether a stored password must be decrypted.
+pub async fn needs_key(pool: &PgPool) -> invoker_database::DbResult<bool> {
+    Ok(proxy::get(pool)
+        .await?
+        .is_some_and(|p| p.password.is_some()))
+}
+
 pub async fn refresh(pool: &PgPool, secrets: &SecretBox) -> invoker_database::DbResult<()> {
     proxy::apply(pool, |sealed| {
         secrets

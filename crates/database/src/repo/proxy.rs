@@ -24,6 +24,15 @@ pub async fn get<'e>(ex: impl PgExecutor<'e>) -> DbResult<Option<Stored>> {
     )
 }
 
+/// Like [`get`], and nobody else changes it until the transaction ends.
+pub async fn lock<'e>(ex: impl PgExecutor<'e>) -> DbResult<Option<Stored>> {
+    Ok(
+        sqlx::query_as("SELECT url, username, password, direct FROM outbound_proxy FOR UPDATE")
+            .fetch_optional(ex)
+            .await?,
+    )
+}
+
 pub async fn set<'e>(ex: impl PgExecutor<'e>, p: Option<&Stored>) -> DbResult<()> {
     let Some(p) = p else {
         sqlx::query("DELETE FROM outbound_proxy")

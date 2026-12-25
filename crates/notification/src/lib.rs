@@ -336,6 +336,8 @@ impl Sender {
             // A redirect would take the credential to another address.
             .redirect(reqwest::redirect::Policy::none())
             .proxy(invoker_egress::proxy())
+            // An open connection keeps its way out: a new one each time.
+            .pool_max_idle_per_host(0)
             .tls_backend_rustls()
             .build()
             .map_err(|e| e.to_string())?;
