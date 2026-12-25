@@ -36,6 +36,8 @@ Docker monitoring, CIS benchmark scans and your own branding. Seven database mig
 - Changing the server of an email channel could send its stored password to the new server.
 
 ### Fixed
+- A patch job that updates systemd or core libraries could be reported as failed while it
+  was still running, because `systemctl` gave no answer for a moment. Needs the new agent.
 - A mail server that stops answering no longer blocks email until the worker restarts.
 - With Docker Compose the worker used the database while the server was still creating the
   tables, which could make a first installation or an upgrade fail with a deadlock. The
