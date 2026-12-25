@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
+Notifications to chat tools, reports by email, planned patching, access per host group,
+Docker monitoring, CIS benchmark scans and your own branding. Seven database migrations.
+
 ### Added
 - CIS benchmark scans with OpenSCAP: Level 1 and Level 2 Server, on request or on a
   schedule, with score, failed rules, course over time and a report. A scan never changes
@@ -23,8 +28,17 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ### Changed
 - Channel sends no longer follow HTTP redirects.
+- A stored channel credential must be entered again when the server of the channel changes.
+
+### Security
+- The password or two-factor login of a disabled user can only be reset by someone who holds
+  the permissions of that user's roles, as for active users.
+- Changing the server of an email channel could send its stored password to the new server.
 
 ### Fixed
+- A patch job that updates systemd or core libraries could be reported as failed while it
+  was still running, because `systemctl` gave no answer for a moment. Needs the new agent.
+- A mail server that stops answering no longer blocks email until the worker restarts.
 - With Docker Compose the worker used the database while the server was still creating the
   tables, which could make a first installation or an upgrade fail with a deadlock. The
   worker now waits for the server.

@@ -27,7 +27,7 @@ On the machine that holds the release key:
 ```sh
 invoker-api agent-release keygen --out release.key     # once; prints the public key
 invoker-api agent-release sign --key release.key \
-    --binary ./invoker-agent --version 0.4.0 --out release.json
+    --binary ./invoker-agent --version 0.5.0 --out release.json
 curl -H "Authorization: Bearer $INVOKER_API_TOKEN" -H 'Content-Type: application/json' \
     --data-binary @release.json https://patch.example.com/api/v1/agent-releases
 ```
