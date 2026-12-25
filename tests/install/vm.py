@@ -93,6 +93,34 @@ new_kernel = vm("uname -r")
 print(f"    kernel {old_kernel} -> {new_kernel}")
 assert new_kernel != old_kernel
 
+step("CIS benchmark scan")
+vm("dnf -y -q install openscap-scanner scap-security-guide && systemctl restart invoker-agent")
+bench = f"/hosts/{h['id']}/benchmark"
+
+
+def ready():
+    b = admin("GET", bench)
+    return b["ready"], b
+
+
+def scanned():
+    s = admin("GET", bench)["scans"][0]
+    assert s["status"] != "failed", s
+    return s["status"] == "completed", s
+
+
+print("    content:", wait("the host can be scanned", ready, 180)["content"])
+asked = admin("POST", "/benchmarks/scans", {"profile": "cis_level1_server"})
+assert asked["queued"] == 1, asked
+s = wait("the scan has a result", scanned, 1500)
+print(f"    {s['benchmark']}: score {s['score']:.1f}, {s['passed']} passed, {s['failed']} failed")
+assert s["passed"] > 50 and s["failed"] > 5, s
+# The scan must see the mounts of the host, not of a systemd sandbox.
+rules = {r["rule_id"]: r["result"] for r in admin("GET", bench)["rules"]}
+tmp_mounted = vm("findmnt -n /tmp >/dev/null && echo yes || echo no") == "yes"
+assert (rules["partition_for_tmp"] == "pass") == tmp_mounted, (rules["partition_for_tmp"], tmp_mounted)
+assert vm("ls -A /var/lib/invoker-agent | grep -c scan || true") == "0"
+
 step("health after the reboot")
 print("   ", vm("getenforce"), vm("firewall-cmd --list-ports"))
 assert vm("getenforce") == "Enforcing"

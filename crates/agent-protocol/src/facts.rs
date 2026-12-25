@@ -269,6 +269,10 @@ pub struct InventoryReport {
     /// `inventory_hash` either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker: Option<crate::docker::DockerReport>,
+    /// `None` from older agents, which cannot run a scan. Not part of
+    /// `inventory_hash` either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scanner: Option<crate::benchmark::ScannerStatus>,
 }
 
 impl InventoryReport {
@@ -379,6 +383,9 @@ impl InventoryReport {
         if let Some(d) = &self.docker {
             d.validate()?;
         }
+        if let Some(s) = &self.scanner {
+            s.validate()?;
+        }
         for r in &self.repositories {
             check_text("repositories.id", &r.id, 256)?;
             check_text("repositories.name", &r.name, 512)?;
@@ -454,6 +461,7 @@ mod tests {
             inventory_hash: "a".repeat(64),
             services: None,
             docker: None,
+            scanner: None,
             updates: vec![AvailableUpdate {
                 name: "bash".into(),
                 arch: "x86_64".into(),

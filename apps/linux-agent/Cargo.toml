@@ -24,6 +24,7 @@ flate2.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 if-addrs = "0.16"
+quick-xml.workspace = true
 reqwest.workspace = true
 rustix = { version = "1", features = ["fs"] }
 rustls.workspace = true

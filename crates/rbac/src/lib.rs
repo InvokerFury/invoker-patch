@@ -64,6 +64,7 @@ permissions! {
     CvesSync => "cves.sync", "Trigger CVE source synchronization";
     VulnerabilitiesRead => "vulnerabilities.read", "View vulnerability assessments";
     VulnerabilitiesTriage => "vulnerabilities.triage", "Accept risk or change triage status";
+    BenchmarksScan => "benchmarks.scan", "Start CIS benchmark scans and set their schedule";
     PatchesRead => "patches.read", "View patch jobs and history";
     PatchesPlan => "patches.plan", "Create patch plans and dry-runs";
     PatchesApprove => "patches.approve", "Approve patch jobs";
@@ -123,6 +124,7 @@ impl BuiltinRole {
                 CvesSync,
                 VulnerabilitiesRead,
                 VulnerabilitiesTriage,
+                BenchmarksScan,
                 PatchesRead,
                 PatchesPlan,
                 NotificationsRead,
@@ -133,6 +135,7 @@ impl BuiltinRole {
                 InventoryRead,
                 CvesRead,
                 VulnerabilitiesRead,
+                BenchmarksScan,
                 PatchesRead,
                 PatchesPlan,
                 PatchesExecute,

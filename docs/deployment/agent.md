@@ -37,6 +37,8 @@ DNF is preferred over YUM where both exist. The distribution is read from
   The agent only makes three fixed read requests to the local engine. It
   leaves out environment variables, commands, mounts and other labels,
   because they often hold credentials.
+- Whether OpenSCAP and its content are installed, for
+  [CIS benchmark scans](../operations/benchmarks.md).
 - Configured repositories from `/etc/yum.repos.d/*.repo`,
   `/etc/apt/sources.list`, `sources.list.d/*.list` and deb822 `*.sources`.
   Credentials and query strings are removed from URLs before sending.

@@ -6,6 +6,7 @@
 //! apply, refresh metadata, authorized reboot); there is no command or shell
 //! operation (ADR-0004).
 
+mod benchmark;
 mod client;
 mod collect;
 mod config;
@@ -76,6 +77,14 @@ enum Command {
         /// Write the result to this file instead of the standard output.
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Check this host against a CIS profile and write the result as JSON.
+    /// Started by a signed job in a transient unit; changes nothing.
+    #[command(hide = true)]
+    BenchmarkScan {
+        profile: String,
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Restore the previous agent binary after a failed self-update. Run by
     /// `invoker-agent-rollback.service`; does nothing when no update is
@@ -154,6 +163,9 @@ fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    if let Command::BenchmarkScan { profile, out } = &cli.command {
+        return benchmark::scan_to_file(profile, out);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
@@ -211,7 +223,9 @@ fn main() -> anyhow::Result<()> {
                 .await
             }
             Command::Run => daemon::run(cfg).await,
-            Command::StaleServices { .. } => unreachable!("handled before the runtime starts"),
+            Command::StaleServices { .. } | Command::BenchmarkScan { .. } => {
+                unreachable!("handled before the runtime starts")
+            }
             Command::ExecJob { id } => {
                 let st = state::State::load(&cfg.state_dir).context("agent is not enrolled")?;
                 jobs::exec_unit(

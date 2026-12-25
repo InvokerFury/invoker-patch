@@ -108,6 +108,7 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
         update_status: Some(detected.status),
         services,
         docker: docker::report(timeout.min(DOCKER_TIMEOUT)).await,
+        scanner: Some(crate::benchmark::status()),
     };
     report
         .validate()

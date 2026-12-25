@@ -149,6 +149,11 @@ pub enum Operation {
         release_id: Uuid,
         release: crate::release::SignedRelease,
     },
+    /// Check the host against a CIS profile with the OpenSCAP content that
+    /// is installed on it. Changes nothing.
+    BenchmarkScan {
+        profile: crate::benchmark::BenchmarkProfile,
+    },
 }
 
 impl Operation {
@@ -161,6 +166,7 @@ impl Operation {
             Operation::Apply { .. } => "apply",
             Operation::Reboot { .. } => "reboot",
             Operation::UpdateAgent { .. } => "update_agent",
+            Operation::BenchmarkScan { .. } => "benchmark_scan",
         }
     }
 }
@@ -296,7 +302,7 @@ pub const MAX_OUTPUT: usize = 64 * 1024;
 /// Most changes in one plan or transaction.
 pub const MAX_CHANGES: usize = 20_000;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct JobResult {
     pub job_id: Uuid,
     pub outcome: JobOutcome,
@@ -313,6 +319,9 @@ pub struct JobResult {
     #[serde(default)]
     pub output: String,
     pub error: Option<String>,
+    /// What a `BenchmarkScan` found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scan: Option<crate::benchmark::ScanReport>,
 }
 
 impl JobResult {
@@ -329,6 +338,9 @@ impl JobResult {
         }
         if let Some(e) = &self.error {
             crate::check_text("error", e, 4096)?;
+        }
+        if let Some(s) = &self.scan {
+            s.validate()?;
         }
         if self.finished_at < self.started_at {
             return Err(invalid("finished_at", "before started_at"));
@@ -536,6 +548,7 @@ mod tests {
             reboot_required: false,
             output: "line\n\tindented".into(),
             error: None,
+            scan: None,
         };
         assert_eq!(ok.validate(), Ok(()));
         let mut bad = ok.clone();

@@ -93,6 +93,7 @@ fn result(id: Uuid, outcome: JobOutcome, plan: Option<Plan>, reboot: bool) -> Jo
         reboot_required: reboot,
         output: String::new(),
         error: (outcome != JobOutcome::Succeeded).then(|| "transaction failed".into()),
+        scan: None,
     }
 }
 

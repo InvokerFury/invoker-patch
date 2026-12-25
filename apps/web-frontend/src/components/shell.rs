@@ -149,6 +149,13 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "reports.read",
                 &[],
             ),
+            item(
+                "/benchmarks",
+                "list-checks",
+                "CIS Benchmarks",
+                "vulnerabilities.read",
+                &[],
+            ),
             item("/reports", "report", "Reports", "reports.read", &[]),
         ],
     ),

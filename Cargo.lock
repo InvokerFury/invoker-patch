@@ -1773,6 +1773,7 @@ dependencies = [
  "invoker-agent-protocol",
  "invoker-package-inventory",
  "invoker-pki",
+ "quick-xml",
  "reqwest",
  "rustix",
  "rustls",

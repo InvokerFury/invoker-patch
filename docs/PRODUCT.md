@@ -30,7 +30,7 @@ who need evidence.
 
 - Network monitoring: SNMP, topology, NOC functions.
 - Browser SSH, remote desktop or any free-form command on a host.
-- Container and image monitoring, and CIS benchmarks.
+- Changing containers, scanning inside images, and fixing CIS findings on a host.
 - Windows, FreeBSD and package managers other than dnf, yum and apt.
 - Automatic rollback of packages.
 

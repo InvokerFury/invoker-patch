@@ -17,6 +17,7 @@ the ability to change packages on every managed server.
 | Password guessing | Argon2id, per-user+IP and per-IP rate limits, generic errors, dummy hash for unknown users | `failed_logins_are_rate_limited_and_audited` |
 | Session theft via XSS | HttpOnly cookie, strict CSP without inline script, Leptos escaping | manual header check |
 | CSRF | SameSite=Strict + per-session token header on unsafe methods | `login_session_and_csrf` |
+| A scan that changes the host or runs foreign code | The job carries only one of two profile names; the agent picks content from a root-owned directory and runs `oscap` without `--remediate` and without remote resources | `requests_and_the_schedule_are_checked`, `benchmark` unit tests, code review rule |
 | Credentials in container settings leaving the host | The agent never reads environment, commands or mounts into the report and keeps one label (Compose project) | `keeps_the_state_and_leaves_secrets_on_the_host` |
 | Changing containers through the Docker socket | The agent has three fixed GET requests and no job type for Docker | code review rule |
 | Hostile file uploaded as logo | PNG only, decoded with limits on file size, pixels and memory; the stored file is written again from the pixels; SVG refused; changes need `settings.write` and are audited | `branding`, `reporting::logo` unit tests |

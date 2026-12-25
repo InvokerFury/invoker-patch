@@ -639,6 +639,8 @@ async fn split_fleet(h: &Harness, pool: &PgPool) -> (String, Hidden) {
             "INSERT INTO host_services (agent_id, name, state) VALUES ($1, $2 || '.service', 'failed')",
             "INSERT INTO host_containers (agent_id, container_id, name, image, image_id, state) VALUES ($1, $2, $2 || '-app', $2, $2, 'restarting')",
             "INSERT INTO host_images (agent_id, image_id, tags, size_bytes) VALUES ($1, $2, ARRAY[$2], 1)",
+            "INSERT INTO benchmark_scans (agent_id, profile, status, finished_at, error, benchmark, score, passed, failed, unclear) VALUES ($1, 'cis_level1_server', 'completed', now(), $2, $2, 50, 1, 1, 0)",
+            "INSERT INTO benchmark_rules (agent_id, profile, rule_id, title, severity, result) VALUES ($1, 'cis_level1_server', $2 || '_rule', $2, 'high', 'fail')",
             "INSERT INTO host_compliance_daily (day, agent_id, compliant, assessed, open_findings, overdue_findings, risk_critical, risk_high, kev_findings, reboot_required) VALUES ((now() AT TIME ZONE 'UTC')::date, $1, $2 <> '', true, 1, 0, 0, 1, 0, true)",
             "INSERT INTO alert_events (agent_id, kind, severity, dedup_key, title, summary) VALUES ($1, 'host.reboot_required', 'low', $2, $2, $2)",
             "INSERT INTO audit_logs (actor_type, action, outcome, target_type, target_id) SELECT 'system', 'x.y', 'success', 'agent', $2 WHERE $1::uuid IS NOT NULL",
