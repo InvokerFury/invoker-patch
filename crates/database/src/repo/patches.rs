@@ -944,11 +944,14 @@ pub async fn take_next(
 }
 
 /// Close queued jobs past their deadline; their targets fail with a reason.
+/// A dry-run is not late while its host is busy with a benchmark scan.
 pub async fn expire_queued(conn: &mut PgConnection, agent_id: Option<Uuid>) -> DbResult<u64> {
     let expired: Vec<(Option<i64>, String)> = sqlx::query_as(
-        "UPDATE agent_jobs SET status = 'expired', completed_at = now() \
-         WHERE status = 'queued' AND deadline <= now() AND ($1::uuid IS NULL OR agent_id = $1) \
-         RETURNING target_id, kind",
+        "UPDATE agent_jobs q SET status = 'expired', completed_at = now() \
+         WHERE q.status = 'queued' AND q.deadline <= now() AND ($1::uuid IS NULL OR q.agent_id = $1) \
+           AND NOT (q.kind = 'dry_run' AND EXISTS (SELECT 1 FROM agent_jobs s \
+             WHERE s.agent_id = q.agent_id AND s.kind = 'benchmark_scan' AND s.status = 'delivered')) \
+         RETURNING q.target_id, q.kind",
     )
     .bind(agent_id)
     .fetch_all(&mut *conn)

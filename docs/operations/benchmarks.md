@@ -21,8 +21,8 @@ If a host still says **No CIS content**, the package of the distribution has no 
 ## Scan
 
 - **Scan all hosts** or **Scan now** on the *CIS benchmark* tab of a host. This needs `benchmarks.scan`, which administrators, security analysts and patch operators have. Results need `vulnerabilities.read`.
-- **Automatic scans** checks each host that is online every day, week, 30 or 90 days. A failed scan is tried again after the same time. Only users who can see all hosts can change this.
-- A scan takes some minutes and runs with low priority, at most half of the memory and at most one hour. A patch job for the same host waits until it is done, so do not start scans right before a maintenance window. Queued patch jobs go before queued scans.
+- **Automatic scans** checks each host that is online every day, week, 30 or 90 days. A failed scan is tried again after the same time. A host with a patch job that is being planned, approved or running is left out until the job is done. Only users who can see all hosts can change this.
+- A scan takes some minutes and runs with low priority, at most half of the memory and at most one hour. A patch job for the same host waits until it is done. A dry-run does not fail because of that, but an apply can miss its maintenance window, so do not start scans by hand right before one. Queued patch jobs go before queued scans.
 
 ## Read the result
 
@@ -31,7 +31,7 @@ If a host still says **No CIS content**, the package of the distribution has no 
 - **Not decided**: the check ended with an error or has to be done by a person.
 - Rules that do not apply to the host, for example for software that is not installed, are only counted.
 
-The rules shown belong to the latest scan that worked. The last 30 scans of a host and profile are kept for the course of the score. *Reports > CIS benchmarks* exports the results as CSV or PDF, also on a schedule.
+The rules shown belong to the latest scan that worked. The last 30 scans of a host and profile, and always the latest that worked, are kept for the course of the score. *Reports > CIS benchmarks* exports the results as CSV or PDF, also on a schedule.
 
 The result is a technical check against open rules. It is not a certification by CIS, and an auditor may ask for more.
 

@@ -137,7 +137,7 @@ pub async fn build(
         format!("Generated {}", short(now)),
         describe(pool, kind, f).await?,
     ];
-    if !matches!(kind, "patches" | "inventory") {
+    if !matches!(kind, "patches" | "inventory" | "benchmark") {
         context.push(freshness_line(pool, stale_after_intervals).await?);
     }
     let report = match kind {
