@@ -213,10 +213,33 @@ pub fn handed_over(dir: &Path) -> Vec<Uuid> {
         .collect()
 }
 
+/// How long systemd may give no usable answer about an exec unit. A patch
+/// job can replace systemd or glibc, and `systemctl` then fails for a moment
+/// while the job goes on.
+const UNIT_MAX_SILENCE: Duration = Duration::from_secs(15 * 60);
+
+/// What `systemctl is-active` says about an exec unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnitState {
+    Running,
+    Ended,
+    /// No answer: this says nothing about the unit.
+    Unknown,
+}
+
+fn unit_state(answer: &str) -> UnitState {
+    match answer.trim() {
+        "active" | "activating" | "reloading" | "deactivating" => UnitState::Running,
+        "inactive" | "failed" => UnitState::Ended,
+        _ => UnitState::Unknown,
+    }
+}
+
 /// Wait for an exec unit's result file.
 pub async fn wait_for_unit(id: Uuid, dir: &Path) -> anyhow::Result<JobResult> {
     let result_path = result_file(dir, id)?;
     let deadline = tokio::time::Instant::now() + UNIT_MAX_WAIT;
+    let mut answered = tokio::time::Instant::now();
     loop {
         tokio::time::sleep(Duration::from_secs(5)).await;
         if let Ok(text) = std::fs::read_to_string(&result_path) {
@@ -234,17 +257,32 @@ pub async fn wait_for_unit(id: Uuid, dir: &Path) -> anyhow::Result<JobResult> {
             &[],
             Some(Duration::from_secs(30)),
         )
-        .await?;
-        let state = active.stdout.trim().to_owned();
+        .await;
+        let state = match &active {
+            Ok(out) => unit_state(&out.stdout),
+            Err(_) => UnitState::Unknown,
+        };
+        if state != UnitState::Unknown {
+            answered = tokio::time::Instant::now();
+        } else {
+            let reason = match &active {
+                Ok(out) => out.stderr.trim().to_owned(),
+                Err(e) => format!("{e:#}"),
+            };
+            tracing::warn!(job = %id, reason, "systemd does not say if the job still runs; asking again");
+        }
         // A self-update ends its unit without a result and restarts this
         // service; the restarted agent reports the outcome.
         let updating = crate::update::Marker::load(dir).is_some_and(|m| m.job_id == id);
-        if !updating
-            && !matches!(state.as_str(), "active" | "activating" | "reloading")
-            && !result_path.exists()
-        {
+        if !updating && state == UnitState::Ended && !result_path.exists() {
             anyhow::bail!(
-                "exec unit ended ({state}) without a result; check `journalctl -u invoker-agent-exec@{id}`"
+                "exec unit ended without a result; check `journalctl -u invoker-agent-exec@{id}`"
+            );
+        }
+        if answered.elapsed() > UNIT_MAX_SILENCE && !result_path.exists() {
+            anyhow::bail!(
+                "systemd did not say for {} minutes if the job still runs; check `journalctl -u invoker-agent-exec@{id}`",
+                UNIT_MAX_SILENCE.as_secs() / 60
             );
         }
         if tokio::time::Instant::now() > deadline {
@@ -416,6 +454,7 @@ pub fn rejected(job_id: Uuid, reason: String, now: i64) -> JobResult {
         reboot_required: false,
         output: String::new(),
         error: Some(reason),
+        scan: None,
     }
 }
 
@@ -480,6 +519,18 @@ pub async fn execute(op: &Operation, timeout: Duration) -> Outcome {
             allow_removals,
         } => patch::apply(host, selection, expected_plan, *allow_removals, timeout).await,
         Operation::Reboot { delay_secs } => patch::schedule_reboot(*delay_secs).await,
+        Operation::BenchmarkScan { profile } => match crate::benchmark::run(*profile).await {
+            Ok(report) => Outcome {
+                outcome: Some(JobOutcome::Succeeded),
+                scan: Some(report),
+                ..Default::default()
+            },
+            Err(e) => Outcome {
+                outcome: Some(JobOutcome::Failed),
+                error: Some(format!("{e:#}")),
+                ..Default::default()
+            },
+        },
         Operation::UpdateAgent { .. } => Outcome {
             outcome: Some(JobOutcome::Rejected),
             error: Some("self-update runs only through the systemd exec unit".into()),
@@ -519,6 +570,7 @@ pub fn into_result(
         error: o
             .error
             .map(|e| e.chars().filter(|c| !c.is_control()).take(4000).collect()),
+        scan: o.scan,
     }
 }
 
@@ -576,6 +628,22 @@ mod tests {
         let other = SigningKey::from_bytes(&[9u8; 32]);
         let forged = sign(job(agent), &other).expect("sign");
         assert!(check(&forged, Some(&b64), agent, &executed, 1500).is_err());
+    }
+
+    /// Seen in CI: an update of the core libraries made `systemctl` answer
+    /// nothing once, and the running job was reported as failed.
+    #[test]
+    fn no_answer_from_systemd_is_not_the_end_of_a_job() {
+        for (answer, want) in [
+            ("activating\n", UnitState::Running),
+            ("deactivating\n", UnitState::Running),
+            ("inactive\n", UnitState::Ended),
+            ("failed\n", UnitState::Ended),
+            ("", UnitState::Unknown),
+            ("unknown\n", UnitState::Unknown),
+        ] {
+            assert_eq!(unit_state(answer), want, "{answer:?}");
+        }
     }
 
     #[test]

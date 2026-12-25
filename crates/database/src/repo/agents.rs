@@ -166,6 +166,7 @@ pub async fn list(
     f: &HostFilter,
     page: PageRequest,
     offline_after_secs: i64,
+    allowed: Option<&[Uuid]>,
 ) -> DbResult<Page<Host>> {
     let page = page.clamped();
     let pattern = f
@@ -192,7 +193,8 @@ pub async fn list(
         AND ($11::text IS NULL \
              OR ($11 = 'current' AND a.updates_state = 'ok' AND a.update_count = 0) \
              OR ($11 = 'pending' AND a.updates_state = 'ok' AND a.update_count > 0) \
-             OR ($11 = 'problem' AND a.updates_state <> 'ok'))";
+             OR ($11 = 'problem' AND a.updates_state <> 'ok')) \
+        AND ($12::uuid[] IS NULL OR a.id = ANY($12))";
     // ORDER BY from a fixed allow-list.
     let order = match f.sort.as_deref() {
         Some("risk") => {
@@ -207,7 +209,7 @@ pub async fn list(
         _ => "lower(a.hostname), a.id",
     };
     let items = sqlx::query_as::<_, Host>(sqlx::AssertSqlSafe(format!(
-        "{HOST_SELECT}{WHERE} ORDER BY {order} LIMIT $12 OFFSET $13"
+        "{HOST_SELECT}{WHERE} ORDER BY {order} LIMIT $13 OFFSET $14"
     )))
     .bind(secs)
     .bind(&pattern)
@@ -220,6 +222,7 @@ pub async fn list(
     .bind(f.environment.as_deref())
     .bind(f.end_of_life)
     .bind(f.updates.as_deref())
+    .bind(allowed)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
@@ -236,6 +239,7 @@ pub async fn list(
         .bind(f.environment.as_deref())
         .bind(f.end_of_life)
         .bind(f.updates.as_deref())
+        .bind(allowed)
         .fetch_one(pool)
         .await?;
     Ok(Page {
@@ -442,7 +446,12 @@ pub struct FleetSummary {
     pub support_ending_soon: i64,
 }
 
-pub async fn summary(pool: &PgPool, offline_after_secs: i64) -> DbResult<FleetSummary> {
+/// Counts over the hosts in `allowed`, or all hosts.
+pub async fn summary(
+    pool: &PgPool,
+    offline_after_secs: i64,
+    allowed: Option<&[Uuid]>,
+) -> DbResult<FleetSummary> {
     Ok(sqlx::query_as::<_, FleetSummary>(
         "SELECT count(*) AS total, \
            count(*) FILTER (WHERE status = 'active' AND last_seen_at > now() - make_interval(secs => $1)) AS online, \
@@ -458,9 +467,10 @@ pub async fn summary(pool: &PgPool, offline_after_secs: i64) -> DbResult<FleetSu
               OR EXISTS (SELECT 1 FROM host_retired_modules r WHERE r.agent_id = a.id))) AS end_of_life, \
            count(*) FILTER (WHERE status = 'active' AND EXISTS (SELECT 1 FROM host_os_support s \
              WHERE s.agent_id = a.id AND s.state = 'ending_soon')) AS support_ending_soon \
-         FROM agents a",
+         FROM agents a WHERE $2::uuid[] IS NULL OR a.id = ANY($2)",
     )
     .bind(offline_after_secs as f64)
+    .bind(allowed)
     .fetch_one(pool)
     .await?)
 }

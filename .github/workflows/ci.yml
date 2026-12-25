@@ -200,6 +200,11 @@ jobs:
             sh -c 'set -u
                    # Leave a mirror slower than 100 kB/s: dnf keeps one at 1 kB/s by default.
                    if test -f /etc/dnf/dnf.conf; then printf "minrate=100k\ntimeout=15\n" >> /etc/dnf/dnf.conf; fi
+                   # One origin for the plan, the apply and the plan after it: Rocky mirrors can be
+                   # days apart, and a newer one would show updates "left" after the apply.
+                   for f in /etc/yum.repos.d/rocky*.repo; do
+                     test -f "$f" && sed -i "s/^mirrorlist=/#&/; s/^#baseurl=/baseurl=/" "$f"
+                   done
                    test -s /etc/machine-id || echo 0123456789abcdef0123456789abcdef > /etc/machine-id
                    A="invoker-agent --config /nonexistent"
                    $A plan --selection security > /out/plan.json || true

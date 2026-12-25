@@ -8,6 +8,8 @@ pub mod agent_releases;
 pub mod alerts;
 pub mod audit;
 pub mod auth;
+pub mod benchmarks;
+pub mod branding;
 pub mod compliance;
 pub mod events;
 pub mod fleet;
@@ -18,7 +20,9 @@ pub mod integrations;
 pub mod intel;
 pub mod notifications;
 pub mod oidc;
+pub mod patch_schedules;
 pub mod patches;
+pub mod report_schedules;
 pub mod reports;
 pub mod roles;
 pub mod sessions;
@@ -66,9 +70,11 @@ pub fn api_v1() -> Router<AppState> {
             "/users/{id}/sessions",
             axum::routing::delete(sessions::revoke_user),
         )
+        .route("/branding", get(branding::get).put(branding::set))
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}", get(users::get).patch(users::update))
         .route("/users/{id}/roles", put(users::set_roles))
+        .route("/users/{id}/host-access", put(users::set_host_access))
         .route("/users/{id}/reset-password", post(users::reset_password))
         .route("/roles", get(roles::list).post(roles::create))
         .route(
@@ -122,6 +128,12 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/host-groups/{id}/members", put(groups::set_members))
         .route("/host-environments", get(groups::environments))
+        .route("/benchmarks/summary", get(benchmarks::summary))
+        .route("/benchmarks/hosts", get(benchmarks::hosts))
+        .route("/benchmarks/rules", get(benchmarks::rules))
+        .route("/benchmarks/scans", post(benchmarks::scan))
+        .route("/benchmarks/schedule", put(benchmarks::set_schedule))
+        .route("/hosts/{id}/benchmark", get(benchmarks::host))
         .route("/compliance/summary", get(compliance::summary))
         .route("/compliance/hosts", get(compliance::hosts))
         .route("/compliance/history", get(compliance::history))
@@ -132,7 +144,22 @@ pub fn api_v1() -> Router<AppState> {
         .route("/packages", get(fleet::packages))
         .route("/packages/hosts", get(fleet::package_hosts))
         .route("/repositories", get(fleet::repositories))
+        .route("/containers", get(fleet::containers))
         .route("/reports/{kind}", get(reports::export))
+        .route(
+            "/report-schedules",
+            get(report_schedules::list).post(report_schedules::create),
+        )
+        .route(
+            "/report-schedules/{id}",
+            get(report_schedules::get)
+                .put(report_schedules::update)
+                .delete(report_schedules::remove),
+        )
+        .route(
+            "/report-schedules/{id}/run",
+            post(report_schedules::run_now),
+        )
         .route("/hosts", get(hosts::list))
         .route("/hosts/summary", get(hosts::summary))
         .route("/hosts/{id}", get(hosts::get))
@@ -141,6 +168,7 @@ pub fn api_v1() -> Router<AppState> {
         .route("/hosts/{id}/package-changes", get(hosts::package_changes))
         .route("/hosts/{id}/repositories", get(hosts::repositories))
         .route("/hosts/{id}/services", get(hosts::services))
+        .route("/hosts/{id}/docker", get(hosts::docker))
         .route("/hosts/{id}/revoke", post(hosts::revoke))
         .route(
             "/enrollment-tokens",
@@ -160,6 +188,17 @@ pub fn api_v1() -> Router<AppState> {
         .route("/patch-jobs/{id}/cancel", post(patches::cancel))
         .route("/patch-jobs/{id}/replan", post(patches::replan))
         .route("/patch-jobs/{id}/retry", post(patches::retry))
+        .route(
+            "/patch-schedules",
+            get(patch_schedules::list).post(patch_schedules::create),
+        )
+        .route(
+            "/patch-schedules/{id}",
+            get(patch_schedules::get)
+                .put(patch_schedules::update)
+                .delete(patch_schedules::remove),
+        )
+        .route("/patch-schedules/{id}/run", post(patch_schedules::run_now))
         .route(
             "/maintenance-windows",
             get(patches::list_windows).post(patches::create_window),

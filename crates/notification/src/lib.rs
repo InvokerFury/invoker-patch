@@ -5,7 +5,7 @@
 //!   descriptions, package and host names): it is escaped, stripped of
 //!   control characters and truncated, never interpreted.
 //! - [`ChannelSettings`] are the non-secret settings of a channel; the
-//!   credential (bot token, SMTP password) is passed separately and never
+//!   credential (bot token, SMTP password, webhook URL) is passed separately and never
 //!   appears in errors or logs.
 //! - [`Sender`] delivers one message and says whether a failure is worth
 //!   retrying ([`SendError::retryable`]).
@@ -15,10 +15,12 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+mod chat;
 mod email;
 pub mod telegram;
 
-pub use email::EmailSettings;
+pub use chat::{HookSettings, NtfySettings, WebhookAuth, WebhookSettings};
+pub use email::{Attachment, EmailSettings, Mail};
 pub use telegram::TelegramSettings;
 
 // ---------------------------------------------------------------- messages
@@ -33,6 +35,8 @@ pub enum Purpose {
 
 #[derive(Clone, Debug)]
 pub struct Message {
+    /// Alert event the message is about; receivers can use it to deduplicate.
+    pub event_id: Option<i64>,
     pub purpose: Purpose,
     pub severity: String,
     pub title: String,
@@ -179,6 +183,11 @@ impl Message {
 pub enum ChannelSettings {
     Telegram(TelegramSettings),
     Email(EmailSettings),
+    Slack(HookSettings),
+    Teams(HookSettings),
+    Discord(HookSettings),
+    Ntfy(NtfySettings),
+    Webhook(WebhookSettings),
 }
 
 impl ChannelSettings {
@@ -186,7 +195,38 @@ impl ChannelSettings {
         match self {
             ChannelSettings::Telegram(_) => "telegram",
             ChannelSettings::Email(_) => "email",
+            ChannelSettings::Slack(_) => "slack",
+            ChannelSettings::Teams(_) => "teams",
+            ChannelSettings::Discord(_) => "discord",
+            ChannelSettings::Ntfy(_) => "ntfy",
+            ChannelSettings::Webhook(_) => "webhook",
         }
+    }
+
+    /// The service whose webhook URL is this channel's credential.
+    fn hook(&self) -> Option<chat::Service> {
+        match self {
+            ChannelSettings::Slack(_) => Some(chat::Service::Slack),
+            ChannelSettings::Teams(_) => Some(chat::Service::Teams),
+            ChannelSettings::Discord(_) => Some(chat::Service::Discord),
+            _ => None,
+        }
+    }
+
+    /// Check the form of a new credential. The error never repeats it.
+    pub fn check_secret(&self, secret: &str) -> Result<(), String> {
+        if secret.len() > 4096 || secret.chars().any(char::is_control) {
+            return Err("the credential is not valid".into());
+        }
+        if let Some(service) = self.hook() {
+            return service.check_url(secret).map(|_| ());
+        }
+        if matches!(self, ChannelSettings::Telegram(_)) && !telegram::valid_token(secret) {
+            return Err(
+                "the bot token does not look like a Telegram bot token (123456:ABC...)".into(),
+            );
+        }
+        Ok(())
     }
 
     /// Validate before saving. `has_secret` says whether a credential is set.
@@ -200,6 +240,30 @@ impl ChannelSettings {
                 Ok(())
             }
             ChannelSettings::Email(e) => e.validate(has_secret),
+            ChannelSettings::Ntfy(n) => n.validate(),
+            ChannelSettings::Webhook(w) => w.validate(has_secret),
+            ChannelSettings::Slack(_) | ChannelSettings::Teams(_) | ChannelSettings::Discord(_) => {
+                if has_secret {
+                    Ok(())
+                } else {
+                    Err("the channel needs the webhook URL".into())
+                }
+            }
+        }
+    }
+
+    /// Whether `new` hands the credential of these settings to the same
+    /// server in the same way. Otherwise it has to be entered again, so that
+    /// nobody can have a stored credential sent to a server of their own.
+    pub fn same_destination(&self, new: &Self) -> bool {
+        use ChannelSettings::{Email, Ntfy, Webhook};
+        match (self, new) {
+            (Email(a), Email(b)) => a.host.trim() == b.host.trim() && a.port == b.port,
+            (Ntfy(a), Ntfy(b)) => a.server == b.server,
+            (Webhook(a), Webhook(b)) => a.url == b.url && a.auth == b.auth,
+            // Telegram has one server; the others keep the address in the
+            // credential.
+            _ => self.kind() == new.kind(),
         }
     }
 
@@ -269,6 +333,8 @@ impl Sender {
             .user_agent(concat!("invoker-patch/", env!("CARGO_PKG_VERSION")))
             .timeout(timeout)
             .connect_timeout(Duration::from_secs(15))
+            // A redirect would take the credential to another address.
+            .redirect(reqwest::redirect::Policy::none())
             .tls_backend_rustls()
             .build()
             .map_err(|e| e.to_string())?;
@@ -277,6 +343,17 @@ impl Sender {
             telegram_api: telegram_api.trim_end_matches('/').to_owned(),
             timeout,
         })
+    }
+
+    /// Send an email with an attachment to `to`, through the server of `s`.
+    pub async fn send_mail(
+        &self,
+        s: &EmailSettings,
+        secret: Option<&str>,
+        to: &[String],
+        mail: Mail,
+    ) -> Result<(), SendError> {
+        email::send_mail(s, secret, to, mail, self.timeout).await
     }
 
     /// Deliver `msg`. `secret` is the decrypted credential.
@@ -293,6 +370,16 @@ impl Sender {
                 telegram::send(&self.http, &self.telegram_api, token, t, msg).await
             }
             ChannelSettings::Email(e) => email::send(e, secret, msg, self.timeout).await,
+            ChannelSettings::Ntfy(n) => chat::send_ntfy(&self.http, n, secret, msg).await,
+            ChannelSettings::Webhook(w) => chat::send_webhook(&self.http, w, secret, msg).await,
+            ChannelSettings::Slack(_) | ChannelSettings::Teams(_) | ChannelSettings::Discord(_) => {
+                match (settings.hook(), secret) {
+                    (Some(service), Some(url)) => {
+                        chat::send_hook(&self.http, service, url, msg).await
+                    }
+                    _ => Err(SendError::permanent("the webhook URL is not set")),
+                }
+            }
         }
     }
 }
@@ -315,8 +402,9 @@ pub fn backoff(attempt: u32, base: Duration, max: Duration, jitter: f64) -> Dura
 mod tests {
     use super::*;
 
-    fn msg() -> Message {
+    pub(crate) fn msg() -> Message {
         Message {
+            event_id: Some(42),
             purpose: Purpose::Notify,
             severity: "critical".into(),
             title: "web01: CVE-2024-3094 <xz>\r\nBcc: evil@example.com".into(),

@@ -4,7 +4,7 @@
 Enrolls the machine as its own first host, updates its kernel through a patch
 job, lets the job reboot it, and checks that everything comes back.
 """
-import http.client, re, sys
+import http.client, json, re, sys
 
 from common import BASE, WORK, Api, run, step, wait
 
@@ -33,6 +33,32 @@ print("    invoker processes:", vm("ps -eo label,comm | grep invoker").replace("
 assert h["updates_state"] == "ok", h
 assert h["services_to_restart"] is not None, h
 print(f"    {h['os_name']}, kernel {h['kernel_version']}, updates {h['update_count']} ({h['security_update_count']} security)")
+
+docker = admin("GET", f"/hosts/{h['id']}/docker")
+if METHOD == "docker":
+    # The agent reads the engine from its sandbox, with SELinux enforcing.
+    names = {c["name"]: c["state"] for c in docker["containers"]}
+    print(f"    Docker {docker['version']}: {names}")
+    assert docker["error"] is None and names.get("invoker-patch-api-1") == "running", docker
+
+    step("a stopped Docker stays stopped, although its socket would start it")
+    vm("systemctl stop docker.service && systemctl is-active docker.socket")
+    seen = json.loads(vm("/usr/local/bin/invoker-agent collect"))["docker"]
+    print(f"    the agent says: {seen['error']}")
+    assert "not running" in seen["error"], seen
+    state = vm("systemctl is-active docker.service || true")
+    vm("systemctl start docker.service")
+    assert state.strip() == "inactive", state
+
+    def back():
+        try:
+            return bool(admin("GET", "/hosts?limit=5")["items"]), None
+        except (OSError, http.client.HTTPException, SystemExit, AssertionError) as e:
+            return False, repr(e)
+
+    wait("the server is back", back, 300)
+else:
+    assert docker["reported_at"] is None, docker
 
 step("kernel update with an authorised reboot")
 old_kernel, old_boot = vm("uname -r"), vm("cat /proc/sys/kernel/random/boot_id")
@@ -83,6 +109,34 @@ h = wait("server and agent started by themselves and report the new kernel", bac
 new_kernel = vm("uname -r")
 print(f"    kernel {old_kernel} -> {new_kernel}")
 assert new_kernel != old_kernel
+
+step("CIS benchmark scan")
+vm("dnf -y -q install openscap-scanner scap-security-guide && systemctl restart invoker-agent")
+bench = f"/hosts/{h['id']}/benchmark"
+
+
+def ready():
+    b = admin("GET", bench)
+    return b["ready"], b
+
+
+def scanned():
+    s = admin("GET", bench)["scans"][0]
+    assert s["status"] != "failed", s
+    return s["status"] == "completed", s
+
+
+print("    content:", wait("the host can be scanned", ready, 180)["content"])
+asked = admin("POST", "/benchmarks/scans", {"profile": "cis_level1_server"})
+assert asked["queued"] == 1, asked
+s = wait("the scan has a result", scanned, 1500)
+print(f"    {s['benchmark']}: score {s['score']:.1f}, {s['passed']} passed, {s['failed']} failed")
+assert s["passed"] > 50 and s["failed"] > 5, s
+# The scan must see the mounts of the host, not of a systemd sandbox.
+rules = {r["rule_id"]: r["result"] for r in admin("GET", bench)["rules"]}
+tmp_mounted = vm("findmnt -n /tmp >/dev/null && echo yes || echo no") == "yes"
+assert (rules["partition_for_tmp"] == "pass") == tmp_mounted, (rules["partition_for_tmp"], tmp_mounted)
+assert vm("ls -A /var/lib/invoker-agent | grep -c scan || true") == "0"
 
 step("health after the reboot")
 print("   ", vm("getenforce"), vm("firewall-cmd --list-ports"))

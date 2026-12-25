@@ -265,6 +265,27 @@ for unit, cmd in [("invoker-api", []), ("invoker-worker", []), ("invoker-agent",
     print(f"  {'rocky ' if cmd else ''}{unit}: {show}")
     assert "ActiveState=active" in show
     log = run([*cmd, "journalctl", "-u", unit, "--no-pager", "-o", "cat"])
-    bad = [l for l in log.splitlines() if re.search(r"SIGSYS|oom|Permission denied|Read-only file system|panicked", l, re.I)]
+    bad = [l for l in log.splitlines() if re.search(r"SIGSYS|\boom\b|Permission denied|Read-only file system|panicked", l, re.I)]
     assert not bad, "\n".join(bad[:10])
+step("a query that runs out of memory does not stop the agent")
+# Put a process that keeps allocating into the agent's cgroup, as dnf would be.
+def agent_state():
+    out = run([*ROCKY, "systemctl", "show", "invoker-agent", "-p", "MainPID,ActiveState,NRestarts,MemoryMax,OOMPolicy"])
+    return dict(l.split("=", 1) for l in out.splitlines() if "=" in l)
+
+
+before = agent_state()
+assert before["MemoryMax"] == str(512 << 20) and before["OOMPolicy"] == "continue", before
+cgroup = run([*ROCKY, "systemctl", "show", "invoker-agent", "-p", "ControlGroup", "--value"]).strip()
+run([*ROCKY, "systemctl", "set-property", "--runtime", "invoker-agent", "MemorySwapMax=0"])
+events = f"/sys/fs/cgroup{cgroup}/memory.events"
+hog = "x = []\nwhile len(x) < 2048: x.append(bytearray(b'x' * (1 << 20)))"
+run([*ROCKY, "sh", "-c", 'echo $$ > "$1/cgroup.procs" && exec /usr/libexec/platform-python -c "$2"', "sh",
+     f"/sys/fs/cgroup{cgroup}", hog], check=False)
+kills = int(re.search(r"^oom_kill (\d+)", run([*ROCKY, "cat", events]), re.M).group(1))
+assert kills >= 1, "the test process was not killed at the memory limit"
+time.sleep(3)
+after = agent_state()
+print(f"  {kills} killed, agent: {after}")
+assert after == before, (before, after)
 print("install test passed")

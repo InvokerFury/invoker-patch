@@ -17,7 +17,7 @@
 //! Everything a scan writes for a window is committed in one transaction
 //! with the watermark, so a crash repeats a window rather than losing it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use invoker_database::repo::alerts::{self, Emitted, NewEvent};
@@ -109,6 +109,7 @@ pub async fn scan(
     scan_reboots(pool, &mut stats).await?;
     scan_end_of_life(pool, &mut stats).await?;
     scan_services(pool, ignored_services, &mut stats).await?;
+    scan_containers(pool, &mut stats).await?;
     scan_facts(pool, &mut stats).await?;
     Ok(stats)
 }
@@ -550,6 +551,113 @@ async fn scan_services(
                 ),
                 details: serde_json::json!({
                     "hostname": r.hostname, "service": r.name, "description": r.description,
+                }),
+                agent_id: Some(r.agent_id),
+                ..NewEvent::default()
+            },
+        )
+        .await?;
+        stats.raised += 1;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+struct BadContainer {
+    agent_id: Uuid,
+    hostname: String,
+    name: String,
+    image: String,
+    state: String,
+    since: String,
+}
+
+/// A container that crashes in a loop runs for a moment after each start.
+/// Its alert closes once it has run this long without a problem.
+const CONTAINER_STABLE_MINUTES: i32 = 15;
+
+/// One problem per host and container name, so a container that Compose
+/// creates again under its name keeps the same alert.
+async fn scan_containers(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()> {
+    const KIND: &str = "host.container_unhealthy";
+    let mut tx = pool.begin().await?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
+        .bind(KIND)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !locked {
+        return Ok(());
+    }
+    let rows: Vec<BadContainer> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT a.id AS agent_id, a.hostname, c.name, c.image, c.state, \
+           to_char(c.since AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS since \
+         FROM host_containers c JOIN agents a ON a.id = c.agent_id AND a.status = 'active' \
+         WHERE {}",
+        invoker_database::repo::docker::PROBLEM
+    )))
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut now: HashMap<String, BadContainer> = rows
+        .into_iter()
+        .map(|r| (format!("{KIND}:{}:{}", r.agent_id, r.name), r))
+        .collect();
+    let open = alerts::open_problems(&mut tx, KIND).await?;
+    let unsettled: HashSet<String> = sqlx::query_scalar(
+        "SELECT k.key FROM host_containers c JOIN agents a ON a.id = c.agent_id AND a.status = 'active' \
+           CROSS JOIN LATERAL (SELECT $1 || ':' || c.agent_id || ':' || c.name AS key) k \
+         WHERE c.agent_id = ANY($2) AND k.key = ANY($3) AND c.state = 'running' \
+           AND (c.health IS NOT DISTINCT FROM 'starting' OR c.since > now() - make_interval(mins => $4))",
+    )
+    .bind(KIND)
+    .bind(open.iter().filter_map(|e| e.agent_id).collect::<Vec<_>>())
+    .bind(open.iter().map(|e| e.dedup_key.as_str()).collect::<Vec<_>>())
+    .bind(CONTAINER_STABLE_MINUTES)
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .collect();
+    for ev in open {
+        if now.remove(&ev.dedup_key).is_some() || unsettled.contains(&ev.dedup_key) {
+            continue;
+        }
+        let host = ev.details.0["hostname"].as_str().unwrap_or("host");
+        let name = ev.details.0["container"].as_str().unwrap_or("container");
+        alerts::resolve(
+            &mut tx,
+            &ev.dedup_key,
+            &NewEvent {
+                kind: KIND.into(),
+                title: format!("{host}: container {name} no longer has a problem"),
+                summary: "It is healthy again, or it was stopped or removed.".into(),
+                details: serde_json::json!({ "hostname": host, "container": name }),
+                ..NewEvent::default()
+            },
+        )
+        .await?;
+        stats.resolved += 1;
+    }
+    for (key, r) in now {
+        let what = if r.state == "restarting" {
+            "keeps restarting"
+        } else {
+            "fails its health check"
+        };
+        alerts::emit(
+            &mut tx,
+            &NewEvent {
+                kind: KIND.into(),
+                severity: "high".into(),
+                dedup_key: key,
+                title: format!("{}: container {} {what}", r.hostname, r.name),
+                summary: format!(
+                    "Image {}, first reported {} UTC. On the host, `docker logs` and \
+                     `docker inspect` show the reason.",
+                    r.image, r.since
+                ),
+                details: serde_json::json!({
+                    "hostname": r.hostname, "container": r.name, "image": r.image,
+                    "state": r.state,
                 }),
                 agent_id: Some(r.agent_id),
                 ..NewEvent::default()

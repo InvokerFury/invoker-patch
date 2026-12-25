@@ -19,7 +19,7 @@ docker compose -f deploy/docker/docker-compose.yml exec -T api \
 ```
 
 To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
-and `INVOKER_VERSION=v0.4.0` in `.env` and start with `up -d --no-build`. To upgrade, change
+and `INVOKER_VERSION=v0.5.0` in `.env` and start with `up -d --no-build`. To upgrade, change
 `INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
@@ -173,6 +173,40 @@ start-up (set `database.run_migrations = false` to run `invoker-api migrate` man
 
 Upgrade the server and the worker first, then the agents: a newer server
 accepts older agents, while an older server does not know what newer agents report.
+
+### From 0.4.0 to 0.5.0
+
+Upgrade the server and the worker first. Seven migrations run at start-up; they add tables
+and columns and take no noticeable time. People stay signed in, and every user keeps access to
+all hosts until you limit it under *Users > Host access*. Nothing new is turned on by itself.
+
+- **Docker Compose:** take the new `docker-compose.yml` as well as the new image. The worker now
+  waits until the server has prepared the database. `install-server.sh` replaces the file by itself.
+- **systemd:** the units of the server and the worker do not change.
+- **Agents: run `install-agent.sh --upgrade --binary ./invoker-agent` on every host**, with the
+  program and the deploy archive of 0.5.0. Docker monitoring and CIS benchmark scans need the new
+  agent, and the new unit of the service fixes the problem below. Older agents keep working.
+- CIS benchmark scans also need OpenSCAP on the host, see
+  [CIS benchmark scans](../operations/benchmarks.md).
+
+#### The memory limit of the agent
+
+Up to 0.4.0 the agent's service was limited to 128 MB. On RHEL-family hosts with large
+repositories such as EPEL, `dnf` can exceed that, and systemd then stops the agent for good.
+The limit is in the systemd unit, which the signed agent update does not replace: run
+`install-agent.sh --upgrade --binary ./invoker-agent` with the new deploy archive on every host.
+
+If you cannot upgrade a host yet, raise the limit on an affected host:
+
+```sh
+mkdir -p /etc/systemd/system/invoker-agent.service.d
+printf '[Service]\nMemoryMax=512M\nOOMPolicy=continue\n' > /etc/systemd/system/invoker-agent.service.d/memory.conf
+systemctl daemon-reload
+systemctl reset-failed invoker-agent
+systemctl restart invoker-agent
+```
+
+Delete that file and its directory again once the host has the 0.5.0 unit.
 
 ### From 0.3.1 to 0.4.0
 

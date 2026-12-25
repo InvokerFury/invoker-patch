@@ -51,7 +51,7 @@ Ukuran ini rekomendasi yang sudah dilebihkan, berdasarkan pengukuran berikut:
 
 Semua sistem yang didukung (keluarga RHEL 8 sampai 10, Debian, Ubuntu LTS)
 dengan systemd, di x86_64 atau ARM 64-bit. Agent memakai sekitar 8 MB memori,
-dibatasi 128 MB dan seperempat core.
+dibatasi 512 MB (untuk query package manager yang dijalankannya) dan seperempat core.
 
 ### Jaringan
 
@@ -171,7 +171,7 @@ konfigurasi nginx di `/etc/nginx/conf.d/invoker-patch.conf`.
 3. Di host:
 
    ```bash
-   V=0.4.0
+   V=0.5.0
    AGENT=invoker-agent-$V-$(uname -m)-linux-musl
    BASE=https://github.com/InvokerFury/invoker-patch/releases/download/v$V
    curl -fLO $BASE/$AGENT -fLO $BASE/invoker-deploy-$V.tar.gz -fLO $BASE/SHA256SUMS

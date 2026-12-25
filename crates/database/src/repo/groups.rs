@@ -88,6 +88,27 @@ pub async fn update(
 /// is removed from them), so a rule never silently widens to "any group":
 /// a rule left with no groups is disabled. Returns the rules disabled.
 pub async fn delete(conn: &mut PgConnection, id: Uuid) -> DbResult<Vec<String>> {
+    // Without its group the report would cover every host.
+    let used: Option<String> =
+        sqlx::query_scalar("SELECT name FROM report_schedules WHERE group_id = $1 LIMIT 1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if let Some(name) = used {
+        return Err(DbError::Conflict(format!(
+            "the scheduled report \"{name}\" covers this group; change or delete it first"
+        )));
+    }
+    let used: Option<String> =
+        sqlx::query_scalar("SELECT name FROM patch_schedules WHERE group_id = $1 LIMIT 1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if let Some(name) = used {
+        return Err(DbError::Conflict(format!(
+            "the patch schedule \"{name}\" patches this group; change or delete it first"
+        )));
+    }
     let disabled: Vec<Option<String>> = sqlx::query_scalar(
         "UPDATE alert_rules SET group_ids = array_remove(group_ids, $1), \
            enabled = CASE WHEN group_ids = ARRAY[$1]::uuid[] THEN FALSE ELSE enabled END, \
@@ -201,11 +222,13 @@ pub async fn unknown_hosts(conn: &mut PgConnection, ids: &[Uuid]) -> DbResult<Ve
     .await?)
 }
 
-/// Environments in use, for filters.
-pub async fn environments(pool: &PgPool) -> DbResult<Vec<String>> {
+/// Environments in use on the hosts in `allowed` (all hosts: `None`).
+pub async fn environments(pool: &PgPool, allowed: Option<&[Uuid]>) -> DbResult<Vec<String>> {
     Ok(sqlx::query_scalar(
-        "SELECT DISTINCT environment FROM agents WHERE environment IS NOT NULL ORDER BY 1",
+        "SELECT DISTINCT environment FROM agents WHERE environment IS NOT NULL \
+           AND ($1::uuid[] IS NULL OR id = ANY($1)) ORDER BY 1",
     )
+    .bind(allowed)
     .fetch_all(pool)
     .await?)
 }

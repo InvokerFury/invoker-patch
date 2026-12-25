@@ -7,9 +7,29 @@
 //! as untrusted text: in CSV it can never start a formula, and in PDF it is
 //! written as escaped string data only (non-ASCII characters are replaced).
 
+pub mod build;
+pub mod logo;
 mod pdf;
 
 pub use pdf::to_pdf;
+
+/// The organization's own name and logo in a PDF report.
+#[derive(Debug, Clone, Default)]
+pub struct Brand {
+    pub organization: Option<String>,
+    pub logo: Option<logo::Logo>,
+}
+
+impl From<invoker_database::repo::branding::Branding> for Brand {
+    fn from(b: invoker_database::repo::branding::Branding) -> Self {
+        Self {
+            organization: b.organization,
+            // Written by the server, so it can be read; a report without
+            // its logo is better than no report.
+            logo: b.logo_png.and_then(|p| logo::Logo::decode(&p).ok()),
+        }
+    }
+}
 
 /// One column of the report table.
 #[derive(Debug, Clone)]

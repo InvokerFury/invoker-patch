@@ -53,6 +53,18 @@ pub const KINDS: &[(&str, &str)] = &[
         "A host's OS release or module stream no longer gets security fixes",
     ),
     ("host.service_failed", "A systemd service on a host failed"),
+    (
+        "host.container_unhealthy",
+        "A Docker container fails its health check or keeps restarting",
+    ),
+    (
+        "patch.approval_needed",
+        "A patch job is planned and waits for approval",
+    ),
+    (
+        "patch.schedule_missed",
+        "A patch schedule could not create its job",
+    ),
     ("patch.started", "A patch job started"),
     (
         "patch.completed",
@@ -67,6 +79,7 @@ pub const KINDS: &[(&str, &str)] = &[
         "patch.verification_failed",
         "A host did not match its approved plan after patching",
     ),
+    ("report.failed", "A scheduled report could not be sent"),
 ];
 
 /// Order of a severity, for comparisons (unknown = info).

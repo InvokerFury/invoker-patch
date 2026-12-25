@@ -8,7 +8,8 @@ use invoker_cve_intelligence::Provider;
 use invoker_cve_intelligence::fetch::Fetcher;
 use invoker_worker::sync::{NvdOptions, OsvOptions};
 use invoker_worker::{
-    Feed, Syncer, alerting, assess, compliance, health, notify, patching, retention, sync,
+    Feed, Syncer, alerting, assess, benchmarks, compliance, health, notify, patch_schedules,
+    patching, reports, retention, sync,
 };
 
 #[derive(Parser)]
@@ -62,6 +63,12 @@ async fn main() -> anyhow::Result<()> {
         invoker_database::migrate(&pool)
             .await
             .context("running migrations")?;
+    } else if let Command::Run = command {
+        invoker_database::wait_for_migrations(&pool, Duration::from_secs(2))
+            .await
+            .context("waiting for migrations")?;
+    } else if invoker_database::pending_migrations(&pool).await? > 0 {
+        bail!("the database is not up to date; start the API server or run `invoker-api migrate`");
     }
     let intel = &cfg.intel;
     let fetcher = Fetcher::new(
@@ -149,6 +156,12 @@ async fn main() -> anyhow::Result<()> {
                 stop_rx.clone(),
             ));
             let rollout = tokio::spawn(patching::run_loop(pool.clone(), stop_rx.clone()));
+            let scans = tokio::spawn(benchmarks::run_loop(pool.clone(), stop_rx.clone()));
+            let planner = tokio::spawn(patch_schedules::run_loop(
+                pool.clone(),
+                time::Duration::minutes(cfg.patching.dry_run_deadline_minutes.into()),
+                stop_rx.clone(),
+            ));
             // Notification and integration credentials are sealed with the master key.
             let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
                 .await
@@ -162,6 +175,17 @@ async fn main() -> anyhow::Result<()> {
                     secrets.clone(),
                 )?;
                 Some(tokio::spawn(notify::run_loop(n, stop_rx.clone())))
+            } else {
+                None
+            };
+            let mailer = if cfg.notifications.enabled {
+                let m = reports::Mailer::new(
+                    pool.clone(),
+                    &cfg.notifications,
+                    cfg.intel.stale_after_intervals,
+                    secrets.clone(),
+                )?;
+                Some(tokio::spawn(reports::run_loop(m, stop_rx.clone())))
             } else {
                 None
             };
@@ -195,12 +219,17 @@ async fn main() -> anyhow::Result<()> {
             let _ = scheduler.await;
             let _ = assessor.await;
             let _ = rollout.await;
+            let _ = planner.await;
+            let _ = scans.await;
             let _ = scanner.await;
             let _ = snapshots.await;
             let _ = gauges.await;
             let _ = integrations.await;
             if let Some(n) = notifier {
                 let _ = n.await;
+            }
+            if let Some(m) = mailer {
+                let _ = m.await;
             }
             let _ = retention.await;
             health.await??;

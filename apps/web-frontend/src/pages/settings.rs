@@ -3,14 +3,17 @@
 //! configuration file, so they are shown here but not edited.
 
 use leptos::prelude::*;
+use leptos::task::spawn_local;
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 use crate::api;
-use crate::app::use_session;
+use crate::app::{ErrorBanner, use_brand, use_session};
 use crate::components::{
-    Icon, PageHeader, Segmented, ago, badge, error_box, humanize, loading_block,
+    Icon, PageHeader, Segmented, ago, badge, error_box, humanize, loading_block, use_toasts,
 };
 use crate::theme;
-use crate::types::{SlaPolicy, SourcesResponse};
+use crate::types::{Branding, SlaPolicy, SourcesResponse};
 
 const AREAS: &[(&str, &str, &str, &str, &str)] = &[
     (
@@ -123,6 +126,7 @@ pub fn SettingsPage() -> impl IntoView {
                 <p class="muted">"Saved in this browser."</p>
                 <Segmented label="Theme" value=choice options=&[("dark", "Dark"), ("light", "Light")]/>
             </section>
+            {session.can("settings.write").then(|| view! { <BrandingCard/> })}
             <section class="card">
                 <div class="card-head"><h2>"Platform"</h2></div>
                 {move || match health.get() {
@@ -177,6 +181,102 @@ pub fn SettingsPage() -> impl IntoView {
                 </a>
             }).collect_view()}
         </div>
+    }
+}
+
+/// Reads a picked file as base64 into `out`.
+fn read_base64(file: &web_sys::File, out: RwSignal<Option<String>>) {
+    let Ok(reader) = web_sys::FileReader::new() else {
+        return;
+    };
+    let source = reader.clone();
+    let done = Closure::once_into_js(move || {
+        let url = source.result().ok().and_then(|r| r.as_string());
+        if let Some((_, b64)) = url.as_deref().and_then(|u| u.split_once("base64,")) {
+            out.set(Some(b64.to_owned()));
+        }
+    });
+    reader.set_onload(Some(done.unchecked_ref()));
+    let _ = reader.read_as_data_url(file);
+}
+
+/// Name and logo of the organization. The form appears once the stored
+/// values are there: saving it replaces both.
+#[component]
+fn BrandingCard() -> impl IntoView {
+    let stored = LocalResource::new(|| async { api::get::<Branding>("/branding").await });
+    view! {
+        <section class="card">
+            <div class="card-head"><h2>"Branding"</h2></div>
+            <p class="muted">"Shown in the menu, on the login page and on PDF reports. Everyone who can open the login page sees it."</p>
+            {move || match stored.get() {
+                None => loading_block(),
+                Some(Err(e)) => error_box(&e),
+                Some(Ok(current)) => view! { <BrandingForm current/> }.into_any(),
+            }}
+        </section>
+    }
+}
+
+#[component]
+fn BrandingForm(current: Branding) -> impl IntoView {
+    let brand = use_brand();
+    let toasts = use_toasts();
+    let name = RwSignal::new(current.organization.unwrap_or_default());
+    let logo = RwSignal::new(current.logo);
+    let err = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let pick = move |ev: leptos::ev::Event| {
+        err.set(None);
+        let input = event_target::<web_sys::HtmlInputElement>(&ev);
+        let file = input.files().and_then(|f| f.get(0));
+        // The same file can be picked again.
+        if let Some(f) = file {
+            if f.type_() != "image/png" || f.size() > 256.0 * 1024.0 {
+                err.set(Some("Choose a PNG file of at most 256 KB.".into()));
+            } else {
+                read_base64(&f, logo);
+            }
+        }
+        input.set_value("");
+    };
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        busy.set(true);
+        err.set(None);
+        let body = Branding {
+            organization: Some(name.get_untracked()).filter(|n| !n.trim().is_empty()),
+            logo: logo.get_untracked(),
+        };
+        spawn_local(async move {
+            match api::send::<Branding, _>("PUT", "/branding", Some(&body)).await {
+                Ok(b) => {
+                    logo.set(b.logo.clone());
+                    brand.0.set(b);
+                    toasts.ok("Branding saved.");
+                }
+                Err(e) => err.set(Some(e.message)),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+            <form on:submit=save>
+                <ErrorBanner err=err/>
+                <label>"Organization"
+                    <input maxlength="60" placeholder="None" prop:value=name on:input=move |e| name.set(event_target_value(&e))/>
+                </label>
+                <label>"Logo (PNG, at most 256 KB and 1024 by 1024 pixels)"
+                    <input type="file" accept="image/png" on:change=pick/>
+                </label>
+                {move || logo.get().map(|l| view! {
+                    <div class="logo-preview">
+                        <img alt="Logo preview" src=format!("data:image/png;base64,{l}")/>
+                        <button type="button" class="ghost small" on:click=move |_| logo.set(None)>"Remove logo"</button>
+                    </div>
+                })}
+                <p><button type="submit" disabled=busy>"Save"</button></p>
+            </form>
     }
 }
 

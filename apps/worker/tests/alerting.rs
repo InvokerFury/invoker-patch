@@ -291,6 +291,61 @@ async fn failed_service_until_it_runs_again(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn containers_with_a_problem_raise_and_recover(pool: PgPool) {
+    let web = host(&pool, "web01").await;
+    let set = |sql: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(sql)
+                .bind(web)
+                .execute(&pool)
+                .await
+                .expect("containers");
+        }
+    };
+    set(
+        "INSERT INTO host_containers (agent_id, container_id, name, image, image_id, state, health) \
+         VALUES ($1, 'a', 'shop', 'shop:1', 'x', 'running', 'unhealthy'), \
+           ($1, 'b', 'loop', 'loop:1', 'x', 'restarting', NULL), \
+           ($1, 'c', 'ok', 'ok:1', 'x', 'running', 'healthy'), \
+           ($1, 'd', 'plain', 'plain:1', 'x', 'running', NULL), \
+           ($1, 'e', 'old', 'old:1', 'x', 'exited', 'unhealthy')",
+    )
+    .await;
+    let run = || scan(&pool, 0.5, &[]);
+    assert_eq!(run().await.expect("scan").raised, 2);
+    assert_eq!(run().await.expect("scan"), Default::default());
+    // Created again under the same name and still failing: the same alert.
+    set("UPDATE host_containers SET container_id = 'a2' WHERE agent_id = $1 AND name = 'shop'")
+        .await;
+    assert_eq!(run().await.expect("scan"), Default::default());
+    // A moment of running or starting between two crashes is no recovery.
+    set("UPDATE host_containers SET health = 'healthy' WHERE agent_id = $1 AND name = 'shop'")
+        .await;
+    set("UPDATE host_containers SET state = 'running' WHERE agent_id = $1 AND name = 'loop'").await;
+    assert_eq!(run().await.expect("scan"), Default::default());
+    set(
+        "UPDATE host_containers SET health = 'starting', since = now() - interval '1 hour' \
+         WHERE agent_id = $1 AND name = 'shop'",
+    )
+    .await;
+    assert_eq!(run().await.expect("scan"), Default::default());
+    set("UPDATE host_containers SET health = 'healthy' WHERE agent_id = $1 AND name = 'shop'")
+        .await;
+    set("DELETE FROM host_containers WHERE agent_id = $1 AND name = 'loop'").await;
+    assert_eq!(run().await.expect("scan").resolved, 2);
+    let ev = events(&pool, "host.container_unhealthy").await;
+    assert!(
+        ev.iter()
+            .any(|e| e.title == "web01: container shop fails its health check")
+    );
+    assert!(
+        ev.iter()
+            .any(|e| e.title == "web01: container loop keeps restarting")
+    );
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
 async fn end_of_life_is_raised_per_item_until_upgraded(pool: PgPool) {
     use invoker_database::repo::agents::{self, HostFilter};
     let web = host(&pool, "web01").await;
@@ -330,14 +385,14 @@ async fn end_of_life_is_raised_per_item_until_upgraded(pool: PgPool) {
     .await
     .expect("dates");
     assert_eq!(scan(&pool, 0.5, &[]).await.expect("scan").resolved, 2);
-    let sum = agents::summary(&pool, 300).await.expect("summary");
+    let sum = agents::summary(&pool, 300, None).await.expect("summary");
     assert_eq!((sum.end_of_life, sum.support_ending_soon), (1, 2));
     let only = |v| HostFilter {
         end_of_life: Some(v),
         ..HostFilter::default()
     };
     for (v, name) in [(true, "web01"), (false, "ok01")] {
-        let page = agents::list(&pool, &only(v), Default::default(), 300)
+        let page = agents::list(&pool, &only(v), Default::default(), 300, None)
             .await
             .expect("list");
         assert_eq!((page.total, page.items[0].hostname.as_str()), (1, name));

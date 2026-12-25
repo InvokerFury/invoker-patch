@@ -8,7 +8,7 @@ use crate::components::{
     ConfirmDialog, DataTable, DetailPanel, Icon, PageHeader, Pager, SearchInput, ago, badge,
     humanize, table_rows, use_toasts,
 };
-use crate::types::{Page, Role, User, UserRow};
+use crate::types::{HostGroup, Page, Role, User, UserRow};
 
 const PAGE: i64 = 25;
 
@@ -24,6 +24,19 @@ pub fn UsersPage() -> impl IntoView {
     let signing_out = RwSignal::new(false);
     let resetting_2fa = RwSignal::new(false);
     let target = RwSignal::new(None::<User>);
+    let limiting = RwSignal::new(false);
+    let groups = LocalResource::new(move || {
+        let allowed = session.can("hosts.read") && !session.limited();
+        async move {
+            if allowed {
+                api::get::<Vec<HostGroup>>("/host-groups")
+                    .await
+                    .unwrap_or_default()
+            } else {
+                vec![]
+            }
+        }
+    });
 
     let users = LocalResource::new(move || {
         let q = search.get();
@@ -118,6 +131,7 @@ pub fn UsersPage() -> impl IntoView {
                     let u = row.user;
                     let u2 = StoredValue::new(u.clone());
                     let active = u.is_active;
+                    let own = session.0.with_untracked(|m| m.as_ref().is_some_and(|m| m.user.id == u.id));
                     let title = u.display_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| u.username.clone());
                     let sub = u.email.clone().filter(|e| !e.is_empty()).unwrap_or_else(|| u.username.clone());
                     view! {
@@ -130,10 +144,18 @@ pub fn UsersPage() -> impl IntoView {
                             <td>{if active { badge("badge ok", "Active") } else { badge("badge bad", "Disabled") }}
                                 {u.must_change_password.then(|| view! { " "{badge("badge warn", "Password change due")} })}
                                 {u.two_factor_enabled.then(|| view! { " "{badge("badge ok", "2FA")} })}
+                                {u.restricted_to_groups.then(|| {
+                                    let text = match u.host_group_ids.len() { 1 => "1 host group".to_owned(), n => format!("{n} host groups") };
+                                    view! { " "{badge("badge info", text)} }
+                                })}
                                 {(!u.has_password).then(|| view! { " "{badge("badge", "SSO")} })}</td>
                             <td>{ago(u.last_login_at.as_deref())}</td>
                             <td class="muted hide-md">{ago(Some(&u.created_at))}</td>
                             <td class="right nowrap"><Show when=move || session.can("users.write")>
+                                {(!own).then(|| view! {
+                                    <button type="button" class="ghost small" title="Limit this user to the hosts of some groups"
+                                        on:click=move |_| { target.set(Some(u2.get_value())); limiting.set(true); }>"Host access"</button>" "
+                                })}
                                 {u.two_factor_enabled.then(|| view! {
                                     <button type="button" class="ghost small" title="For a user who lost the authenticator app"
                                         on:click=move |_| { target.set(Some(u2.get_value())); resetting_2fa.set(true); }>"Reset 2FA"</button>" "
@@ -163,6 +185,15 @@ pub fn UsersPage() -> impl IntoView {
             on_confirm=move |()| if let Some(u) = target.get_untracked() { reset_2fa(u) }>
             <p>"Only do this when you are sure that "{move || target.get().map(|u| u.username)}" lost the authenticator app and the recovery codes. Until it is set up again, the password alone is enough to sign in."</p>
         </ConfirmDialog>
+        <DetailPanel open=limiting title=Signal::derive(move || target.get().map_or_else(String::new, |u| format!("Host access of {}", u.username)))>
+            {move || target.get().map(|u| view! {
+                <HostAccess user=u groups=groups on_saved=move |name: String| {
+                    limiting.set(false);
+                    toasts.ok(format!("Host access of {name} saved."));
+                    reload.update(|n| *n += 1);
+                }/>
+            })}
+        </DetailPanel>
         <DetailPanel open=adding title="Add user">
             <CreateUser roles=roles on_created=move |name: String| {
                 adding.set(false);
@@ -219,6 +250,66 @@ fn CreateUser(
                 </select>
             </label>
             <div><button type="submit">"Create user"</button></div>
+        </form>
+    }
+}
+
+/// Limit a user to the hosts of some groups.
+#[component]
+fn HostAccess(
+    user: User,
+    groups: LocalResource<Vec<HostGroup>>,
+    #[prop(into)] on_saved: Callback<String>,
+) -> impl IntoView {
+    let limited = RwSignal::new(user.restricted_to_groups);
+    let chosen = RwSignal::new(user.host_group_ids.clone());
+    let err = RwSignal::new(None::<String>);
+    let path = format!("/users/{}/host-access", api::enc(&user.id));
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        err.set(None);
+        let restricted = limited.get_untracked();
+        let ids = if restricted {
+            chosen.get_untracked()
+        } else {
+            vec![]
+        };
+        let (path, name) = (path.clone(), user.username.clone());
+        spawn_local(async move {
+            let body = json!({ "restricted": restricted, "group_ids": ids });
+            match api::send::<serde_json::Value, _>("PUT", &path, Some(&body)).await {
+                Ok(_) => on_saved.run(name),
+                Err(e) => err.set(Some(e.message)),
+            }
+        });
+    };
+    view! {
+        <form class="form-grid" on:submit=submit>
+            <ErrorBanner err=err/>
+            <label class="check"><input type="radio" name="host-access" prop:checked=move || !limited.get()
+                on:change=move |_| limited.set(false)/>"All hosts"</label>
+            <label class="check"><input type="radio" name="host-access" prop:checked=move || limited.get()
+                on:change=move |_| limited.set(true)/>"Only the hosts of these groups"</label>
+            <Show when=move || limited.get()>
+                <fieldset>
+                    <legend>"Host groups"</legend>
+                    {move || match groups.get() {
+                        Some(all) if all.is_empty() => view! { <p class="muted">"No host groups yet. "<a href="/host-groups">"Create one"</a></p> }.into_any(),
+                        all => all.unwrap_or_default().into_iter().map(|g| {
+                            let (id, id2) = (g.id.clone(), g.id);
+                            view! {
+                                <label class="check"><input type="checkbox" prop:checked=move || chosen.with(|c| c.contains(&id))
+                                    on:change=move |_| chosen.update(|c| match c.iter().position(|x| *x == id2) {
+                                        Some(i) => { c.remove(i); }
+                                        None => c.push(id2.clone()),
+                                    })/>{g.name}<span class="muted small">{format!(" {} hosts", g.host_count)}</span></label>
+                            }
+                        }).collect_view().into_any(),
+                    }}
+                </fieldset>
+                <p class="muted small">"This user sees and patches only these hosts, and only patch jobs made up entirely of them. Alerts, the audit log, users, integrations and other settings of the whole platform are not available to a limited user, whatever the role allows. With no group chosen the user sees no host."</p>
+            </Show>
+            <div><button type="submit">"Save"</button></div>
         </form>
     }
 }

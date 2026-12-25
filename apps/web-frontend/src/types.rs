@@ -11,6 +11,8 @@ pub struct User {
     pub is_active: bool,
     pub must_change_password: bool,
     pub two_factor_enabled: bool,
+    pub restricted_to_groups: bool,
+    pub host_group_ids: Vec<String>,
     pub has_password: bool,
     pub last_login_at: Option<String>,
     pub created_at: String,
@@ -621,6 +623,10 @@ pub struct PatchJob {
     pub max_parallel: i32,
     pub max_failures: i32,
     pub apply_timeout_minutes: i32,
+    #[serde(default)]
+    pub schedule: Option<String>,
+    #[serde(default)]
+    pub auto_start: bool,
     pub created_by: String,
     pub created_by_name: Option<String>,
     pub created_at: String,
@@ -872,12 +878,97 @@ pub struct Channel {
     pub dead: i64,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ReportSchedule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub kind: String,
+    pub format: String,
+    pub group_id: Option<String>,
+    pub environment: Option<String>,
+    pub severity: Option<String>,
+    pub period_days: Option<i32>,
+    pub frequency: String,
+    pub weekday: Option<i32>,
+    pub month_day: Option<i32>,
+    pub hour: i32,
+    pub minute: i32,
+    pub timezone: String,
+    pub channel_id: String,
+    pub channel_name: String,
+    pub recipients: Vec<String>,
+    pub next_run_at: String,
+    pub last_run_at: Option<String>,
+    pub last_status: Option<String>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PatchSchedule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub group_id: String,
+    pub group_name: String,
+    pub selection: String,
+    pub allow_removals: bool,
+    pub reboot: String,
+    pub maintenance_window_id: Option<String>,
+    pub maintenance_window: Option<String>,
+    pub canary_count: i32,
+    pub batch_size: i32,
+    pub max_parallel: i32,
+    pub max_failures: i32,
+    pub apply_timeout_minutes: i32,
+    pub auto_start: bool,
+    pub frequency: String,
+    pub weekday: Option<i32>,
+    pub month_day: Option<i32>,
+    pub hour: i32,
+    pub minute: i32,
+    pub timezone: String,
+    pub next_run_at: String,
+    pub last_run_at: Option<String>,
+    pub last_status: Option<String>,
+    pub last_error: Option<String>,
+    pub owner_name: String,
+    pub last_job_id: Option<String>,
+    pub last_job_status: Option<String>,
+}
+
+/// Channel kinds: name in the API, label, icon.
+pub const CHANNEL_KINDS: &[(&str, &str, &str)] = &[
+    ("telegram", "Telegram", "send"),
+    ("email", "Email (SMTP)", "mail"),
+    ("slack", "Slack", "send"),
+    ("teams", "Microsoft Teams", "users"),
+    ("discord", "Discord", "send"),
+    ("ntfy", "ntfy", "bell"),
+    ("webhook", "Webhook", "plug"),
+];
+
 impl Channel {
+    /// Label and icon of the kind.
+    pub fn kind_display(&self) -> (&'static str, &'static str) {
+        CHANNEL_KINDS
+            .iter()
+            .find(|(k, ..)| *k == self.kind)
+            .map_or(("Unknown", "plug"), |(_, label, icon)| (*label, *icon))
+    }
+
     /// Where messages go, for display.
     pub fn target(&self) -> String {
         let s = &self.settings;
         match self.kind.as_str() {
             "telegram" => format!("chat {}", s["chat_id"].as_str().unwrap_or("?")),
+            "slack" | "teams" | "discord" => "The channel of the webhook URL".to_owned(),
+            "ntfy" => format!(
+                "topic {} on {}",
+                s["topic"].as_str().unwrap_or("?"),
+                s["server"].as_str().unwrap_or("?")
+            ),
+            "webhook" => s["url"].as_str().unwrap_or("?").to_owned(),
             _ => {
                 let to: Vec<&str> = s["to"]
                     .as_array()
@@ -1320,4 +1411,129 @@ pub struct RecentChange {
     pub cve_id: String,
     #[serde(flatten)]
     pub change: CveChange,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct Branding {
+    pub organization: Option<String>,
+    /// PNG as base64.
+    pub logo: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Container {
+    pub agent_id: String,
+    pub hostname: String,
+    pub name: String,
+    pub image: String,
+    pub image_created_at: Option<String>,
+    pub state: String,
+    pub health: Option<String>,
+    pub problem: bool,
+    pub project: Option<String>,
+    pub ports: Vec<String>,
+    pub since: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ContainerImage {
+    pub image_id: String,
+    pub tags: Vec<String>,
+    pub size_bytes: i64,
+    pub created_at: Option<String>,
+    pub containers: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostDocker {
+    pub reported_at: Option<String>,
+    pub version: Option<String>,
+    pub error: Option<String>,
+    pub containers: Vec<Container>,
+    pub images: Vec<ContainerImage>,
+}
+
+// -------------------------------------------------------- CIS benchmarks
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct BenchmarkSchedule {
+    pub profile: String,
+    pub interval_days: i32,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct BenchmarkSummary {
+    pub hosts: i64,
+    pub hosts_ready: i64,
+    pub hosts_scanned: i64,
+    pub average_score: Option<f64>,
+    pub active: i64,
+    pub schedule: Option<BenchmarkSchedule>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct BenchmarkHost {
+    pub agent_id: String,
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub ready: bool,
+    pub openscap: Option<bool>,
+    pub active: Option<String>,
+    pub scanned_at: Option<String>,
+    pub score: Option<f64>,
+    pub passed: Option<i32>,
+    pub failed: Option<i32>,
+    pub failed_high: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FailedRule {
+    pub rule_id: String,
+    pub title: String,
+    pub section: Option<String>,
+    pub severity: String,
+    pub hosts: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct BenchmarkRule {
+    pub rule_id: String,
+    pub title: String,
+    pub section: Option<String>,
+    pub severity: String,
+    pub result: String,
+    pub since: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct BenchmarkScan {
+    pub status: String,
+    pub requested_at: String,
+    pub requested_by: Option<String>,
+    pub finished_at: Option<String>,
+    pub error: Option<String>,
+    pub benchmark: Option<String>,
+    pub content_version: Option<String>,
+    pub score: Option<f64>,
+    pub passed: Option<i32>,
+    pub failed: Option<i32>,
+    pub unclear: Option<i32>,
+    pub not_applicable: Option<i32>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostBenchmark {
+    pub ready: bool,
+    pub openscap: Option<bool>,
+    pub scans: Vec<BenchmarkScan>,
+    pub rules: Vec<BenchmarkRule>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ScansRequested {
+    pub queued: u64,
+    pub busy: u64,
+    pub not_ready: u64,
+    pub not_found: u64,
 }

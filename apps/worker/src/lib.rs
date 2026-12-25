@@ -12,12 +12,15 @@
 
 pub mod alerting;
 pub mod assess;
+pub mod benchmarks;
 pub mod compliance;
 pub mod fleet_metrics;
 pub mod health;
 pub mod integrations;
 pub mod notify;
+pub mod patch_schedules;
 pub mod patching;
+pub mod reports;
 pub mod retention;
 pub mod sync;
 

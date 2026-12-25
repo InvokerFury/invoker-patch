@@ -86,7 +86,7 @@ pub async fn vulnerabilities(
     .bind(f.scope.group_id)
     .bind(f.scope.environment.as_deref())
     .bind(f.scope.os_distro.as_deref())
-    .bind(f.scope.agent_id)
+    .bind(f.scope.host_ids())
     .bind(f.from)
     .bind(f.to)
     .bind(f.severity.as_deref())
@@ -99,7 +99,7 @@ pub async fn vulnerabilities(
         .bind(f.scope.group_id)
         .bind(f.scope.environment.as_deref())
         .bind(f.scope.os_distro.as_deref())
-        .bind(f.scope.agent_id)
+        .bind(f.scope.host_ids())
         .bind(f.from)
         .bind(f.to)
         .bind(f.severity.as_deref())
@@ -132,7 +132,8 @@ pub struct PatchRow {
 }
 
 /// Patch job targets, newest first. Dates apply to when the target
-/// finished (or the job was created, for unfinished targets).
+/// finished (or the job was created, for unfinished targets). A user limited
+/// to some hosts gets the jobs that the job list shows them.
 pub async fn patch_history(
     pool: &PgPool,
     f: &ReportFilter,
@@ -145,7 +146,9 @@ pub async fn patch_history(
            AND ($5::timestamptz IS NULL OR COALESCE(t.finished_at, j.created_at) >= $5) \
            AND ($6::timestamptz IS NULL OR COALESCE(t.finished_at, j.created_at) <= $6) \
            AND ($7::text IS NULL OR t.status = $7) \
-           AND ($8::text IS NULL OR (j.selection->>'kind' = 'cves' AND j.selection->'ids' ? $8))"
+           AND ($8::text IS NULL OR (j.selection->>'kind' = 'cves' AND j.selection->'ids' ? $8)) \
+           AND {}",
+        super::patches::visible("$9")
     );
     let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT j.id AS job_id, j.name AS job_name, j.status AS job_status, \
@@ -156,16 +159,17 @@ pub async fn patch_history(
            j.created_at, t.started_at, t.finished_at, t.verified_at, t.error \
          {filter} \
          ORDER BY COALESCE(t.finished_at, j.created_at) DESC, lower(a.hostname) \
-         LIMIT $9"
+         LIMIT $10"
     )))
     .bind(f.scope.group_id)
     .bind(f.scope.environment.as_deref())
     .bind(f.scope.os_distro.as_deref())
-    .bind(f.scope.agent_id)
+    .bind(f.scope.host_ids())
     .bind(f.from)
     .bind(f.to)
     .bind(f.status.as_deref())
     .bind(f.cve_id.as_deref())
+    .bind(f.scope.allowed.as_deref())
     .bind(limit)
     .fetch_all(pool)
     .await?;
@@ -173,11 +177,12 @@ pub async fn patch_history(
         .bind(f.scope.group_id)
         .bind(f.scope.environment.as_deref())
         .bind(f.scope.os_distro.as_deref())
-        .bind(f.scope.agent_id)
+        .bind(f.scope.host_ids())
         .bind(f.from)
         .bind(f.to)
         .bind(f.status.as_deref())
         .bind(f.cve_id.as_deref())
+        .bind(f.scope.allowed.as_deref())
         .fetch_one(pool)
         .await?;
     Ok((rows, total))
@@ -233,7 +238,7 @@ pub async fn compliance(
     .bind(f.scope.group_id)
     .bind(f.scope.environment.as_deref())
     .bind(f.scope.os_distro.as_deref())
-    .bind(f.scope.agent_id)
+    .bind(f.scope.host_ids())
     .bind(f.severity.as_deref())
     .bind(limit)
     .fetch_all(pool)
@@ -244,9 +249,58 @@ pub async fn compliance(
     .bind(f.scope.group_id)
     .bind(f.scope.environment.as_deref())
     .bind(f.scope.os_distro.as_deref())
-    .bind(f.scope.agent_id)
+    .bind(f.scope.host_ids())
     .fetch_one(pool)
     .await?;
+    Ok((rows, total))
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct BenchmarkRow {
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub environment: Option<String>,
+    pub groups: String,
+    pub profile: Option<String>,
+    pub score: Option<f64>,
+    pub passed: Option<i32>,
+    pub failed: Option<i32>,
+    pub unclear: Option<i32>,
+    pub content_version: Option<String>,
+    pub finished_at: Option<OffsetDateTime>,
+}
+
+/// Latest completed benchmark scan per host and profile, lowest score
+/// first. Hosts without one are listed too.
+pub async fn benchmark(
+    pool: &PgPool,
+    f: &ReportFilter,
+    limit: i64,
+) -> DbResult<(Vec<BenchmarkRow>, i64)> {
+    let from = format!(
+        "FROM {HOSTS} LEFT JOIN LATERAL (SELECT DISTINCT ON (b.profile) b.* FROM benchmark_scans b \
+           WHERE b.agent_id = a.id AND b.status = 'completed' \
+           ORDER BY b.profile, b.requested_at DESC) s ON true WHERE {SCOPE}"
+    );
+    let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT a.hostname, os.name AS os_name, a.environment, {GROUPS}, s.profile, s.score, s.passed, \
+           s.failed, s.unclear, s.content_version, s.finished_at {from} \
+         ORDER BY s.score NULLS LAST, lower(a.hostname), s.profile LIMIT $5"
+    )))
+    .bind(f.scope.group_id)
+    .bind(f.scope.environment.as_deref())
+    .bind(f.scope.os_distro.as_deref())
+    .bind(f.scope.host_ids())
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {from}")))
+        .bind(f.scope.group_id)
+        .bind(f.scope.environment.as_deref())
+        .bind(f.scope.os_distro.as_deref())
+        .bind(f.scope.host_ids())
+        .fetch_one(pool)
+        .await?;
     Ok((rows, total))
 }
 
@@ -290,7 +344,7 @@ pub async fn inventory(
     .bind(f.scope.group_id)
     .bind(f.scope.environment.as_deref())
     .bind(f.scope.os_distro.as_deref())
-    .bind(f.scope.agent_id)
+    .bind(f.scope.host_ids())
     .bind(limit)
     .fetch_all(pool)
     .await?;
@@ -300,7 +354,7 @@ pub async fn inventory(
     .bind(f.scope.group_id)
     .bind(f.scope.environment.as_deref())
     .bind(f.scope.os_distro.as_deref())
-    .bind(f.scope.agent_id)
+    .bind(f.scope.host_ids())
     .fetch_one(pool)
     .await?;
     Ok((rows, total))

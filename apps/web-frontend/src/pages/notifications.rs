@@ -19,7 +19,7 @@ use crate::components::{
 use crate::live::{self, use_live};
 use crate::pages::short_time;
 use crate::types::{
-    AlertEvent, AlertKind, AlertRule, Channel, Delivery, HostGroup, Page, TestResult,
+    AlertEvent, AlertKind, AlertRule, CHANNEL_KINDS, Channel, Delivery, HostGroup, Page, TestResult,
 };
 
 const PAGE: i64 = 25;
@@ -295,6 +295,10 @@ pub fn ChannelsPage() -> impl IntoView {
     let user = RwSignal::new(String::new());
     let from = RwSignal::new(String::new());
     let to = RwSignal::new(String::new());
+    let server = RwSignal::new("https://ntfy.sh".to_owned());
+    let topic = RwSignal::new(String::new());
+    let url = RwSignal::new(String::new());
+    let auth = RwSignal::new("signature".to_owned());
 
     let reset = move || {
         editing.set(None);
@@ -309,6 +313,10 @@ pub fn ChannelsPage() -> impl IntoView {
         user.set(String::new());
         from.set(String::new());
         to.set(String::new());
+        server.set("https://ntfy.sh".into());
+        topic.set(String::new());
+        url.set(String::new());
+        auth.set("signature".into());
     };
     let edit = move |c: Channel| {
         let s = &c.settings;
@@ -338,6 +346,11 @@ pub fn ChannelsPage() -> impl IntoView {
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
         to.set(recipients.join(", "));
+        let text = |key: &str, default: &str| s[key].as_str().unwrap_or(default).to_owned();
+        server.set(text("server", "https://ntfy.sh"));
+        topic.set(text("topic", ""));
+        url.set(text("url", ""));
+        auth.set(text("auth", "none"));
         err.set(None);
         editing.set(Some(c));
         form.set(true);
@@ -346,7 +359,14 @@ pub fn ChannelsPage() -> impl IntoView {
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         err.set(None);
-        let settings = if kind.get() == "telegram" {
+        let k = kind.get();
+        let settings = if matches!(k.as_str(), "slack" | "teams" | "discord") {
+            json!({"kind": k})
+        } else if k == "ntfy" {
+            json!({"kind": k, "server": server.get().trim(), "topic": topic.get().trim()})
+        } else if k == "webhook" {
+            json!({"kind": k, "url": url.get().trim(), "auth": auth.get()})
+        } else if k == "telegram" {
             let t = thread.get();
             let t = t.trim();
             let thread_id = if t.is_empty() {
@@ -380,6 +400,11 @@ pub fn ChannelsPage() -> impl IntoView {
             json!({"name": name.get().trim(), "enabled": enabled.get(), "settings": settings});
         if !s.is_empty() {
             body["secret"] = json!(s);
+        } else if k == "webhook"
+            && auth.get() == "none"
+            && editing.with(|c| c.as_ref().is_some_and(|c| c.has_secret))
+        {
+            body["clear_secret"] = json!(true);
         }
         let current = editing.get();
         spawn_local(async move {
@@ -434,12 +459,15 @@ pub fn ChannelsPage() -> impl IntoView {
         });
     };
     let can_write = move || session.can("notifications.write");
-    let is_tg = move || kind.get() == "telegram";
+    let needs_secret = move || !(kind.get() == "webhook" && auth.get() == "none");
     let secret_label = move || {
-        let what = if is_tg() {
-            "Bot token"
-        } else {
-            "SMTP password"
+        let what = match kind.get().as_str() {
+            "telegram" => "Bot token",
+            "email" => "SMTP password",
+            "ntfy" => "Access token (optional)",
+            "webhook" if auth.get() == "bearer" => "Bearer token",
+            "webhook" => "Signing key",
+            _ => "Webhook URL",
         };
         match editing.get() {
             Some(c) if c.has_secret => format!(
@@ -465,7 +493,7 @@ pub fn ChannelsPage() -> impl IntoView {
                     let id = c.id.clone();
                     let which = (c.id.clone(), c.name.clone());
                     let c2 = c.clone();
-                    let telegram = c.kind == "telegram";
+                    let (kind_label, icon) = c.kind_display();
                     let last = match (&c.last_success_at, &c.last_failure_at) {
                         (_, Some(f)) if c.last_success_at.as_ref().is_none_or(|s| s < f) => view! {
                             {badge("badge bad", "Failing")}
@@ -476,9 +504,9 @@ pub fn ChannelsPage() -> impl IntoView {
                     };
                     view! {
                         <tr>
-                            <td><div class="person"><span class="avatar" aria-hidden="true"><Icon name={if telegram { "send" } else { "mail" }} class="icon sm"/></span>
+                            <td><div class="person"><span class="avatar" aria-hidden="true"><Icon name=icon class="icon sm"/></span>
                                 <div><strong>{c.name.clone()}</strong>{(!c.enabled).then(|| view! { " "{badge("badge", "Disabled")} })}
-                                    <div class="muted small">{if telegram { "Telegram" } else { "Email (SMTP)" }}</div></div></div></td>
+                                    <div class="muted small">{kind_label}</div></div></div></td>
                             <td class="desc">{c.target()}</td>
                             <td class="hide-md">{c.secret_hint.clone().unwrap_or_else(|| "None".into())}</td>
                             <td>{last}</td>
@@ -503,14 +531,20 @@ pub fn ChannelsPage() -> impl IntoView {
                 <form on:submit=submit class="form-grid" autocomplete="off">
                     <label>"Kind"
                         <select prop:value=move || kind.get() disabled=move || editing.get().is_some()
-                            on:change=move |e| kind.set(event_target_value(&e))>
-                            <option value="telegram">"Telegram"</option>
-                            <option value="email">"Email (SMTP)"</option>
+                            on:change=move |e| { kind.set(event_target_value(&e)); secret.set(String::new()); }>
+                            {CHANNEL_KINDS.iter().map(|(k, label, _)| view! { <option value=*k>{*label}</option> }).collect_view()}
                         </select>
                     </label>
                     <label>"Name" <input required maxlength="100" placeholder="SecOps on-call"
                         prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/></label>
-                    <Show when=is_tg fallback=move || view! {
+                    {move || match kind.get().as_str() {
+                        "telegram" => view! {
+                        <label>"Chat id" <input required placeholder="-1001234567890 or @channel" prop:value=move || chat.get()
+                            on:input=move |e| chat.set(event_target_value(&e))/></label>
+                        <label>"Topic id (optional)" <input inputmode="numeric" prop:value=move || thread.get()
+                            on:input=move |e| thread.set(event_target_value(&e))/></label>
+                        }.into_any(),
+                        "email" => view! {
                         <div class="form-row">
                             <label>"SMTP server" <input required placeholder="smtp.example.com" prop:value=move || host.get()
                                 on:input=move |e| host.set(event_target_value(&e))/></label>
@@ -530,15 +564,35 @@ pub fn ChannelsPage() -> impl IntoView {
                             on:input=move |e| from.set(event_target_value(&e))/></label>
                         <label>"To (comma-separated)" <input required placeholder="secops@example.com" prop:value=move || to.get()
                             on:input=move |e| to.set(event_target_value(&e))/></label>
-                    }>
-                        <label>"Chat id" <input required placeholder="-1001234567890 or @channel" prop:value=move || chat.get()
-                            on:input=move |e| chat.set(event_target_value(&e))/></label>
-                        <label>"Topic id (optional)" <input inputmode="numeric" prop:value=move || thread.get()
-                            on:input=move |e| thread.set(event_target_value(&e))/></label>
-                    </Show>
+                        }.into_any(),
+                        "ntfy" => view! {
+                        <label>"Server" <input type="url" required placeholder="https://ntfy.sh" prop:value=move || server.get()
+                            on:input=move |e| server.set(event_target_value(&e))/></label>
+                        <label>"Topic" <input required maxlength="64" pattern="[A-Za-z0-9_\\-]+" placeholder="patch-alerts" prop:value=move || topic.get()
+                            on:input=move |e| topic.set(event_target_value(&e))/></label>
+                        <p class="muted small">"On ntfy.sh, anyone who knows the topic can read it. Use a protected topic with an access token, or your own server."</p>
+                        }.into_any(),
+                        "webhook" => view! {
+                        <label>"URL" <input type="url" required placeholder="https://example.com/hooks/patch" prop:value=move || url.get()
+                            on:input=move |e| url.set(event_target_value(&e))/></label>
+                        <label>"Authentication"
+                            <select prop:value=move || auth.get() on:change=move |e| auth.set(event_target_value(&e))>
+                                <option value="signature">"Signature (HMAC-SHA256)"</option>
+                                <option value="bearer">"Bearer token"</option>
+                                <option value="none">"None"</option>
+                            </select>
+                        </label>
+                        <p class="muted small">"The URL is shown to everyone who can see channels. Do not put a secret in it."</p>
+                        }.into_any(),
+                        "slack" => view! { <p class="muted small">"In Slack, create an app with an incoming webhook for the channel, then copy its webhook URL."</p> }.into_any(),
+                        "teams" => view! { <p class="muted small">"In Teams, add a workflow to the channel that posts when a webhook request is received, then copy its URL."</p> }.into_any(),
+                        _ => view! { <p class="muted small">"In Discord, open the channel settings, choose Integrations, create a webhook and copy its URL."</p> }.into_any(),
+                    }}
+                    <Show when=needs_secret>
                     <label>{secret_label}
                         <input type="password" autocomplete="new-password" prop:value=move || secret.get()
                             on:input=move |e| secret.set(event_target_value(&e))/></label>
+                    </Show>
                     <label class="check"><input type="checkbox" prop:checked=move || enabled.get()
                         on:change=move |e| enabled.set(event_target_checked(&e))/>"Enabled"</label>
                     <div><button type="submit">{move || if editing.get().is_some() { "Save changes" } else { "Create channel" }}</button></div>

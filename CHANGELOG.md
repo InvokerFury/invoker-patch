@@ -4,6 +4,49 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
+Notifications to chat tools, reports by email, planned patching, access per host group,
+Docker monitoring, CIS benchmark scans and your own branding. Seven database migrations.
+
+### Added
+- CIS benchmark scans with OpenSCAP: Level 1 and Level 2 Server, on request or on a
+  schedule, with score, failed rules, course over time and a report. A scan never changes
+  a host. New permission `benchmarks.scan`. Needs the new agent and OpenSCAP on the host.
+- Docker monitoring: containers and images of every host, read-only, with an alert when a
+  container fails its health check or keeps restarting. Needs the new agent.
+- Branding: the name and logo of your organization in the menu, on the login page and on PDF
+  reports (*Settings > Branding*).
+- Access per host group: limit a user to the hosts of some groups (*Users > Host access*).
+  The limit covers lists, counts, reports, patch jobs and API tokens.
+- Patch schedules: plan a patch job for a host group daily, weekly or monthly. A second
+  person still approves every job; the approval can also start it in its maintenance window.
+- Alerts when a patch job waits for approval and when a patch schedule creates no job.
+- Reports can be sent by email daily, weekly or monthly, as PDF or CSV.
+- Notification channels for Slack, Microsoft Teams (Workflows), Discord, ntfy and
+  generic webhooks with an optional HMAC signature.
+
+### Changed
+- Channel sends no longer follow HTTP redirects.
+- A stored channel credential must be entered again when the server of the channel changes.
+
+### Security
+- The password or two-factor login of a disabled user can only be reset by someone who holds
+  the permissions of that user's roles, as for active users.
+- Changing the server of an email channel could send its stored password to the new server.
+
+### Fixed
+- A patch job that updates systemd or core libraries could be reported as failed while it
+  was still running, because `systemctl` gave no answer for a moment. Needs the new agent.
+- A mail server that stops answering no longer blocks email until the worker restarts.
+- With Docker Compose the worker used the database while the server was still creating the
+  tables, which could make a first installation or an upgrade fail with a deadlock. The
+  worker now waits for the server.
+- The agent could stop for good on RHEL-family hosts with large repositories such as
+  EPEL: `dnf` exceeded the 128 MB limit of the agent's service. The limit is now 512 MB,
+  and a killed query no longer stops the agent. Run `install-agent.sh --upgrade` on
+  every host, because the signed agent update does not replace the systemd unit.
+
 ## [0.4.0] - 2026-12-23
 
 Accounts for larger teams: single sign-on, two-factor login, session control and

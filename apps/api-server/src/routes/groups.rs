@@ -56,8 +56,10 @@ pub async fn list(
     State(state): State<AppState>,
     principal: Principal,
 ) -> ApiResult<Json<Vec<HostGroup>>> {
-    principal.require(Permission::HostsRead)?;
-    Ok(Json(groups::list(&state.pool).await?))
+    principal.require_hosts(Permission::HostsRead)?;
+    let mut all = groups::list(&state.pool).await?;
+    all.retain(|g| principal.sees_group(g.id));
+    Ok(Json(all))
 }
 
 #[utoipa::path(post, path = "/api/v1/host-groups", tag = "hosts", request_body = GroupBody,
@@ -182,6 +184,6 @@ pub async fn environments(
     State(state): State<AppState>,
     principal: Principal,
 ) -> ApiResult<Json<Vec<String>>> {
-    principal.require(Permission::HostsRead)?;
-    Ok(Json(groups::environments(&state.pool).await?))
+    let allowed = principal.require_hosts(Permission::HostsRead)?;
+    Ok(Json(groups::environments(&state.pool, allowed).await?))
 }

@@ -6,11 +6,20 @@ use leptos_router::path;
 use crate::api;
 use crate::components::{EmptyState, Shell, ToastHost, Toasts};
 use crate::pages::{
-    account, agent_updates, audit, compliance, dashboard, enrollment, hosts, integrations, intel,
-    inventory, login, notifications, patching, roles, settings, two_factor, users, vulns,
+    account, agent_updates, audit, benchmarks, compliance, dashboard, docker, enrollment, hosts,
+    integrations, intel, inventory, login, notifications, patch_schedules, patching, roles,
+    settings, two_factor, users, vulns,
 };
 use crate::theme;
-use crate::types::Me;
+use crate::types::{Branding, Me};
+
+/// The organization's own name and logo, shown next to the product's.
+#[derive(Clone, Copy)]
+pub struct Brand(pub RwSignal<Branding>);
+
+pub fn use_brand() -> Brand {
+    expect_context::<Brand>()
+}
 
 /// Session state shared through context.
 #[derive(Clone, Copy)]
@@ -20,6 +29,13 @@ impl Session {
     pub fn can(&self, permission: &str) -> bool {
         self.0
             .with_untracked(|m| m.as_ref().is_some_and(|m| m.can(permission)))
+    }
+
+    /// Limited to the hosts of some groups: views of the whole fleet are
+    /// not available.
+    pub fn limited(&self) -> bool {
+        self.0
+            .with_untracked(|m| m.as_ref().is_some_and(|m| m.user.restricted_to_groups))
     }
 
     pub fn set(&self, me: Option<Me>) {
@@ -38,6 +54,14 @@ pub fn App() -> impl IntoView {
     let session = Session(RwSignal::new(None));
     provide_context(session);
     provide_context(Toasts::new());
+    let brand = Brand(RwSignal::new(Branding::default()));
+    provide_context(brand);
+    spawn_local(async move {
+        // Without it, the product's own mark is shown.
+        if let Ok(b) = api::get::<Branding>("/branding").await {
+            brand.0.set(b);
+        }
+    });
     let loaded = RwSignal::new(false);
     spawn_local(async move {
         if let Ok(me) = api::get::<Me>("/auth/me").await {
@@ -79,7 +103,9 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/hosts/:id") view=hosts::HostDetailPage/>
                     <Route path=path!("/host-groups") view=hosts::HostGroupsPage/>
                     <Route path=path!("/repositories") view=inventory::RepositoriesPage/>
+                    <Route path=path!("/containers") view=docker::ContainersPage/>
                     <Route path=path!("/packages") view=inventory::PackagesPage/>
+                    <Route path=path!("/benchmarks") view=benchmarks::BenchmarksPage/>
                     <Route path=path!("/compliance") view=compliance::CompliancePage/>
                     <Route path=path!("/reports") view=compliance::ReportsPage/>
                     <Route path=path!("/vulnerabilities") view=vulns::VulnerabilitiesPage/>
@@ -87,6 +113,7 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/cves/:id") view=intel::CveDetailPage/>
                     <Route path=path!("/patching") view=patching::PatchJobsPage/>
                     <Route path=path!("/patching/:id") view=patching::PatchJobPage/>
+                    <Route path=path!("/patch-schedules") view=patch_schedules::PatchSchedulesPage/>
                     <Route path=path!("/maintenance-windows") view=patching::WindowsPage/>
                     <Route path=path!("/notifications") view=notifications::AlertsPage/>
                     <Route path=path!("/notifications/channels") view=notifications::ChannelsPage/>

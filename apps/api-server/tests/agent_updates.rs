@@ -306,6 +306,7 @@ async fn rollout_delivers_signed_jobs_and_guards_the_binary(pool: PgPool) {
         reboot_required: false,
         output: "agent updated from 0.1.0 to 0.2.0; running 0.2.0".into(),
         error: None,
+        scan: None,
     };
     let resp = agent_post(&a.c, port, paths::JOB_RESULT, &result, &nonce())
         .await

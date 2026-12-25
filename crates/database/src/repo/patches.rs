@@ -113,6 +113,17 @@ pub async fn update_window(conn: &mut PgConnection, id: Uuid, w: &WindowInput<'_
 
 /// Delete a window no job refers to (the foreign key restricts it).
 pub async fn delete_window(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
+    let used: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM patch_schedules WHERE maintenance_window_id = $1 LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(name) = used {
+        return Err(DbError::Conflict(format!(
+            "the patch schedule \"{name}\" uses this window; change or delete it first"
+        )));
+    }
     let n = sqlx::query("DELETE FROM maintenance_windows WHERE id = $1")
         .bind(id)
         .execute(conn)
@@ -166,6 +177,10 @@ pub struct PatchJob {
     pub max_parallel: i32,
     pub max_failures: i32,
     pub apply_timeout_minutes: i32,
+    /// Name of the patch schedule that created the job.
+    pub schedule: Option<String>,
+    /// The approval also starts the job.
+    pub auto_start: bool,
     pub created_by: Uuid,
     pub created_by_name: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
@@ -210,7 +225,7 @@ pub const FAILED_STATES: &[&str] = &[
 
 const JOB_COLS: &str = "j.id, j.name, j.description, j.selection, j.allow_removals, j.reboot, j.status, \
     j.status_detail, j.maintenance_window_id, w.name AS maintenance_window, j.canary_count, j.batch_size, \
-    j.max_parallel, j.max_failures, j.apply_timeout_minutes, j.created_by, cu.username AS created_by_name, \
+    j.max_parallel, j.max_failures, j.apply_timeout_minutes, ps.name AS schedule, j.auto_start, j.created_by, cu.username AS created_by_name, \
     j.created_at, au.username AS approved_by_name, j.approved_at, ru.username AS reboot_authorized_by_name, \
     j.started_at, j.finished_at, j.cancelled_at, \
     COALESCE(t.targets, 0) AS target_count, COALESCE(t.planning, 0) AS planning, COALESCE(t.planned, 0) AS planned, \
@@ -220,6 +235,7 @@ const JOB_COLS: &str = "j.id, j.name, j.description, j.selection, j.allow_remova
     COALESCE(t.planned_changes, 0) AS planned_changes, COALESCE(t.planned_removals, 0) AS planned_removals \
     FROM patch_jobs j \
     LEFT JOIN maintenance_windows w ON w.id = j.maintenance_window_id \
+    LEFT JOIN patch_schedules ps ON ps.id = j.schedule_id \
     LEFT JOIN users cu ON cu.id = j.created_by \
     LEFT JOIN users au ON au.id = j.approved_by \
     LEFT JOIN users ru ON ru.id = j.reboot_authorized_by \
@@ -246,11 +262,37 @@ pub async fn get<'e>(db: impl PgExecutor<'e>, id: Uuid) -> DbResult<PatchJob> {
     .ok_or(DbError::NotFound)
 }
 
+/// Jobs a user limited to some hosts may see: every target is one of them.
+/// A job is reviewed and approved as a whole, so a part of it is not shown.
+pub(crate) fn visible(param: &str) -> String {
+    format!(
+        "({param}::uuid[] IS NULL OR (EXISTS (SELECT 1 FROM patch_job_targets x WHERE x.job_id = j.id) \
+          AND NOT EXISTS (SELECT 1 FROM patch_job_targets x WHERE x.job_id = j.id AND x.agent_id <> ALL({param}))))"
+    )
+}
+
+/// Whether a job exists and covers only hosts in `allowed`.
+pub async fn is_visible<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    allowed: Option<&[Uuid]>,
+) -> DbResult<bool> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM patch_jobs j WHERE j.id = $1 AND {})",
+        visible("$2")
+    )))
+    .bind(id)
+    .bind(allowed)
+    .fetch_one(db)
+    .await?)
+}
+
 pub async fn list(
     pool: &PgPool,
     status: Option<&str>,
     search: Option<&str>,
     page: PageRequest,
+    allowed: Option<&[Uuid]>,
 ) -> DbResult<Page<PatchJob>> {
     let page = page.clamped();
     let pattern = search
@@ -259,21 +301,25 @@ pub async fn list(
         .map(crate::like_pattern);
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {JOB_COLS} WHERE ($1::text IS NULL OR j.status = $1) \
-           AND ($2::text IS NULL OR j.name ILIKE $2 OR j.id::text ILIKE $2) \
-         ORDER BY j.created_at DESC LIMIT $3 OFFSET $4"
+           AND ($2::text IS NULL OR j.name ILIKE $2 OR j.id::text ILIKE $2) AND {} \
+         ORDER BY j.created_at DESC LIMIT $3 OFFSET $4",
+        visible("$5")
     )))
     .bind(status)
     .bind(&pattern)
     .bind(page.limit)
     .bind(page.offset)
+    .bind(allowed)
     .fetch_all(pool)
     .await?;
-    let total: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM patch_jobs WHERE ($1::text IS NULL OR status = $1) \
-           AND ($2::text IS NULL OR name ILIKE $2 OR id::text ILIKE $2)",
-    )
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM patch_jobs j WHERE ($1::text IS NULL OR status = $1) \
+           AND ($2::text IS NULL OR name ILIKE $2 OR id::text ILIKE $2) AND {}",
+        visible("$3")
+    )))
     .bind(status)
     .bind(&pattern)
+    .bind(allowed)
     .fetch_one(pool)
     .await?;
     Ok(Page {
@@ -450,12 +496,13 @@ pub struct JobState {
     pub max_parallel: i32,
     pub max_failures: i32,
     pub apply_timeout_minutes: i32,
+    pub auto_start: bool,
 }
 
 pub async fn lock(conn: &mut PgConnection, id: Uuid) -> DbResult<JobState> {
     sqlx::query_as(
         "SELECT id, status, created_by, reboot, allow_removals, maintenance_window_id, canary_count, \
-           batch_size, max_parallel, max_failures, apply_timeout_minutes \
+           batch_size, max_parallel, max_failures, apply_timeout_minutes, auto_start \
          FROM patch_jobs WHERE id = $1 FOR UPDATE",
     )
     .bind(id)
@@ -638,7 +685,7 @@ pub async fn replan(conn: &mut PgConnection, job_id: Uuid, dry_run_for: Duration
     sqlx::query(
         "UPDATE patch_jobs SET status = 'planning', status_detail = NULL, approved_by = NULL, \
            approved_at = NULL, reboot_authorized_by = NULL, reboot_authorized_at = NULL, \
-           finished_at = NULL WHERE id = $1",
+           finished_at = NULL, approval_notified_at = NULL WHERE id = $1",
     )
     .bind(job_id)
     .execute(&mut *conn)
@@ -867,7 +914,7 @@ pub async fn has_queued<'e>(db: impl PgExecutor<'e>, agent_id: Uuid) -> DbResult
 }
 
 /// The next job for an agent, marked delivered. Expired queued jobs are
-/// closed first.
+/// closed first. Benchmark scans wait until nothing else is queued.
 pub async fn take_next(
     conn: &mut PgConnection,
     agent_id: Uuid,
@@ -876,7 +923,7 @@ pub async fn take_next(
     let row: Option<(Uuid, Json<Operation>, OffsetDateTime)> = sqlx::query_as(
         "UPDATE agent_jobs SET status = 'delivered', delivered_at = now() \
          WHERE id = (SELECT id FROM agent_jobs WHERE agent_id = $1 AND status = 'queued' \
-                     ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) \
+                     ORDER BY kind = 'benchmark_scan', created_at LIMIT 1 FOR UPDATE SKIP LOCKED) \
          RETURNING id, operation, deadline",
     )
     .bind(agent_id)
@@ -889,18 +936,22 @@ pub async fn take_next(
              FROM agent_jobs aj WHERE aj.id = $1 AND t.id = aj.target_id AND aj.kind = 'apply'",
         )
         .bind(id)
-        .execute(conn)
+        .execute(&mut *conn)
         .await?;
+        super::benchmarks::started(conn, *id).await?;
     }
     Ok(row.map(|(id, op, deadline)| (id, op.0, deadline)))
 }
 
 /// Close queued jobs past their deadline; their targets fail with a reason.
+/// A dry-run is not late while its host is busy with a benchmark scan.
 pub async fn expire_queued(conn: &mut PgConnection, agent_id: Option<Uuid>) -> DbResult<u64> {
     let expired: Vec<(Option<i64>, String)> = sqlx::query_as(
-        "UPDATE agent_jobs SET status = 'expired', completed_at = now() \
-         WHERE status = 'queued' AND deadline <= now() AND ($1::uuid IS NULL OR agent_id = $1) \
-         RETURNING target_id, kind",
+        "UPDATE agent_jobs q SET status = 'expired', completed_at = now() \
+         WHERE q.status = 'queued' AND q.deadline <= now() AND ($1::uuid IS NULL OR q.agent_id = $1) \
+           AND NOT (q.kind = 'dry_run' AND EXISTS (SELECT 1 FROM agent_jobs s \
+             WHERE s.agent_id = q.agent_id AND s.kind = 'benchmark_scan' AND s.status = 'delivered')) \
+         RETURNING q.target_id, q.kind",
     )
     .bind(agent_id)
     .fetch_all(&mut *conn)
@@ -969,6 +1020,9 @@ pub async fn complete(
     let Some((kind, target_id)) = row else {
         return Ok(None);
     };
+    if kind == "benchmark_scan" {
+        super::benchmarks::finish(&mut *conn, r).await?;
+    }
     let Some(target_id) = target_id else {
         return Ok(Some(Completed {
             kind,
@@ -1105,8 +1159,8 @@ pub struct JobSummary {
     pub scheduled: i64,
 }
 
-pub async fn summary(pool: &PgPool) -> DbResult<JobSummary> {
-    Ok(sqlx::query_as(
+pub async fn summary(pool: &PgPool, allowed: Option<&[Uuid]>) -> DbResult<JobSummary> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) AS total, \
            count(*) FILTER (WHERE status = 'planning') AS planning, \
            count(*) FILTER (WHERE status = 'awaiting_approval') AS awaiting_approval, \
@@ -1118,8 +1172,10 @@ pub async fn summary(pool: &PgPool) -> DbResult<JobSummary> {
            count(*) FILTER (WHERE status IN ('cancelled', 'rejected')) AS cancelled, \
            count(*) FILTER (WHERE maintenance_window_id IS NOT NULL \
              AND status IN ('approved', 'running')) AS scheduled \
-         FROM patch_jobs",
-    )
+         FROM patch_jobs j WHERE {}",
+        visible("$1")
+    )))
+    .bind(allowed)
     .fetch_one(pool)
     .await?)
 }

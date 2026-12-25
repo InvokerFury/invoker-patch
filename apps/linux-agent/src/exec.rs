@@ -21,7 +21,9 @@ pub fn which(program: &str) -> Option<std::path::PathBuf> {
 }
 
 pub struct Output {
+    /// Exit status, or -1 when a signal ended the program.
     pub status: i32,
+    pub signal: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -30,6 +32,9 @@ impl Output {
     /// The exit status with the last line of the error output, for messages.
     pub fn failure(&self) -> String {
         match last_line(&self.stderr) {
+            _ if self.signal == Some(9) => {
+                "was killed; the memory limit of the agent or the host may be too low".into()
+            }
             l if l.is_empty() => format!("exited with {}", self.status),
             l => format!("exited with {}: {l}", self.status),
         }
@@ -72,6 +77,7 @@ pub async fn run(
     };
     Ok(Output {
         status: out.status.code().unwrap_or(-1),
+        signal: std::os::unix::process::ExitStatusExt::signal(&out.status),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     })
@@ -185,6 +191,21 @@ mod tests {
                 "--advisories=RHSA-2024:1234,RLSA-2024:9",
                 "+2"
             ]
+        );
+    }
+
+    #[test]
+    fn a_killed_program_is_named_as_killed() {
+        let out = |status, signal, stderr: &str| Output {
+            status,
+            signal,
+            stdout: String::new(),
+            stderr: stderr.into(),
+        };
+        assert!(out(-1, Some(9), "").failure().contains("memory limit"));
+        assert_eq!(
+            out(1, None, "no repos\n").failure(),
+            "exited with 1: no repos"
         );
     }
 }

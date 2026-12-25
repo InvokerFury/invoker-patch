@@ -376,6 +376,12 @@ const REPORTS: &[(&str, &str, &str, &str)] = &[
         "Compliance figures and, per host, target status, overdue findings, risk counts and reboot state.",
     ),
     (
+        "benchmark",
+        "list-checks",
+        "CIS benchmarks",
+        "Latest CIS benchmark result per host and profile: score, passed and failed rules. Hosts without a result are listed too.",
+    ),
+    (
         "inventory",
         "server",
         "Host inventory",
@@ -391,6 +397,7 @@ const REPORTS: &[(&str, &str, &str, &str)] = &[
 
 #[component]
 pub fn ReportsPage() -> impl IntoView {
+    let session = crate::app::use_session();
     let scope = Scope::new();
     let kind = RwSignal::new("vulnerabilities");
     let from = RwSignal::new(String::new());
@@ -504,5 +511,6 @@ pub fn ReportsPage() -> impl IntoView {
                 <a class="button" href=move || href("pdf") download=""><Icon name="download" class="icon sm"/>"Export PDF"</a>
             </div>
         </section>
+        <Show when=move || !session.limited()><crate::pages::report_schedules::ReportSchedules/></Show>
     }
 }

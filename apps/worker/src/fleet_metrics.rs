@@ -80,7 +80,7 @@ pub async fn run_loop(pool: PgPool, settings: Settings, mut stop: watch::Receive
 
 /// Query the database and set every fleet gauge once.
 pub async fn refresh(pool: &PgPool, s: Settings) -> anyhow::Result<()> {
-    let fleet = agents::summary(pool, s.offline_after_secs).await?;
+    let fleet = agents::summary(pool, s.offline_after_secs, None).await?;
     for (state, n) in [
         ("online", fleet.online),
         ("offline", fleet.offline),
@@ -95,7 +95,7 @@ pub async fn refresh(pool: &PgPool, s: Settings) -> anyhow::Result<()> {
     gauge!("invoker_security_updates_available").set(fleet.security_updates as f64);
     gauge!("invoker_hosts_stale_update_data").set(fleet.stale_update_data as f64);
 
-    let v = vulns::summary(pool).await?;
+    let v = vulns::summary(pool, None).await?;
     for (sev, n) in [
         ("critical", v.critical),
         ("high", v.high),

@@ -1,6 +1,6 @@
-//! Notification channels (Telegram, SMTP) and delivery history.
+//! Notification channels and delivery history.
 //!
-//! Credentials (bot token, SMTP password) are write-only: they are sealed
+//! Credentials (bot token, SMTP password, webhook URL) are write-only: they are sealed
 //! with the server's master key before they are stored, and responses only
 //! ever carry a masked hint (`••••abcd`). Reading needs
 //! `notifications.read`; changing channels, test sends and requeueing dead
@@ -36,11 +36,16 @@ pub struct ChannelBody {
     pub enabled: bool,
     /// `{"kind": "telegram", "chat_id": "-100123", "message_thread_id": null}` or
     /// `{"kind": "email", "host": "smtp.example.com", "port": 587, "tls": "starttls",
-    /// "username": "alerts", "from": "patch@example.com", "to": ["secops@example.com"]}`.
+    /// "username": "alerts", "from": "patch@example.com", "to": ["secops@example.com"]}` or
+    /// `{"kind": "slack"}`, `{"kind": "teams"}`, `{"kind": "discord"}` or
+    /// `{"kind": "ntfy", "server": "https://ntfy.sh", "topic": "patch-alerts"}` or
+    /// `{"kind": "webhook", "url": "https://example.com/hook", "auth": "none|signature|bearer"}`.
     #[schema(value_type = Object)]
     pub settings: serde_json::Value,
-    /// Bot token or SMTP password. Write-only. On update, leave out to keep
-    /// the stored one.
+    /// Bot token, SMTP password, ntfy token, signing key or bearer token; for
+    /// Slack, Teams and Discord the webhook URL. Write-only. On update, leave out to keep
+    /// the stored one; it is needed again when the server or the kind of
+    /// authentication changes.
     #[serde(default)]
     pub secret: Option<String>,
     /// On update: remove the stored credential.
@@ -68,17 +73,7 @@ fn parse(body: &ChannelBody) -> ApiResult<Parsed> {
 }
 
 fn check_secret(settings: &ChannelSettings, secret: &str) -> ApiResult<()> {
-    if secret.len() > 4096 || secret.chars().any(char::is_control) {
-        return Err(ApiError::Validation("the credential is not valid".into()));
-    }
-    if let ChannelSettings::Telegram(_) = settings
-        && !invoker_notification::telegram::valid_token(secret)
-    {
-        return Err(ApiError::Validation(
-            "the bot token does not look like a Telegram bot token (123456:ABC...)".into(),
-        ));
-    }
-    Ok(())
+    settings.check_secret(secret).map_err(ApiError::Validation)
 }
 
 fn seal(state: &AppState, id: Uuid, secret: &str) -> ApiResult<(String, String)> {
@@ -213,6 +208,18 @@ pub async fn update_channel(
     p.settings
         .validate(has_secret)
         .map_err(ApiError::Validation)?;
+    if has_secret && matches!(change, channels::SecretChange::Keep) {
+        let (kind, stored, _) = channels::secret(&mut *tx, id).await?;
+        let same = ChannelSettings::from_stored(&kind, &stored.0)
+            .is_ok_and(|s| s.same_destination(&p.settings));
+        if !same {
+            return Err(ApiError::Validation(
+                "enter the credential again: the stored one is not sent to another server or \
+                 used in another way"
+                    .into(),
+            ));
+        }
+    }
     channels::update(
         &mut tx,
         id,
@@ -301,6 +308,7 @@ pub async fn test_channel(
             Duration::from_secs(n.send_timeout_secs),
         )?;
         let msg = Message {
+            event_id: None,
             purpose: Purpose::Notify,
             severity: "info".into(),
             title: "Test notification".into(),

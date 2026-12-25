@@ -3,7 +3,7 @@
 
 use axum::Json;
 use axum::extract::{Query, State};
-use invoker_database::repo::fleet;
+use invoker_database::repo::{docker, fleet};
 use invoker_database::{Page, PageRequest};
 use invoker_rbac::Permission;
 use serde::Deserialize;
@@ -19,8 +19,8 @@ pub async fn overview(
     State(state): State<AppState>,
     principal: Principal,
 ) -> ApiResult<Json<fleet::FleetOverview>> {
-    principal.require(Permission::HostsRead)?;
-    Ok(Json(fleet::overview(&state.pool).await?))
+    let allowed = principal.require_hosts(Permission::HostsRead)?;
+    Ok(Json(fleet::overview(&state.pool, allowed).await?))
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -31,7 +31,7 @@ pub struct TrendQuery {
 }
 
 /// Installed, outdated and security package totals over time. The worker
-/// records one point per hour.
+/// records one point per hour. Empty for users limited to host groups.
 #[utoipa::path(get, path = "/api/v1/fleet/package-trend", tag = "hosts", params(TrendQuery),
     responses((status = 200, body = Vec<fleet::PackageTrendPoint>)))]
 pub async fn package_trend(
@@ -39,10 +39,14 @@ pub async fn package_trend(
     principal: Principal,
     Query(q): Query<TrendQuery>,
 ) -> ApiResult<Json<Vec<fleet::PackageTrendPoint>>> {
-    principal.require(Permission::HostsRead)?;
+    let allowed = principal.require_hosts(Permission::HostsRead)?;
     let days = q.days.unwrap_or(30);
     if !(1..=365).contains(&days) {
         return Err(ApiError::validation("days must be between 1 and 365"));
+    }
+    // The history covers the whole fleet and cannot be split by host.
+    if allowed.is_some() {
+        return Ok(Json(vec![]));
     }
     Ok(Json(fleet::package_trend(&state.pool, days).await?))
 }
@@ -56,7 +60,7 @@ pub async fn packages(
     Query(f): Query<fleet::PackageFilter>,
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<fleet::FleetPackage>>> {
-    principal.require(Permission::InventoryRead)?;
+    let allowed = principal.require_hosts(Permission::InventoryRead)?;
     if f.search.as_deref().is_some_and(|s| s.len() > 256) {
         return Err(ApiError::validation("search term too long"));
     }
@@ -72,7 +76,7 @@ pub async fn packages(
             "sort must be security, outdated, hosts or name",
         ));
     }
-    Ok(Json(fleet::packages(&state.pool, &f, page).await?))
+    Ok(Json(fleet::packages(&state.pool, &f, page, allowed).await?))
 }
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
@@ -92,12 +96,12 @@ pub async fn package_hosts(
     Query(q): Query<PackageHostsQuery>,
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<fleet::PackageHost>>> {
-    principal.require(Permission::InventoryRead)?;
+    let allowed = principal.require_hosts(Permission::InventoryRead)?;
     if q.name.is_empty() || q.name.len() > 256 {
         return Err(ApiError::validation("name must be 1-256 characters"));
     }
     Ok(Json(
-        fleet::package_hosts(&state.pool, &q.name, page).await?,
+        fleet::package_hosts(&state.pool, &q.name, page, allowed).await?,
     ))
 }
 
@@ -109,6 +113,30 @@ pub struct RepositoryQuery {
     pub enabled: Option<bool>,
 }
 
+/// Docker containers on active hosts, those with a problem first.
+#[utoipa::path(get, path = "/api/v1/containers", tag = "hosts", params(docker::ContainerFilter, PageRequest),
+    responses((status = 200, body = Page<docker::Container>)))]
+pub async fn containers(
+    State(state): State<AppState>,
+    principal: Principal,
+    Query(q): Query<docker::ContainerFilter>,
+    Query(page): Query<PageRequest>,
+) -> ApiResult<Json<Page<docker::Container>>> {
+    let allowed = principal.require_hosts(Permission::InventoryRead)?;
+    if q.search.as_deref().is_some_and(|s| s.len() > 256) {
+        return Err(ApiError::validation("search term too long"));
+    }
+    if q.status
+        .as_deref()
+        .is_some_and(|s| !docker::STATUSES.contains(&s))
+    {
+        return Err(ApiError::validation(
+            "status must be problem, running or stopped",
+        ));
+    }
+    Ok(Json(docker::list(&state.pool, &q, page, allowed).await?))
+}
+
 /// Repositories configured on active hosts, one row per id, name and URL.
 #[utoipa::path(get, path = "/api/v1/repositories", tag = "hosts", params(RepositoryQuery, PageRequest),
     responses((status = 200, body = Page<fleet::FleetRepository>)))]
@@ -118,11 +146,11 @@ pub async fn repositories(
     Query(q): Query<RepositoryQuery>,
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<fleet::FleetRepository>>> {
-    principal.require(Permission::InventoryRead)?;
+    let allowed = principal.require_hosts(Permission::InventoryRead)?;
     if q.search.as_deref().is_some_and(|s| s.len() > 256) {
         return Err(ApiError::validation("search term too long"));
     }
     Ok(Json(
-        fleet::repositories(&state.pool, q.search.as_deref(), q.enabled, page).await?,
+        fleet::repositories(&state.pool, q.search.as_deref(), q.enabled, page, allowed).await?,
     ))
 }

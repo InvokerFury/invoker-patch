@@ -50,7 +50,7 @@ These sizes are recommendations with headroom, based on these measurements:
 
 Any supported system (RHEL family 8 to 10, Debian, Ubuntu LTS) with systemd, on
 x86_64 or 64-bit ARM. The agent uses about 8 MB of memory and is limited to
-128 MB and a quarter of one core.
+512 MB, for the package manager queries it runs, and a quarter of one core.
 
 ### Network
 
@@ -168,7 +168,7 @@ and the nginx site is `/etc/nginx/conf.d/invoker-patch.conf`.
 3. On the host:
 
    ```bash
-   V=0.4.0
+   V=0.5.0
    AGENT=invoker-agent-$V-$(uname -m)-linux-musl
    BASE=https://github.com/InvokerFury/invoker-patch/releases/download/v$V
    curl -fLO $BASE/$AGENT -fLO $BASE/invoker-deploy-$V.tar.gz -fLO $BASE/SHA256SUMS

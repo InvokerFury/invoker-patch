@@ -78,6 +78,13 @@ fn path(name: &str) -> &'static str {
             "M12 21c-3.9 0-6.5-2.5-6.5-6 0-2.6 1.5-4.3 3-6 .3 1.5 1 2.3 2 2.8C10.3 8 11.5 5 14 3c0 3 4.5 6 4.5 12 0 3.5-2.6 6-6.5 6z"
         }
         "calendar" => "M4 6h16v14H4zM4 10.5h16M8 3.5V8M16 3.5V8",
+        "container" => {
+            "M12 2.8l8.5 4.6v9.2L12 21.2l-8.5-4.6V7.4zM3.5 7.4l8.5 4.7 8.5-4.7M12 12.1v9.1"
+        }
+        "play" => "M7 4.5l12 7.5-12 7.5z",
+        "list-checks" => {
+            "M3.5 6l1.7 1.7L8.5 4.5M3.5 13l1.7 1.7 3.3-3.2M3.5 20l1.7 1.7 3.3-3.2M12 6.5h8.5M12 13.5h8.5M12 20.5h8.5"
+        }
         "layers" => "M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 16.5l9 5 9-5",
         "columns" => "M4 4h16v16H4zM12 4v16",
         "mail" => "M3.5 5.5h17v13h-17zM3.5 7l8.5 6 8.5-6",
@@ -101,13 +108,38 @@ pub fn Icon(
     }
 }
 
-/// Product mark: a shield holding an upward patch arrow.
+/// The organization's logo, or the product's mark when there is none.
 #[component]
 pub fn BrandMark() -> impl IntoView {
+    let brand = crate::app::use_brand();
+    move || match brand.0.with(|b| b.logo.clone()) {
+        Some(logo) => {
+            view! { <img class="mark own" alt="" src=format!("data:image/png;base64,{logo}")/> }
+                .into_any()
+        }
+        None => view! { <ProductMark/> }.into_any(),
+    }
+}
+
+/// Product mark: a shield holding an upward patch arrow.
+#[component]
+fn ProductMark() -> impl IntoView {
     view! {
         <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
             <path d="M16 2.5l11.5 4.2v8.8c0 6.7-4.5 11.7-11.5 14-7-2.3-11.5-7.3-11.5-14V6.7z" fill="#2563eb"/>
             <path d="M16 23v-11M10.8 16.2L16 11l5.2 5.2" fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
         </svg>
+    }
+}
+
+/// Name of the organization under the product name.
+#[component]
+pub fn BrandOrg() -> impl IntoView {
+    let brand = crate::app::use_brand();
+    move || {
+        brand
+            .0
+            .with(|b| b.organization.clone())
+            .map(|o| view! { <span class="org" title=o.clone()>{o.clone()}</span> })
     }
 }

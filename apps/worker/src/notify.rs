@@ -166,6 +166,7 @@ pub fn message_for(d: &Claimed, public_url: &str) -> Message {
         }
     });
     Message {
+        event_id: Some(d.event_id),
         purpose,
         severity: d.severity.clone(),
         title: d.title.clone(),

@@ -7,6 +7,11 @@ and never accepts commands from the network (ADR-0004).
 Measured on Ubuntu 24.04 with 846 packages (release build): 8 MB resident
 memory, one thread, a full inventory collection and upload in under 100 ms.
 
+The package manager queries run inside the agent's service and count towards its
+memory limit of 512 MB. On Rocky Linux 9 with EPEL, `dnf` peaked at about 150 MB.
+A query that is killed at the limit is reported as an error of the update check,
+and the agent keeps running (systemd 243 or newer).
+
 ## Supported systems
 
 | Family | Distributions | Package query | Reboot detection |
@@ -27,6 +32,13 @@ DNF is preferred over YUM where both exist. The distribution is read from
 - Running and failed systemd services: name, description and state. Units
   started with `systemd-run` are sent without a description, because systemd
   puts their command line there.
+- Docker containers and images, when `/run/docker.sock` exists: names, image,
+  state, health, published ports, Compose project, image tags, size and date.
+  The agent only makes three fixed read requests to the local engine. It
+  leaves out environment variables, commands, mounts and other labels,
+  because they often hold credentials.
+- Whether OpenSCAP and its content are installed, for
+  [CIS benchmark scans](../operations/benchmarks.md).
 - Configured repositories from `/etc/yum.repos.d/*.repo`,
   `/etc/apt/sources.list`, `sources.list.d/*.list` and deb822 `*.sources`.
   Credentials and query strings are removed from URLs before sending.

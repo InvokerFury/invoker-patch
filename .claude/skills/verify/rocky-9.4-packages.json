@@ -1,0 +1,8 @@
+[
+  {"name": "openssh-server", "epoch": 0, "version": "8.7p1", "release": "38.el9", "arch": "x86_64", "source_name": "openssh"},
+  {"name": "openssl-libs", "epoch": 1, "version": "3.0.7", "release": "27.el9", "arch": "x86_64", "source_name": "openssl"},
+  {"name": "glibc", "epoch": 0, "version": "2.34", "release": "100.el9", "arch": "x86_64", "source_name": "glibc"},
+  {"name": "sudo", "epoch": 0, "version": "1.9.5p2", "release": "10.el9_3", "arch": "x86_64", "source_name": "sudo"},
+  {"name": "curl", "epoch": 0, "version": "7.76.1", "release": "29.el9", "arch": "x86_64", "source_name": "curl"},
+  {"name": "tree", "epoch": 0, "version": "1.8.0", "release": "10.el9", "arch": "x86_64", "source_name": "tree"}
+]
