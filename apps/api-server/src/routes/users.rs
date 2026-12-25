@@ -388,7 +388,8 @@ pub async fn reset_password(
     }
     let target = users::get(&state.pool, id).await?;
     // Resetting an account's password is equivalent to holding its permissions.
-    let target_perms = PermissionSet::from_codes(users::permission_codes(&state.pool, id).await?);
+    let target_perms =
+        PermissionSet::from_codes(users::role_permission_codes(&state.pool, id).await?);
     if !principal.permissions.is_superset_of(&target_perms) {
         return Err(ApiError::Forbidden(
             "target user holds permissions you do not".into(),

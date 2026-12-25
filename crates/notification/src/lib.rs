@@ -252,6 +252,21 @@ impl ChannelSettings {
         }
     }
 
+    /// Whether `new` hands the credential of these settings to the same
+    /// server in the same way. Otherwise it has to be entered again, so that
+    /// nobody can have a stored credential sent to a server of their own.
+    pub fn same_destination(&self, new: &Self) -> bool {
+        use ChannelSettings::{Email, Ntfy, Webhook};
+        match (self, new) {
+            (Email(a), Email(b)) => a.host.trim() == b.host.trim() && a.port == b.port,
+            (Ntfy(a), Ntfy(b)) => a.server == b.server,
+            (Webhook(a), Webhook(b)) => a.url == b.url && a.auth == b.auth,
+            // Telegram has one server; the others keep the address in the
+            // credential.
+            _ => self.kind() == new.kind(),
+        }
+    }
+
     /// Settings from the stored JSON (without the `kind` tag) and kind.
     pub fn from_stored(kind: &str, settings: &serde_json::Value) -> Result<Self, String> {
         let mut v = settings.clone();

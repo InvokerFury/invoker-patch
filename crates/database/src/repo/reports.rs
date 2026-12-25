@@ -132,7 +132,8 @@ pub struct PatchRow {
 }
 
 /// Patch job targets, newest first. Dates apply to when the target
-/// finished (or the job was created, for unfinished targets).
+/// finished (or the job was created, for unfinished targets). A user limited
+/// to some hosts gets the jobs that the job list shows them.
 pub async fn patch_history(
     pool: &PgPool,
     f: &ReportFilter,
@@ -145,7 +146,9 @@ pub async fn patch_history(
            AND ($5::timestamptz IS NULL OR COALESCE(t.finished_at, j.created_at) >= $5) \
            AND ($6::timestamptz IS NULL OR COALESCE(t.finished_at, j.created_at) <= $6) \
            AND ($7::text IS NULL OR t.status = $7) \
-           AND ($8::text IS NULL OR (j.selection->>'kind' = 'cves' AND j.selection->'ids' ? $8))"
+           AND ($8::text IS NULL OR (j.selection->>'kind' = 'cves' AND j.selection->'ids' ? $8)) \
+           AND {}",
+        super::patches::visible("$9")
     );
     let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT j.id AS job_id, j.name AS job_name, j.status AS job_status, \
@@ -156,7 +159,7 @@ pub async fn patch_history(
            j.created_at, t.started_at, t.finished_at, t.verified_at, t.error \
          {filter} \
          ORDER BY COALESCE(t.finished_at, j.created_at) DESC, lower(a.hostname) \
-         LIMIT $9"
+         LIMIT $10"
     )))
     .bind(f.scope.group_id)
     .bind(f.scope.environment.as_deref())
@@ -166,6 +169,7 @@ pub async fn patch_history(
     .bind(f.to)
     .bind(f.status.as_deref())
     .bind(f.cve_id.as_deref())
+    .bind(f.scope.allowed.as_deref())
     .bind(limit)
     .fetch_all(pool)
     .await?;
@@ -178,6 +182,7 @@ pub async fn patch_history(
         .bind(f.to)
         .bind(f.status.as_deref())
         .bind(f.cve_id.as_deref())
+        .bind(f.scope.allowed.as_deref())
         .fetch_one(pool)
         .await?;
     Ok((rows, total))

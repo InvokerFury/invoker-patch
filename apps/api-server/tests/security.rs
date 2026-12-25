@@ -848,7 +848,75 @@ async fn limited_users_see_only_their_hosts(pool: PgPool) {
         let uri = format!("/api/v1/reports/{kind}");
         let (s, _, body) = raw(&h, "GET", &uri, Some(&cookie), None, None).await;
         assert_eq!(s, StatusCode::OK, "{uri}");
-        assert!(String::from_utf8_lossy(&body).contains("web-1"), "{uri}");
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("web-1") && !text.contains(MARK), "{text}");
+    }
+    // A report names what it is filtered by, also when it has no rows.
+    for kind in [
+        "vulnerabilities",
+        "compliance",
+        "patches",
+        "inventory",
+        "benchmark",
+    ] {
+        for filter in [
+            format!("agent_id={}", x.host),
+            format!("group_id={}", x.group),
+        ] {
+            let uri = format!("/api/v1/reports/{kind}?format=pdf&{filter}");
+            let (s, _, _) = raw(&h, "GET", &uri, Some(&cookie), None, None).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{uri}");
+        }
+    }
+}
+
+/// The limit to host groups can be lifted later, so an account keeps the
+/// protection of its roles while it is limited.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_limited_administrator_is_protected_like_one(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let (web_group, _) = split_fleet(&h, &pool).await;
+    let (access, _) = limited_admin(&h, &pool, &web_group).await;
+    // The permissions that a limited user can have, and `users.write`.
+    let mut codes = invoker_database::repo::users::RESTRICTED_PERMISSIONS.to_vec();
+    codes.push("users.write");
+    let (s, role) = h
+        .admin(
+            "POST",
+            "/api/v1/roles",
+            Some(json!({"name": "helpdesk", "permissions": codes})),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{role}");
+    let (s, u) = h
+        .admin(
+            "POST",
+            "/api/v1/users",
+            Some(
+                json!({"username": "helper", "password": "Initial-Passw0rd-123",
+                "role_ids": [role["id"]]}),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{u}");
+    sqlx::query("UPDATE users SET must_change_password = false WHERE username = 'helper'")
+        .execute(&pool)
+        .await
+        .expect("password");
+    let (cookie, csrf) = login(&h.app, "helper", "Initial-Passw0rd-123").await;
+    let auth = Some((cookie.as_str(), csrf.as_str()));
+    let user = access.trim_end_matches("/host-access");
+    for (method, path, body) in [
+        (
+            "POST",
+            "reset-password",
+            Some(json!({"new_password": "Taken-0ver-Passw0rd"})),
+        ),
+        ("DELETE", "two-factor", None),
+        ("DELETE", "sessions", None),
+    ] {
+        let (s, r) = json_req(&h.app, method, &format!("{user}/{path}"), body, auth).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{path}: {r}");
     }
 }
 

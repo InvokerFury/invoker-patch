@@ -19,6 +19,8 @@ API: `PUT /api/v1/users/{id}/host-access` with `{"restricted": true, "group_ids"
 
 These permissions cover the whole platform and do not work for a limited user, whatever the role grants: alerts and notification channels, alert rules, audit log, users, roles, settings, integrations, CVE synchronisation, enrollment, agent updates, maintenance windows, scheduled reports, and changing hosts or groups. A limited user could otherwise widen the limit, for example by moving a host into the group.
 
+The account of a limited user stays protected by all permissions of its roles: only someone who holds them too can reset its password or two-factor login, because the limit can be lifted later.
+
 ## Good to know
 
 - API tokens have the limit of their owner.

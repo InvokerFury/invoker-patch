@@ -160,7 +160,13 @@ async fn transmit(
     if let (Some(user), Some(pw)) = (s.username.as_deref().filter(|u| !u.is_empty()), password) {
         transport = transport.credentials(Credentials::new(user.to_owned(), pw.to_owned()));
     }
-    match transport.build().send(email).await {
+    // The timeout above covers the connection only. A large report needs
+    // longer, here at 50 KB per second.
+    let limit = timeout * 2 + Duration::from_secs(email.formatted().len() as u64 / 50_000);
+    let Ok(sent) = tokio::time::timeout(limit, transport.build().send(email)).await else {
+        return Err(SendError::retry("SMTP error: the server stopped answering"));
+    };
+    match sent {
         Ok(_) => Ok(()),
         // 5xx replies (bad recipient, authentication refused) are permanent.
         Err(e) if e.is_permanent() => Err(SendError::permanent(format!("SMTP refused: {e}"))),
@@ -181,6 +187,40 @@ mod tests {
             from: "Invoker Patch <alerts@example.com>".into(),
             to: vec!["secops@example.com".into()],
         }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_goes_silent_does_not_block() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let mut s = settings();
+        s.host = "127.0.0.1".into();
+        s.port = l.local_addr().expect("address").port();
+        s.tls = TlsMode::None;
+        tokio::spawn(async move {
+            let (mut c, _) = l.accept().await.expect("accept");
+            c.write_all(b"220 ready\r\n").await.expect("greeting");
+            // Reads everything and never answers.
+            while c.read(&mut [0; 1024]).await.is_ok_and(|n| n > 0) {}
+        });
+        let mail = Mail {
+            subject: "Report".into(),
+            text: "Text".into(),
+            attachment: Attachment {
+                name: "a.csv".into(),
+                content_type: "text/csv",
+                body: b"a,b".to_vec(),
+            },
+        };
+        let to = s.to.clone();
+        let send = send_mail(&s, None, &to, mail, Duration::from_millis(200));
+        let e = tokio::time::timeout(Duration::from_secs(5), send)
+            .await
+            .expect("it hangs")
+            .expect_err("no answer");
+        assert!(e.retryable, "{e}");
     }
 
     #[test]
