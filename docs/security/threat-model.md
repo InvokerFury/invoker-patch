@@ -19,8 +19,8 @@ the ability to change packages on every managed server.
 | CSRF | SameSite=Strict + per-session token header on unsafe methods | `login_session_and_csrf` |
 | A scan that changes the host or runs foreign code | The job carries only one of two profile names; the agent picks content from a root-owned directory and runs `oscap` without `--remediate` and without remote resources | `requests_and_the_schedule_are_checked`, `benchmark` unit tests, code review rule |
 | Credentials in container settings leaving the host | The agent never reads environment, commands or mounts into the report and keeps one label (Compose project) | `keeps_the_state_and_leaves_secrets_on_the_host` |
-| Changing containers through the Docker socket | The agent has three fixed GET requests and no job type for Docker | code review rule |
-| Hostile file uploaded as logo | PNG only, decoded with limits on file size, pixels and memory; the stored file is written again from the pixels; SVG refused; changes need `settings.write` and are audited | `branding`, `reporting::logo` unit tests |
+| Changing containers through the Docker socket | The agent has three fixed GET requests and no job type for Docker, and leaves the socket of a stopped engine alone, because systemd would start it | `only_reads_and_never_wakes_a_stopped_engine` |
+| Hostile file uploaded as logo | PNG only, decoded with limits on file size, pixels and memory; the stored file is written again from the pixels, at most 512 KB, and the public answer is cached; SVG refused; changes need `settings.write` and are audited | `branding`, `reporting::logo` unit tests |
 | Privilege escalation via role/user admin | Grantor must hold every granted permission; built-in roles immutable; password reset requires superset | `privilege_escalation_is_blocked` |
 | User seeing or patching hosts of another team | Users limited to host groups; handlers refuse limited users unless they apply the limit | `limited_users_see_only_their_hosts` and `limited_users_change_only_their_hosts` walk every route |
 | Lock-out of all admins | Last active administrator cannot be demoted or deactivated | `last_administrator_is_protected` |
