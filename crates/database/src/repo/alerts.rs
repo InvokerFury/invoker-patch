@@ -88,6 +88,10 @@ pub const KINDS: &[(&str, &str)] = &[
         "After patching, a host did not come back or failed a health check",
     ),
     (
+        "audit.forwarding_failed",
+        "The audit log does not reach the syslog server",
+    ),
+    (
         "exception.approval_needed",
         "Someone asks to accept a CVE and waits for approval",
     ),

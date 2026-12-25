@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 mod chat;
 mod email;
+pub mod syslog;
 pub mod telegram;
 
 pub use chat::{HookSettings, NtfySettings, WebhookAuth, WebhookSettings};

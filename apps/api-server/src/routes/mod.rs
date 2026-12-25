@@ -7,6 +7,7 @@ use crate::state::AppState;
 pub mod agent_releases;
 pub mod alerts;
 pub mod audit;
+pub mod audit_forwarding;
 pub mod auth;
 pub mod benchmarks;
 pub mod branding;
@@ -74,6 +75,11 @@ pub fn api_v1() -> Router<AppState> {
             axum::routing::delete(sessions::revoke_user),
         )
         .route("/branding", get(branding::get).put(branding::set))
+        .route(
+            "/audit-forwarding",
+            get(audit_forwarding::get).put(audit_forwarding::set),
+        )
+        .route("/audit-forwarding/test", post(audit_forwarding::test))
         .route("/proxy", get(proxy::get).put(proxy::set))
         .route("/proxy/test", post(proxy::test))
         .route("/users", get(users::list).post(users::create))
