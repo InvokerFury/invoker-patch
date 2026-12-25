@@ -48,6 +48,7 @@ fn answer(job: &SignedJob, outcome: JobOutcome, done: &[(&str, RestartResult)]) 
                 detail: None,
             })
             .collect(),
+        health: vec![],
     }
 }
 

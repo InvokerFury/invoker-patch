@@ -151,10 +151,10 @@ pub async fn summary(pool: &PgPool, s: &Scope) -> DbResult<ComplianceSummary> {
               FROM r) AS mean_days_to_remediate_90d, \
            (SELECT count(*) FROM t) AS patch_targets_30d, \
            (SELECT count(*) FROM t WHERE status = 'verified') AS patch_targets_succeeded_30d, \
-           (SELECT count(*) FROM t WHERE status IN ('failed', 'timed_out', 'verification_failed', 'plan_failed')) \
+           (SELECT count(*) FROM t WHERE status IN ('failed', 'timed_out', 'verification_failed', 'health_failed', 'plan_failed')) \
               AS patch_targets_failed_30d, \
            (SELECT round(100.0 * count(*) FILTER (WHERE status = 'verified') / NULLIF(count(*) FILTER ( \
-              WHERE status IN ('verified', 'failed', 'timed_out', 'verification_failed', 'plan_failed')), 0), 1)::float8 \
+              WHERE status IN ('verified', 'failed', 'timed_out', 'verification_failed', 'health_failed', 'plan_failed')), 0), 1)::float8 \
               FROM t) AS patch_success_percent_30d, \
            (SELECT count(DISTINCT j.id) FROM patch_jobs j JOIN patch_job_targets pt ON pt.job_id = j.id \
               JOIN h ON h.id = pt.agent_id \

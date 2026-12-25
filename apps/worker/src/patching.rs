@@ -10,12 +10,14 @@
 
 use std::time::Duration as StdDuration;
 
+use invoker_agent_protocol::health::broken;
 use invoker_audit::{Actor, AuditEvent, Outcome};
-use invoker_database::repo::patch_runs::{self, RunState};
+use invoker_database::repo::patch_runs::{self, Checking, RunState};
 use invoker_database::repo::patches;
 use invoker_package_inventory::{Package, PackageFormat};
 use invoker_patch_engine::{Decision, Installed, Verification, Window, next_step, verify_plan};
 use sqlx::PgPool;
+use sqlx::types::Json;
 use time::{Duration, OffsetDateTime};
 use tokio::sync::watch;
 
@@ -29,6 +31,11 @@ const DRY_RUN_GRACE: Duration = Duration::minutes(30);
 const INVENTORY_NUDGE_AFTER: Duration = Duration::minutes(2);
 /// Give up verifying a host that sends no inventory for this long.
 const VERIFY_GIVE_UP_AFTER: Duration = Duration::minutes(60);
+/// A host that has not come back from its reboot by then counts as failed.
+/// Physical servers can take long to start.
+const BACK_WITHIN: Duration = Duration::minutes(30);
+/// Time to collect the health checks, and again to answer them.
+const CHECK_WITHIN: Duration = Duration::minutes(15);
 /// Delay before an authorised reboot, so the result reaches the server.
 const REBOOT_DELAY_SECS: u32 = 60;
 
@@ -38,6 +45,7 @@ pub struct TickStats {
     pub timed_out: usize,
     pub verified: usize,
     pub verification_failed: usize,
+    pub health_failed: usize,
     pub finished: usize,
 }
 
@@ -56,6 +64,7 @@ pub async fn run_loop(pool: PgPool, mut stop: watch::Receiver<bool>) {
                     timed_out = s.timed_out,
                     verified = s.verified,
                     verification_failed = s.verification_failed,
+                    health_failed = s.health_failed,
                     finished = s.finished,
                     "patch rollout step"
                 );
@@ -93,12 +102,14 @@ pub async fn tick(pool: &PgPool, now: OffsetDateTime) -> anyhow::Result<TickStat
     }
     crate::patch_schedules::announce(pool).await?;
     verify_hosts(pool, now, &mut stats).await?;
+    check_hosts(pool, now, &mut stats).await?;
     for job in patch_runs::active_jobs(pool).await? {
         advance(pool, job, now, &mut stats).await?;
     }
     metrics::counter!("invoker_patch_dispatched_total").increment(stats.dispatched as u64);
     metrics::counter!("invoker_patch_verified_total", "result" => "verified")
         .increment(stats.verified as u64);
+    metrics::counter!("invoker_patch_health_failed_total").increment(stats.health_failed as u64);
     metrics::counter!("invoker_patch_verified_total", "result" => "failed")
         .increment(stats.verification_failed as u64);
     Ok(stats)
@@ -314,16 +325,18 @@ async fn verify_hosts(
                 }
             }
         };
+        let will_reboot = t.reboot_required == Some(true) && t.reboot_allowed;
         let verified = patch_runs::record_verification(
             &mut tx,
             t.target_id,
             t.agent_id,
             &verification,
             error.as_deref(),
+            will_reboot || t.has_checks,
         )
         .await?;
         let mut reboot = None;
-        if verified && t.reboot_required == Some(true) && t.reboot_allowed {
+        if verified && will_reboot {
             reboot = Some(
                 patch_runs::schedule_reboot(&mut tx, t.agent_id, t.target_id, REBOOT_DELAY_SECS)
                     .await?,
@@ -375,6 +388,90 @@ async fn verify_hosts(
         } else {
             stats.verification_failed += 1;
         }
+    }
+    Ok(())
+}
+
+/// What to do about a host that is `checking`.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Wait,
+    Ask,
+    Healthy,
+    Failed(String),
+}
+
+fn health_step(t: &Checking, now: OffsetDateTime) -> Step {
+    if t.rebooted == Some(false) && t.health_job_id.is_none() {
+        return if now - t.checking_since > BACK_WITHIN {
+            Step::Failed(format!(
+                "The host did not come back within {} minutes of its reboot.",
+                BACK_WITHIN.whole_minutes()
+            ))
+        } else {
+            Step::Wait
+        };
+    }
+    if t.checks.is_empty() {
+        return Step::Healthy;
+    }
+    if t.health_job_id.is_none() {
+        return Step::Ask;
+    }
+    let late = t.health_job_at.is_none_or(|at| now - at > CHECK_WITHIN);
+    match t.health_job.as_deref() {
+        Some("completed") => {
+            let list = |r: &Option<_>| r.as_ref().map_or(vec![], |j: &Json<Vec<_>>| j.0.clone());
+            match broken(&t.checks, &list(&t.before), &list(&t.after)) {
+                None => Step::Healthy,
+                Some(e) => Step::Failed(e),
+            }
+        }
+        Some("queued" | "delivered") if !late => Step::Wait,
+        _ => Step::Failed("The host did not answer the health checks after patching.".into()),
+    }
+}
+
+async fn check_hosts(
+    pool: &PgPool,
+    now: OffsetDateTime,
+    stats: &mut TickStats,
+) -> anyhow::Result<()> {
+    for t in patch_runs::checking(pool, 200).await? {
+        let error = match health_step(&t, now) {
+            Step::Wait => continue,
+            Step::Ask => {
+                let mut tx = pool.begin().await?;
+                patch_runs::request_check(&mut tx, &t, CHECK_WITHIN).await?;
+                tx.commit().await?;
+                continue;
+            }
+            Step::Healthy => None,
+            Step::Failed(e) => Some(e),
+        };
+        let mut tx = pool.begin().await?;
+        if !patch_runs::record_health(&mut tx, t.target_id, error.as_deref()).await? {
+            continue;
+        }
+        if let Some(e) = &error {
+            stats.health_failed += 1;
+            invoker_audit::record(
+                &mut *tx,
+                &Actor::system(),
+                &AuditEvent::new("patch_target.health_failed")
+                    .target("patch_job", t.job_id.to_string())
+                    .outcome(Outcome::Failure)
+                    .details(serde_json::json!({
+                        "target": t.target_id, "agent": t.agent_id, "error": e,
+                    })),
+            )
+            .await?;
+            crate::alerting::health_failed(&mut tx, t.job_id, t.target_id, t.agent_id, e).await?;
+        }
+        if let Some(status) = patch_runs::reclose(&mut tx, t.job_id).await? {
+            crate::alerting::patch_finished(&mut tx, t.job_id, &status).await?;
+        }
+        tx.commit().await?;
     }
     Ok(())
 }

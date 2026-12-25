@@ -11,6 +11,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Service restarts: ask to restart services that still run files an update replaced. A second
   person approves, the agent checks again and restarts only those that need it. New alert
   `host.services_outdated`. Needs agent 0.6.
+- Health checks after patching: name the services and ports of a host group that must work.
+  A host that fails them after the update counts as failed and stops the rollout. New alert
+  `patch.health_failed`. Needs agent 0.6.
+
+### Changed
+- A patched host that reboots must be back before the next batch starts, within 30 minutes.
 
 ## [0.5.0] - 2026-12-25
 

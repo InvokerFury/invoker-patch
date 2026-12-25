@@ -509,7 +509,8 @@ pub fn ReportsPage() -> impl IntoView {
                 <Show when=move || kind.get() == "patches">
                     <label>"Host result"<FilterDropdown label="Host result" value=status options=options(&[
                         ("", "Any result"), ("verified", "Verified"), ("failed", "Failed"),
-                        ("verification_failed", "Verification failed"), ("timed_out", "Timed out"), ("cancelled", "Cancelled")])/></label>
+                        ("verification_failed", "Verification failed"),
+                        ("health_failed", "Health check failed"), ("timed_out", "Timed out"), ("cancelled", "Cancelled")])/></label>
                 </Show>
                 <ScopeFilters scope=scope labelled=true/>
             </div>

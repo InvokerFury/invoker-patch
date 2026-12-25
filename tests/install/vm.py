@@ -61,6 +61,10 @@ else:
     assert docker["reported_at"] is None, docker
 
 step("kernel update with an authorised reboot")
+checks = [{"kind": "service", "name": "sshd"}, {"kind": "port", "port": 22}]
+group = admin("POST", "/host-groups", {"name": "health checks"})["id"]
+admin("PUT", f"/host-groups/{group}/members", {"agent_ids": [h["id"]]})
+admin("PUT", f"/host-groups/{group}/health-checks", {"checks": checks})
 old_kernel, old_boot = vm("uname -r"), vm("cat /proc/sys/kernel/random/boot_id")
 assert h["kernel_version"] == old_kernel, h
 job = admin("POST", "/patch-jobs", {
@@ -70,7 +74,10 @@ path = f"/patch-jobs/{job['id']}"
 
 def reach(state):
     def probe():
-        j = admin("GET", path)
+        try:
+            j = admin("GET", path)
+        except (OSError, http.client.HTTPException, SystemExit, AssertionError) as e:
+            return False, repr(e)  # the server reboots with its host
         if j["status"] in ("failed", "completed_with_failures", "rejected", "cancelled"):
             raise SystemExit(f"job ended as {j['status']}: {admin('GET', f'{path}/targets/' + str(j['targets'][0]['id']))}")
         return j["status"] == state, {k: j[k] for k in ("status", "status_detail", "targets")}
@@ -83,8 +90,12 @@ approver("POST", f"{path}/approve", {}, expect=422)
 print("  ok: the job cannot be approved without authorising the reboot")
 approver("POST", f"{path}/approve", {"authorize_reboot": True})
 admin("POST", f"{path}/start")
-j = wait("applied and verified from a new inventory", reach("completed"), 1500)
+j = wait("applied, verified, back from the reboot and healthy", reach("completed"), 1800)
 assert j["targets"][0]["status"] == "verified", j
+assert vm("cat /proc/sys/kernel/random/boot_id") != old_boot, "completed before the reboot"
+detail = admin("GET", f"{path}/targets/{j['targets'][0]['id']}")
+for phase in ("before", "after"):
+    assert [(r["check"], r["ok"]) for r in detail["health"][phase]] == [(c, True) for c in checks], detail["health"]
 
 step("the machine reboots into the new kernel")
 

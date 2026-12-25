@@ -188,6 +188,7 @@ send_timeout_secs = 30
 | `service_restart.approval_needed` | Someone asks to [restart services](service-restarts.md) | info | Fact |
 | `service_restart.failed` | A requested restart failed, or the host did not answer | high | Fact |
 | `report.failed` | A scheduled report could not be sent | high | Fact |
+| `patch.health_failed` | A host failed its [health checks](health-checks.md) after patching, or did not come back from the reboot | high | Fact |
 | `patch.verification_failed` | A host's packages do not match its approved plan after patching | high | Problem |
 
 `GET /api/v1/alert-kinds` lists them.

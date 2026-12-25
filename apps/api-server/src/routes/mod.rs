@@ -129,6 +129,10 @@ pub fn api_v1() -> Router<AppState> {
             put(groups::update).delete(groups::delete),
         )
         .route("/host-groups/{id}/members", put(groups::set_members))
+        .route(
+            "/host-groups/{id}/health-checks",
+            put(groups::set_health_checks),
+        )
         .route("/host-environments", get(groups::environments))
         .route("/benchmarks/summary", get(benchmarks::summary))
         .route("/benchmarks/hosts", get(benchmarks::hosts))

@@ -828,6 +828,39 @@ pub async fn verification_failed(
     Ok(())
 }
 
+pub async fn health_failed(
+    conn: &mut PgConnection,
+    job_id: Uuid,
+    target_id: i64,
+    agent_id: Uuid,
+    error: &str,
+) -> anyhow::Result<()> {
+    let (host, job): (String, String) = sqlx::query_as(
+        "SELECT a.hostname, j.name FROM agents a, patch_jobs j WHERE a.id = $1 AND j.id = $2",
+    )
+    .bind(agent_id)
+    .bind(job_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    alerts::emit(
+        conn,
+        &NewEvent {
+            kind: "patch.health_failed".into(),
+            severity: "high".into(),
+            dedup_key: format!("patch.health_failed:{target_id}"),
+            title: format!("{host}: not healthy after patching"),
+            summary: format!("Patch job \"{job}\": {error} The updates are installed."),
+            details: serde_json::json!({ "hostname": host, "job": job, "target": target_id }),
+            agent_id: Some(agent_id),
+            patch_job_id: Some(job_id),
+            informational: true,
+            ..NewEvent::default()
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 #[derive(sqlx::FromRow)]
 struct EndOfLife {
     agent_id: Uuid,

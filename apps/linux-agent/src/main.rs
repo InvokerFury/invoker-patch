@@ -13,6 +13,7 @@ mod config;
 mod daemon;
 mod enroll;
 mod exec;
+mod health;
 mod jobs;
 mod patch;
 mod restart;
@@ -260,6 +261,7 @@ fn main() -> anyhow::Result<()> {
                     selection: select.parse()?,
                     expected_plan,
                     allow_removals,
+                    health_checks: vec![],
                 };
                 print_outcome(jobs::execute(&op, cfg.command_timeout()).await)
             }

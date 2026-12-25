@@ -95,6 +95,7 @@ fn result(id: Uuid, outcome: JobOutcome, plan: Option<Plan>, reboot: bool) -> Jo
         error: (outcome != JobOutcome::Succeeded).then(|| "transaction failed".into()),
         scan: None,
         restarts: vec![],
+        health: vec![],
     }
 }
 
@@ -258,10 +259,10 @@ async fn canary_then_batch_verified_and_rebooted(pool: PgPool) {
     set_openssl(&pool, test, "27.el9").await;
     let stats = tick(&pool, now).await.expect("tick");
     assert_eq!(stats.verified, 1);
-    assert_eq!(stats.dispatched, 1, "canary verified: next batch starts");
+    assert_eq!(stats.dispatched, 0, "the canary still has to reboot");
     assert_eq!(
         statuses(&pool, s.job).await,
-        st(&[("test", "verified"), ("web", "queued")])
+        st(&[("test", "checking"), ("web", "planned")])
     );
     let requested: Option<OffsetDateTime> =
         sqlx::query_scalar("SELECT assessment_requested_at FROM agents WHERE id = $1")
@@ -271,8 +272,32 @@ async fn canary_then_batch_verified_and_rebooted(pool: PgPool) {
             .expect("assessment");
     assert!(requested.is_some(), "verified host is reassessed");
     // Reboot was authorised and the host needs one.
-    let (_, op) = take(&pool, test).await.expect("reboot");
+    let (id, op) = take(&pool, test).await.expect("reboot");
     assert_eq!(op, Operation::Reboot { delay_secs: 60 });
+    report(&pool, test, result(id, JobOutcome::Succeeded, None, true)).await;
+    // The inventory sent just before the reboot does not count.
+    sqlx::query(
+        "UPDATE agents SET reboot_required = true, last_inventory_at = now(), \
+           facts = '{\"uptime_secs\": 86400}' WHERE id = $1",
+    )
+    .bind(test)
+    .execute(&pool)
+    .await
+    .expect("before the reboot");
+    assert_eq!(tick(&pool, now).await.expect("tick").dispatched, 0);
+    sqlx::query(
+        "UPDATE agents SET reboot_required = false, last_inventory_at = now() WHERE id = $1",
+    )
+    .bind(test)
+    .execute(&pool)
+    .await
+    .expect("back");
+    let stats = tick(&pool, now).await.expect("tick");
+    assert_eq!(stats.dispatched, 1, "canary is back: next batch starts");
+    assert_eq!(
+        statuses(&pool, s.job).await,
+        st(&[("test", "verified"), ("web", "queued")])
+    );
 
     // The second host reports success but its inventory does not show the
     // planned build.
@@ -405,4 +430,154 @@ async fn waits_for_window_and_times_out(pool: PgPool) {
     tick(&pool, monday).await.expect("tick");
     assert_eq!(statuses(&pool, s.job).await, st(&[("a", "verified")]));
     assert_eq!(job_status(&pool, s.job).await.0, "completed");
+}
+
+async fn group_with_checks(pool: &PgPool, hosts: &[Uuid]) {
+    let group: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO host_groups (name, health_checks) VALUES ('web',
+           '[{"kind": "service", "name": "nginx"}, {"kind": "port", "port": 443}]') RETURNING id"#,
+    )
+    .fetch_one(pool)
+    .await
+    .expect("group");
+    sqlx::query(
+        "INSERT INTO host_group_members (group_id, agent_id) SELECT $1, unnest($2::uuid[])",
+    )
+    .bind(group)
+    .bind(hosts)
+    .execute(pool)
+    .await
+    .expect("members");
+    sqlx::query("UPDATE agents SET checks_health = true WHERE id = ANY($1)")
+        .bind(hosts)
+        .execute(pool)
+        .await
+        .expect("able");
+}
+
+/// The agent's answer: whether nginx and port 443 are fine.
+fn healthy(id: Uuid, nginx: bool, port: bool) -> JobResult {
+    let mut r = result(id, JobOutcome::Succeeded, None, false);
+    r.health = serde_json::from_value(serde_json::json!([
+        {"check": {"kind": "service", "name": "nginx"}, "ok": nginx, "detail": "inactive"},
+        {"check": {"kind": "port", "port": 443}, "ok": port, "detail": "nothing listens"},
+    ]))
+    .expect("health");
+    r
+}
+
+/// Patch one host up to the question for its health.
+async fn patched(pool: &PgPool, agent: Uuid, nginx: bool, port: bool) -> Uuid {
+    let now = OffsetDateTime::now_utc();
+    tick(pool, now).await.expect("tick");
+    let (id, op) = take(pool, agent).await.expect("apply");
+    let Operation::Apply { health_checks, .. } = op else {
+        panic!("{op:?}");
+    };
+    assert_eq!(health_checks.len(), 2, "asked before the update too");
+    report(pool, agent, healthy(id, nginx, port)).await;
+    set_openssl(pool, agent, "27.el9").await;
+    tick(pool, now).await.expect("tick");
+    let (id, op) = take(pool, agent).await.expect("health job");
+    assert!(matches!(op, Operation::CheckHealth { checks } if checks.len() == 2));
+    id
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_broken_service_stops_the_rollout(pool: PgPool) {
+    let a = host(&pool, "a", "low").await;
+    let b = host(&pool, "b", "high").await;
+    group_with_checks(&pool, &[a, b]).await;
+    let s = started_job(&pool, vec![a, b], 0, None, false).await;
+    let now = OffsetDateTime::now_utc();
+    let id = patched(&pool, a, true, true).await;
+    assert_eq!(tick(&pool, now).await.expect("tick").dispatched, 0);
+    report(&pool, a, healthy(id, true, false)).await;
+    assert_eq!(tick(&pool, now).await.expect("tick").health_failed, 1);
+    assert_eq!(
+        statuses(&pool, s.job).await,
+        st(&[("a", "health_failed"), ("b", "skipped")])
+    );
+    assert!(take(&pool, b).await.is_none());
+    let error: String =
+        sqlx::query_scalar("SELECT error FROM patch_job_targets WHERE agent_id = $1")
+            .bind(a)
+            .fetch_one(&pool)
+            .await
+            .expect("error");
+    assert_eq!(
+        error,
+        "Health check failed after patching: port 443 (nothing listens)."
+    );
+    let told: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM alert_events WHERE kind = 'patch.health_failed'")
+            .fetch_one(&pool)
+            .await
+            .expect("alert");
+    assert_eq!(told, 1);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn what_failed_before_does_not_stop_the_rollout(pool: PgPool) {
+    let a = host(&pool, "a", "low").await;
+    let b = host(&pool, "b", "high").await;
+    group_with_checks(&pool, &[a, b]).await;
+    let s = started_job(&pool, vec![a, b], 0, None, false).await;
+    let now = OffsetDateTime::now_utc();
+    let id = patched(&pool, a, false, true).await;
+    report(&pool, a, healthy(id, false, true)).await;
+    assert_eq!(tick(&pool, now).await.expect("tick").dispatched, 1);
+    // The second host never answers.
+    patched(&pool, b, true, true).await;
+    tick(&pool, now + Duration::minutes(10))
+        .await
+        .expect("tick");
+    assert_eq!(
+        statuses(&pool, s.job).await,
+        st(&[("a", "verified"), ("b", "checking")])
+    );
+    tick(&pool, now + Duration::minutes(20))
+        .await
+        .expect("tick");
+    assert_eq!(
+        statuses(&pool, s.job).await,
+        st(&[("a", "verified"), ("b", "health_failed")])
+    );
+}
+
+/// An agent without checks is patched as before; one that does not return
+/// from its reboot fails.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_host_that_stays_down_stops_the_rollout(pool: PgPool) {
+    let a = host(&pool, "a", "low").await;
+    let b = host(&pool, "b", "high").await;
+    group_with_checks(&pool, &[a, b]).await;
+    sqlx::query("UPDATE agents SET checks_health = false")
+        .execute(&pool)
+        .await
+        .expect("old agents");
+    let s = started_job(&pool, vec![a, b], 0, None, true).await;
+    let now = OffsetDateTime::now_utc();
+    tick(&pool, now).await.expect("tick");
+    let (id, op) = take(&pool, a).await.expect("apply");
+    assert!(matches!(op, Operation::Apply { health_checks, .. } if health_checks.is_empty()));
+    report(&pool, a, result(id, JobOutcome::Succeeded, None, true)).await;
+    set_openssl(&pool, a, "27.el9").await;
+    tick(&pool, now).await.expect("tick");
+    let (id, _) = take(&pool, a).await.expect("reboot");
+    report(&pool, a, result(id, JobOutcome::Succeeded, None, true)).await;
+    tick(&pool, now + Duration::minutes(29))
+        .await
+        .expect("tick");
+    assert_eq!(
+        statuses(&pool, s.job).await,
+        st(&[("a", "checking"), ("b", "planned")])
+    );
+    tick(&pool, now + Duration::minutes(31))
+        .await
+        .expect("tick");
+    assert_eq!(
+        statuses(&pool, s.job).await,
+        st(&[("a", "health_failed"), ("b", "skipped")])
+    );
 }

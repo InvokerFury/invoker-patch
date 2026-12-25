@@ -336,7 +336,11 @@ pub async fn build(
                 .filter(|r| {
                     matches!(
                         r.target_status.as_str(),
-                        "failed" | "timed_out" | "verification_failed" | "plan_failed"
+                        "failed"
+                            | "timed_out"
+                            | "verification_failed"
+                            | "health_failed"
+                            | "plan_failed"
                     )
                 })
                 .count();

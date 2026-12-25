@@ -2,6 +2,7 @@
 //! post-patch verification and closing jobs. Called by the worker; every
 //! step works on locked rows so several worker replicas can run.
 
+use invoker_agent_protocol::health::{HealthCheck, HealthResult, MAX_CHECKS};
 use invoker_agent_protocol::jobs::{Operation, PackageSelection, Plan};
 use invoker_patch_engine::{Progress, Verification};
 use sqlx::types::Json;
@@ -13,9 +14,10 @@ use crate::DbResult;
 use crate::repo::patches::{enqueue, refresh_planning};
 
 /// Failed target states, as counted against `max_failures`.
-const FAILED: &str = "('failed', 'timed_out', 'rejected', 'plan_changed', 'verification_failed')";
+const FAILED: &str =
+    "('failed', 'timed_out', 'rejected', 'plan_changed', 'verification_failed', 'health_failed')";
 /// Dispatched and not finished.
-const IN_FLIGHT: &str = "('queued', 'running', 'verifying')";
+const IN_FLIGHT: &str = "('queued', 'running', 'verifying', 'checking')";
 
 /// Jobs the worker must look at: running ones, and cancelled ones whose
 /// in-flight hosts have not finished yet.
@@ -94,8 +96,21 @@ pub async fn dispatch(
     count: u32,
     collect_by: Duration,
 ) -> DbResult<usize> {
-    let rows: Vec<(i64, Uuid, Json<PackageSelection>, String)> = sqlx::query_as(
-        "SELECT t.id, t.agent_id, t.selection, t.plan_digest FROM patch_job_targets t \
+    #[derive(FromRow)]
+    struct Next {
+        id: i64,
+        agent_id: Uuid,
+        selection: Json<PackageSelection>,
+        plan_digest: String,
+        checks_health: bool,
+        checks: Json<Vec<HealthCheck>>,
+    }
+    let rows: Vec<Next> = sqlx::query_as(
+        "SELECT t.id, t.agent_id, t.selection, t.plan_digest, a.checks_health, \
+           COALESCE((SELECT jsonb_agg(DISTINCT c) FROM host_group_members m \
+             JOIN host_groups g ON g.id = m.group_id, jsonb_array_elements(g.health_checks) c \
+             WHERE m.agent_id = a.id), '[]') AS checks \
+         FROM patch_job_targets t \
          JOIN agents a ON a.id = t.agent_id \
          WHERE t.job_id = $1 AND t.batch = $2 AND t.status = 'planned' \
            AND t.selection IS NOT NULL AND t.plan_digest IS NOT NULL \
@@ -106,23 +121,31 @@ pub async fn dispatch(
     .bind(i64::from(count))
     .fetch_all(&mut *conn)
     .await?;
-    for (target, agent, selection, digest) in &rows {
+    for t in &rows {
+        let mut checks = t.checks.0.clone();
+        checks.truncate(MAX_CHECKS);
+        // An older agent would refuse the job, so it is patched without them.
+        let skipped = !t.checks_health && !checks.is_empty();
         enqueue(
             &mut *conn,
-            *agent,
-            Some(*target),
+            t.agent_id,
+            Some(t.id),
             &Operation::Apply {
-                selection: selection.0.clone(),
-                expected_plan: digest.clone(),
+                selection: t.selection.0.clone(),
+                expected_plan: t.plan_digest.clone(),
                 allow_removals: job.allow_removals,
+                health_checks: if skipped { vec![] } else { checks.clone() },
             },
             collect_by,
         )
         .await?;
         sqlx::query(
-            "UPDATE patch_job_targets SET status = 'queued', dispatched_at = now() WHERE id = $1",
+            "UPDATE patch_job_targets SET status = 'queued', dispatched_at = now(), health_checks = $2, \
+               health = CASE WHEN $3 THEN '{\"skipped\": true}'::jsonb END WHERE id = $1",
         )
-        .bind(target)
+        .bind(t.id)
+        .bind(Json(checks))
+        .bind(skipped)
         .execute(&mut *conn)
         .await?;
     }
@@ -189,7 +212,9 @@ async fn close(conn: &mut PgConnection, job_id: Uuid) -> DbResult<String> {
         ),
         (0, _) => (
             "failed",
-            format!("{stopped}No host was patched: {failed} failed, {skipped} skipped."),
+            format!(
+                "{stopped}No host was patched and verified: {failed} failed, {skipped} skipped."
+            ),
         ),
         _ => (
             "completed_with_failures",
@@ -288,6 +313,7 @@ pub struct Verifying {
     pub family: Option<String>,
     pub reboot_required: Option<bool>,
     pub reboot_allowed: bool,
+    pub has_checks: bool,
 }
 
 pub async fn verifying(pool: &PgPool, limit: i64) -> DbResult<Vec<Verifying>> {
@@ -295,7 +321,8 @@ pub async fn verifying(pool: &PgPool, limit: i64) -> DbResult<Vec<Verifying>> {
         "SELECT t.id AS target_id, t.job_id, t.agent_id, t.plan, t.finished_at, a.last_inventory_at, \
            os.family, t.reboot_required, \
            (j.reboot = 'if_required' AND j.reboot_authorized_by IS NOT NULL AND j.status <> 'cancelled') \
-             AS reboot_allowed \
+             AS reboot_allowed, \
+           (t.health_checks <> '[]' AND NOT COALESCE(t.health ? 'skipped', FALSE)) AS has_checks \
          FROM patch_job_targets t JOIN patch_jobs j ON j.id = t.job_id JOIN agents a ON a.id = t.agent_id \
          LEFT JOIN operating_systems os ON os.id = a.operating_system_id \
          WHERE t.status = 'verifying' ORDER BY t.finished_at LIMIT $1",
@@ -349,21 +376,25 @@ pub async fn request_inventory(
 }
 
 /// Store the verification. A verified host is queued for a new
-/// vulnerability assessment, which is what marks findings as fixed.
+/// vulnerability assessment, which is what marks findings as fixed. With
+/// `then_check` it stays in the rollout until its health is known.
 pub async fn record_verification(
     conn: &mut PgConnection,
     target_id: i64,
     agent_id: Uuid,
     v: &Verification,
     error: Option<&str>,
+    then_check: bool,
 ) -> DbResult<bool> {
-    let status = if v.passed() && error.is_none() {
-        "verified"
-    } else {
-        "verification_failed"
+    let ok = v.passed() && error.is_none();
+    let status = match (ok, then_check) {
+        (false, _) => "verification_failed",
+        (true, true) => "checking",
+        (true, false) => "verified",
     };
     let updated = sqlx::query(
         "UPDATE patch_job_targets SET status = $2, verified_at = now(), \
+           checking_since = CASE WHEN $2 = 'checking' THEN now() END, \
            verification = COALESCE(verification, '{}'::jsonb) || $3, \
            error = COALESCE($4, error) WHERE id = $1 AND status = 'verifying'",
     )
@@ -382,7 +413,7 @@ pub async fn record_verification(
         .bind(agent_id)
         .execute(conn)
         .await?;
-    Ok(updated > 0 && status == "verified")
+    Ok(updated > 0 && ok)
 }
 
 /// Queue the authorised reboot for a verified host that needs one.
@@ -409,4 +440,92 @@ pub async fn schedule_reboot(
     .execute(conn)
     .await?;
     Ok(id)
+}
+
+/// A patched host that must still come back from its reboot, pass its health
+/// checks, or both.
+#[derive(Debug, Clone, FromRow)]
+pub struct Checking {
+    pub target_id: i64,
+    pub job_id: Uuid,
+    pub agent_id: Uuid,
+    pub checks: Json<Vec<HealthCheck>>,
+    pub before: Option<Json<Vec<HealthResult>>>,
+    pub after: Option<Json<Vec<HealthResult>>>,
+    pub checking_since: OffsetDateTime,
+    pub health_job_id: Option<Uuid>,
+    /// Status of the health job; `None` when it was deleted.
+    pub health_job: Option<String>,
+    pub health_job_at: Option<OffsetDateTime>,
+    /// Null without a reboot, else whether the host has started again.
+    pub rebooted: Option<bool>,
+}
+
+pub async fn checking(pool: &PgPool, limit: i64) -> DbResult<Vec<Checking>> {
+    // Containers show the uptime of their host, so a host that no longer
+    // asks for the reboot also counts.
+    Ok(sqlx::query_as(
+        "SELECT t.id AS target_id, t.job_id, t.agent_id, \
+           CASE WHEN t.health ? 'skipped' THEN '[]' ELSE t.health_checks END AS checks, \
+           t.health->'before' AS before, t.health->'after' AS after, \
+           COALESCE(t.checking_since, now()) AS checking_since, t.health_job_id, h.status AS health_job, \
+           COALESCE(h.delivered_at, h.created_at) AS health_job_at, \
+           CASE WHEN t.verification ? 'reboot_job' THEN \
+             COALESCE(r.status = 'completed' AND a.last_inventory_at > r.completed_at \
+               AND (NOT a.reboot_required OR a.last_inventory_at \
+                 - make_interval(secs => COALESCE((a.facts->>'uptime_secs')::float8, 1e9)) > r.completed_at), FALSE) END AS rebooted \
+         FROM patch_job_targets t JOIN agents a ON a.id = t.agent_id \
+         LEFT JOIN agent_jobs h ON h.id = t.health_job_id \
+         LEFT JOIN agent_jobs r ON r.id::text = t.verification->>'reboot_job' \
+         WHERE t.status = 'checking' ORDER BY t.checking_since LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Send the checks to the host.
+pub async fn request_check(
+    conn: &mut PgConnection,
+    t: &Checking,
+    collect_within: Duration,
+) -> DbResult<()> {
+    let op = Operation::CheckHealth {
+        checks: t.checks.0.clone(),
+    };
+    let job = enqueue(
+        &mut *conn,
+        t.agent_id,
+        Some(t.target_id),
+        &op,
+        collect_within,
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE patch_job_targets SET health_job_id = $2 WHERE id = $1 AND status = 'checking'",
+    )
+    .bind(t.target_id)
+    .bind(job)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// The host is done: healthy, or not with the reason. False when another
+/// worker was faster.
+pub async fn record_health(
+    conn: &mut PgConnection,
+    target_id: i64,
+    error: Option<&str>,
+) -> DbResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE patch_job_targets SET status = CASE WHEN $2::text IS NULL THEN 'verified' ELSE 'health_failed' END, \
+           error = COALESCE($2, error) WHERE id = $1 AND status = 'checking'",
+    )
+    .bind(target_id)
+    .bind(error)
+    .execute(conn)
+    .await?
+    .rows_affected()
+        > 0)
 }
