@@ -18,6 +18,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Channel sends no longer follow HTTP redirects.
 
 ### Fixed
+- With Docker Compose the worker used the database while the server was still creating the
+  tables, which could make a first installation or an upgrade fail with a deadlock. The
+  worker now waits for the server.
 - The agent could stop for good on RHEL-family hosts with large repositories such as
   EPEL: `dnf` exceeded the 128 MB limit of the agent's service. The limit is now 512 MB,
   and a killed query no longer stops the agent. Run `install-agent.sh --upgrade` on

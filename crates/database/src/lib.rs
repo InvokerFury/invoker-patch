@@ -72,6 +72,41 @@ pub async fn migrate(pool: &PgPool) -> DbResult<()> {
     Ok(())
 }
 
+/// Number of this build's migrations that the database does not have yet.
+pub async fn pending_migrations(pool: &PgPool) -> DbResult<usize> {
+    let applied: Vec<i64> =
+        match sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success")
+            .fetch_all(pool)
+            .await
+        {
+            Ok(v) => v,
+            // An empty database: the table comes with the first migration.
+            Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("42P01") => Vec::new(),
+            Err(e) => return Err(e.into()),
+        };
+    Ok(MIGRATOR
+        .iter()
+        .filter(|m| m.migration_type.is_up_migration() && !applied.contains(&m.version))
+        .count())
+}
+
+/// Wait until another process has applied all migrations. Queries that run
+/// next to a migration fail, and their locks can make the migration fail.
+pub async fn wait_for_migrations(pool: &PgPool, poll: Duration) -> DbResult<()> {
+    let mut last = 0;
+    loop {
+        let pending = pending_migrations(pool).await?;
+        if pending == 0 {
+            return Ok(());
+        }
+        if pending != last {
+            tracing::info!(pending, "waiting for the API server to apply migrations");
+            last = pending;
+        }
+        tokio::time::sleep(poll).await;
+    }
+}
+
 /// Readiness probe: a trivial round trip.
 pub async fn ping(pool: &PgPool) -> DbResult<()> {
     sqlx::query("SELECT 1").execute(pool).await?;
