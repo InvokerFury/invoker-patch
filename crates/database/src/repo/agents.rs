@@ -44,8 +44,7 @@ pub struct Host {
     #[serde(with = "time::serde::rfc3339::option")]
     pub updates_refreshed_at: Option<OffsetDateTime>,
     pub updates_error: Option<String>,
-    /// Open vulnerability findings (host, CVE, package) and distinct CVEs.
-    /// Open findings, without accepted ones.
+    /// Open findings (host, CVE, package) without accepted ones.
     pub vulnerability_count: i32,
     pub accepted_count: i32,
     pub cve_count: i32,
