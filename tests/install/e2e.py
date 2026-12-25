@@ -166,7 +166,8 @@ old = versions(dpkg)
 health = patch(UBUNTU, ubuntu_id, {"kind": "packages", "names": ["jq", "libjq1"]})["health"]
 for phase in ("before", "after"):
     # Nothing listens on port 9, before and after: that is not the update's fault.
-    assert [r["ok"] for r in health[phase]] == [True, True, False], health
+    found = {r["check"].get("name") or r["check"]["port"]: r["ok"] for r in health[phase]}
+    assert found == {"nginx": True, 443: True, 9: False}, health
 print("  ok: health checks before and after patching")
 new = versions(dpkg)
 print(f"    {old} -> {new}")

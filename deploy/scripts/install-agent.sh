@@ -117,7 +117,11 @@ if [ "$NO_PROXY_LIST" != keep ]; then
     list=$(printf '%s' "$NO_PROXY_LIST" | tr ',' '\n' | sed '/^$/d; s/.*/"&"/' | paste -sd, -)
     set_key no_proxy "${list:+[$list]}"
 fi
-"$BINARY" --config "$NEW" check-config || { echo "nothing was changed" >&2; exit 2; }
+# Agents before 0.6 have neither the proxy settings nor this check.
+if [ "$PROXY$PACKAGE_PROXY$NO_PROXY_LIST" != keepkeepkeep ]; then
+    "$BINARY" check-config --help >/dev/null 2>&1 || { echo "the proxy options need agent 0.6 or later; nothing was changed" >&2; exit 2; }
+    "$BINARY" --config "$NEW" check-config || { echo "nothing was changed" >&2; exit 2; }
+fi
 # The proxy addresses may hold a password: then only root reads the file.
 if [ "$PROXY$PACKAGE_PROXY" = keepkeep ]; then chmod --reference="$TOML" "$NEW"; else chmod 0600 "$NEW"; fi
 mv -f "$NEW" "$TOML"
