@@ -637,6 +637,21 @@ async fn webhook_channels(pool: PgPool) {
     assert_eq!(r, json!({"sent": true, "error": null}));
     assert_eq!(got.lock().expect("ok")[0]["title"], "Test notification");
 
+    // The stored key does not go to another server, nor out in clear as a
+    // bearer token, until it is entered again.
+    for moved in [
+        json!({"kind": "webhook", "url": "https://attacker.example/x", "auth": "signature"}),
+        json!({"kind": "webhook", "url": url, "auth": "bearer"}),
+    ] {
+        let body = json!({"name": "hook", "settings": moved});
+        let (s, b) = call(&h, &app, "PUT", &one, Some(body)).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{b}");
+        assert!(b.to_string().contains("enter the credential again"), "{b}");
+    }
+    let body = json!({"name": "renamed", "settings": settings});
+    let (s, b) = call(&h, &app, "PUT", &one, Some(body)).await;
+    assert_eq!((s, &b["has_secret"]), (StatusCode::OK, &json!(true)));
+
     // Switching the authentication off needs the key removed as well.
     let off = json!({"kind": "webhook", "url": url, "auth": "none"});
     let (s, _) = call(

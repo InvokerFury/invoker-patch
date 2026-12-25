@@ -163,6 +163,13 @@ pub async fn export(
     };
     let mut f = filter(&kind, &q)?;
     f.scope.allowed = allowed.map(<[_]>::to_vec);
+    // The report names the host and the group it was filtered by.
+    let host_hidden = |a: Uuid| matches!(&f.scope.allowed, Some(hosts) if !hosts.contains(&a));
+    if f.scope.agent_id.is_some_and(host_hidden)
+        || f.scope.group_id.is_some_and(|g| !principal.sees_group(g))
+    {
+        return Err(ApiError::NotFound);
+    }
     let limit = if pdf { PDF_LIMIT } else { CSV_LIMIT };
     let stale = state.cfg.intel.stale_after_intervals as i32;
     let report = build(&state.pool, stale, &kind, &f, limit, pdf).await?;
