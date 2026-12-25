@@ -319,6 +319,17 @@ async fn containers_with_a_problem_raise_and_recover(pool: PgPool) {
     set("UPDATE host_containers SET container_id = 'a2' WHERE agent_id = $1 AND name = 'shop'")
         .await;
     assert_eq!(run().await.expect("scan"), Default::default());
+    // A moment of running or starting between two crashes is no recovery.
+    set("UPDATE host_containers SET health = 'healthy' WHERE agent_id = $1 AND name = 'shop'")
+        .await;
+    set("UPDATE host_containers SET state = 'running' WHERE agent_id = $1 AND name = 'loop'").await;
+    assert_eq!(run().await.expect("scan"), Default::default());
+    set(
+        "UPDATE host_containers SET health = 'starting', since = now() - interval '1 hour' \
+         WHERE agent_id = $1 AND name = 'shop'",
+    )
+    .await;
+    assert_eq!(run().await.expect("scan"), Default::default());
     set("UPDATE host_containers SET health = 'healthy' WHERE agent_id = $1 AND name = 'shop'")
         .await;
     set("DELETE FROM host_containers WHERE agent_id = $1 AND name = 'loop'").await;

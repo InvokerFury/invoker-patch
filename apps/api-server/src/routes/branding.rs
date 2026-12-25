@@ -1,8 +1,13 @@
 //! The organization's own name and logo. Reading is public, because the
 //! login page shows them; changing needs `settings.write`.
 
+use std::time::{Duration, Instant};
+
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::State;
+use axum::http::header::CONTENT_TYPE;
+use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use invoker_audit::AuditEvent;
@@ -34,6 +39,10 @@ impl From<Branding> for BrandingBody {
     }
 }
 
+/// Anyone can read it, so many requests share one database query. Another
+/// API server notices a change after this time.
+const CACHED_FOR: Duration = Duration::from_secs(10);
+
 /// Control characters, and invisible ones that reorder text.
 fn unprintable(c: char) -> bool {
     c.is_control()
@@ -43,8 +52,19 @@ fn unprintable(c: char) -> bool {
 /// Name and logo of the organization. Public: shown on the login page.
 #[utoipa::path(get, path = "/api/v1/branding", tag = "settings",
     responses((status = 200, body = BrandingBody)))]
-pub async fn get(State(state): State<AppState>) -> ApiResult<Json<BrandingBody>> {
-    Ok(Json(branding::get(&state.pool).await?.into()))
+pub async fn get(State(state): State<AppState>) -> ApiResult<Response> {
+    let mut cached = state.branding.lock().await;
+    let json = match &*cached {
+        Some((at, json)) if at.elapsed() < CACHED_FOR => json.clone(),
+        _ => {
+            let body = BrandingBody::from(branding::get(&state.pool).await?);
+            let json =
+                Bytes::from(serde_json::to_vec(&body).map_err(|e| ApiError::Internal(e.into()))?);
+            *cached = Some((Instant::now(), json.clone()));
+            json
+        }
+    };
+    Ok(([(CONTENT_TYPE, "application/json")], json).into_response())
 }
 
 /// Replace the name and the logo.
@@ -79,12 +99,7 @@ pub async fn set(
             if stored.as_deref() == Some(&raw) {
                 stored
             } else {
-                let logo =
-                    Logo::from_upload(&raw).map_err(|e| ApiError::validation(e.to_string()))?;
-                Some(
-                    logo.encode()
-                        .map_err(|e| ApiError::Internal(anyhow::Error::new(e)))?,
-                )
+                Some(Logo::sanitize(&raw).map_err(|e| ApiError::validation(e.to_string()))?)
             }
         }
     };
@@ -105,5 +120,6 @@ pub async fn set(
     )
     .await?;
     tx.commit().await?;
+    *state.branding.lock().await = None;
     Ok(Json(new.into()))
 }

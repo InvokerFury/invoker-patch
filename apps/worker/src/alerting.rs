@@ -17,7 +17,7 @@
 //! Everything a scan writes for a window is committed in one transaction
 //! with the watermark, so a crash repeats a window rather than losing it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use invoker_database::repo::alerts::{self, Emitted, NewEvent};
@@ -573,6 +573,10 @@ struct BadContainer {
     since: String,
 }
 
+/// A container that crashes in a loop runs for a moment after each start.
+/// Its alert closes once it has run this long without a problem.
+const CONTAINER_STABLE_MINUTES: i32 = 15;
+
 /// One problem per host and container name, so a container that Compose
 /// creates again under its name keeps the same alert.
 async fn scan_containers(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()> {
@@ -598,8 +602,23 @@ async fn scan_containers(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result
         .into_iter()
         .map(|r| (format!("{KIND}:{}:{}", r.agent_id, r.name), r))
         .collect();
-    for ev in alerts::open_problems(&mut tx, KIND).await? {
-        if now.remove(&ev.dedup_key).is_some() {
+    let open = alerts::open_problems(&mut tx, KIND).await?;
+    let unsettled: HashSet<String> = sqlx::query_scalar(
+        "SELECT k.key FROM host_containers c JOIN agents a ON a.id = c.agent_id AND a.status = 'active' \
+           CROSS JOIN LATERAL (SELECT $1 || ':' || c.agent_id || ':' || c.name AS key) k \
+         WHERE c.agent_id = ANY($2) AND k.key = ANY($3) AND c.state = 'running' \
+           AND (c.health IS NOT DISTINCT FROM 'starting' OR c.since > now() - make_interval(mins => $4))",
+    )
+    .bind(KIND)
+    .bind(open.iter().filter_map(|e| e.agent_id).collect::<Vec<_>>())
+    .bind(open.iter().map(|e| e.dedup_key.as_str()).collect::<Vec<_>>())
+    .bind(CONTAINER_STABLE_MINUTES)
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .collect();
+    for ev in open {
+        if now.remove(&ev.dedup_key).is_some() || unsettled.contains(&ev.dedup_key) {
             continue;
         }
         let host = ev.details.0["hostname"].as_str().unwrap_or("host");
