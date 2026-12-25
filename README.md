@@ -193,7 +193,7 @@ agent refuses to apply a transaction that differs from the approved plan.
 | Operate | [Patching](docs/operations/patching.md) · [Compliance](docs/operations/compliance.md) · [Notifications](docs/operations/notifications.md) · [Agent updates](docs/operations/agent-updates.md) |
 | Integrate | [Integrations](docs/operations/integrations.md) · [Metrics](docs/operations/metrics.md) · API reference at `/api/v1/openapi.json` |
 | Run at scale | [Capacity](docs/operations/capacity.md) · [Disaster recovery](docs/operations/disaster-recovery.md) · [Retention](docs/operations/retention.md) |
-| Develop | [Development](docs/development/README.md) · [Design system](docs/development/ui-redesign.md) · [Decisions](docs/architecture/adr) · [Host access](docs/security/host-access.md) · [Threat model](docs/security/threat-model.md) |
+| Develop | [Product](docs/PRODUCT.md) · [Development](docs/development/README.md) · [Design system](docs/development/ui-redesign.md) · [Decisions](docs/architecture/adr) · [Host access](docs/security/host-access.md) · [Threat model](docs/security/threat-model.md) |
 
 ## Known limits
 
