@@ -6,9 +6,9 @@ use leptos_router::path;
 use crate::api;
 use crate::components::{EmptyState, Shell, ToastHost, Toasts};
 use crate::pages::{
-    account, agent_updates, audit, benchmarks, compliance, dashboard, docker, enrollment, hosts,
-    integrations, intel, inventory, login, notifications, patch_schedules, patching, roles,
-    settings, two_factor, users, vulns,
+    account, agent_updates, audit, benchmarks, compliance, dashboard, docker, enrollment,
+    exceptions, hosts, integrations, intel, inventory, login, notifications, patch_schedules,
+    patching, roles, settings, two_factor, users, vulns,
 };
 use crate::theme;
 use crate::types::{Branding, Me};
@@ -109,6 +109,7 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/compliance") view=compliance::CompliancePage/>
                     <Route path=path!("/reports") view=compliance::ReportsPage/>
                     <Route path=path!("/vulnerabilities") view=vulns::VulnerabilitiesPage/>
+                    <Route path=path!("/exceptions") view=exceptions::ExceptionsPage/>
                     <Route path=path!("/intel") view=intel::IntelPage/>
                     <Route path=path!("/cves/:id") view=intel::CveDetailPage/>
                     <Route path=path!("/patching") view=patching::PatchJobsPage/>

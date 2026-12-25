@@ -561,3 +561,176 @@ async fn module_streams_come_from_titles_and_the_inventory(pool: PgPool) {
         "the lower nodejs:20 fix does not cover nodejs:22"
     );
 }
+
+async fn counts(pool: &PgPool, agent: Uuid) -> (i32, i32, i32) {
+    sqlx::query_as(
+        "SELECT vulnerability_count, accepted_count, max_risk_score::int FROM agents WHERE id = $1",
+    )
+    .bind(agent)
+    .fetch_one(pool)
+    .await
+    .expect("counts")
+}
+
+async fn exception(
+    pool: &PgPool,
+    cve: &str,
+    scope: &str,
+    agent: Option<Uuid>,
+    group: Option<Uuid>,
+) {
+    sqlx::query(
+        "INSERT INTO vulnerability_exceptions (cve_id, scope, agent_id, group_id, scope_name, kind, reason, \
+           status, expires_at, requester_name) \
+         VALUES ($1, $2, $3, $4, 'x', 'accepted_risk', 'not reachable here', 'approved', now() + interval '1 day', 'ana')",
+    )
+    .bind(cve)
+    .bind(scope)
+    .bind(agent)
+    .bind(group)
+    .execute(pool)
+    .await
+    .expect("exception");
+}
+
+/// Accepted findings stay open and visible but leave the counts, targets and
+/// alerts, until the exception ends for whatever reason.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn exceptions_apply_and_end(pool: PgPool) {
+    use invoker_database::repo::compliance;
+    use invoker_worker::{alerting, exceptions};
+    let cves = ["CVE-2024-0001", "CVE-2024-0002"];
+    advisory(
+        &pool,
+        "RLSA-1",
+        "rocky",
+        "9",
+        "bash",
+        Some("5.1.8-9.el9"),
+        &cves,
+    )
+    .await;
+    let a = host(&pool, "rocky", "9.4", "rpm", "5.14").await;
+    let b = host(&pool, "rocky", "9.5", "rpm", "5.14").await;
+    for h in [a, b] {
+        install(&pool, h, "bash", 0, "5.1.8", "6.el9").await;
+    }
+    assess::drain(&pool, &Sla::default()).await.expect("drain");
+    // Both hosts are past their target.
+    sqlx::query("UPDATE vulnerability_assessments SET sla_due_at = now() - interval '1 day'")
+        .execute(&pool)
+        .await
+        .expect("overdue");
+    assert_eq!((counts(&pool, a).await.0, counts(&pool, b).await.0), (2, 2));
+    let scope = compliance::Scope::default();
+    let s = compliance::summary(&pool, &scope).await.expect("summary");
+    assert_eq!(
+        (s.hosts_compliant, s.overdue, s.accepted_findings),
+        (0, 4, 0)
+    );
+
+    // One for a group that only has the first host, one for every host.
+    let group: Uuid =
+        sqlx::query_scalar("INSERT INTO host_groups (name) VALUES ('web') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .expect("group");
+    sqlx::query("INSERT INTO host_group_members (group_id, agent_id) VALUES ($1, $2)")
+        .bind(group)
+        .bind(a)
+        .execute(&pool)
+        .await
+        .expect("member");
+    exception(&pool, cves[0], "group", None, Some(group)).await;
+    exception(&pool, cves[1], "all", None, None).await;
+    assert_eq!(exceptions::tick(&pool).await.expect("tick"), 3);
+    assert_eq!(exceptions::tick(&pool).await.expect("tick"), 0, "stable");
+    assert_eq!(counts(&pool, a).await, (0, 2, 0));
+    assert_eq!((counts(&pool, b).await.0, counts(&pool, b).await.1), (1, 1));
+    assert_eq!(open_findings(&pool, a).await.len(), 2, "kept, not closed");
+    let s = compliance::summary(&pool, &scope).await.expect("summary");
+    assert_eq!(
+        (s.hosts_compliant, s.overdue, s.accepted_findings),
+        (1, 1, 3)
+    );
+    compliance::snapshot(&pool).await.expect("snapshot");
+    let days: Vec<(i32, bool)> = sqlx::query_as(
+        "SELECT open_findings::int, compliant FROM host_compliance_daily ORDER BY open_findings",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("daily");
+    assert_eq!(days, [(0, true), (1, false)]);
+    alerting::scan(&pool, 0.5, &[]).await.expect("scan");
+    let overdue: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT agent_id FROM alert_events WHERE kind = 'vulnerability.sla_overdue' AND state = 'open'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("alerts");
+    assert_eq!(overdue, [b]);
+
+    // A new assessment and a rescore keep the marks.
+    vulns::request_all(&pool).await.expect("request");
+    assess::drain(&pool, &Sla::default()).await.expect("drain");
+    vulns::rescore_all(&pool, &Sla::default())
+        .await
+        .expect("rescore");
+    assert_eq!(counts(&pool, a).await.1, 2);
+
+    // Leaving the group: only the exception for all hosts still covers it.
+    sqlx::query("DELETE FROM host_group_members")
+        .execute(&pool)
+        .await
+        .expect("leave");
+    exceptions::tick(&pool).await.expect("tick");
+    assert_eq!((counts(&pool, a).await.0, counts(&pool, a).await.1), (1, 1));
+
+    // A deleted group ends its exception; it never widens to all hosts.
+    sqlx::query("DELETE FROM host_groups")
+        .execute(&pool)
+        .await
+        .expect("delete group");
+    // The other CVE becomes known to be exploited: accepted no longer.
+    sqlx::query("UPDATE cves SET kev = true WHERE id = $1")
+        .bind(cves[1])
+        .execute(&pool)
+        .await
+        .expect("kev");
+    exceptions::tick(&pool).await.expect("tick");
+    for h in [a, b] {
+        assert_eq!((counts(&pool, h).await.0, counts(&pool, h).await.1), (2, 0));
+    }
+    let ended: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT e.cve_id, e.end_reason, v.severity FROM vulnerability_exceptions e \
+         JOIN alert_events v ON v.dedup_key = 'exception.ended:' || e.id ORDER BY e.cve_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("ended");
+    let want = |c: &str, r: &str, s: &str| (c.to_owned(), r.to_owned(), s.to_owned());
+    assert_eq!(
+        ended,
+        [
+            want(cves[0], "scope_removed", "medium"),
+            want(cves[1], "exploited", "critical")
+        ]
+    );
+
+    // Accepted again although exploited, that holds until it expires.
+    exception(&pool, cves[1], "host", Some(a), None).await;
+    sqlx::query(
+        "UPDATE vulnerability_exceptions SET kev_at_decision = true WHERE status = 'approved'",
+    )
+    .execute(&pool)
+    .await
+    .expect("decided");
+    exceptions::tick(&pool).await.expect("tick");
+    assert_eq!((counts(&pool, a).await.1, counts(&pool, b).await.1), (1, 0));
+    sqlx::query("UPDATE vulnerability_exceptions SET expires_at = now() WHERE status = 'approved'")
+        .execute(&pool)
+        .await
+        .expect("expire");
+    exceptions::tick(&pool).await.expect("tick");
+    assert_eq!(counts(&pool, a).await.1, 0);
+}

@@ -497,7 +497,7 @@ pub fn ReportsPage() -> impl IntoView {
                 </Show>
                 <Show when=move || kind.get() == "vulnerabilities">
                     <label>"Status"<FilterDropdown label="Status" value=status options=options(&[
-                        ("", "Open"), ("resolved", "Resolved"), ("all", "Open and resolved")])/></label>
+                        ("", "Open"), ("accepted", "Accepted"), ("resolved", "Resolved"), ("all", "Open and resolved")])/></label>
                 </Show>
                 <Show when=move || kind.get() == "patches">
                     <label>"Host result"<FilterDropdown label="Host result" value=status options=options(&[

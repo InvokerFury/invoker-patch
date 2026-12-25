@@ -53,6 +53,7 @@ the ability to change packages on every managed server.
 | Forged, replayed or misdirected job | Ed25519 signature pinned at enrollment, addressed to one agent, expiry and replay check | agent job tests |
 | One person pushing a harmful patch | Second-person approval, separate `patches.*` and `reboot.authorize` permissions, audit trail | `plan_approve_start_cancel` |
 | Transaction differs from what was approved | Digest of the exact plan approved per host; the agent simulates again and refuses a difference | CI dry-run and apply step |
+| Risk hidden by accepting a CVE | A second person approves, at most 365 days, ends by itself when the CVE becomes known to be exploited; findings stay visible and are counted separately; audited | `a_second_person_accepts`, `exceptions_apply_and_end` |
 | Patch job breaking a host | `allow_removals` opt-in, protected packages and kernels, disk check, canary, failure limit | `protected_packages_and_kernels_cannot_be_removed`, worker rollout tests |
 | Malicious agent update | Release signed offline; each agent checks its own trusted keys; downgrade refused; automatic rollback | agent update tests |
 

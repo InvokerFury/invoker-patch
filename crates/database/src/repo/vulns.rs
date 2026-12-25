@@ -10,7 +10,7 @@ use invoker_package_inventory::{Package, PackageFormat};
 use invoker_vulnerability_engine::risk::{self, Criticality, RiskInput, Sla};
 use invoker_vulnerability_engine::{AdvisoryEntry, Finding, Scope};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, PgExecutor, PgPool};
+use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -244,11 +244,7 @@ pub async fn save(
         "UPDATE agents SET assessed_at = now(), assessment_state = $2, assessment_detail = $3, \
            assessment_claimed_until = NULL, \
            assessment_requested_at = CASE WHEN assessment_requested_at <= $4 THEN NULL \
-                                          ELSE assessment_requested_at END, \
-           vulnerability_count = (SELECT count(*) FROM vulnerability_assessments \
-                                  WHERE agent_id = $1 AND resolved_at IS NULL), \
-           cve_count = (SELECT count(DISTINCT cve_id) FROM vulnerability_assessments \
-                        WHERE agent_id = $1 AND resolved_at IS NULL) \
+                                          ELSE assessment_requested_at END \
          WHERE id = $1",
     )
     .bind(agent_id)
@@ -257,6 +253,8 @@ pub async fn save(
     .bind(requested_at)
     .execute(&mut *tx)
     .await?;
+    super::exceptions::mark(&mut tx, agent_id).await?;
+    refresh_counts(&mut tx, agent_id).await?;
     tx.commit().await?;
     Ok(stats)
 }
@@ -590,25 +588,50 @@ pub async fn rescore_host(pool: &PgPool, agent_id: Uuid, sla: &Sla) -> DbResult<
         .execute(&mut *tx)
         .await?;
     }
-    sqlx::query(
-        "UPDATE agents a SET \
-           max_risk_score = COALESCE(s.max_score, 0), risk_critical_count = COALESCE(s.crit, 0), \
-           risk_high_count = COALESCE(s.high, 0), sla_overdue_count = COALESCE(s.overdue, 0) \
-         FROM (SELECT max(risk_score) AS max_score, \
-                 count(*) FILTER (WHERE risk_level = 'critical') AS crit, \
-                 count(*) FILTER (WHERE risk_level = 'high') AS high, \
-                 count(*) FILTER (WHERE sla_due_at < now()) AS overdue \
-               FROM vulnerability_assessments WHERE agent_id = $1 AND resolved_at IS NULL) s \
-         WHERE a.id = $1",
-    )
-    .bind(agent_id)
-    .execute(&mut *tx)
-    .await?;
+    refresh_counts(&mut tx, agent_id).await?;
     tx.commit().await?;
     Ok(RescoreStats {
         scored: rows.len() as u64,
         changed: ids.len() as u64,
     })
+}
+
+/// The counts on the host's row, without accepted findings.
+async fn refresh_counts(conn: &mut PgConnection, agent_id: Uuid) -> DbResult<()> {
+    sqlx::query(
+        "UPDATE agents a SET vulnerability_count = s.open, cve_count = s.cves, accepted_count = s.accepted, \
+           max_risk_score = COALESCE(s.max_score, 0), risk_critical_count = s.crit, \
+           risk_high_count = s.high, sla_overdue_count = s.overdue \
+         FROM (SELECT count(*) FILTER (WHERE exception_id IS NULL) AS open, \
+                 count(DISTINCT cve_id) FILTER (WHERE exception_id IS NULL) AS cves, \
+                 count(*) FILTER (WHERE exception_id IS NOT NULL) AS accepted, \
+                 max(risk_score) FILTER (WHERE exception_id IS NULL) AS max_score, \
+                 count(*) FILTER (WHERE exception_id IS NULL AND risk_level = 'critical') AS crit, \
+                 count(*) FILTER (WHERE exception_id IS NULL AND risk_level = 'high') AS high, \
+                 count(*) FILTER (WHERE exception_id IS NULL AND sla_due_at < now()) AS overdue \
+               FROM vulnerability_assessments WHERE agent_id = $1 AND resolved_at IS NULL) s \
+         WHERE a.id = $1",
+    )
+    .bind(agent_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Apply the exceptions in force to a host's findings and counts.
+pub async fn apply_exceptions(pool: &PgPool, agent_id: Uuid) -> DbResult<u64> {
+    let mut tx = pool.begin().await?;
+    // The same lock order as an assessment.
+    sqlx::query("SELECT 1 FROM agents WHERE id = $1 FOR UPDATE")
+        .bind(agent_id)
+        .execute(&mut *tx)
+        .await?;
+    let changed = super::exceptions::mark(&mut tx, agent_id).await?;
+    if changed > 0 {
+        refresh_counts(&mut tx, agent_id).await?;
+    }
+    tx.commit().await?;
+    Ok(changed)
 }
 
 /// The SLA policy from configuration.
@@ -625,7 +648,7 @@ pub fn sla_from(cfg: &invoker_config::SlaConfig) -> Sla {
 /// SLA deadlines are reflected).
 pub async fn rescore_all(pool: &PgPool, sla: &Sla) -> DbResult<RescoreStats> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM agents WHERE status = 'active' AND vulnerability_count > 0 ORDER BY id",
+        "SELECT id FROM agents WHERE status = 'active' AND vulnerability_count + accepted_count > 0 ORDER BY id",
     )
     .fetch_all(pool)
     .await?;
@@ -699,6 +722,11 @@ pub struct HostVulnerability {
     #[schema(value_type = Option<String>)]
     pub resolved_at: Option<OffsetDateTime>,
     pub resolution: Option<String>,
+    /// The approved exception that covers this open finding, and its end.
+    pub exception_id: Option<Uuid>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub accepted_until: Option<OffsetDateTime>,
     // Source scores, as published.
     pub description: Option<String>,
     pub cvss_score: Option<f64>,
@@ -739,7 +767,7 @@ fn offers_fix(distro: &str, offered: Option<&str>, fixed: &str) -> bool {
 /// Filters for a host's findings.
 #[derive(Clone, Debug, Default, serde::Deserialize, utoipa::IntoParams)]
 pub struct VulnFilter {
-    /// `open` (default), `resolved` or `all`.
+    /// `open` (default, without accepted ones), `accepted`, `resolved` or `all`.
     pub status: Option<String>,
     /// CVE id prefix, package name or description text.
     pub search: Option<String>,
@@ -778,7 +806,10 @@ const VULN_COLS: &str = "v.id, v.cve_id, v.package, v.arch, v.installed_version,
     CASE WHEN v.resolved_at IS NULL \
       THEN GREATEST(v.last_detected_at, (SELECT ag.assessed_at FROM agents ag WHERE ag.id = v.agent_id AND ag.assessment_state = 'ok')) \
       ELSE v.last_detected_at END AS last_detected_at, \
-    v.resolved_at, v.resolution, left(c.description, 300) AS description, \
+    v.resolved_at, v.resolution, \
+    CASE WHEN v.resolved_at IS NULL THEN v.exception_id END AS exception_id, \
+    CASE WHEN v.resolved_at IS NULL THEN \
+      (SELECT x.expires_at FROM vulnerability_exceptions x WHERE x.id = v.exception_id) END AS accepted_until, left(c.description, 300) AS description, \
     c.cvss_score::float8 AS cvss_score, c.severity, c.epss_score, c.kev, \
     COALESCE((SELECT jsonb_agg(jsonb_build_object('advisory_id', e.advisory_id, 'source', e.source, \
       'advisory_package', e.advisory_package, 'fixed_version', e.fixed_version, 'verdict', e.verdict) \
@@ -827,12 +858,13 @@ async fn query_findings(
     const WHERE: &str = " FROM vulnerability_assessments v JOIN cves c ON c.id = v.cve_id \
         JOIN agents host ON host.id = v.agent_id \
         WHERE v.agent_id = $1 \
-        AND ($2 = 'all' OR ($2 = 'open' AND v.resolved_at IS NULL) OR ($2 = 'resolved' AND v.resolved_at IS NOT NULL)) \
+        AND ($2 = 'all' OR ($2 = 'open' AND v.resolved_at IS NULL AND v.exception_id IS NULL) \
+          OR ($2 = 'accepted' AND v.resolved_at IS NULL AND v.exception_id IS NOT NULL) OR ($2 = 'resolved' AND v.resolved_at IS NOT NULL)) \
         AND ($3::text IS NULL OR v.cve_id ILIKE $3 OR v.package ILIKE $3 OR c.description ILIKE $3) \
         AND ($4::text IS NULL OR c.severity = $4) AND ($5::bool IS NULL OR c.kev = $5) \
         AND ($6::bool IS NULL OR v.fix_available = $6) \
         AND ($9::text IS NULL OR v.risk_level = $9) \
-        AND ($10::bool IS NULL OR (v.resolved_at IS NULL AND v.sla_due_at < now()) = $10)";
+        AND ($10::bool IS NULL OR (v.resolved_at IS NULL AND v.exception_id IS NULL AND v.sla_due_at < now()) = $10)";
     let order = order_for(f.sort.as_deref());
     let mut items = sqlx::query_as::<_, HostVulnerability>(sqlx::AssertSqlSafe(format!(
         "SELECT {VULN_COLS}{WHERE} ORDER BY {order} LIMIT $7 OFFSET $8"
@@ -900,6 +932,8 @@ pub struct AffectedHost {
     pub risk_score: Option<i16>,
     pub risk_level: Option<String>,
     pub criticality: String,
+    /// Covered by an approved exception.
+    pub accepted: bool,
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String)]
     pub first_detected_at: OffsetDateTime,
@@ -919,8 +953,8 @@ pub async fn affected_hosts(
     let items = sqlx::query_as::<_, AffectedHost>(sqlx::AssertSqlSafe(format!(
         "SELECT v.agent_id, a.hostname, os.name AS os_name, v.package, v.arch, v.installed_version, \
            v.fixed_version, v.fix_available, v.fix_requires_subscription, v.state, v.confidence, \
-           v.risk_score, v.risk_level, a.criticality, v.first_detected_at{FROM} \
-         ORDER BY v.risk_score DESC NULLS LAST, lower(a.hostname), v.package LIMIT $3 OFFSET $4"
+           v.risk_score, v.risk_level, a.criticality, v.exception_id IS NOT NULL AS accepted, v.first_detected_at{FROM} \
+         ORDER BY v.exception_id IS NOT NULL, v.risk_score DESC NULLS LAST, lower(a.hostname), v.package LIMIT $3 OFFSET $4"
     )))
     .bind(cve_id)
     .bind(allowed)
@@ -961,6 +995,8 @@ pub struct VulnSummary {
     pub findings: i64,
     pub affected_hosts: i64,
     pub resolved_30d: i64,
+    /// Open findings covered by an approved exception; no other count has them.
+    pub accepted: i64,
     pub hosts_assessed: i64,
     /// Open findings by platform risk level, and past their SLA target.
     pub risk_critical: i64,
@@ -977,7 +1013,7 @@ pub async fn summary(pool: &PgPool, allowed: Option<&[Uuid]>) -> DbResult<VulnSu
     Ok(sqlx::query_as::<_, VulnSummary>(
         "WITH h AS (SELECT * FROM agents WHERE $1::uuid[] IS NULL OR id = ANY($1)), \
               open AS (SELECT v.* FROM vulnerability_assessments v JOIN h a ON a.id = v.agent_id \
-                       WHERE v.resolved_at IS NULL AND a.status = 'active'), \
+                       WHERE v.resolved_at IS NULL AND v.exception_id IS NULL AND a.status = 'active'), \
               per_cve AS (SELECT o.cve_id, \
                 bool_or(o.fix_available AND NOT o.fix_requires_subscription) AS fixable, \
                 bool_or(o.fix_requires_subscription) AS sub_fix FROM open o GROUP BY o.cve_id) \
@@ -994,6 +1030,8 @@ pub async fn summary(pool: &PgPool, allowed: Option<&[Uuid]>) -> DbResult<VulnSu
            (SELECT count(DISTINCT agent_id) FROM open) AS affected_hosts, \
            (SELECT count(*) FROM vulnerability_assessments v JOIN h ON h.id = v.agent_id \
               WHERE v.resolved_at > now() - interval '30 days') AS resolved_30d, \
+           (SELECT count(*) FROM vulnerability_assessments v JOIN h ON h.id = v.agent_id \
+              WHERE v.resolved_at IS NULL AND v.exception_id IS NOT NULL AND h.status = 'active') AS accepted, \
            (SELECT count(*) FROM h WHERE status = 'active' AND assessment_state = 'ok') AS hosts_assessed, \
            (SELECT count(*) FROM open WHERE risk_level = 'critical') AS risk_critical, \
            (SELECT count(*) FROM open WHERE risk_level = 'high') AS risk_high, \
@@ -1082,7 +1120,7 @@ pub async fn list_fleet(
     };
     const OPEN: &str = "FROM vulnerability_assessments v JOIN agents a ON a.id = v.agent_id \
         LEFT JOIN operating_systems os ON os.id = a.operating_system_id \
-        WHERE v.resolved_at IS NULL AND a.status = 'active' \
+        WHERE v.resolved_at IS NULL AND v.exception_id IS NULL AND a.status = 'active' \
           AND ($1::text IS NULL OR v.cve_id ILIKE $1 OR v.package ILIKE $1) \
           AND ($2::bool IS NULL OR v.fix_available = $2) \
           AND ($3::text IS NULL OR os.distro_id = $3) \

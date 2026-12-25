@@ -461,6 +461,7 @@ fieldset.numbers { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
 .pick label { padding: .3rem .25rem; } .pick .grow { flex: 1; }
 .card.review { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
 td.right { text-align: right; } td.ver { font-size: .82rem; overflow-wrap: anywhere; }
+.pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 pre.log { max-height: 22rem; overflow: auto; background: var(--bg-deep); border: 1px solid var(--border); border-radius: var(--radius); padding: .75rem .9rem; font-size: .78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 a.button.small { min-height: 30px; padding: .2rem .65rem; font-size: .82rem; }
 .grid.three { grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); }

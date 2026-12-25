@@ -53,6 +53,9 @@ pub fn host_risk_cell(h: &Host) -> AnyView {
             view! { <span class="muted" title="Waiting for the first assessment">"Pending"</span> }
                 .into_any()
         }
+        Some("ok") if h.vulnerability_count == 0 && h.accepted_count > 0 => {
+            badge("badge", format!("{} accepted", h.accepted_count))
+        }
         Some("ok") if h.vulnerability_count == 0 => badge("badge ok", "None found"),
         Some("ok") => {
             let level = level_for(h.max_risk_score);
@@ -125,7 +128,8 @@ fn due_cell(v: &HostVulnerability) -> AnyView {
         return "—".into_any();
     };
     let now = js_sys_now_iso();
-    let overdue = v.resolved_at.is_none() && due.as_str() < now.as_str();
+    let overdue =
+        v.resolved_at.is_none() && v.accepted_until.is_none() && due.as_str() < now.as_str();
     if overdue {
         view! { <span class="badge bad" title="Past the remediation target">{short_time(&due)}" overdue"</span> }
             .into_any()
@@ -204,6 +208,7 @@ fn summary_view(s: &VulnSummary) -> AnyView {
                     <dt>"Fix available"</dt><dd>{thousands(s.fixable)}</dd>
                     <dt>"Fix needs a subscription"</dt><dd>{thousands(s.fixable_with_subscription)}</dd>
                     <dt>"Past target"</dt><dd>{if s.overdue > 0 { badge("badge bad", thousands(s.overdue)) } else { "0".into_any() }}</dd>
+                    <dt>"Accepted, not counted"</dt><dd><a href="/exceptions">{thousands(s.accepted)}</a></dd>
                     <dt>"Hosts not assessed"</dt><dd>{thousands(s.hosts_unassessed)}</dd>
                 </dl>
             </section>
@@ -243,6 +248,7 @@ pub fn VulnerabilitiesPage() -> impl IntoView {
     view! {
         <PageHeader title="Vulnerabilities"
             subtitle="Installed packages matched against each distribution's own security data, so vendor backports count as fixed.">
+            <a class="button" href="/exceptions"><Icon name="check-circle" class="icon sm"/>"Accepted CVEs"</a>
             <a class="button" href="/intel"><Icon name="globe" class="icon sm"/>"Data freshness"</a>
         </PageHeader>
         {move || match summary.get() {
@@ -488,6 +494,7 @@ fn RiskContext(host: Host, reload: RwSignal<u32>, refresh: RwSignal<u32>) -> imp
                     <dt>"Last assessed (UTC)"</dt>
                     <dd>{host.assessed_at.as_deref().map(short_time).unwrap_or_else(|| "never".into())}</dd>
                     <dt>"Open findings"</dt><dd>{host.vulnerability_count}" in "{host.cve_count}" CVEs"</dd>
+                    {(host.accepted_count > 0).then(|| view! { <dt>"Accepted"</dt><dd>{host.accepted_count}</dd> })}
                     <dt>"Highest risk"</dt>
                     <dd>{if host.vulnerability_count > 0 {
                         risk_badge(Some(level_for(host.max_risk_score)), Some(host.max_risk_score))
@@ -626,7 +633,7 @@ pub fn VulnerabilitiesTab(
         })}
         <div class="toolbar">
             <SearchInput value=search offset=offset placeholder="CVE, package or text"/>
-            <FilterDropdown label="Status" value=status offset=offset options=options(&[("open", "Open"), ("resolved", "Resolved"), ("all", "All")])/>
+            <FilterDropdown label="Status" value=status offset=offset options=options(&[("open", "Open"), ("accepted", "Accepted"), ("resolved", "Resolved"), ("all", "All")])/>
             <FilterDropdown label="Risk level" value=risk offset=offset options=options(&[
                 ("", "Any risk"), ("critical", "Critical risk"), ("high", "High risk"), ("medium", "Medium risk"), ("low", "Low risk")])/>
             <FilterDropdown label="Sort by" value=sort offset=offset options=options(&[
@@ -649,7 +656,7 @@ pub fn VulnerabilitiesTab(
                 Ok(page) if page.items.is_empty() => view! {
                     <tbody><tr><td colspan="10"><EmptyState icon="search" title="No findings match these filters."/></td></tr></tbody>
                 }.into_any(),
-                Ok(page) => page.items.into_iter().map(|v| view! { <FindingRow v=v/> }).collect_view().into_any(),
+                Ok(page) => page.items.into_iter().map(|v| view! { <FindingRow v=v host=id.get_value()/> }).collect_view().into_any(),
             })}
         </table></div>
         <Pager total=Signal::derive(move || findings.get().and_then(|r| r.ok()).map(|p| p.total).unwrap_or(0)) offset=offset limit=PAGE/></div>
@@ -659,7 +666,8 @@ pub fn VulnerabilitiesTab(
 /// One finding with an expandable explanation: why it was flagged, the
 /// advisory evidence and how the risk score was reached.
 #[component]
-fn FindingRow(v: HostVulnerability) -> impl IntoView {
+fn FindingRow(v: HostVulnerability, host: String) -> impl IntoView {
+    let host = StoredValue::new(host);
     let open = RwSignal::new(false);
     let cve_href = format!("/cves/{}", api::enc(&v.cve_id));
     let fixed = match (&v.fixed_version, v.fix_requires_subscription) {
@@ -682,6 +690,9 @@ fn FindingRow(v: HostVulnerability) -> impl IntoView {
         {v.kev.then(|| view! { {kev_badge()}" " })}
         <span class=format!("badge conf-{}", v.confidence) title=format!("Confidence: {}", v.confidence)>
             {state_label(&v.state)}</span>
+        {v.accepted_until.clone().map(|t| view! {
+            " "<span class="badge" title="Accepted by a second person until this date">{format!("Accepted until {}", t.get(..10).unwrap_or(&t))}</span>
+        })}
         {v.resolved_at.clone().map(|r| view! {
             " "<span class="badge ok" title=format!("Resolved {}", short_time(&r))>
                 {v.resolution.clone().map_or_else(|| "Resolved".into(), |r| humanize(&r))}</span>
@@ -708,13 +719,24 @@ fn FindingRow(v: HostVulnerability) -> impl IntoView {
                     on:click=move |_| open.update(|o| *o = !*o)>{move || if open.get() { "Hide" } else { "Why?" }}</button></td>
             </tr>
             <Show when=move || open.get()>
-                <tr class="detail-row"><td colspan="10">{finding_details(details.get_value())}</td></tr>
+                <tr class="detail-row"><td colspan="10">{finding_details(details.get_value(), &host.get_value())}</td></tr>
             </Show>
         </tbody>
     }
 }
 
-fn finding_details(v: HostVulnerability) -> impl IntoView {
+fn finding_details(v: HostVulnerability, host: &str) -> impl IntoView + use<> {
+    let accept = (use_session().can("vulnerabilities.triage")
+        && v.resolved_at.is_none()
+        && v.accepted_until.is_none())
+    .then(|| {
+        format!(
+            "/exceptions?new={}&host={}&package={}",
+            api::enc(&v.cve_id),
+            api::enc(host),
+            api::enc(&v.package)
+        )
+    });
     let total: i32 = v.risk_factors.iter().map(|f| f.points).sum();
     view! {
         <div class="grid">
@@ -771,6 +793,7 @@ fn finding_details(v: HostVulnerability) -> impl IntoView {
                     }.into_any()
                 }}
                 <p class="muted">"Last detected "{short_time(&v.last_detected_at)}" UTC."</p>
+                {accept.map(|href| view! { <p><a class="button small" href=href>"Accept this finding"</a></p> })}
             </section>
         </div>
     }
@@ -823,7 +846,8 @@ pub fn AffectedHosts(cve: String) -> impl IntoView {
                                         <td class="nowrap">{risk_badge(h.risk_level.as_deref(), h.risk_score)}</td>
                                         <td><code>{h.package.clone()}</code><span class="muted">" "{h.arch.clone()}</span></td>
                                         <td><code>{h.installed_version.clone()}</code>" → "<code>{fixed}</code></td>
-                                        <td><span class=format!("badge conf-{}", h.confidence)>{state_label(&h.state)}</span></td>
+                                        <td><span class=format!("badge conf-{}", h.confidence)>{state_label(&h.state)}</span>
+                                            {h.accepted.then(|| view! { " "{badge("badge", "Accepted")} })}</td>
                                         <td>{capital(&h.criticality)}</td>
                                         <td>{ago(Some(&h.first_detected_at))}</td>
                                     </tr>

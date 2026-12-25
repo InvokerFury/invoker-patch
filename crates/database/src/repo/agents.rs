@@ -45,7 +45,9 @@ pub struct Host {
     pub updates_refreshed_at: Option<OffsetDateTime>,
     pub updates_error: Option<String>,
     /// Open vulnerability findings (host, CVE, package) and distinct CVEs.
+    /// Open findings, without accepted ones.
     pub vulnerability_count: i32,
+    pub accepted_count: i32,
     pub cve_count: i32,
     /// `ok`, `unsupported`, `no_data`, `error`, or null before the first run.
     pub assessment_state: Option<String>,
@@ -106,7 +108,7 @@ const HOST_SELECT: &str = "SELECT a.id, a.hostname, a.fqdn, \
     a.agent_version, os.distro_id AS os_distro, os.version_id AS os_version, os.name AS os_name, \
     a.kernel_version, a.architecture, a.package_manager, a.reboot_required, a.package_count, \
     a.update_count, a.security_update_count, a.updates_state, a.updates_refreshed_at, a.updates_error, \
-    a.vulnerability_count, a.cve_count, a.assessment_state, a.assessment_detail, a.assessed_at, \
+    a.vulnerability_count, a.accepted_count, a.cve_count, a.assessment_state, a.assessment_detail, a.assessed_at, \
     a.criticality, a.internet_exposed, a.max_risk_score, a.risk_critical_count, a.risk_high_count, \
     a.sla_overdue_count, a.environment, \
     (SELECT count(*) FILTER (WHERE cardinality(s.outdated_files) > 0) FROM host_services s \

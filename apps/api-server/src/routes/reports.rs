@@ -119,7 +119,7 @@ fn filter(kind: &str, q: &ReportQuery) -> ApiResult<ReportFilter> {
     let status = q.status.clone().filter(|s| !s.is_empty());
     if let Some(s) = status.as_deref() {
         let ok = match kind {
-            "vulnerabilities" => matches!(s, "open" | "resolved" | "all"),
+            "vulnerabilities" => matches!(s, "open" | "accepted" | "resolved" | "all"),
             "patches" => TARGET_STATUSES.contains(&s),
             _ => false,
         };

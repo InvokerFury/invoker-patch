@@ -79,6 +79,14 @@ pub const KINDS: &[(&str, &str)] = &[
         "patch.verification_failed",
         "A host did not match its approved plan after patching",
     ),
+    (
+        "exception.approval_needed",
+        "Someone asks to accept a CVE and waits for approval",
+    ),
+    (
+        "exception.ended",
+        "An accepted CVE counts again: the exception expired or the CVE is now exploited",
+    ),
     ("report.failed", "A scheduled report could not be sent"),
 ];
 

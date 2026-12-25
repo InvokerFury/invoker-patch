@@ -37,8 +37,8 @@ const LIST_MAX: usize = 10;
 /// Severity rank used in SQL (platform risk level first, else CVE severity).
 const RANK: &str = "max(CASE COALESCE(v.risk_level, c.severity) WHEN 'critical' THEN 4 WHEN 'high' THEN 3 \
     WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END)";
-/// Findings that count as exposure.
-const OPEN: &str = "v.resolved_at IS NULL AND v.state IN ('vulnerable', 'potentially_affected')";
+/// Findings that count as exposure. Accepted ones do not alert.
+const OPEN: &str = "v.resolved_at IS NULL AND v.exception_id IS NULL AND v.state IN ('vulnerable', 'potentially_affected')";
 
 fn severity(rank: i32) -> &'static str {
     match rank {
@@ -208,7 +208,7 @@ async fn scan_problem(
                     kind: p.kind.into(),
                     title: format!("{host}: no {} remain", p.what),
                     summary: format!(
-                        "The {} listed earlier ({}) were remediated or are no longer detected.",
+                        "The {} listed earlier ({}) were remediated, accepted or are no longer detected.",
                         p.what,
                         listing(&before)
                     ),

@@ -9,6 +9,7 @@ pub mod compliance;
 pub mod cves;
 pub mod docker;
 pub mod enrollment_tokens;
+pub mod exceptions;
 pub mod fleet;
 pub mod groups;
 pub mod identities;

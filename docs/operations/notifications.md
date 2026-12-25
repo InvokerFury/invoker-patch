@@ -182,6 +182,8 @@ send_timeout_secs = 30
 | `patch.completed` | Every host was patched and verified | info | Fact |
 | `patch.failed` | A job failed or completed with failures | high | Fact |
 | `patch.cancelled` | A job was cancelled | low | Fact |
+| `exception.approval_needed` | Someone asks to [accept a CVE](exceptions.md) | info | Fact |
+| `exception.ended` | An accepted CVE counts again: expired, now exploited (critical), or its host or group is gone | medium, critical | Fact |
 | `report.failed` | A scheduled report could not be sent | high | Fact |
 | `patch.verification_failed` | A host's packages do not match its approved plan after patching | high | Problem |
 
