@@ -58,7 +58,7 @@ x86_64 or 64-bit ARM. The agent uses about 8 MB of memory and is limited to
 |---|---|---|---|
 | Browser, managed hosts | Server | TCP 443 | Dashboard and enrollment |
 | Managed hosts | Server | TCP 8443 | Agent channel (mutual TLS, must not go through a TLS proxy) |
-| Server | Internet | TCP 443 | CVE feeds, downloads from GitHub |
+| Server | Internet | TCP 443 | CVE feeds, downloads from GitHub. An [outbound proxy](../operations/proxy.md) works too |
 | Managed hosts | Their package repositories | | Updates |
 
 Port 80 only redirects to HTTPS. Clocks must be synchronised: the server

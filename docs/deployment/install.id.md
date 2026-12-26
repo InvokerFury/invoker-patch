@@ -59,7 +59,7 @@ dibatasi 512 MB (untuk query package manager yang dijalankannya) dan seperempat 
 |---|---|---|---|
 | Browser, host | Server | TCP 443 | Dashboard dan pendaftaran host |
 | Host | Server | TCP 8443 | Jalur agent (mutual TLS, tidak boleh lewat proxy TLS) |
-| Server | Internet | TCP 443 | Data CVE, unduhan dari GitHub |
+| Server | Internet | TCP 443 | Data CVE, unduhan dari GitHub. Bisa juga lewat [outbound proxy](../operations/proxy.md) |
 | Host | Repository paketnya | | Update |
 
 Port 80 hanya mengalihkan ke HTTPS. Jam semua mesin harus sinkron: server
