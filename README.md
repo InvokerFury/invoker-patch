@@ -34,6 +34,7 @@ See which servers are exposed, why, and fix them with approved, verified patchin
 | 🖥️ **Host inventory** | A small Rust agent reports packages, repositories, pending updates, services, Docker containers and reboot state over mTLS. |
 | 📈 **Host metrics** | CPU, memory, disk and network use of every host with history, hosts that run short first. |
 | 🚦 **Service checks** | Services, processes, ports, web pages and TLS certificates, checked by each host itself. A service that stops raises an alert. |
+| 🌐 **Websites and domains** | Websites, ports, SSL certificates and domain registrations, checked by the server, with uptime and an alert before something ends. |
 | 🧰 **Runbooks** | Read the log of a service, test a configuration, or restart and check it, as fixed steps with every version and run on record. Restarts need approval, and there is no step for a command. |
 | 🛰️ **Security events** | Alerts of Wazuh and Suricata, syslog of firewalls and servers, and JSON webhooks in one form, searchable by host, address, user, rule and MITRE ATT&CK technique. |
 | ✨ **Ask AI** | Optional: questions about your hosts in your own language, answered with links to the records behind them, and a diagnosis of a host that keeps facts and assumptions apart. It only reads, and only what the person may see. Anthropic, OpenAI, Gemini, or a model on your own server. |
@@ -191,6 +192,7 @@ agent refuses to apply a transaction that differs from the approved plan.
 | `crates/notification`, `crates/secrets` | Alert channels, tickets and syslog; encrypted credentials and key sources |
 | `crates/egress` | Outbound proxy for connections to the internet |
 | `crates/security-events`, `crates/redact` | Security events of other products in one form; removing secrets from text |
+| `crates/external-checks` | Checks of websites, ports, certificates and domains |
 | `crates/reporting`, `crates/integrations` | CSV and PDF reports; Zabbix and Wazuh clients |
 | `migrations/` | SQL migrations, applied on start |
 | `deploy/` | Docker, systemd units, monitoring examples, scripts |
@@ -204,7 +206,7 @@ agent refuses to apply a transaction that differs from the approved plan.
 | **Use** | **[User guide](docs/guide/README.md) ([Indonesia](docs/guide/README.id.md))**: every page, step by step, with screenshots |
 | Install | [Tutorial](docs/deployment/install.md) ([Indonesia](docs/deployment/install.id.md)) · [Deployment reference](docs/deployment/README.md) · [Agent](docs/deployment/agent.md) · [Releases and verification](docs/deployment/releases.md) |
 | Vulnerabilities | [CVE intelligence](docs/operations/cve-intelligence.md) · [Assessment](docs/operations/vulnerability-assessment.md) · [Risk score](docs/operations/risk-scoring.md) · [Accepted CVEs](docs/operations/exceptions.md) |
-| Operate | [Approvals and policies](docs/operations/approvals.md) · [AI](docs/operations/ai.md) · [Customers](docs/operations/tenants.md) · [CIS benchmarks](docs/operations/benchmarks.md) · [Docker](docs/operations/docker.md) · [Branding](docs/operations/branding.md) · [Patching](docs/operations/patching.md) · [Health checks](docs/operations/health-checks.md) · [Service checks](docs/operations/service-checks.md) · [Service restarts](docs/operations/service-restarts.md) · [Compliance](docs/operations/compliance.md) · [Notifications](docs/operations/notifications.md) · [Agent updates](docs/operations/agent-updates.md) |
+| Operate | [Approvals and policies](docs/operations/approvals.md) · [AI](docs/operations/ai.md) · [Customers](docs/operations/tenants.md) · [CIS benchmarks](docs/operations/benchmarks.md) · [Docker](docs/operations/docker.md) · [Branding](docs/operations/branding.md) · [Patching](docs/operations/patching.md) · [Health checks](docs/operations/health-checks.md) · [Service checks](docs/operations/service-checks.md) · [External checks](docs/operations/external-checks.md) · [Service restarts](docs/operations/service-restarts.md) · [Compliance](docs/operations/compliance.md) · [Notifications](docs/operations/notifications.md) · [Agent updates](docs/operations/agent-updates.md) |
 | Integrate | [Integrations](docs/operations/integrations.md) · [Security events](docs/operations/security-events.md) · [Audit log to a SIEM](docs/operations/audit-forwarding.md) · [Metrics](docs/operations/metrics.md) · API reference at `/api/v1/openapi.json` |
 | Run at scale | [Capacity](docs/operations/capacity.md) · [Disaster recovery](docs/operations/disaster-recovery.md) · [Retention](docs/operations/retention.md) · [Outbound proxy](docs/operations/proxy.md) |
 | Develop | [Product](docs/PRODUCT.md) · [Architecture](docs/architecture/overview.md) · [Development](docs/development/README.md) · [Design system](docs/development/ui-redesign.md) · [Decisions](docs/architecture/adr) · [Host access](docs/security/host-access.md) · [Threat model](docs/security/threat-model.md) |

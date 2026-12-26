@@ -1850,6 +1850,7 @@ dependencies = [
  "invoker-cve-intelligence",
  "invoker-database",
  "invoker-egress",
+ "invoker-external-checks",
  "invoker-integrations",
  "invoker-notification",
  "invoker-observability",
@@ -1976,10 +1977,30 @@ dependencies = [
 name = "invoker-egress"
 version = "0.6.0"
 dependencies = [
+ "base64 0.23.1",
  "ipnet",
+ "percent-encoding",
  "reqwest",
  "rustls",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "invoker-external-checks"
+version = "0.6.0"
+dependencies = [
+ "invoker-egress",
+ "invoker-pki",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tokio-rustls",
  "tracing",
 ]
 
@@ -2213,6 +2234,7 @@ dependencies = [
  "invoker-cve-intelligence",
  "invoker-database",
  "invoker-egress",
+ "invoker-external-checks",
  "invoker-integrations",
  "invoker-notification",
  "invoker-observability",

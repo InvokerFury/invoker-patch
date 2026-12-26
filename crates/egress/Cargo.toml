@@ -8,7 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 ipnet = "2"
+percent-encoding = "2"
 reqwest.workspace = true
 tokio.workspace = true
 tracing.workspace = true

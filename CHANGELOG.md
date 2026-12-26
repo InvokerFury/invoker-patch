@@ -6,9 +6,15 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
 installation. One record of approvals, with policies. Service checks. Questions to an AI, off by default. Runbooks.
-The first part of Invoker SOC AI: security events. Nine database migrations.
+The first part of Invoker SOC AI: security events. Ten database migrations.
 
 ### Added
+- External checks: the server checks websites, TCP ports, SSL certificates and the registration of
+  domains, and raises an alert after two failures in a row, or some days before a certificate or domain
+  ends. Websites and ports show uptime and time to answer. New page *Websites & domains*, alerts
+  `external.unavailable`, `external.certificate` and `external.domain`. Reading needs `metrics.read`,
+  changing `hosts.write`. Other customers reach public addresses only. See
+  `docs/operations/external-checks.md`.
 - Security events: alerts of Wazuh and Suricata, syslog and JSON webhooks are brought into one form,
   stored once and without known secrets, and can be searched by host, address, user, rule and MITRE
   ATT&CK technique. New pages *Security events* and *Event sources*, and a tab on each host. A Wazuh

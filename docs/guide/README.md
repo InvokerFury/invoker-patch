@@ -83,7 +83,7 @@ Do this once, in this order.
 |---|---|
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
-| AIOps | Infrastructure, Ask AI, Service checks |
+| AIOps | Infrastructure, Ask AI, Service checks, Websites & domains, Runbooks |
 | Security operations | Security events, Event sources |
 | Security | Vulnerabilities (with Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
@@ -152,6 +152,18 @@ A service check says what must work, and raises an alert when it does not. Witho
 3. Choose a host group or an environment, or leave both empty for all hosts. Click **Save**.
 
 Hosts take the check over within a minute or two. The alert comes after two failures in a row and ends by itself. *Agent too old* means that the host needs agent 0.7. More: [Service checks](../operations/service-checks.md).
+
+### Websites & domains
+
+![Websites, ports, certificates and domains](../images/guide/websites-domains.png)
+
+Here the Invoker server itself checks what your users see from outside: websites, ports, SSL certificates and domain registrations.
+
+1. Open **AIOps > Websites & domains > Add check**.
+2. Choose what to check, and enter a name and the address. For a domain, enter it as registered, such as `example.com`, without `www`.
+3. For a certificate or domain, choose how many days before the end you want the alert. Click **Save**.
+
+The first result comes within a minute. The alert comes after two failures in a row and ends by itself. **History** shows uptime and time to answer of a website or port. *Unknown* means that the registry of a domain gives no answer or no end date; it raises no alert. More: [External checks](../operations/external-checks.md).
 
 ### Ask AI
 
@@ -443,6 +455,7 @@ Open **Alert rules > New rule**. Good rules to start with:
 | Urgent risks | Vulnerability: KEV, Vulnerability: critical | Critical |
 | Work for approvers | Patch: approval needed, Exception: approval needed, Service restart: approval needed | Info |
 | Services that stop | Host: check failed, Host: service failed | Low |
+| Websites, SSL and domains | External: unavailable, External: certificate, External: domain | Low |
 | Problems when patching | Patch: failed, Patch: health failed, Patch: schedule missed | Medium |
 
 An empty choice means everything. *Also send recoveries* tells you when a problem is over. *Escalate* informs another channel when nobody reacts.

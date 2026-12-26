@@ -84,7 +84,7 @@ Lakukan sekali, dengan urutan ini.
 |---|---|
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
-| AIOps | Infrastructure, Ask AI, Service checks |
+| AIOps | Infrastructure, Ask AI, Service checks, Websites & domains, Runbooks |
 | Security operations | Security events, Event sources |
 | Security | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
@@ -153,6 +153,18 @@ Service check menentukan apa yang harus berfungsi, dan mengirim alert kalau tida
 3. Pilih grup host atau environment, atau kosongkan keduanya untuk semua host. Klik **Save**.
 
 Host mengambil check itu dalam satu sampai dua menit. Alert muncul setelah dua kali gagal berturut-turut dan selesai sendiri. *Agent too old* berarti host perlu agent 0.7. Selengkapnya: [Service checks](../operations/service-checks.md).
+
+### Websites & domains
+
+![Website, port, sertifikat, dan domain](../images/guide/websites-domains.png)
+
+Di sini server Invoker sendiri yang memeriksa apa yang dilihat pengguna Anda dari luar: website, port, sertifikat SSL, dan pendaftaran domain.
+
+1. Buka **AIOps > Websites & domains > Add check**.
+2. Pilih yang diperiksa, lalu isi nama dan alamatnya. Untuk domain, isi sesuai pendaftarannya, misalnya `example.co.id`, tanpa `www`.
+3. Untuk sertifikat atau domain, tentukan berapa hari sebelum berakhir alert dikirim. Klik **Save**.
+
+Hasil pertama muncul dalam satu menit. Alert muncul setelah dua kali gagal berturut-turut dan selesai sendiri. **History** menampilkan uptime dan waktu respons website atau port. *Unknown* berarti registry domain tidak menjawab atau tidak memberi tanggal berakhir; status ini tidak mengirim alert. Selengkapnya: [External checks](../operations/external-checks.md).
 
 ### Ask AI
 
@@ -444,6 +456,7 @@ Buka **Alert rules > New rule**. Rule yang baik untuk memulai:
 | Risiko mendesak | Vulnerability: KEV, Vulnerability: critical | Critical |
 | Tugas penyetuju | Patch: approval needed, Exception: approval needed, Service restart: approval needed | Info |
 | Service yang berhenti | Host: check failed, Host: service failed | Low |
+| Website, SSL, dan domain | External: unavailable, External: certificate, External: domain | Low |
 | Masalah saat patch | Patch: failed, Patch: health failed, Patch: schedule missed | Medium |
 
 Pilihan yang dikosongkan berarti semuanya. *Also send recoveries* memberi tahu kalau masalah sudah selesai. *Escalate* memberi tahu channel lain kalau tidak ada yang menanggapi.

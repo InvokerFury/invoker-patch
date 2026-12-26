@@ -5,6 +5,7 @@
 //! `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` count, as before.
 
 mod reach;
+mod tunnel;
 
 use std::net::IpAddr;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
@@ -13,6 +14,7 @@ use ipnet::IpNet;
 use reqwest::Url;
 
 pub use reach::{PublicDns, Reach, check, is_public, resolve};
+pub use tunnel::connect;
 
 /// Most destinations that can be reached directly.
 pub const MAX_DIRECT: usize = 100;

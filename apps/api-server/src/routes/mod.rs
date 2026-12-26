@@ -17,6 +17,7 @@ pub mod checks;
 pub mod compliance;
 pub mod events;
 pub mod exceptions;
+pub mod external_checks;
 pub mod fleet;
 pub mod groups;
 pub mod health;
@@ -234,6 +235,22 @@ pub fn api_v1() -> Router<AppState> {
         .route(
             "/aiops/checks/{id}",
             put(checks::update).delete(checks::delete),
+        )
+        .route(
+            "/aiops/external-checks",
+            get(external_checks::list).post(external_checks::create),
+        )
+        .route(
+            "/aiops/external-checks/{id}",
+            put(external_checks::update).delete(external_checks::delete),
+        )
+        .route(
+            "/aiops/external-checks/{id}/run",
+            post(external_checks::run),
+        )
+        .route(
+            "/aiops/external-checks/{id}/history",
+            get(external_checks::history),
         )
         .route("/hosts/{id}/revoke", post(hosts::revoke))
         .route(

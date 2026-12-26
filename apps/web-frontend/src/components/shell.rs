@@ -125,6 +125,13 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "metrics.read",
                 &[],
             ),
+            item(
+                "/aiops/external",
+                "globe",
+                "Websites & domains",
+                "metrics.read",
+                &[],
+            ),
             item("/runbooks", "play", "Runbooks", "runbooks.read", &[]),
         ],
     ),
@@ -414,8 +421,10 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
                 items
                     .iter()
                     .filter(|i| session.shows(i.needs))
-                    // The sources are about the whole fleet.
-                    .filter(|i| i.href != "/soc/sources" || !session.limited())
+                    // These are not about the hosts of a user.
+                    .filter(|i| {
+                        !matches!(i.href, "/soc/sources" | "/aiops/external") || !session.limited()
+                    })
                     .collect::<Vec<_>>()
             };
             view! {
