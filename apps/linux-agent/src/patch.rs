@@ -66,6 +66,7 @@ pub struct Outcome {
     pub error: Option<String>,
     pub scan: Option<ScanReport>,
     pub restarts: Vec<ServiceRestart>,
+    pub health: Vec<invoker_agent_protocol::health::HealthResult>,
 }
 
 impl Outcome {
@@ -660,6 +661,7 @@ pub async fn apply(
         error: err,
         scan: None,
         restarts: vec![],
+        health: vec![],
     }
 }
 

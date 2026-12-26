@@ -110,6 +110,7 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
         docker: docker::report(timeout.min(DOCKER_TIMEOUT)).await,
         scanner: Some(crate::benchmark::status()),
         restarts_services: crate::jobs::Runner::from_env() == crate::jobs::Runner::Systemd,
+        checks_health: crate::jobs::Runner::from_env() == crate::jobs::Runner::Systemd,
     };
     report
         .validate()

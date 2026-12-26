@@ -84,6 +84,10 @@ pub const KINDS: &[(&str, &str)] = &[
         "A host did not match its approved plan after patching",
     ),
     (
+        "patch.health_failed",
+        "After patching, a host did not come back or failed a health check",
+    ),
+    (
         "exception.approval_needed",
         "Someone asks to accept a CVE and waits for approval",
     ),

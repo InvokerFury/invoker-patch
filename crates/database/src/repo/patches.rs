@@ -221,6 +221,7 @@ pub const FAILED_STATES: &[&str] = &[
     "rejected",
     "plan_changed",
     "verification_failed",
+    "health_failed",
 ];
 
 const JOB_COLS: &str = "j.id, j.name, j.description, j.selection, j.allow_removals, j.reboot, j.status, \
@@ -244,9 +245,9 @@ const JOB_COLS: &str = "j.id, j.name, j.description, j.selection, j.allow_remova
         count(*) FILTER (WHERE status = 'planned') AS planned, \
         count(*) FILTER (WHERE status = 'nothing_to_do') AS nothing_to_do, \
         count(*) FILTER (WHERE status = 'plan_failed') AS plan_failed, \
-        count(*) FILTER (WHERE status IN ('queued', 'running', 'verifying')) AS in_progress, \
+        count(*) FILTER (WHERE status IN ('queued', 'running', 'verifying', 'checking')) AS in_progress, \
         count(*) FILTER (WHERE status = 'verified') AS verified, \
-        count(*) FILTER (WHERE status IN ('failed', 'timed_out', 'rejected', 'plan_changed', 'verification_failed')) AS failed, \
+        count(*) FILTER (WHERE status IN ('failed', 'timed_out', 'rejected', 'plan_changed', 'verification_failed', 'health_failed')) AS failed, \
         count(*) FILTER (WHERE status IN ('cancelled', 'skipped')) AS cancelled, \
         COALESCE(sum(plan_changes), 0)::bigint AS planned_changes, \
         COALESCE(sum(plan_removals), 0)::bigint AS planned_removals \
@@ -620,11 +621,13 @@ pub async fn start(conn: &mut PgConnection, job: &JobState, user: Uuid) -> DbRes
 }
 
 /// Cancel: nothing new starts. Queued agent jobs are withdrawn; a host
-/// already applying finishes (interrupting a package transaction is unsafe).
+/// already applying finishes (interrupting a package transaction is unsafe),
+/// and its health checks still run, because they only read.
 pub async fn cancel(conn: &mut PgConnection, job_id: Uuid, user: Uuid) -> DbResult<u64> {
     sqlx::query(
         "UPDATE agent_jobs SET status = 'cancelled', completed_at = now() \
-         WHERE status = 'queued' AND target_id IN (SELECT id FROM patch_job_targets WHERE job_id = $1)",
+         WHERE status = 'queued' AND kind <> 'check_health' \
+           AND target_id IN (SELECT id FROM patch_job_targets WHERE job_id = $1)",
     )
     .bind(job_id)
     .execute(&mut *conn)
@@ -642,7 +645,7 @@ pub async fn cancel(conn: &mut PgConnection, job_id: Uuid, user: Uuid) -> DbResu
     sqlx::query(
         "UPDATE patch_jobs SET status = 'cancelled', cancelled_by = $2, cancelled_at = now(), \
            finished_at = CASE WHEN EXISTS (SELECT 1 FROM patch_job_targets \
-               WHERE job_id = $1 AND status IN ('queued', 'running', 'verifying')) THEN NULL ELSE now() END, \
+               WHERE job_id = $1 AND status IN ('queued', 'running', 'verifying', 'checking')) THEN NULL ELSE now() END, \
            status_detail = 'Cancelled by an operator.' WHERE id = $1",
     )
     .bind(job_id)
@@ -785,6 +788,13 @@ pub struct TargetDetail {
     pub output: Option<String>,
     #[schema(value_type = Option<Object>)]
     pub verification: Option<serde_json::Value>,
+    /// Checks of the host's groups for this job.
+    #[schema(value_type = Vec<Object>)]
+    pub health_checks: serde_json::Value,
+    /// `before` and `after` patching: per check `ok` and `detail`. `skipped`
+    /// when the agent is too old for checks.
+    #[schema(value_type = Option<Object>)]
+    pub health: Option<serde_json::Value>,
     pub transaction: Vec<Transaction>,
 }
 
@@ -797,14 +807,18 @@ pub async fn target_detail(pool: &PgPool, job_id: Uuid, target_id: i64) -> DbRes
     .fetch_optional(pool)
     .await?
     .ok_or(DbError::NotFound)?;
-    #[allow(clippy::type_complexity)]
-    let (selection, plan, output, verification): (
-        Option<Json<serde_json::Value>>,
-        Option<Json<serde_json::Value>>,
-        Option<String>,
-        Option<Json<serde_json::Value>>,
-    ) = sqlx::query_as(
-        "SELECT selection, plan, output, verification FROM patch_job_targets WHERE id = $1",
+    #[derive(FromRow)]
+    struct Row {
+        selection: Option<serde_json::Value>,
+        plan: Option<serde_json::Value>,
+        output: Option<String>,
+        verification: Option<serde_json::Value>,
+        health_checks: serde_json::Value,
+        health: Option<serde_json::Value>,
+    }
+    let row: Row = sqlx::query_as(
+        "SELECT selection, plan, output, verification, health_checks, health \
+         FROM patch_job_targets WHERE id = $1",
     )
     .bind(target_id)
     .fetch_one(pool)
@@ -818,10 +832,12 @@ pub async fn target_detail(pool: &PgPool, job_id: Uuid, target_id: i64) -> DbRes
     .await?;
     Ok(TargetDetail {
         target,
-        selection: selection.map(|j| j.0),
-        plan: plan.map(|j| j.0),
-        output,
-        verification: verification.map(|j| j.0),
+        selection: row.selection,
+        plan: row.plan,
+        output: row.output,
+        verification: row.verification,
+        health_checks: row.health_checks,
+        health: row.health,
         transaction,
     })
 }
@@ -946,14 +962,15 @@ pub async fn take_next(
 
 /// Close queued jobs past their deadline; their targets fail with a reason.
 /// A dry-run is not late while its host is busy with a benchmark scan, and a
-/// service restart not while its host is busy with any other job.
+/// service restart, reboot or health check not while its host is busy with
+/// any other job.
 pub async fn expire_queued(conn: &mut PgConnection, agent_id: Option<Uuid>) -> DbResult<u64> {
     let expired: Vec<(Option<i64>, String)> = sqlx::query_as(
         "UPDATE agent_jobs q SET status = 'expired', completed_at = now() \
          WHERE q.status = 'queued' AND q.deadline <= now() AND ($1::uuid IS NULL OR q.agent_id = $1) \
            AND NOT (q.kind = 'dry_run' AND EXISTS (SELECT 1 FROM agent_jobs s \
              WHERE s.agent_id = q.agent_id AND s.kind = 'benchmark_scan' AND s.status = 'delivered')) \
-           AND NOT (q.kind = 'restart_services' AND EXISTS (SELECT 1 FROM agent_jobs s \
+           AND NOT (q.kind IN ('restart_services', 'reboot', 'check_health') AND EXISTS (SELECT 1 FROM agent_jobs s \
              WHERE s.agent_id = q.agent_id AND s.status = 'delivered' AND s.delivered_at > now() - interval '1 day')) \
          RETURNING q.target_id, q.kind",
     )
@@ -1024,10 +1041,11 @@ pub async fn complete(
     let Some((kind, target_id)) = row else {
         return Ok(None);
     };
-    // The agent runs one job at a time, so a restart may have waited for this.
+    // The agent runs one job at a time, so these may have waited for this one.
     sqlx::query(
         "UPDATE agent_jobs SET deadline = greatest(deadline, now() + $2) \
-         WHERE agent_id = $1 AND kind = 'restart_services' AND status = 'queued'",
+         WHERE agent_id = $1 AND status = 'queued' \
+           AND kind IN ('restart_services', 'reboot', 'check_health')",
     )
     .bind(agent_id)
     .bind(super::restarts::GRACE)
@@ -1133,6 +1151,20 @@ pub async fn complete(
             .fetch_optional(&mut *conn)
             .await?
     };
+    if matches!(kind.as_str(), "apply" | "check_health") && !r.health.is_empty() {
+        let when = if kind == "apply" { "before" } else { "after" };
+        let found = serde_json::to_value(&r.health)
+            .map_err(|e| DbError::Conflict(format!("health: {e}")))?;
+        sqlx::query(
+            "UPDATE patch_job_targets SET health = COALESCE(health, '{}') || jsonb_build_object($2::text, $3::jsonb) \
+             WHERE id = $1",
+        )
+        .bind(target_id)
+        .bind(when)
+        .bind(Json(found))
+        .execute(&mut *conn)
+        .await?;
+    }
     if kind == "dry_run"
         && let Some(job) = job_id
     {

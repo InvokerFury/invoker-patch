@@ -277,6 +277,9 @@ pub struct InventoryReport {
     /// agents since 0.6).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restarts_services: bool,
+    /// The agent can run health checks (systemd hosts, agents since 0.6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checks_health: bool,
 }
 
 impl InventoryReport {
@@ -467,6 +470,7 @@ mod tests {
             docker: None,
             scanner: None,
             restarts_services: false,
+            checks_health: false,
             updates: vec![AvailableUpdate {
                 name: "bash".into(),
                 arch: "x86_64".into(),

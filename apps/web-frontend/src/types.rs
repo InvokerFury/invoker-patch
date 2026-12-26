@@ -658,6 +658,25 @@ pub struct HostGroup {
     pub name: String,
     pub description: String,
     pub host_count: i64,
+    #[serde(default)]
+    pub health_checks: Vec<HealthCheck>,
+}
+
+/// Something that must still work on a host after patching.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HealthCheck {
+    Service { name: String },
+    Port { port: u16 },
+}
+
+impl HealthCheck {
+    pub fn label(&self) -> String {
+        match self {
+            HealthCheck::Service { name } => name.clone(),
+            HealthCheck::Port { port } => format!("port {port}"),
+        }
+    }
 }
 
 // ---------------------------------------------------------------- patching
@@ -747,7 +766,8 @@ pub fn patch_badge(status: &str) -> &'static str {
         | "rejected"
         | "timed_out"
         | "plan_changed"
-        | "verification_failed" => "badge bad",
+        | "verification_failed"
+        | "health_failed" => "badge bad",
         "completed_with_failures" | "awaiting_approval" | "skipped" => "badge warn",
         _ => "badge",
     }
@@ -849,6 +869,28 @@ pub struct TargetDetail {
     pub output: Option<String>,
     pub verification: Option<VerificationResult>,
     pub transaction: Vec<Transaction>,
+    #[serde(default)]
+    pub health_checks: Vec<HealthCheck>,
+    #[serde(default)]
+    pub health: Option<HealthState>,
+}
+
+/// Results from before and after patching.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HealthState {
+    /// The agent is too old to check.
+    pub skipped: bool,
+    pub before: Vec<HealthResult>,
+    pub after: Vec<HealthResult>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HealthResult {
+    pub check: HealthCheck,
+    pub ok: bool,
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

@@ -456,6 +456,7 @@ pub fn rejected(job_id: Uuid, reason: String, now: i64) -> JobResult {
         error: Some(reason),
         scan: None,
         restarts: vec![],
+        health: vec![],
     }
 }
 
@@ -518,7 +519,19 @@ pub async fn execute(op: &Operation, timeout: Duration) -> Outcome {
             selection,
             expected_plan,
             allow_removals,
-        } => patch::apply(host, selection, expected_plan, *allow_removals, timeout).await,
+            health_checks,
+        } => {
+            let before = crate::health::run(health_checks).await;
+            Outcome {
+                health: before,
+                ..patch::apply(host, selection, expected_plan, *allow_removals, timeout).await
+            }
+        }
+        Operation::CheckHealth { checks } => Outcome {
+            outcome: Some(JobOutcome::Succeeded),
+            health: crate::health::wait(checks).await,
+            ..Default::default()
+        },
         Operation::Reboot { delay_secs } => patch::schedule_reboot(*delay_secs).await,
         Operation::BenchmarkScan { profile } => match crate::benchmark::run(*profile).await {
             Ok(report) => Outcome {
@@ -574,6 +587,7 @@ pub fn into_result(
             .map(|e| e.chars().filter(|c| !c.is_control()).take(4000).collect()),
         scan: o.scan,
         restarts: o.restarts,
+        health: o.health,
     }
 }
 

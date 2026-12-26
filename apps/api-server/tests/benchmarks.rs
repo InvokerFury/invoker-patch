@@ -25,6 +25,7 @@ fn rule(id: &str, section: &str, severity: RuleSeverity, result: RuleResult) -> 
 fn result(job: &SignedJob, scan: Option<ScanReport>) -> JobResult {
     JobResult {
         restarts: vec![],
+        health: vec![],
         job_id: job.job.id,
         outcome: JobOutcome::Succeeded,
         started_at: 1,

@@ -18,8 +18,8 @@ use crate::components::{
 use crate::live::{self, use_live};
 use crate::pages::short_time;
 use crate::types::{
-    CreatedJob, Host, JobSummary, MaintenanceWindow, Page, PatchJob, PatchJobDetail, PatchTarget,
-    TargetDetail, patch_badge,
+    CreatedJob, HealthCheck, HealthResult, HealthState, Host, JobSummary, MaintenanceWindow, Page,
+    PatchJob, PatchJobDetail, PatchTarget, TargetDetail, patch_badge,
 };
 
 const PAGE: i64 = 25;
@@ -798,6 +798,44 @@ fn change_table(label: &'static str, rows: Vec<ChangeRow>) -> AnyView {
     .into_any()
 }
 
+/// The group's checks on this host, with what they found.
+fn health_section(checks: Vec<HealthCheck>, state: HealthState) -> AnyView {
+    if checks.is_empty() {
+        return ().into_any();
+    }
+    let result = |found: &[HealthResult], check: &HealthCheck| {
+        found.iter().find(|r| r.check == *check).map_or_else(
+            || view! { <span class="muted">"Not checked"</span> }.into_any(),
+            |r| {
+                let detail = r.detail.clone();
+                view! {
+                    {if r.ok { badge("badge ok", "Works") } else { badge("badge bad", "Fails") }}
+                    {detail.map(|d| view! { <div class="muted small">{d}</div> })}
+                }
+                .into_any()
+            },
+        )
+    };
+    view! {
+        <h3>"Health checks"</h3>
+        {if state.skipped {
+            view! { <p class="muted">{format!("Skipped: the agent on this host is too old to check {}.",
+                checks.iter().map(HealthCheck::label).collect::<Vec<_>>().join(", "))}</p> }.into_any()
+        } else {
+            view! {
+                <DataTable label="Health checks">
+                    <thead><tr><th scope="col">"Check"</th><th scope="col">"Before"</th><th scope="col">"After"</th></tr></thead>
+                    <tbody>{checks.iter().map(|c| view! {
+                        <tr><td><strong>{c.label()}</strong></td><td>{result(&state.before, c)}</td><td>{result(&state.after, c)}</td></tr>
+                    }).collect_view()}</tbody>
+                </DataTable>
+                <p class="muted small">"A check that already failed before patching does not stop the rollout."</p>
+            }.into_any()
+        }}
+    }
+    .into_any()
+}
+
 #[component]
 fn TargetPanel(job: String, target: i64) -> impl IntoView {
     let detail = LocalResource::new(move || {
@@ -835,6 +873,7 @@ fn TargetPanel(job: String, target: i64) -> impl IntoView {
                     }.into_any()
                 }
             }}
+            {health_section(d.health_checks, d.health.unwrap_or_default())}
             <h3>"Planned transaction (dry-run)"</h3>
             {match d.plan {
                 None => view! { <p class="muted">"No plan yet."</p> }.into_any(),

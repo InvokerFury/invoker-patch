@@ -17,8 +17,8 @@ use crate::pages::integrations::ExternalTab;
 use crate::pages::vulns::{VulnerabilitiesTab, host_risk_cell};
 use crate::pages::{distro_options, short_time};
 use crate::types::{
-    AvailableUpdate, FleetSummary, Host, HostDetail, HostGroup, HostRepository, HostService,
-    HostServices, InstalledPackage, PackageChange, Page,
+    AvailableUpdate, FleetSummary, HealthCheck, Host, HostDetail, HostGroup, HostRepository,
+    HostService, HostServices, InstalledPackage, PackageChange, Page,
 };
 
 const PAGE: i64 = 50;
@@ -1163,24 +1163,98 @@ pub fn HostGroupsPage() -> impl IntoView {
         });
     };
 
+    // Health checks: two lists of words are quicker than a table of rows.
+    let checking = RwSignal::new(false);
+    let services = RwSignal::new(String::new());
+    let ports = RwSignal::new(String::new());
+    let edit_checks = move |g: HostGroup| {
+        let list = |port: bool| {
+            let words: Vec<String> = g
+                .health_checks
+                .iter()
+                .filter_map(|c| match c {
+                    HealthCheck::Service { name } if !port => Some(name.clone()),
+                    HealthCheck::Port { port: p } if port => Some(p.to_string()),
+                    _ => None,
+                })
+                .collect();
+            words.join(", ")
+        };
+        services.set(list(false));
+        ports.set(list(true));
+        err.set(None);
+        editing.set(Some(g));
+        checking.set(true);
+    };
+    let save_checks = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        err.set(None);
+        let Some(g) = editing.get_untracked() else {
+            return;
+        };
+        let words = |s: String| -> Vec<String> {
+            s.split([',', ' ', '\n'])
+                .map(|w| w.trim().trim_end_matches(".service").to_owned())
+                .filter(|w| !w.is_empty())
+                .collect()
+        };
+        let mut checks: Vec<serde_json::Value> = words(services.get_untracked())
+            .into_iter()
+            .map(|n| serde_json::json!({"kind": "service", "name": n}))
+            .collect();
+        for p in words(ports.get_untracked()) {
+            match p.parse::<u16>() {
+                Ok(n) if n > 0 => checks.push(serde_json::json!({"kind": "port", "port": n})),
+                _ => return err.set(Some(format!("{p} is not a port (1 to 65535)."))),
+            }
+        }
+        spawn_local(async move {
+            match api::send::<HostGroup, _>(
+                "PUT",
+                &format!("/host-groups/{}/health-checks", api::enc(&g.id)),
+                Some(&serde_json::json!({ "checks": checks })),
+            )
+            .await
+            {
+                Ok(g) => {
+                    toasts.ok(match g.health_checks.len() {
+                        0 => format!("{} has no health checks.", g.name),
+                        n => format!("{} now has {n} health check(s).", g.name),
+                    });
+                    checking.set(false);
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => err.set(Some(e.message)),
+            }
+        });
+    };
+
     view! {
-        <PageHeader title="Host groups" subtitle="Groups organise hosts for filters, reports and alert routing. A host can be in several groups.">
+        <PageHeader title="Host groups" subtitle="Groups organise hosts for filters, reports, alert routing and health checks after patching. A host can be in several groups.">
             <a class="button" href="/hosts">"All hosts"</a>
             {can_write.then(|| view! { <button type="button" on:click=move |_| adding.set(true)><Icon name="plus" class="icon sm"/>"New group"</button> })}
         </PageHeader>
         <DataTable label="Host groups">
-            <thead><tr><th scope="col">"Group"</th><th scope="col">"Description"</th><th scope="col">"Hosts"</th>
+            <thead><tr><th scope="col">"Group"</th><th scope="col" class="hide-sm">"Description"</th><th scope="col">"Hosts"</th>
+                <th scope="col" class="hide-md">"Health checks"</th>
                 <th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
             <tbody>
-                {move || table_rows(groups.get(), 4, "No groups yet.", move |g| {
-                    let (g1, g2) = (g.clone(), g.clone());
+                {move || table_rows(groups.get(), 5, "No groups yet.", move |g| {
+                    let (g1, g2, g3) = (g.clone(), g.clone(), g.clone());
+                    let checks: Vec<String> = g.health_checks.iter().map(HealthCheck::label).collect();
                     view! {
                         <tr>
                             <td><a href=format!("/hosts?group={}", g.id)>{g.name.clone()}</a></td>
-                            <td class="desc">{g.description.clone()}</td>
+                            <td class="desc hide-sm">{g.description.clone()}</td>
                             <td class="tnum">{g.host_count}</td>
+                            <td class="hide-md">{if checks.is_empty() {
+                                view! { <span class="muted">"None"</span> }.into_any()
+                            } else {
+                                checks.join(", ").into_any()
+                            }}</td>
                             <td class="right"><div class="row-actions">{can_write.then(|| view! {
                                 <button type="button" class="ghost small" on:click=move |_| edit(g1.clone())>"Members"</button>
+                                <button type="button" class="ghost small" on:click=move |_| edit_checks(g3.clone())>"Health checks"</button>
                                 <button type="button" class="ghost small" on:click=move |_| { doomed.set(Some(g2.clone())); deleting.set(true); }>"Delete"</button>
                             })}</div></td>
                         </tr>
@@ -1217,6 +1291,18 @@ pub fn HostGroupsPage() -> impl IntoView {
                 }}
             </div>
             <button type="button" on:click=save_members>"Save members"</button>
+        </DetailPanel>
+        <DetailPanel open=checking title=Signal::derive(move || editing.get().map(|g| format!("Health checks of {}", g.name)).unwrap_or_default())>
+            <ErrorBanner err=err/>
+            <form on:submit=save_checks class="form-grid" autocomplete="off">
+                <p class="muted">"Patch jobs check every host of this group before and after patching, also after a reboot. When something that worked before no longer does, the host counts as failed and the rollout stops at the job's failure limit."</p>
+                <label>"Services that must run"<input maxlength="2000" placeholder="nginx, php-fpm"
+                    prop:value=move || services.get() on:input=move |e| services.set(event_target_value(&e))/></label>
+                <label>"TCP ports that must answer on the host"<input maxlength="500" placeholder="80, 443"
+                    prop:value=move || ports.get() on:input=move |e| ports.set(event_target_value(&e))/></label>
+                <p class="muted small">"Separate several with commas, at most 20 in all. Needs agent 0.6 on hosts with systemd; hosts with an older agent are patched without the checks."</p>
+                <div><button type="submit">"Save checks"</button></div>
+            </form>
         </DetailPanel>
         <DetailPanel open=adding title="New host group">
             <ErrorBanner err=err/>

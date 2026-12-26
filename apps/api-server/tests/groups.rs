@@ -195,6 +195,26 @@ async fn alert_rules_route_by_group_and_environment(pool: PgPool) {
         Some(json!({"agent_ids": [web]})),
     )
     .await;
+    let checks = format!("/api/v1/host-groups/{group}/health-checks");
+    let web_checks = json!([{"kind": "service", "name": "nginx"}, {"kind": "port", "port": 443}]);
+    let (s, g) = t
+        .call("PUT", &checks, Some(json!({"checks": web_checks})))
+        .await;
+    assert_eq!((s, &g["health_checks"]), (StatusCode::OK, &web_checks));
+    let many: Vec<_> = (1..=21)
+        .map(|p| json!({"kind": "port", "port": p}))
+        .collect();
+    for bad in [
+        json!(many),
+        json!([{"kind": "port", "port": 0}]),
+        json!([{"kind": "port", "port": 80, "host": "10.0.0.1"}]),
+        json!([{"kind": "service", "name": "nginx; reboot"}]),
+        json!([{"kind": "command", "command": "true"}]),
+    ] {
+        let (s, r) = t.call("PUT", &checks, Some(json!({"checks": bad}))).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {r}");
+        assert!(r["error"]["message"].is_string(), "{bad}: {r}");
+    }
     t.call(
         "PATCH",
         &format!("/api/v1/hosts/{db}/context"),

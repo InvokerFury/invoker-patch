@@ -55,6 +55,7 @@ the ability to change packages on every managed server.
 | Transaction differs from what was approved | Digest of the exact plan approved per host; the agent simulates again and refuses a difference | CI dry-run and apply step |
 | Risk hidden by accepting a CVE | A second person approves, at most 365 days, ends by itself when the CVE becomes known to be exploited; findings stay visible and are counted separately; audited | `a_second_person_accepts`, `exceptions_apply_and_end` |
 | Service restarts used to stop a host's work | No start or stop operation; the agent restarts only services that its own check finds outdated, refuses those the system depends on, and takes only plain service names; second person approves | `only_outdated_unprotected_services_restart`, `only_plain_service_names`, `a_second_person_restarts_outdated_services` |
+| Health checks used to run code or probe the network | Only a service name or a port number, checked by the agent on its own addresses; no command, script or other host; at most 20 per group; inside signed jobs | `checks_are_typed`, the health checks part of `groups_environments_and_filters` in `apps/api-server/tests/groups.rs` |
 | Patch job breaking a host | `allow_removals` opt-in, protected packages and kernels, disk check, canary, failure limit | `protected_packages_and_kernels_cannot_be_removed`, worker rollout tests |
 | Malicious agent update | Release signed offline; each agent checks its own trusted keys; downgrade refused; automatic rollback | agent update tests |
 

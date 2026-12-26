@@ -129,16 +129,25 @@ def patch(name, agent_id, selection):
     j = wait("applied and verified from a new inventory", reach("completed"), 900)
     t = j["targets"][0]
     assert t["status"] == "verified", t
-    return t
+    return admin("GET", f"{path}/targets/{t['id']}")
 
 
 def versions(cmd):
     return dict(line.split(" ", 1) for line in run(cmd).splitlines())
 
 
+checks = [{"kind": "service", "name": "nginx"}, {"kind": "port", "port": 443}, {"kind": "port", "port": 9}]
+group = admin("POST", "/host-groups", {"name": "web servers"})["id"]
+admin("PUT", f"/host-groups/{group}/members", {"agent_ids": [ubuntu_id]})
+admin("PUT", f"/host-groups/{group}/health-checks", {"checks": checks})
 dpkg = ["dpkg-query", "-W", "-f", "${Package} ${Version}\n", "jq", "libjq1"]
 old = versions(dpkg)
-patch(UBUNTU, ubuntu_id, {"kind": "packages", "names": ["jq", "libjq1"]})
+health = patch(UBUNTU, ubuntu_id, {"kind": "packages", "names": ["jq", "libjq1"]})["health"]
+for phase in ("before", "after"):
+    # Nothing listens on port 9, before and after: that is not the update's fault.
+    found = {r["check"].get("name") or r["check"]["port"]: r["ok"] for r in health[phase]}
+    assert found == {"nginx": True, 443: True, 9: False}, health
+print("  ok: health checks before and after patching")
 new = versions(dpkg)
 print(f"    {old} -> {new}")
 assert all(new[p] != old[p] for p in old)

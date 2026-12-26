@@ -54,7 +54,7 @@ const BUSY: &str = "EXISTS (SELECT 1 FROM benchmark_scans b WHERE b.agent_id = a
 /// Patch work is under way or approved, so a scan could delay it.
 const PATCHING: &str = "EXISTS (SELECT 1 FROM patch_job_targets t JOIN patch_jobs j ON j.id = t.job_id \
     WHERE t.agent_id = a.id AND j.status IN ('planning', 'approved', 'running') \
-      AND t.status IN ('planning', 'planned', 'queued', 'running', 'verifying'))";
+      AND t.status IN ('planning', 'planned', 'queued', 'running', 'verifying', 'checking'))";
 
 /// Those of `agents` with a queued or running scan. Call it with the agents
 /// locked: a query that waits for the lock still sees the scans from before.
