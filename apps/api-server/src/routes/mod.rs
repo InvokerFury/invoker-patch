@@ -12,6 +12,7 @@ pub mod benchmarks;
 pub mod branding;
 pub mod compliance;
 pub mod events;
+pub mod exceptions;
 pub mod fleet;
 pub mod groups;
 pub mod health;
@@ -207,6 +208,19 @@ pub fn api_v1() -> Router<AppState> {
             "/maintenance-windows/{id}",
             put(patches::update_window).delete(patches::delete_window),
         )
+        .route(
+            "/vulnerability-exceptions",
+            get(exceptions::list).post(exceptions::create),
+        )
+        .route(
+            "/vulnerability-exceptions/{id}/approve",
+            post(exceptions::approve),
+        )
+        .route(
+            "/vulnerability-exceptions/{id}/reject",
+            post(exceptions::reject),
+        )
+        .route("/vulnerability-exceptions/{id}/end", post(exceptions::end))
         .route("/alert-kinds", get(alerts::kinds))
         .route(
             "/alert-rules",

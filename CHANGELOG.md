@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- Accepted CVEs: request to leave a CVE unpatched, with a reason and an end date. A second
+  person approves. Accepted findings stay visible but leave the counts, targets and alerts,
+  and count again when the exception ends or the CVE becomes known to be exploited.
+
 ## [0.5.0] - 2026-12-25
 
 Notifications to chat tools, reports by email, planned patching, access per host group,

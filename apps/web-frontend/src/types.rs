@@ -207,6 +207,8 @@ pub struct Host {
     #[serde(default)]
     pub vulnerability_count: i32,
     #[serde(default)]
+    pub accepted_count: i32,
+    #[serde(default)]
     pub cve_count: i32,
     #[serde(default)]
     pub assessment_state: Option<String>,
@@ -520,6 +522,8 @@ pub struct HostVulnerability {
     pub last_detected_at: String,
     pub resolved_at: Option<String>,
     pub resolution: Option<String>,
+    #[serde(default)]
+    pub accepted_until: Option<String>,
     pub description: Option<String>,
     pub cvss_score: Option<f64>,
     pub severity: Option<String>,
@@ -562,7 +566,33 @@ pub struct AffectedHost {
     pub risk_score: Option<i16>,
     pub risk_level: Option<String>,
     pub criticality: String,
+    #[serde(default)]
+    pub accepted: bool,
     pub first_detected_at: String,
+}
+
+/// A CVE that is accepted, or that somebody asks to accept.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Exception {
+    pub id: String,
+    pub cve_id: String,
+    pub package: Option<String>,
+    pub scope_name: String,
+    pub kind: String,
+    pub reason: String,
+    pub status: String,
+    pub expires_at: String,
+    pub requested_by: Option<String>,
+    pub requester_name: String,
+    pub requested_at: String,
+    pub decider_name: Option<String>,
+    pub decided_at: Option<String>,
+    pub decision_comment: Option<String>,
+    pub ended_at: Option<String>,
+    pub end_reason: Option<String>,
+    pub severity: Option<String>,
+    pub kev: bool,
+    pub findings: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -579,6 +609,8 @@ pub struct VulnSummary {
     pub findings: i64,
     pub affected_hosts: i64,
     pub resolved_30d: i64,
+    #[serde(default)]
+    pub accepted: i64,
     pub hosts_assessed: i64,
     pub risk_critical: i64,
     pub risk_high: i64,
@@ -1070,6 +1102,8 @@ pub struct ComplianceSummary {
     pub hosts_assessed: i64,
     pub hosts_compliant: i64,
     pub compliance_percent: Option<f64>,
+    #[serde(default)]
+    pub accepted_findings: i64,
     pub open_findings: i64,
     pub kev_open: i64,
     pub open_critical: i64,

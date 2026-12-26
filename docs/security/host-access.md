@@ -13,6 +13,7 @@ API: `PUT /api/v1/users/{id}/host-access` with `{"restricted": true, "group_ids"
 | Hosts, packages, repositories, vulnerabilities, compliance, reports | Only their hosts. Totals and percentages count only those. |
 | Other hosts | Answered like a host that does not exist. |
 | Patch jobs | Only jobs whose hosts are **all** theirs, because a job is approved as a whole. They can create, approve, start and cancel such jobs if the role allows it. |
+| Accepted CVEs | Those of their hosts and groups, which they can request and decide if the role allows it. One for all hosts is visible, because it changes their numbers, but only unlimited users decide it. |
 | Patch schedules and host groups | Only those of their groups, read-only. |
 | CVE intelligence | Everything. It is public data; the affected hosts are limited. |
 | Package trend on the dashboard | Not available. It is recorded for the whole fleet. |

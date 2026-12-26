@@ -79,6 +79,14 @@ pub const KINDS: &[(&str, &str)] = &[
         "patch.verification_failed",
         "A host did not match its approved plan after patching",
     ),
+    (
+        "exception.approval_needed",
+        "Someone asks to accept a CVE and waits for approval",
+    ),
+    (
+        "exception.ended",
+        "An accepted CVE counts again: the exception expired or the CVE is now exploited",
+    ),
     ("report.failed", "A scheduled report could not be sent"),
 ];
 
@@ -107,6 +115,9 @@ pub struct NewEvent {
     pub summary: String,
     pub details: serde_json::Value,
     pub agent_id: Option<Uuid>,
+    /// Hosts it is about when there is no `agent_id`: only for alert rules
+    /// limited to hosts, groups, environments or criticalities.
+    pub host_ids: Vec<Uuid>,
     pub cve_id: Option<String>,
     pub patch_job_id: Option<Uuid>,
     pub kev: bool,
@@ -157,10 +168,10 @@ pub async fn emit(conn: &mut PgConnection, e: &NewEvent) -> DbResult<Emitted> {
     }
     let row: (i64, bool) = sqlx::query_as(
         "INSERT INTO alert_events (kind, severity, dedup_key, title, summary, details, agent_id, cve_id, \
-           patch_job_id, kev, criticality, state, resolved_at) \
+           patch_job_id, kev, criticality, state, resolved_at, host_ids) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
            COALESCE($11, (SELECT criticality FROM agents WHERE id = $7)), \
-           CASE WHEN $12 THEN 'resolved' ELSE 'open' END, CASE WHEN $12 THEN now() END) \
+           CASE WHEN $12 THEN 'resolved' ELSE 'open' END, CASE WHEN $12 THEN now() END, $13) \
          ON CONFLICT (dedup_key) WHERE state <> 'resolved' AND recovery_of IS NULL \
          DO UPDATE SET occurrences = alert_events.occurrences + 1, last_seen_at = now() \
          RETURNING id, (xmax = 0)",
@@ -177,6 +188,7 @@ pub async fn emit(conn: &mut PgConnection, e: &NewEvent) -> DbResult<Emitted> {
     .bind(e.kev)
     .bind(&e.criticality)
     .bind(e.informational)
+    .bind(&e.host_ids)
     .fetch_one(conn)
     .await
     .map_err(DbError::classify)?;
@@ -262,12 +274,13 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
          JOIN alert_rules r ON r.enabled \
            AND (cardinality(r.event_kinds) = 0 OR e.kind = ANY(r.event_kinds)) \
            AND {} >= {} \
-           AND (cardinality(r.criticalities) = 0 OR e.criticality = ANY(r.criticalities)) \
-           AND (cardinality(r.agent_ids) = 0 OR e.agent_id = ANY(r.agent_ids)) \
+           AND (cardinality(r.criticalities) = 0 OR e.criticality = ANY(r.criticalities) OR EXISTS (SELECT 1 FROM agents ag \
+                WHERE ag.id = ANY(e.host_ids) AND ag.criticality = ANY(r.criticalities))) \
+           AND (cardinality(r.agent_ids) = 0 OR e.agent_id = ANY(r.agent_ids) OR e.host_ids && r.agent_ids) \
            AND (cardinality(r.group_ids) = 0 OR EXISTS (SELECT 1 FROM host_group_members m \
-                WHERE m.agent_id = e.agent_id AND m.group_id = ANY(r.group_ids))) \
+                WHERE (m.agent_id = e.agent_id OR m.agent_id = ANY(e.host_ids)) AND m.group_id = ANY(r.group_ids))) \
            AND (cardinality(r.environments) = 0 OR EXISTS (SELECT 1 FROM agents ag \
-                WHERE ag.id = e.agent_id AND ag.environment = ANY(r.environments))) \
+                WHERE (ag.id = e.agent_id OR ag.id = ANY(e.host_ids)) AND ag.environment = ANY(r.environments))) \
            AND (NOT r.kev_only OR e.kev) \
          JOIN notification_channels c ON c.id = ANY(r.channel_ids) AND c.enabled \
          WHERE e.id = ANY($1) AND e.recovery_of IS NULL \

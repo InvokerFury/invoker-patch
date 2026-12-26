@@ -1334,7 +1334,10 @@ async fn vulnerability_endpoints(pool: PgPool) {
     );
 
     // A host that never checked in is listed as offline, not an error.
-    let (s, hosts) = c.get("/api/v1/hosts?vulnerable=false").await;
+    // Its counts follow from the finding, also when nothing assessed it.
+    let (_, none) = c.get("/api/v1/hosts?vulnerable=false").await;
+    assert_eq!(none["total"], 0, "{none}");
+    let (s, hosts) = c.get("/api/v1/hosts?vulnerable=true").await;
     assert_eq!(s, StatusCode::OK, "{hosts}");
     assert_eq!(hosts["total"], 1);
     assert_eq!(hosts["items"][0]["online"], false);

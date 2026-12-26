@@ -262,6 +262,7 @@ pub const RESTRICTED_PERMISSIONS: &[&str] = &[
     "inventory.read",
     "cves.read",
     "vulnerabilities.read",
+    "vulnerabilities.triage",
     "patches.read",
     "patches.plan",
     "patches.approve",
