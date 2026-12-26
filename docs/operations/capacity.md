@@ -237,6 +237,21 @@ up to 15 seconds for each, so by calculation about 128 targets a minute that do 
 answer at all fill one worker. Checks are then made late, not lost; more workers
 share them. Certificates and domains over real networks were not measured.
 
+## Incidents
+
+Action: putting events that open [incidents](incidents.md) into them. Limit: as fast as one
+source may send, 6,000 events a minute. Measured on 2026-12-26 with 20,000 events of severity
+*high*, sent within 5 seconds (debug build, one worker, 4 CPUs, PostgreSQL on the same machine):
+
+| Events | Placed |
+|---|---|
+| Spread over 1,000 hosts, one incident for each | in 41 s, about 480 a second |
+| All about one host | in 40 s, about 500 a second |
+
+That is about 29,000 events a minute. Receiving was not slowed down by it: events wait in a
+queue. Only one worker places events, so more workers do not help; send less severe events
+to search only.
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

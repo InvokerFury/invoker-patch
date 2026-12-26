@@ -14,6 +14,7 @@ pub mod enrollment;
 pub mod exceptions;
 pub mod external;
 pub mod hosts;
+pub mod incidents;
 pub mod integrations;
 pub mod intel;
 pub mod inventory;

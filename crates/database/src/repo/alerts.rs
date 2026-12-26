@@ -91,6 +91,10 @@ pub const KINDS: &[(&str, &str)] = &[
         "The registration of a checked domain ends soon",
     ),
     (
+        "security.incident",
+        "Security events opened an incident, or made an open one more severe",
+    ),
+    (
         "patch.approval_needed",
         "A patch job is planned and waits for approval",
     ),
@@ -189,11 +193,13 @@ pub struct NewEvent {
     pub informational: bool,
 }
 
-fn clip(s: &str, max: usize) -> String {
+/// At most `max` bytes, the mark included: a database without an encoding
+/// counts bytes, not characters.
+pub(crate) fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_owned();
     }
-    let mut end = max.saturating_sub(1);
+    let mut end = max.saturating_sub('…'.len_utf8());
     while !s.is_char_boundary(end) {
         end -= 1;
     }

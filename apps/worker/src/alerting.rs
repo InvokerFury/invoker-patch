@@ -113,6 +113,7 @@ pub async fn scan(
     scan_services(pool, ignored_services, &mut stats).await?;
     scan_checks(pool, &mut stats).await?;
     crate::external::scan(pool, &mut stats).await?;
+    crate::incidents::scan(pool, &mut stats).await?;
     scan_containers(pool, &mut stats).await?;
     scan_facts(pool, &mut stats).await?;
     Ok(stats)

@@ -2327,6 +2327,7 @@ pub struct EventSource {
     pub kind: String,
     pub format: Option<String>,
     pub enabled: bool,
+    pub incident_severity: String,
     pub senders: Vec<String>,
     pub utc_offset_minutes: i32,
     pub stored: i64,
@@ -2409,4 +2410,95 @@ pub struct EventSummary {
     pub hosts: Vec<EventCount>,
     pub step_secs: i64,
     pub timeline: Vec<EventBucket>,
+}
+
+/// Related security events that a person works on.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Incident {
+    pub id: String,
+    pub number: i32,
+    pub title: String,
+    pub severity: String,
+    pub status: String,
+    pub verdict: Option<String>,
+    pub priority: i16,
+    pub host: Option<String>,
+    pub agent_id: Option<String>,
+    pub assignee_id: Option<String>,
+    pub assignee: Option<String>,
+    pub events: i64,
+    pub first_event_at: String,
+    pub last_event_at: String,
+    pub created_at: String,
+    pub closed_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IncidentReason {
+    pub points: i16,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IncidentEvidence {
+    pub event_id: String,
+    pub occurred_at: String,
+    pub reason: String,
+    pub source_name: String,
+    pub severity: String,
+    pub title: String,
+    pub host: Option<String>,
+    pub source_ip: Option<String>,
+    pub username: Option<String>,
+    pub rule_id: Option<String>,
+    pub techniques: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IncidentStep {
+    pub at: String,
+    pub actor_name: Option<String>,
+    pub kind: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct EarlierIncident {
+    pub id: String,
+    pub number: i32,
+    pub title: String,
+    pub verdict: Option<String>,
+    pub closed_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IncidentDetail {
+    pub incident: Incident,
+    pub reasons: Vec<IncidentReason>,
+    pub evidence: Vec<IncidentEvidence>,
+    pub steps: Vec<IncidentStep>,
+    pub earlier: Vec<EarlierIncident>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IncidentAssignee {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IncidentMute {
+    pub id: String,
+    pub source_name: String,
+    pub title: String,
+    pub host: Option<String>,
+    pub reason: String,
+    pub until: String,
+    pub hits: i64,
+    pub creator_name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IncidentMutes {
+    pub items: Vec<IncidentMute>,
 }

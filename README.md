@@ -37,6 +37,7 @@ See which servers are exposed, why, and fix them with approved, verified patchin
 | 🌐 **Websites and domains** | Websites, ports, SSL certificates and domain registrations, checked by the server, with uptime and an alert before something ends. |
 | 🧰 **Runbooks** | Read the log of a service, test a configuration, or restart and check it, as fixed steps with every version and run on record. Restarts need approval, and there is no step for a command. |
 | 🛰️ **Security events** | Alerts of Wazuh and Suricata, syslog of firewalls and servers, and JSON webhooks in one form, searchable by host, address, user, rule and MITRE ATT&CK technique. |
+| 🚨 **Security incidents** | Events that belong together become one case with a priority that explains itself, an assignee, a verdict and a record that cannot be changed. |
 | ✨ **Ask AI** | Optional: questions about your hosts in your own language, answered with links to the records behind them, and a diagnosis of a host that keeps facts and assumptions apart. It only reads, and only what the person may see. Anthropic, OpenAI, Gemini, or a model on your own server. |
 | 🛡️ **CVE intelligence** | NVD, CISA KEV, FIRST EPSS and vendor advisories, collected centrally. Stale sources are flagged, never hidden. |
 | 🎯 **Accurate assessment** | Matches each distribution's own advisories, so vendor backports count as fixed. Every finding shows its evidence and risk score. A CVE can be accepted with a reason, an end date and a second person's approval. |

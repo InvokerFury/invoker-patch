@@ -84,7 +84,7 @@ Do this once, in this order.
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
 | AIOps | Infrastructure, Ask AI, Service checks, Websites & domains, Runbooks |
-| Security operations | Security events, Event sources |
+| Security operations | Incidents, Security events, Event sources |
 | Security | Vulnerabilities (with Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
 | System | Notifications, Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
@@ -272,7 +272,19 @@ Alerts of Wazuh, Suricata, firewalls and your own programs in one list.
 2. Open **Security events**. Choose a period, search for text, or filter by severity, category and source.
 3. **Details** shows everything about an event. **Find events with this** searches for the same address, user or rule.
 
-An event is what its source claims, and it raises no alert by itself yet. Syslog, for firewalls, first needs a port in the server configuration. More: [Security events](../operations/security-events.md).
+An event is what its source claims. Severe ones open an incident, see below. Syslog, for firewalls, first needs a port in the server configuration. More: [Security events](../operations/security-events.md).
+
+### Security incidents
+
+![An incident with summary, priority, events and record](../images/guide/incident.png)
+
+Severe events that belong together become one incident. **Event sources > Open incidents** sets from which severity on.
+
+1. Open **Security operations > Incidents**. The most urgent ones are on top. Open one: **Priority** lists why it is urgent, and each event says why it is there.
+2. Choose a person under **Assigned to**, then click **Investigate**. Write what you find as a comment.
+3. Click **Close**, choose *Real attack*, *False alarm* or *Harmless activity*, and say what you found.
+
+If a rule only makes noise, click **Mute rule** next to the event, for one host and a short time if possible. Invoker blocks nothing by itself. More: [Security incidents](../operations/incidents.md).
 
 ## 7. Accept a CVE
 
