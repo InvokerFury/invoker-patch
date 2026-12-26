@@ -8,6 +8,12 @@ list is in the [README](../README.md).
 Show which Linux servers are exposed, why, and fix them with approved and
 verified patching.
 
+The product is growing into one platform with two more modules: **AIOps**, which
+watches the same servers and helps to find and fix operational problems, and
+**SOC AI**, which does the same for security events. What exists, what is missing
+and the order of work are in the
+[plan](architecture/unified-platform.md).
+
 It is for the people who run Linux servers of the RHEL family, Debian and
 Ubuntu: administrators who patch, a second person who approves, and auditors
 who need evidence.
@@ -25,10 +31,15 @@ who need evidence.
 5. **Every important action leaves an audit record** that cannot be edited.
 6. **Integrations are optional.** The product works without Grafana, Zabbix,
    Wazuh, OpenBao, a SIEM or a ticket system.
+7. **AI is optional and only proposes.** Permission, policy and approval are
+   decided by code. Monitoring and patching work without any AI provider.
+8. **Compliance is evidence, not a claim.** The product never says that an
+   organization is certified or compliant with a standard.
 
 ## Out of scope
 
-- Network monitoring: SNMP, topology, NOC functions.
+- Monitoring of network devices: SNMP, NOC functions. The network interfaces and
+  connections of managed hosts are in scope.
 - Browser SSH, remote desktop or any free-form command on a host.
 - Changing containers, scanning inside images, and fixing CIS findings on a host.
 - Windows, FreeBSD and package managers other than dnf, yum and apt.
