@@ -14,9 +14,10 @@ use invoker_ai::{redact, tools};
 use invoker_audit::AuditEvent;
 use invoker_database::repo::ai::{
     self as repo, AiProvider, AiQuestion, AiSettings, AiUse, Pause, ProviderInput, Purpose,
-    Reservation, SettingsInput, StoredProvider,
+    Reservation, SettingsInput, StoredProvider, Subject,
 };
 use invoker_database::repo::channels::SecretChange;
+use invoker_database::repo::{agents, alerts};
 use invoker_database::scope;
 use invoker_rbac::Permission;
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,8 @@ use crate::state::AppState;
 
 const MAX_PROVIDERS: i64 = 10;
 const MAX_QUESTION: usize = 2000;
+/// The question of a diagnosis when the person says nothing.
+const NOTHING_SAID: &str = "What is wrong with this host?";
 /// Questions that a person sees again.
 const HISTORY: i64 = 30;
 /// A test answers within the time limit of a request to the API.
@@ -546,7 +549,55 @@ pub async fn ask(
     Json(b): Json<QuestionBody>,
 ) -> ApiResult<(StatusCode, Json<AiQuestion>)> {
     principal.require_hosts(Permission::AiUse)?;
-    let question = b.question.trim();
+    queue(&state, &principal, &b.question, None).await
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosisBody {
+    pub host_id: Uuid,
+    /// An alert of this host to explain first. Needs `notifications.read`.
+    pub alert_id: Option<i64>,
+    /// What the person noticed, at most 2000 characters. The result comes in
+    /// the language of this text.
+    pub question: Option<String>,
+}
+
+/// Find out what is wrong with a host. The result comes later, like the
+/// answer to a question, in the field `diagnosis`.
+#[utoipa::path(post, path = "/api/v1/ai/diagnoses", tag = "ai", request_body = DiagnosisBody,
+    responses((status = 201, body = AiQuestion), (status = 403), (status = 404), (status = 409), (status = 422)))]
+pub async fn diagnose(
+    State(state): State<AppState>,
+    principal: Principal,
+    Json(b): Json<DiagnosisBody>,
+) -> ApiResult<(StatusCode, Json<AiQuestion>)> {
+    principal.require_hosts(Permission::AiUse)?;
+    principal.require_host(Permission::HostsRead, b.host_id)?;
+    let secs = state.cfg.agent.offline_after_secs;
+    agents::get(&state.pool, b.host_id, secs).await?;
+    if let Some(id) = b.alert_id {
+        principal.require(Permission::NotificationsRead)?;
+        if !alerts::is_about(&state.pool, id, b.host_id).await? {
+            return Err(ApiError::NotFound);
+        }
+    }
+    let said = b.question.as_deref().map(str::trim);
+    let question = said.filter(|q| !q.is_empty()).unwrap_or(NOTHING_SAID);
+    let subject = Subject {
+        host: b.host_id,
+        alert: b.alert_id,
+    };
+    queue(&state, &principal, question, Some(subject)).await
+}
+
+async fn queue(
+    state: &AppState,
+    principal: &Principal,
+    question: &str,
+    subject: Option<Subject>,
+) -> ApiResult<(StatusCode, Json<AiQuestion>)> {
+    let question = question.trim();
     if question.is_empty() || question.chars().count() > MAX_QUESTION {
         return Err(ApiError::Validation(format!(
             "the question must have 1 to {MAX_QUESTION} characters"
@@ -569,13 +620,24 @@ pub async fn ask(
     }
     let permissions: Vec<&str> = principal.permissions.iter().map(|p| p.code()).collect();
     let user = &principal.user;
-    let id = repo::ask(&mut tx, user.id, &user.username, &permissions, &question).await?;
+    let id = repo::ask(
+        &mut tx,
+        user.id,
+        &user.username,
+        &permissions,
+        &question,
+        subject,
+    )
+    .await?;
     invoker_audit::record(
         &mut *tx,
         &principal.actor(),
         &AuditEvent::new("ai.ask")
             .target("ai_question", id.to_string())
-            .details(serde_json::json!({ "characters": question.chars().count() })),
+            .details(serde_json::json!({
+                "characters": question.chars().count(),
+                "host": subject.map(|s| s.host), "alert": subject.and_then(|s| s.alert),
+            })),
     )
     .await?;
     let q = repo::question(&mut *tx, id, user.id).await?;
@@ -589,13 +651,21 @@ fn visible(principal: &Principal, mut q: AiQuestion) -> AiQuestion {
     let tools_allowed = q.steps.iter().filter(|s| s.outcome == "ok").all(|s| {
         tools::find(&s.tool).is_some_and(|t| principal.permissions.contains(t.permission))
     });
-    let hosts_allowed = principal
-        .allowed_hosts
-        .as_ref()
-        .is_none_or(|allowed| q.host_ids.iter().all(|h| allowed.contains(h)));
-    if !tools_allowed || !hosts_allowed {
+    let hosts_allowed = principal.allowed_hosts.as_ref().is_none_or(|allowed| {
+        q.host_ids
+            .iter()
+            .chain(&q.agent_id)
+            .all(|h| allowed.contains(h))
+    });
+    // The name of its host is shown before anything was looked up.
+    let host_allowed =
+        q.kind != "diagnosis" || principal.permissions.contains(Permission::HostsRead);
+    if !tools_allowed || !hosts_allowed || !host_allowed {
         q.hidden = true;
         q.answer = None;
+        q.diagnosis = None;
+        q.agent_id = None;
+        q.hostname = None;
         q.evidence.0.clear();
         q.steps.0.clear();
     }

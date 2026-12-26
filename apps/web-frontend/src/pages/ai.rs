@@ -3,6 +3,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_router::hooks::{use_navigate, use_query_map};
 use serde_json::{Value, json};
 
 use crate::api;
@@ -12,7 +13,10 @@ use crate::components::{
     capital, error_box, loading_block, table_rows, thousands, use_toasts,
 };
 use crate::live::every;
-use crate::types::{AiProvider, AiQuestion, AiSettings, AiStatus, AiStep, AiTest, AiTool, AiUse};
+use crate::types::{
+    AiDiagnosis, AiEvidence, AiProvider, AiQuestion, AiSettings, AiStatus, AiStep, AiTest, AiTool,
+    AiUse, HostDetail,
+};
 
 const KINDS: &[(&str, &str)] = &[
     ("anthropic", "Anthropic"),
@@ -92,7 +96,70 @@ fn step_line(s: &AiStep) -> String {
     format!("{}{with}: {result}", capital(&what))
 }
 
+/// References after a sentence, each a link to its record.
+fn ref_tags(refs: &[String], evidence: &[AiEvidence]) -> AnyView {
+    refs.iter()
+        .filter_map(|r| evidence.iter().find(|e| e.reference == *r))
+        .map(|e| {
+            let tag = e.reference.clone();
+            let label = e.label.clone();
+            view! { " "{if is_inside(&e.path) {
+                view! { <a class="tag" href=e.path.clone() title=label>{tag}</a> }.into_any()
+            } else {
+                view! { <span class="tag" title=label>{tag}</span> }.into_any()
+            }} }
+        })
+        .collect_view()
+        .into_any()
+}
+
+/// Paths are made by the server; anything else is not a link.
+fn is_inside(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("//")
+}
+
+/// What is known, what is assumed and what to do, each under its own title.
+fn diagnosis(d: AiDiagnosis, evidence: &[AiEvidence]) -> impl IntoView + use<> {
+    let nothing = d.facts.is_empty() && d.causes.is_empty() && !evidence.is_empty();
+    view! {
+        {nothing.then(|| view! { <div class="notice">"No record shows a problem or its cause."</div> })}
+        {(!d.facts.is_empty()).then(|| view! {
+            <h3>"What the records show"</h3>
+            <ul>{d.facts.iter().map(|f| view! { <li>{f.text.clone()}{ref_tags(&f.refs, evidence)}</li> }).collect_view()}</ul>
+        })}
+        {(!d.causes.is_empty()).then(|| view! {
+            <h3>"Possible causes"</h3>
+            <p class="muted small">"Assumptions of the AI, the most likely first. The more records speak for one, the more confidence it can have."</p>
+            <ol>{d.causes.iter().map(|c| {
+                let class = if c.confidence == "high" { "badge info" } else { "badge" };
+                view! { <li>{c.text.clone()}" "{badge(class, format!("{} confidence", capital(&c.confidence)))}{ref_tags(&c.refs, evidence)}
+                    {c.against.clone().map(|a| view! { <div class="muted small">{format!("Against it: {a}")}</div> })}</li> }
+            }).collect_view()}</ol>
+        })}
+        {(!d.unknown.is_empty()).then(|| view! {
+            <h3>"What is not known"</h3>
+            <ul>{d.unknown.iter().map(|u| view! { <li>{u.clone()}</li> }).collect_view()}</ul>
+        })}
+        {(!d.advice.is_empty()).then(|| view! {
+            <h3>"What you can do"</h3>
+            <ol>{d.advice.iter().map(|a| view! { <li>{a.text.clone()}{ref_tags(&a.refs, evidence)}
+                {a.side_effects.clone().map(|e| view! { <div class="muted small">{format!("Side effects: {e}")}</div> })}</li> }).collect_view()}</ol>
+        })}
+        {(!d.unproven.is_empty()).then(|| view! {
+            <div class="notice warn">"The AI also said this, but named no record that shows it:"
+                <ul>{d.unproven.iter().map(|u| view! { <li>{u.clone()}</li> }).collect_view()}</ul></div>
+        })}
+    }
+}
+
 fn question_card(q: AiQuestion) -> impl IntoView {
+    let title = match (q.kind.as_str(), &q.hostname) {
+        ("diagnosis", Some(h)) => format!("Diagnosis of {h}"),
+        ("diagnosis", None) if q.hidden => "Diagnosis".into(),
+        ("diagnosis", None) => "Diagnosis of a host that was removed".into(),
+        _ => q.question.clone(),
+    };
+    let asked = (q.kind == "diagnosis").then(|| q.question.clone());
     let open = matches!(q.status.as_str(), "waiting" | "running");
     let unsupported = q.status == "answered" && !q.hidden && q.evidence.is_empty();
     let by = q
@@ -105,9 +172,10 @@ fn question_card(q: AiQuestion) -> impl IntoView {
     view! {
         <article class="card">
             <div class="card-head">
-                <h2 class="pre-wrap">{q.question.clone()}</h2>
+                <h2 class="pre-wrap">{title}</h2>
                 <span class="muted small">{ago(Some(&q.created_at))}</span>
             </div>
+            {asked.map(|a| view! { <p class="muted pre-wrap">{a}</p> })}
             {open.then(|| view! {
                 <p role="status" class="muted">{if q.status == "waiting" { "Waiting for its turn." } else { "Looking it up. This can take a few minutes." }}</p>
             })}
@@ -119,12 +187,12 @@ fn question_card(q: AiQuestion) -> impl IntoView {
                 <div class="notice warn">"This answer names no record. Check it before you rely on it."</div>
             })}
             {q.answer.clone().map(|a| view! { <p class="pre-wrap">{a}</p> })}
+            {q.diagnosis.clone().map(|d| diagnosis(d, &q.evidence))}
             {(!q.evidence.is_empty()).then(|| view! {
                 <h3>"Records behind it"</h3>
                 <ul class="plain-list">
                     {q.evidence.iter().map(|e| {
-                        // Paths are made by the server; anything else is not a link.
-                        let inside = e.path.starts_with('/') && !e.path.starts_with("//");
+                        let inside = is_inside(&e.path);
                         let label = e.label.clone();
                         view! { <li><span class="tag">{e.reference.clone()}</span>" "
                             {if inside { view! { <a href=e.path.clone()>{label}</a> }.into_any() } else { label.into_any() }}</li> }
@@ -161,21 +229,61 @@ pub fn AskPage() -> impl IntoView {
             reload.update(|n| *n += 1);
         }
     });
+    // `?host=` and `?alert=` come from the button "Diagnose".
+    let query = use_query_map();
+    let host = Memo::new(move |_| query.with(|q| q.get("host")).filter(|h| !h.is_empty()));
+    let alert = Memo::new(move |_| {
+        query
+            .with(|q| q.get("alert"))
+            .and_then(|a| a.parse::<i64>().ok())
+    });
+    let detail = LocalResource::new(move || {
+        let id = host.get();
+        async move {
+            match id {
+                Some(id) => api::get::<HostDetail>(&format!("/hosts/{}", api::enc(&id)))
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    // Apart from the form, so that a late answer does not build it again
+    // while somebody types.
+    let failed =
+        Memo::new(move |_| detail.with(|d| d.as_ref().and_then(|d| d.as_ref().err().cloned())));
+    let name = Memo::new(move |_| {
+        detail.with(|d| match d {
+            Some(Ok(Some(d))) => d.host.hostname.clone(),
+            _ => String::new(),
+        })
+    });
+    let navigate = use_navigate();
     let text = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let question = text.get_untracked().trim().to_owned();
-        if busy.get_untracked() || question.is_empty() {
+        let host = host.get_untracked();
+        if busy.get_untracked() || (question.is_empty() && host.is_none()) {
             return;
         }
         busy.set(true);
+        let (path, body) = match &host {
+            Some(h) => (
+                "/ai/diagnoses",
+                json!({ "host_id": h, "alert_id": alert.get_untracked(), "question": question }),
+            ),
+            None => ("/ai/questions", json!({ "question": question })),
+        };
+        let navigate = navigate.clone();
         spawn_local(async move {
-            match api::post::<AiQuestion, _>("/ai/questions", &json!({ "question": question }))
-                .await
-            {
+            match api::post::<AiQuestion, _>(path, &body).await {
                 Ok(_) => {
                     text.set(String::new());
+                    if host.is_some() {
+                        navigate("/ai", Default::default());
+                    }
                     reload.update(|n| *n += 1);
                 }
                 Err(e) => toasts.error(e.message),
@@ -204,19 +312,41 @@ pub fn AskPage() -> impl IntoView {
                 </EmptyState>
             }.into_any(),
             Some(Ok(s)) => view! {
-                <form class="card" on:submit=submit>
-                    <label>"Your question"
-                        <textarea required maxlength="2000" rows="3" prop:value=move || text.get()
-                            on:input=move |e| text.set(event_target_value(&e))></textarea></label>
-                    <div class="toolbar">
-                        {EXAMPLES.iter().map(|x| view! {
-                            <button type="button" class="ghost small" on:click=move |_| text.set((*x).to_owned())>{*x}</button>
-                        }).collect_view()}
-                    </div>
+                <form class="card" on:submit=submit.clone()>
+                    {move || match (host.get(), failed.get()) {
+                        (None, _) => view! {
+                            <label>"Your question"
+                                <textarea required maxlength="2000" rows="3" prop:value=move || text.get()
+                                    on:input=move |e| text.set(event_target_value(&e))></textarea></label>
+                            <div class="toolbar">
+                                {EXAMPLES.iter().map(|x| view! {
+                                    <button type="button" class="ghost small" on:click=move |_| text.set((*x).to_owned())>{*x}</button>
+                                }).collect_view()}
+                            </div>
+                        }.into_any(),
+                        (Some(_), Some(e)) => error_box(&e),
+                        (Some(_), None) => {
+                            view! {
+                                <h2>{move || format!("Diagnose {}", name.get())}</h2>
+                                <p class="muted">{if alert.get().is_some() {
+                                    "The AI explains the alert that you came from, with the figures, services, package changes, patch jobs and alerts of this host."
+                                } else {
+                                    "The AI looks at the figures, services, package changes, patch jobs and alerts of this host."
+                                }}</p>
+                                <label>"What did you notice? (optional)"
+                                    <textarea maxlength="2000" rows="2" placeholder="For example: the website has been slow since this morning" prop:value=move || text.get()
+                                        on:input=move |e| text.set(event_target_value(&e))></textarea></label>
+                                <p class="muted small">"The result comes in the language that you write in."</p>
+                            }.into_any()
+                        }
+                    }}
                     <p class="muted small">{format!(
                         "The question and what is looked up for it, such as host names and addresses, are sent to {}. Passwords, tokens, email addresses and card numbers are removed first, as far as they can be recognised.",
                         s.destinations.join(" or "))}</p>
-                    <button type="submit" disabled=move || busy.get()><Icon name="send" class="icon sm"/>"Ask"</button>
+                    <div class="page-actions">
+                        <button type="submit" disabled=move || busy.get() || (host.get().is_some() && failed.get().is_some())><Icon name="send" class="icon sm"/>{move || if host.get().is_some() { "Diagnose" } else { "Ask" }}</button>
+                        {move || host.get().map(|_| view! { <a class="button ghost" href="/ai">"Ask something else"</a> })}
+                    </div>
                 </form>
             }.into_any(),
         }}

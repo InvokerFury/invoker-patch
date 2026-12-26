@@ -6,9 +6,14 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
 installation. One record of approvals, with policies. Service checks. Questions to an AI, off by default.
-Six database migrations.
+Seven database migrations.
 
 ### Added
+- Diagnosis of a host: *Diagnose* on a host or an alert lets the AI look at figures, services, package
+  changes, patch jobs and alerts, and shows apart what the records prove, what may be the cause, what is
+  not known and what a person can do. A statement without a record is never shown as a fact. Four new
+  read-only tools, also for *Ask AI*: the last hour compared with what is usual, services with a problem,
+  package changes, and patch jobs and restarts.
 - Ask AI: questions about hosts in your own language, answered by a language model with links to the
   records it used. Off until an administrator adds a provider (Anthropic, OpenAI, Google Gemini,
   Ollama or another server with the OpenAI format) and turns it on. It only reads, through a fixed

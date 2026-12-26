@@ -166,6 +166,14 @@ Setelah itu buka **AIOps > Ask AI**, tulis pertanyaan, lalu klik **Ask**. Jawaba
 
 Pertanyaan dan data yang dicari untuk menjawabnya, misalnya nama dan alamat host, dikirim ke penyedia AI. Password, token, alamat email, dan nomor kartu dalam bentuk yang dikenal dihapus lebih dulu. Selengkapnya: [AI](../operations/ai.md).
 
+### Diagnosis host
+
+![Diagnosis dengan fakta, dugaan penyebab dan langkah berikutnya](../images/guide/diagnosis.png)
+
+Kalau sebuah host bermasalah, klik **Diagnose** di halamannya, atau buka alert di **Notifications** lalu klik **Diagnose** di sana. Tulis apa yang Anda lihat kalau mau, lalu klik **Diagnose** lagi. Hasilnya memakai bahasa yang Anda tulis.
+
+Hasilnya terdiri dari empat bagian: apa yang terlihat di data, dugaan penyebab, apa yang belum diketahui, dan apa yang bisa Anda lakukan. Penyebab adalah dugaan AI, jadi periksa data pendukungnya sebelum bertindak. AI tidak punya log host dan tidak mengubah apa pun. Selengkapnya: [AI](../operations/ai.md#diagnosis).
+
 ### Kepentingan, environment dan grup
 
 Buka tab *Vulnerabilities* di host. Di bagian **Host context**, tentukan kepentingan bisnis (criticality), apakah host bisa dijangkau dari internet, environment (misalnya `production`) dan grupnya, lalu klik **Save**. Skor risiko temuannya langsung dihitung ulang.

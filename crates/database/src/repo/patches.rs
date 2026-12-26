@@ -809,6 +809,45 @@ pub async fn retryable_hosts(pool: &PgPool, job_id: Uuid) -> DbResult<Vec<Uuid>>
 
 // ---------------------------------------------------------------- targets
 
+/// What a patch job did on one host.
+#[derive(Debug, Clone, FromRow)]
+pub struct HostRun {
+    pub job_id: Uuid,
+    pub name: String,
+    pub status: String,
+    pub plan_changes: Option<i32>,
+    pub started_at: Option<OffsetDateTime>,
+    pub finished_at: Option<OffsetDateTime>,
+    pub reboot_required: Option<bool>,
+    pub error: Option<String>,
+    /// Status of the reboot that the platform did after the job; `None` without one.
+    pub reboot: Option<String>,
+    /// When the host collected it.
+    pub reboot_at: Option<OffsetDateTime>,
+}
+
+/// Jobs that began to change this host since then, the newest first.
+pub async fn runs_on_host(
+    pool: &PgPool,
+    agent_id: Uuid,
+    since: OffsetDateTime,
+    limit: i64,
+) -> DbResult<Vec<HostRun>> {
+    Ok(sqlx::query_as(
+        "SELECT t.job_id, j.name, t.status, t.plan_changes, t.started_at, t.finished_at, t.reboot_required, t.error, \
+           r.status AS reboot, r.delivered_at AS reboot_at \
+         FROM patch_job_targets t JOIN patch_jobs j ON j.id = t.job_id \
+         LEFT JOIN agent_jobs r ON r.agent_id = t.agent_id AND r.id::text = t.verification->>'reboot_job' \
+         WHERE t.agent_id = $1 AND COALESCE(t.started_at, t.dispatched_at) >= $2 \
+         ORDER BY COALESCE(t.started_at, t.dispatched_at) DESC, t.id DESC LIMIT $3",
+    )
+    .bind(agent_id)
+    .bind(since)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
+}
+
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
 pub struct PatchTarget {
     pub id: i64,

@@ -5,10 +5,13 @@
 use std::collections::BTreeSet;
 
 use invoker_ai::redact;
-use invoker_ai::tools::{self, Call, Problem};
+use invoker_ai::tools::{self, Call, DEFAULT_DAYS, Problem};
 use invoker_database::PageRequest;
 use invoker_database::repo::ai::{AiEvidence, AiStep, Run};
-use invoker_database::repo::{agents, alerts, checks, metrics, tenants, users, vulns};
+use invoker_database::repo::{
+    agents, alerts, checks, docker, forecast, inventory, metrics, patches, restarts, tenants,
+    users, vulns,
+};
 use invoker_rbac::Permission;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -25,6 +28,9 @@ const MAX_RESULT: usize = 24_000;
 /// Points of a chart that a model gets.
 const MAX_POINTS: usize = 24;
 const DEFAULT_RECORDS: u8 = 10;
+/// Entries of a list inside a record.
+const MAX_LIST: usize = 25;
+const MAX_CHANGES: i64 = 100;
 
 /// What the person may see now.
 struct Rights {
@@ -175,6 +181,10 @@ impl Toolbox<'_> {
         };
         match call {
             Call::FindHosts(c) => {
+                if let Some(id) = c.host_id {
+                    let record = host_record(host(id).await?);
+                    return Ok(one(record));
+                }
                 let is = |p| (c.problem == Some(p)).then_some(true);
                 let f = agents::HostFilter {
                     search: c.search,
@@ -189,23 +199,7 @@ impl Toolbox<'_> {
                 };
                 let secs = self.limits.offline_after_secs;
                 let p = agents::list(self.pool, &f, page(c.limit), secs, hosts).await?;
-                let records = p.items.into_iter().map(|h| {
-                    let path = format!("/hosts/{}", h.id);
-                    let label = format!("Host {}", h.hostname);
-                    let v = json!({
-                        "host_id": h.id, "hostname": h.hostname, "online": h.online,
-                        "last_seen_at": at(h.last_seen_at), "os": h.os_name, "kernel": h.kernel_version,
-                        "environment": h.environment, "criticality": h.criticality,
-                        "ip_addresses": h.ip_addresses, "reboot_required": h.reboot_required,
-                        "updates": known(&h.updates_state, h.update_count),
-                        "security_updates": known(&h.updates_state, h.security_update_count),
-                        "open_vulnerabilities": known(&h.assessment_state, h.vulnerability_count),
-                        "critical_risk": known(&h.assessment_state, h.risk_critical_count),
-                        "overdue": known(&h.assessment_state, h.sla_overdue_count),
-                        "os_support": h.os_support,
-                    });
-                    Record { value: v, label, path, host: Some(h.id) }
-                });
+                let records = p.items.into_iter().map(host_record);
                 Ok(Found {
                     records: records.collect(),
                     total: p.total,
@@ -247,15 +241,12 @@ impl Toolbox<'_> {
                 });
                 let label = format!("Metrics of {}", h.hostname);
                 let path = format!("/hosts/{}?tab=metrics", h.id);
-                Ok(Found {
-                    records: vec![Record {
-                        value: v,
-                        label,
-                        path,
-                        host: Some(h.id),
-                    }],
-                    total: 1,
-                })
+                Ok(one(Record {
+                    value: v,
+                    label,
+                    path,
+                    host: Some(h.id),
+                }))
             }
             Call::ServiceChecks(c) => {
                 if let Some(id) = c.host_id {
@@ -292,7 +283,8 @@ impl Toolbox<'_> {
                     host(id).await?;
                 }
                 let f = alerts::EventFilter {
-                    state: (!c.include_ended).then_some("unresolved"),
+                    id: c.alert_id,
+                    state: (!c.include_ended && c.alert_id.is_none()).then_some("unresolved"),
                     min_severity: c.min_severity.as_deref(),
                     agent_id: c.host_id,
                     ..Default::default()
@@ -305,7 +297,7 @@ impl Toolbox<'_> {
                         None => "/notifications".into(),
                     };
                     let v = json!({
-                        "hostname": a.hostname, "severity": a.severity, "title": a.title,
+                        "alert_id": a.id, "hostname": a.hostname, "severity": a.severity, "title": a.title,
                         "summary": a.summary, "state": a.state, "started_at": at(Some(a.created_at)),
                         "ended_at": at(a.resolved_at),
                     });
@@ -344,6 +336,179 @@ impl Toolbox<'_> {
                     records: records.collect(),
                     total: p.total,
                 })
+            }
+            Call::HostTrend(c) => {
+                let h = host(c.host_id).await?;
+                let m = metrics::compare(self.pool, h.id).await?;
+                let figures: Vec<Value> = m
+                    .figures
+                    .iter()
+                    .map(|f| {
+                        let r = |v: Option<f64>| v.map(|v| if v < 1000.0 { (v * 10.0).round() / 10.0 } else { v.round() });
+                        json!({
+                            "figure": f.name, "last_hour": r(f.now), "usual": r(f.usual),
+                            "usual_low": r(f.usual_low), "usual_high": r(f.usual_high), "compared": f.verdict,
+                        })
+                    })
+                    .collect();
+                let mut all = forecast::of_host(self.pool, h.id).await?;
+                // The first to be full first, so that none of them is cut.
+                all.sort_by_key(|f| (f.full_at.is_none(), f.full_at));
+                let filesystems_total = all.len();
+                let filesystems: Vec<Value> = all
+                    .into_iter()
+                    .take(MAX_LIST)
+                    .map(|f| {
+                        json!({
+                            "mount_point": f.mount_point, "forecast": f.status, "full_at": at(f.full_at),
+                            "full_earliest": at(f.full_earliest), "full_latest": at(f.full_latest),
+                            "history_days": f.history_days.floor(),
+                        })
+                    })
+                    .collect();
+                Ok(one(Record {
+                    value: json!({
+                        "hostname": h.hostname, "last_hour_samples": m.samples, "days_compared": m.days,
+                        "figures": figures, "filesystems": filesystems, "filesystems_total": filesystems_total,
+                    }),
+                    label: format!("{} compared with its usual use", h.hostname),
+                    path: format!("/hosts/{}?tab=metrics", h.id),
+                    host: Some(h.id),
+                }))
+            }
+            Call::HostServices(c) => {
+                let h = host(c.host_id).await?;
+                let s = inventory::list_services(self.pool, h.id).await?;
+                let d = docker::host(self.pool, h.id).await?;
+                // What was not reported is not known, which is not the same as none.
+                let services = s.reported_at.map(|_| &s.services);
+                let failed = services.map(|l| {
+                    list(l.iter().filter(|s| s.state == "failed"), |s| {
+                        json!({ "service": s.name, "description": s.description, "since": at(Some(s.since)) })
+                    })
+                });
+                let old_files = services
+                    .filter(|l| l.iter().any(|s| s.outdated_files.is_some()))
+                    .map(|l| {
+                        let old = l
+                            .iter()
+                            .filter(|s| s.outdated_files.as_ref().is_some_and(|f| !f.is_empty()));
+                        list(old, |s| {
+                            json!({ "service": s.name, "description": s.description, "running_since": at(Some(s.since)) })
+                        })
+                    });
+                // When Docker did not answer, the containers are those of an older report.
+                let containers =
+                    (d.reported_at.is_some() && d.error.is_none()).then_some(&d.containers);
+                let container = |c: &docker::Container| {
+                    json!({
+                        "container": c.name, "image": c.image, "state": c.state,
+                        "health": c.health, "since": at(Some(c.since)),
+                    })
+                };
+                let problems = containers.map(|l| list(l.iter().filter(|c| c.problem), container));
+                let stopped = containers.map(|l| {
+                    let stopped = l
+                        .iter()
+                        .filter(|c| matches!(c.state.as_str(), "exited" | "dead"));
+                    list(stopped, container)
+                });
+                let total = |l: &Option<(Vec<Value>, usize)>| l.as_ref().map(|l| l.1);
+                Ok(one(Record {
+                    value: json!({
+                        "hostname": h.hostname, "services_reported_at": at(s.reported_at),
+                        "services_running": services.map(|l| l.iter().filter(|s| s.state == "running").count()),
+                        "services_failed_total": total(&failed),
+                        "services_failed": failed.map(|l| l.0),
+                        "services_with_old_files_total": total(&old_files),
+                        "services_with_old_files": old_files.map(|l| l.0),
+                        "docker_reported_at": at(d.reported_at), "docker_error": d.error,
+                        "containers_running": containers.map(|l| l.iter().filter(|c| c.state == "running").count()),
+                        "containers_with_problems_total": total(&problems),
+                        "containers_with_problems": problems.map(|l| l.0),
+                        "containers_stopped_total": total(&stopped),
+                        "containers_stopped": stopped.map(|l| l.0),
+                    }),
+                    label: format!("Services of {}", h.hostname),
+                    path: format!("/hosts/{}?tab=services", h.id),
+                    host: Some(h.id),
+                }))
+            }
+            Call::PackageChanges(c) => {
+                let h = host(c.host_id).await?;
+                let since = days_ago(c.days);
+                let (changes, total) =
+                    inventory::changes_since(self.pool, h.id, since, MAX_CHANGES).await?;
+                let newest: Vec<Value> = changes
+                    .chunk_by(|a, b| a.observed_at == b.observed_at)
+                    .map(|g| {
+                        let packages: Vec<String> = g
+                            .iter()
+                            .map(|p| {
+                                let version = match (&p.from_evr, &p.to_evr) {
+                                    (Some(a), Some(b)) => format!("{a} -> {b}"),
+                                    (a, b) => {
+                                        a.as_ref().or(b.as_ref()).cloned().unwrap_or_default()
+                                    }
+                                };
+                                format!("{} {} {version}", p.change, p.name)
+                                    .chars()
+                                    .take(120)
+                                    .collect()
+                            })
+                            .collect();
+                        json!({ "noticed_at": at(Some(g[0].observed_at)), "packages": packages })
+                    })
+                    .collect();
+                Ok(one(Record {
+                    value: json!({
+                        "hostname": h.hostname, "since": at(Some(since)), "changes": total, "newest": newest,
+                    }),
+                    label: format!("Package changes of {}", h.hostname),
+                    path: format!("/hosts/{}?tab=history", h.id),
+                    host: Some(h.id),
+                }))
+            }
+            Call::HostActions(c) => {
+                let h = host(c.host_id).await?;
+                let since = days_ago(c.days);
+                let jobs = patches::runs_on_host(self.pool, h.id, since, MAX_LIST as i64).await?;
+                let jobs: Vec<Value> = jobs
+                    .into_iter()
+                    .map(|j| {
+                        json!({
+                            "name": j.name, "result": j.status, "planned_changes": j.plan_changes,
+                            "started_at": at(j.started_at), "finished_at": at(j.finished_at),
+                            "reboot_required": j.reboot_required, "error": j.error,
+                            "reboot_by_platform": j.reboot, "reboot_started_at": at(j.reboot_at),
+                        })
+                    })
+                    .collect();
+                let f = restarts::RestartFilter {
+                    agent_id: Some(h.id),
+                    ..Default::default()
+                };
+                let r = restarts::list(self.pool, &f, page(Some(MAX_LIST as u8)), hosts).await?;
+                let restarts: Vec<Value> = r
+                    .items
+                    .into_iter()
+                    .filter(|r| r.requested_at >= since)
+                    .map(|r| {
+                        json!({
+                            "services": r.services, "state": r.status, "requested_at": at(Some(r.requested_at)),
+                            "finished_at": at(r.finished_at), "error": r.error,
+                        })
+                    })
+                    .collect();
+                Ok(one(Record {
+                    value: json!({
+                        "hostname": h.hostname, "since": at(Some(since)), "patch_jobs": jobs,
+                        "service_restarts": restarts,
+                    }),
+                    label: format!("Patch jobs and restarts on {}", h.hostname),
+                    path: format!("/hosts/{}", h.id),
+                    host: Some(h.id),
+                }))
             }
         }
     }
@@ -392,6 +557,53 @@ impl Toolbox<'_> {
         });
         (result.to_string(), n)
     }
+}
+
+/// The first entries, and how many there are.
+fn list<'a, T: 'a>(
+    all: impl Iterator<Item = &'a T>,
+    show: impl Fn(&T) -> Value,
+) -> (Vec<Value>, usize) {
+    let mut shown = vec![];
+    let mut total = 0;
+    for x in all {
+        total += 1;
+        if shown.len() < MAX_LIST {
+            shown.push(show(x));
+        }
+    }
+    (shown, total)
+}
+
+fn one(record: Record) -> Found {
+    Found {
+        records: vec![record],
+        total: 1,
+    }
+}
+
+fn host_record(h: agents::Host) -> Record {
+    Record {
+        label: format!("Host {}", h.hostname),
+        path: format!("/hosts/{}", h.id),
+        host: Some(h.id),
+        value: json!({
+            "host_id": h.id, "hostname": h.hostname, "online": h.online,
+            "last_seen_at": at(h.last_seen_at), "os": h.os_name, "kernel": h.kernel_version,
+            "environment": h.environment, "criticality": h.criticality,
+            "ip_addresses": h.ip_addresses, "reboot_required": h.reboot_required,
+            "updates": known(&h.updates_state, h.update_count),
+            "security_updates": known(&h.updates_state, h.security_update_count),
+            "open_vulnerabilities": known(&h.assessment_state, h.vulnerability_count),
+            "critical_risk": known(&h.assessment_state, h.risk_critical_count),
+            "overdue": known(&h.assessment_state, h.sla_overdue_count),
+            "os_support": h.os_support,
+        }),
+    }
+}
+
+fn days_ago(days: Option<u8>) -> OffsetDateTime {
+    OffsetDateTime::now_utc() - time::Duration::days(days.unwrap_or(DEFAULT_DAYS).into())
 }
 
 fn unknown_host() -> Problems {

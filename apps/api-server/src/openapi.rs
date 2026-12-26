@@ -40,7 +40,7 @@ use crate::routes;
         routes::checks::list, routes::checks::create, routes::checks::update, routes::checks::delete,
         routes::checks::results,
         routes::ai::settings, routes::ai::save_settings, routes::ai::usage, routes::ai::list_tools,
-        routes::ai::status, routes::ai::questions, routes::ai::ask, routes::ai::question,
+        routes::ai::status, routes::ai::questions, routes::ai::ask, routes::ai::question, routes::ai::diagnose,
         routes::ai::providers, routes::ai::create_provider, routes::ai::update_provider,
         routes::ai::delete_provider, routes::ai::test_provider,
         routes::vulns::summary, routes::vulns::list, routes::vulns::host_findings, routes::vulns::export_host_findings,

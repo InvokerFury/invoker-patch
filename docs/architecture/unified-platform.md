@@ -128,9 +128,9 @@ Status: **done** (merged with tests), **in review**, **next**, **planned**.
 | 3 | 1 | Tenants: a default tenant for existing data, tenant on users, hosts, tokens, integrations and audit; row level security as second line | A test walks every route as another tenant and finds nothing | done |
 | 4 | 1 | Policy and approval engine; the three existing approvals move onto it | Old API answers unchanged; no action runs without a decision on record ([ADR-0011](adr/0011-decisions.md)) | done |
 | 5 | 2 | Service checks: port, HTTP, certificate expiry, process; processes with the highest use | A stopped service raises an alert ([service checks](../operations/service-checks.md)) | done |
-| 6 | 1 | AI gateway: providers, limits, cost, failover; tool registry; redaction | Works with none, one or a failing provider; tests with hostile log text ([ADR-0012](adr/0012-ai-gateway.md), [AI](../operations/ai.md)) | in review |
-| 7 | 2 | Diagnosis that cites metrics, services, changes and alerts | Every statement links to a record; without evidence it says so | next |
-| 8 | 2 | Runbooks and remediation through signed typed jobs | Approved action runs, is verified and audited; high risk always needs a person | planned |
+| 6 | 1 | AI gateway: providers, limits, cost, failover; tool registry; redaction | Works with none, one or a failing provider; tests with hostile log text ([ADR-0012](adr/0012-ai-gateway.md), [AI](../operations/ai.md)) | done |
+| 7 | 2 | Diagnosis that cites metrics, services, changes and alerts | Every fact links to a record; without evidence it says so ([AI](../operations/ai.md#diagnosis)) | in review |
+| 8 | 2 | Runbooks and remediation through signed typed jobs | Approved action runs, is verified and audited; high risk always needs a person. Reading the log of a service as a typed, approved job belongs here, because a diagnosis has no logs until then | next |
 | 9 | 3 | Event pipeline: ingestion, common schema, deduplication, search, retention; Wazuh, syslog, webhook first | Events of a real Wazuh are found by search | planned |
 | 10 | 3 | Detection rules, correlation, alerts, incidents with timeline and tasks | An alert becomes an assigned incident | planned |
 | 11 | 3 | Indicators: AbuseIPDB, OTX, MISP, VirusTotal, TAXII; AI investigation | Matches show source and age; findings cite events | planned |

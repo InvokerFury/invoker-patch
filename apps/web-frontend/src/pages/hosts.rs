@@ -539,6 +539,7 @@ fn HostHeader(h: Host, reload: RwSignal<u32>, tab: RwSignal<String>) -> impl Int
     let active = h.status != "revoked";
     let can_revoke = active && session.can("agents.enroll");
     let can_plan = active && session.can("patches.plan");
+    let can_ask = active && session.can("ai.use");
     let can_assess = active && session.can("hosts.write");
     let post = move |action: &'static str, done: &'static str| {
         spawn_local(async move {
@@ -574,6 +575,8 @@ fn HostHeader(h: Host, reload: RwSignal<u32>, tab: RwSignal<String>) -> impl Int
             </div>
             <div class="page-actions">
                 <button type="button" class="ghost" on:click=move |_| reload.update(|n| *n += 1)><Icon name="refresh" class="icon sm"/>"Refresh"</button>
+                {can_ask.then(|| view! { <a class="button ghost" href=format!("/ai?host={}", id.get_value())>
+                    <Icon name="sparkle" class="icon sm"/>"Diagnose"</a> })}
                 {can_plan.then(|| view! { <a class="button primary" href=format!("/patching?new=security&hosts={}", id.get_value())>
                     <Icon name="wrench" class="icon sm"/>"Plan patch job"</a> })}
                 {(can_revoke || can_assess).then(|| view! {

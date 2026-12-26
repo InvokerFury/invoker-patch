@@ -217,6 +217,7 @@ pub fn api_v1() -> Router<AppState> {
         .route("/ai/status", get(ai::status))
         .route("/ai/questions", get(ai::questions).post(ai::ask))
         .route("/ai/questions/{id}", get(ai::question))
+        .route("/ai/diagnoses", post(ai::diagnose))
         .route(
             "/ai/providers",
             get(ai::providers).post(ai::create_provider),

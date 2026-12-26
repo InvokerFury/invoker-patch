@@ -165,6 +165,14 @@ Then open **AIOps > Ask AI**, write a question and click **Ask**. The answer com
 
 The question and what is looked up for it, such as host names and addresses, are sent to the provider. Known forms of passwords, tokens, email addresses and card numbers are removed first. More: [AI](../operations/ai.md).
 
+### Diagnose a host
+
+![A diagnosis with facts, possible causes and steps](../images/guide/diagnosis.png)
+
+When a host has a problem, click **Diagnose** on its page, or open an alert under **Notifications** and click **Diagnose** there. Write what you noticed if you like, then click **Diagnose** again.
+
+The result has four parts: what the records show, possible causes, what is not known, and what you can do. Causes are assumptions of the AI, so check the records behind them before you act. The AI has no logs of the host and changes nothing. More: [AI](../operations/ai.md#diagnosis).
+
 ### Criticality, environment and groups
 
 Open the *Vulnerabilities* tab of a host. Under **Host context** set the business criticality, whether the host is reachable from the internet, its environment (for example `production`) and its groups, then **Save**. Findings get a new risk score at once.

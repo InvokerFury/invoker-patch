@@ -603,10 +603,14 @@ impl Provider {
                     if !text.trim().is_empty() {
                         parts.push(json!({ "text": text }));
                     }
-                    parts.extend(calls.iter().map(|c| {
+                    parts.extend(calls.iter().enumerate().map(|(i, c)| {
                         let mut f = json!({ "name": c.name, "args": c.input });
                         gemini_id(&mut f, &c.id);
-                        json!({ "functionCall": f })
+                        let mut part = json!({ "functionCall": f });
+                        if i == 0 {
+                            part["thoughtSignature"] = json!(GEMINI_UNSIGNED);
+                        }
+                        part
                     }));
                     json!({ "role": "model", "parts": parts })
                 }),
@@ -702,6 +706,10 @@ fn anthropic_id(id: &str) -> String {
         })
         .collect()
 }
+
+/// Newer Gemini models refuse a turn whose first call has no signature. This
+/// is the documented value for calls that another model made.
+const GEMINI_UNSIGNED: &str = "skip_thought_signature_validator";
 
 fn gemini_id(f: &mut Value, id: &str) {
     if !id.starts_with(LOCAL_ID) {
@@ -1113,6 +1121,7 @@ mod tests {
             }
             assert!(!sent[2].contains("\"sig\""), "{kind:?}: {}", sent[2]);
             assert!(sent[2].contains("c1"), "{kind:?}: {}", sent[2]);
+            assert_eq!(sent[2].contains(GEMINI_UNSIGNED), kind == Kind::Gemini);
             let header = match kind {
                 Kind::Anthropic => "x-api-key",
                 Kind::Gemini => "x-goog-api-key",
