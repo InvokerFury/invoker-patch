@@ -143,6 +143,16 @@ pub async fn delete(conn: &mut PgConnection, id: Uuid) -> DbResult<Vec<String>> 
             "the policy \"{name}\" covers this group; change or delete it first"
         )));
     }
+    let used: Option<String> =
+        sqlx::query_scalar("SELECT name FROM service_checks WHERE group_id = $1 LIMIT 1")
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if let Some(name) = used {
+        return Err(DbError::Conflict(format!(
+            "the service check \"{name}\" runs on this group; change or delete it first"
+        )));
+    }
     let disabled: Vec<Option<String>> = sqlx::query_scalar(
         "UPDATE alert_rules SET group_ids = array_remove(group_ids, $1), \
            enabled = CASE WHEN group_ids = ARRAY[$1]::uuid[] THEN FALSE ELSE enabled END, \

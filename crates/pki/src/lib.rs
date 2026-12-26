@@ -332,6 +332,13 @@ pub fn not_after(cert_pem: &str) -> Result<OffsetDateTime> {
     Ok(validity(cert_pem)?.1)
 }
 
+/// `notAfter` of a DER certificate, as a server presents it.
+pub fn not_after_der(der: &[u8]) -> Result<OffsetDateTime> {
+    let (_, cert) = x509_parser::parse_x509_certificate(der)
+        .map_err(|_| PkiError::BadClientCert("unparseable"))?;
+    Ok(cert.validity().not_after.to_datetime())
+}
+
 /// `(notBefore, notAfter)` of a PEM certificate.
 pub fn validity(cert_pem: &str) -> Result<(OffsetDateTime, OffsetDateTime)> {
     let (_, pem) = x509_parser::pem::parse_x509_pem(cert_pem.as_bytes())

@@ -17,6 +17,7 @@ pub mod enroll;
 pub mod facts;
 pub mod health;
 pub mod jobs;
+pub mod monitor;
 pub mod release;
 pub mod replay;
 pub mod services;

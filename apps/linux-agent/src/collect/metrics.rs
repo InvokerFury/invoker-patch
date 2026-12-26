@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use invoker_agent_protocol::telemetry::{
     CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MAX_CORES, MAX_DEVICES, MAX_SAMPLES,
-    MemoryUsage, MetricSample, Pressure, TcpUsage,
+    MemoryUsage, MetricSample, Pressure, ProcessUse, TcpUsage,
 };
 
 use super::system;
@@ -268,6 +268,87 @@ fn is_shown_interface(name: &str) -> bool {
     name != "lo" && !name.starts_with("veth")
 }
 
+/// A process at one reading.
+#[derive(Clone, Debug, PartialEq)]
+struct Process {
+    name: String,
+    /// Processor time since it started, and when that was, in clock ticks.
+    ticks: u64,
+    started: u64,
+    memory_bytes: u64,
+}
+
+/// A line of `/proc/PID/stat`. The name is in brackets and can hold any
+/// character, brackets too.
+fn parse_process(stat: &str, page: u64) -> Option<Process> {
+    let (head, rest) = stat.rsplit_once(')')?;
+    let (_, name) = head.split_once('(')?;
+    // Counted from the state, the third field of the line.
+    let f: Vec<&str> = rest.split_whitespace().collect();
+    let n = |i: usize| f.get(i)?.parse::<u64>().ok();
+    Some(Process {
+        name: name.chars().filter(|c| !c.is_control()).collect(),
+        ticks: n(11)? + n(12)?,
+        started: n(19)?,
+        memory_bytes: n(21)?.saturating_mul(page),
+    })
+}
+
+fn processes() -> HashMap<u32, Process> {
+    let page = rustix::param::page_size() as u64;
+    fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let pid = e.file_name().to_str()?.parse().ok()?;
+            // Names need not be UTF-8.
+            let stat = fs::read(e.path().join("stat")).ok()?;
+            Some((pid, parse_process(&String::from_utf8_lossy(&stat), page)?))
+        })
+        .collect()
+}
+
+/// Processes shown for each of processor and memory.
+const TOP: usize = 8;
+
+/// The processes with the highest use of the processor, then those with the
+/// most memory. `total`: processor time of the period in clock ticks.
+fn top_processes(
+    now: &HashMap<u32, Process>,
+    prev: &HashMap<u32, Process>,
+    total: f64,
+) -> Vec<ProcessUse> {
+    let mut all: Vec<ProcessUse> = now
+        .iter()
+        .map(|(pid, p)| {
+            // The number of a process that ended can be given to a new one.
+            let before = prev.get(pid).filter(|b| b.started == p.started);
+            let ticks = p.ticks.saturating_sub(before.map_or(0, |b| b.ticks));
+            ProcessUse {
+                pid: *pid,
+                name: p.name.clone(),
+                cpu: percent(ticks as f64, total),
+                memory_bytes: p.memory_bytes,
+            }
+        })
+        .collect();
+    all.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(a.pid.cmp(&b.pid)));
+    let mut out: Vec<ProcessUse> = all
+        .iter()
+        .take(TOP)
+        .filter(|p| p.cpu > 0.0)
+        .cloned()
+        .collect();
+    all.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes).then(a.pid.cmp(&b.pid)));
+    for p in all.into_iter().take(TOP).filter(|p| p.memory_bytes > 0) {
+        if !out.iter().any(|o| o.pid == p.pid) {
+            out.push(p);
+        }
+    }
+    out
+}
+
 struct Reading {
     at: Instant,
     cpu: CpuTicks,
@@ -276,6 +357,7 @@ struct Reading {
     interfaces: HashMap<String, NetCounters>,
     tcp: Option<(u32, u64, u64)>,
     oom_kills: Option<u64>,
+    processes: HashMap<u32, Process>,
 }
 
 impl Reading {
@@ -295,6 +377,7 @@ impl Reading {
             tcp: parse_tcp(&read("/proc/net/snmp")),
             // Kernels before 4.13 do not count them.
             oom_kills: counter(&read("/proc/vmstat"), "oom_kill"),
+            processes: processes(),
         })
     }
 }
@@ -393,6 +476,7 @@ fn sample(now: &Reading, prev: &Reading, at: i64) -> Option<MetricSample> {
                 (sent > 0).then(|| percent(again.saturating_sub(a) as f64, sent as f64))
             }),
         }),
+        processes: top_processes(&now.processes, &prev.processes, cpu.total()),
     })
 }
 
@@ -427,6 +511,10 @@ impl Recorder {
         if let Some(s) = self.prev.as_ref().and_then(|p| sample(&now, p, at)) {
             if self.waiting.len() == MAX_SAMPLES {
                 self.waiting.pop_front();
+            }
+            // Only the newest sample is kept in detail.
+            if let Some(older) = self.waiting.back_mut() {
+                older.processes.clear();
             }
             self.waiting.push_back(s);
         }
@@ -486,6 +574,7 @@ mod tests {
             interfaces: HashMap::new(),
             tcp: None,
             oom_kills: None,
+            processes: HashMap::new(),
         };
         let a = read(
             0,
@@ -513,6 +602,40 @@ mod tests {
         // No request: no latency. Counters reset: no rate below zero.
         assert_eq!(disk_rates(&b, &b, 10.0)[0].latency_ms, None);
         assert_eq!(disk_rates(&a, &b, 10.0)[0].read_bytes, 0);
+    }
+
+    #[test]
+    fn processes_are_ranked_by_what_they_used_in_the_period() {
+        let stat = |name: &str, user: u64, started: u64, pages: u64| {
+            format!(
+                "7 ({name}) S 1 7 7 0 -1 4 9 9 9 9 {user} 0 0 0 20 0 1 0 {started} 99 {pages} 1 1\n"
+            )
+        };
+        let p = |s: &str| parse_process(s, 4096).expect("process");
+        assert_eq!(
+            p(&stat("a) (b", 30, 5, 2)),
+            Process {
+                name: "a) (b".into(),
+                ticks: 30,
+                started: 5,
+                memory_bytes: 8192
+            }
+        );
+        assert!(parse_process("7 (x", 1).is_none());
+        assert!(parse_process("7 (x) S 1", 1).is_none());
+        let prev = HashMap::from([
+            (1, p(&stat("old", 1000, 5, 1))),
+            (2, p(&stat("gone", 900, 6, 1))),
+        ]);
+        let now = HashMap::from([
+            (1, p(&stat("old", 1010, 5, 1))),
+            // A new process with the number of one that ended.
+            (2, p(&stat("new", 50, 80, 1))),
+            (3, p(&stat("big", 0, 7, 500))),
+        ]);
+        let top = top_processes(&now, &prev, 100.0);
+        let seen: Vec<_> = top.iter().map(|t| (t.name.as_str(), t.cpu)).collect();
+        assert_eq!(seen, [("new", 50.0), ("old", 10.0), ("big", 0.0)]);
     }
 
     fn start() -> Instant {
@@ -568,6 +691,7 @@ mod tests {
         let s = r.waiting().pop().expect("a sample");
         assert_eq!(s.validate(), Ok(()));
         assert!(s.memory.total_bytes > 0 && !s.cpu.cores.is_empty());
+        assert!(!s.processes.is_empty(), "this test runs in one");
         for at in 0..200 {
             r.waiting.push_back(MetricSample { at, ..s.clone() });
             if r.waiting.len() > MAX_SAMPLES {

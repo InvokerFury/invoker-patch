@@ -4,6 +4,7 @@ pub mod aiops;
 pub mod approvals;
 pub mod audit;
 pub mod benchmarks;
+pub mod checks;
 pub mod compliance;
 pub mod customers;
 pub mod dashboard;

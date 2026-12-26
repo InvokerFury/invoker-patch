@@ -5,9 +5,16 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
-installation. One record of approvals, with policies. Four database migrations.
+installation. One record of approvals, with policies. Service checks. Five database migrations.
 
 ### Added
+- Service checks: a systemd service, process, TCP port, web page or TLS certificate that must
+  work on all hosts, a host group or an environment. Hosts check themselves with every heartbeat;
+  `host.check_failed` is raised after two failures in a row, so a service that was stopped now
+  raises an alert too. New page *Service checks*. Needs agent 0.7. See
+  `docs/operations/service-checks.md`.
+- The *Metrics* tab of a host lists the processes that use the most CPU and memory, by name
+  only, never with their arguments.
 - Approvals: one page for everything that waits for a person, a record of every decision that
   cannot be changed, and policies. A policy can forbid restarts or patch jobs (a freeze) or
   approve service restarts outside production, within a daily limit and after a second person

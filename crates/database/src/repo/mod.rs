@@ -5,6 +5,7 @@ pub mod api_tokens;
 pub mod benchmarks;
 pub mod branding;
 pub mod channels;
+pub mod checks;
 pub mod compliance;
 pub mod cves;
 pub mod decisions;

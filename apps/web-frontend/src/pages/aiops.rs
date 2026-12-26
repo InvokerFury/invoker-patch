@@ -542,7 +542,21 @@ fn now_details(s: MetricSample, forecasts: Option<Vec<FilesystemForecast>>) -> i
         })
         .collect::<Vec<_>>();
     let many = cores.len() > 16;
+    let total_memory = s.memory.total_bytes.max(1) as f64;
     view! {
+        <h2 class="section-title">"Processes with the highest use"</h2>
+        <DataTable label="Processes with the highest use">
+            <thead><tr><th scope="col">"Process"</th><th scope="col" class="num">"CPU"</th><th scope="col" class="num">"Memory"</th>
+                <th scope="col" class="num hide-sm">"PID"</th></tr></thead>
+            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.processes)), 4, "This agent does not report processes yet.", move |p| view! {
+                <tr>
+                    <td><code>{p.name.clone()}</code></td>
+                    <td class="num">{format!("{:.1}%", p.cpu)}</td>
+                    <td class="num">{bytes(p.memory_bytes)}<div class="muted small">{format!("{:.0}%", p.memory_bytes as f64 * 100.0 / total_memory)}</div></td>
+                    <td class="num hide-sm">{p.pid}</td>
+                </tr>
+            })}</tbody>
+        </DataTable>
         <h2 class="section-title">"Filesystems"</h2>
         <DataTable label="Filesystems">
             <thead><tr><th scope="col">"Mounted on"</th><th scope="col">"Used"</th><th scope="col" class="num">"Available"</th>

@@ -54,6 +54,10 @@ pub const KINDS: &[(&str, &str)] = &[
     ),
     ("host.service_failed", "A systemd service on a host failed"),
     (
+        "host.check_failed",
+        "A service check on a host failed twice in a row",
+    ),
+    (
         "host.services_outdated",
         "Services on a host still use files that an update replaced and need a restart",
     ),

@@ -255,6 +255,7 @@ pub fn heartbeat() -> Heartbeat {
         load_average: [0.1, 0.2, 0.3],
         health: AgentHealth::default(),
         running_job: None,
+        checks: None,
     }
 }
 

@@ -84,7 +84,7 @@ Lakukan sekali, dengan urutan ini.
 |---|---|
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
-| AIOps | Infrastructure |
+| AIOps | Infrastructure, Service checks |
 | Security | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
 | System | Notifications, Enroll Hosts, Agent Updates, Integrations, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
@@ -119,11 +119,11 @@ Klik nama host untuk membukanya.
 |---|---|
 | Overview | Sistem, akhir masa dukungan, kondisi agent, service yang perlu di-restart |
 | Updates | Update yang tersedia; *Security only* hanya menampilkan update keamanan |
-| Metrics | Pemakaian CPU, memori, disk dan jaringan saat ini dan dari waktu ke waktu |
+| Metrics | Pemakaian CPU, memori, disk dan jaringan saat ini dan dari waktu ke waktu, serta proses dengan pemakaian tertinggi |
 | Vulnerabilities | Temuan terbuka di host ini, serta kepentingan, environment dan grupnya |
 | Packages, Package history | Paket yang terpasang, serta apa yang berubah dan kapan |
 | Repositories | Asal paketnya |
-| Services | Service yang berjalan, gagal, atau masih memakai file lama |
+| Services | Hasil service check; service yang berjalan, gagal, atau masih memakai file lama |
 | Docker | Container dan image, hanya baca |
 | CIS benchmark | Hasil scan terakhir |
 | System | Hardware, disk dan jaringan |
@@ -140,6 +140,18 @@ Klik nama host untuk membukanya.
 **Filesystems that will be full** menampilkan filesystem yang diperkirakan penuh dalam 90 hari, beserta rentang tanggal kemungkinannya. Host perlu riwayat 8 hari penuh lebih dulu. Alert muncul saat CPU atau memori bertahan di 90 % selama 15 menit, saat filesystem mencapai 90 %, dan saat filesystem diperkirakan penuh dalam 7 hari. Administrator dapat mengubah batas ini; lihat [host metrics](../operations/host-metrics.md).
 
 *Not reporting* berarti host memakai agent yang lebih lama dari 0.7. *No recent data* berarti host mati atau agent-nya tidak bisa terhubung. Status ini belum mengirim alert. Selengkapnya: [Host metrics](../operations/host-metrics.md).
+
+### Service check
+
+![Service check dan hasilnya](../images/guide/service-checks.png)
+
+Service check menentukan apa yang harus berfungsi, dan mengirim alert kalau tidak. Tanpa check, hanya service yang crash yang mengirim alert, bukan service yang dihentikan.
+
+1. Buka **AIOps > Service checks > Add check**.
+2. Isi nama dan pilih yang diperiksa: service, proses, port, halaman web atau sertifikat TLS.
+3. Pilih grup host atau environment, atau kosongkan keduanya untuk semua host. Klik **Save**.
+
+Host mengambil check itu dalam satu sampai dua menit. Alert muncul setelah dua kali gagal berturut-turut dan selesai sendiri. *Agent too old* berarti host perlu agent 0.7. Selengkapnya: [Service checks](../operations/service-checks.md).
 
 ### Kepentingan, environment dan grup
 
@@ -384,6 +396,7 @@ Buka **Alert rules > New rule**. Rule yang baik untuk memulai:
 |---|---|---|
 | Risiko mendesak | Vulnerability: KEV, Vulnerability: critical | Critical |
 | Tugas penyetuju | Patch: approval needed, Exception: approval needed, Service restart: approval needed | Info |
+| Service yang berhenti | Host: check failed, Host: service failed | Low |
 | Masalah saat patch | Patch: failed, Patch: health failed, Patch: schedule missed | Medium |
 
 Pilihan yang dikosongkan berarti semuanya. *Also send recoveries* memberi tahu kalau masalah sudah selesai. *Escalate* memberi tahu channel lain kalau tidak ada yang menanggapi.

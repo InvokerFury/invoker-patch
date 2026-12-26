@@ -182,6 +182,9 @@ pub struct Heartbeat {
     /// Job the agent is executing right now, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running_job: Option<uuid::Uuid>,
+    /// Agents before 0.7 leave it out: they run no checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<crate::monitor::CheckReport>,
 }
 
 impl Heartbeat {
@@ -193,7 +196,7 @@ impl Heartbeat {
         if self.load_average.iter().any(|l| !l.is_finite() || *l < 0.0) {
             return Err(invalid("load_average", "must be finite and non-negative"));
         }
-        Ok(())
+        self.checks.as_ref().map_or(Ok(()), |c| c.validate())
     }
 }
 
@@ -207,6 +210,9 @@ pub struct HeartbeatResponse {
     /// Signed jobs are waiting at [`crate::paths::JOBS_NEXT`].
     #[serde(default)]
     pub jobs_pending: bool,
+    /// Checks to run from now on, when the agent has other ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<crate::monitor::CheckPlan>,
 }
 
 /// Vendor advisory referenced by an available update.
@@ -546,6 +552,7 @@ mod tests {
             load_average: [f32::NAN, 0.0, 0.0],
             health: AgentHealth::default(),
             running_job: None,
+            checks: None,
         };
         assert!(hb.validate().is_err());
     }

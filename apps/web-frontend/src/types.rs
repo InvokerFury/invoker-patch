@@ -1880,6 +1880,17 @@ pub struct MetricSample {
     pub filesystems: Vec<FilesystemUsage>,
     pub interfaces: Vec<InterfaceRate>,
     pub tcp: Option<TcpUsage>,
+    /// Missing from agents that do not report them.
+    #[serde(default)]
+    pub processes: Vec<ProcessUse>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ProcessUse {
+    pub pid: u32,
+    pub name: String,
+    pub cpu: f64,
+    pub memory_bytes: u64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1943,4 +1954,92 @@ pub struct InterfaceRate {
 pub struct TcpUsage {
     pub established: u32,
     pub retransmitted: Option<f64>,
+}
+
+/// What a service check looks at, as the API and the agent write it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Probe {
+    Service {
+        name: String,
+    },
+    Port {
+        port: u16,
+    },
+    Process {
+        name: String,
+    },
+    Http {
+        port: u16,
+        #[serde(default)]
+        tls: bool,
+        host: Option<String>,
+        path: String,
+        status: Option<u16>,
+    },
+    Certificate {
+        port: u16,
+        host: Option<String>,
+        days: u16,
+    },
+}
+
+impl Probe {
+    pub fn label(&self) -> String {
+        match self {
+            Probe::Service { name } => format!("Service {name} runs"),
+            Probe::Port { port } => format!("Port {port} answers"),
+            Probe::Process { name } => format!("Process {name} runs"),
+            Probe::Http {
+                port,
+                tls,
+                host,
+                path,
+                status,
+            } => {
+                let scheme = if *tls { "https" } else { "http" };
+                let host = host.as_deref().unwrap_or("localhost");
+                let want = status.map_or("200 to 399".to_owned(), |s| s.to_string());
+                format!("{scheme}://{host}:{port}{path} answers {want}")
+            }
+            Probe::Certificate { port, host, days } => {
+                let host = host
+                    .as_deref()
+                    .map(|h| format!(" for {h}"))
+                    .unwrap_or_default();
+                format!("Certificate on port {port}{host} lasts more than {days} days")
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ServiceCheck {
+    pub id: String,
+    pub name: String,
+    pub probe: Probe,
+    pub severity: String,
+    pub group_id: Option<String>,
+    pub group_name: Option<String>,
+    pub environment: Option<String>,
+    pub enabled: bool,
+    pub hosts: i64,
+    pub ok: i64,
+    pub failing: i64,
+}
+
+/// One check on one host.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostCheck {
+    pub agent_id: String,
+    pub hostname: String,
+    pub environment: Option<String>,
+    pub name: String,
+    pub probe: Probe,
+    pub severity: String,
+    pub state: String,
+    pub detail: Option<String>,
+    pub since: Option<String>,
+    pub expires_at: Option<String>,
+    pub checked_at: Option<String>,
 }

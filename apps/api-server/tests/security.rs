@@ -622,8 +622,8 @@ async fn split_fleet(h: &Harness, pool: &PgPool) -> (String, Hidden) {
         let id: uuid::Uuid = sqlx::query_scalar(
             "INSERT INTO agents (machine_id, hostname, agent_version, package_manager, environment, \
                last_seen_at, last_inventory_at, updates_state, update_count, security_update_count, \
-               assessment_state, vulnerability_count, reboot_required, services_reported_at) \
-             VALUES (md5($1), $1, '0.4.0', 'dnf', $2, now(), now(), 'ok', 1, 1, 'ok', 1, true, now()) \
+               assessment_state, vulnerability_count, reboot_required, services_reported_at, runs_checks, checks_at) \
+             VALUES (md5($1), $1, '0.4.0', 'dnf', $2, now(), now(), 'ok', 1, 1, 'ok', 1, true, now(), true, now()) \
              RETURNING id",
         )
         .bind(host)
@@ -649,6 +649,7 @@ async fn split_fleet(h: &Harness, pool: &PgPool) -> (String, Hidden) {
             "INSERT INTO host_metrics_latest (agent_id, sampled_at, sample, cpu, memory, disk, disk_mount) VALUES ($1, now(), '{\"at\": 0, \"period_secs\": 60, \"cpu\": {\"used\": 1, \"user\": 1, \"system\": 0, \"iowait\": 0, \"steal\": 0, \"cores\": [1]}, \"load_average\": [0, 0, 0], \"memory\": {\"total_bytes\": 1, \"available_bytes\": 1, \"swap_total_bytes\": 0, \"swap_used_bytes\": 0}, \"disks\": [], \"filesystems\": [], \"interfaces\": []}', 1, 1, 1, '/' || $2)",
             "INSERT INTO host_metrics_hourly (agent_id, hour, samples, cpu_sum, cpu_max, iowait_sum, steal_sum, load1_sum, memory_sum, memory_max, disk_read_sum, disk_write_sum, net_rx_sum, net_tx_sum) SELECT $1, date_trunc('hour', now()), 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0 WHERE $2 <> ''",
             "INSERT INTO host_filesystem_forecast (agent_id, mount_point, status, used_bytes, available_bytes, history_days, full_earliest, full_at) VALUES ($1, '/' || $2, 'filling', 1, 1, 9, now(), now())",
+            "WITH c AS (INSERT INTO service_checks (name, probe, severity, environment, updater_name) VALUES ($2, '{\"kind\": \"port\", \"port\": 1}', 'high', $2, 'x') RETURNING id) INSERT INTO service_check_results (agent_id, check_id, ok, detail) SELECT $1, id, false, $2 FROM c",
             "INSERT INTO alert_events (agent_id, kind, severity, dedup_key, title, summary) VALUES ($1, 'host.reboot_required', 'low', $2, $2, $2)",
             "INSERT INTO audit_logs (actor_type, action, outcome, target_type, target_id) SELECT 'system', 'x.y', 'success', 'agent', $2 WHERE $1::uuid IS NOT NULL",
         ] {
@@ -848,6 +849,7 @@ async fn limited_users_see_only_their_hosts(pool: PgPool) {
         ("/api/v1/aiops/overview", "ok"),
         ("/api/v1/aiops/hosts", "total"),
         ("/api/v1/aiops/forecasts", "total"),
+        ("/api/v1/aiops/checks/results", "total"),
         ("/api/v1/patch-jobs", "total"),
         ("/api/v1/patch-jobs/summary", "total"),
     ] {
@@ -856,6 +858,9 @@ async fn limited_users_see_only_their_hosts(pool: PgPool) {
     assert_eq!(get("/api/v1/cves/CVE-2024-7777/hosts").await["total"], 0);
     assert_eq!(get("/api/v1/compliance/history").await[0]["hosts"], 1);
     assert_eq!(get("/api/v1/aiops/metrics").await[0]["hosts"], 1);
+    let checks = get("/api/v1/aiops/checks").await;
+    assert_eq!(checks.as_array().map(Vec::len), Some(1), "{checks}");
+    assert_eq!(checks[0]["failing"], 1);
     for kind in ["vulnerabilities", "compliance", "patches", "inventory"] {
         let uri = format!("/api/v1/reports/{kind}");
         let (s, _, body) = raw(&h, "GET", &uri, Some(&cookie), None, None).await;
