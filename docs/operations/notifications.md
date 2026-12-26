@@ -187,6 +187,7 @@ send_timeout_secs = 30
 | `exception.ended` | An accepted CVE counts again: expired, now exploited (critical), or its host or group is gone | medium, critical | Fact |
 | `service_restart.approval_needed` | Someone asks to [restart services](service-restarts.md) | info | Fact |
 | `service_restart.failed` | A requested restart failed, or the host did not answer | high | Fact |
+| `audit.forwarding_failed` | The [audit log](audit-forwarding.md) has not reached the syslog server for 5 minutes | high | Fact |
 | `report.failed` | A scheduled report could not be sent | high | Fact |
 | `patch.health_failed` | A host failed its [health checks](health-checks.md) after patching, or did not come back from the reboot | high | Fact |
 | `patch.verification_failed` | A host's packages do not match its approved plan after patching | high | Problem |

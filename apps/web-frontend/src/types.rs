@@ -1512,6 +1512,38 @@ pub struct RecentChange {
     pub change: CveChange,
 }
 
+/// Where the audit log is sent.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct ForwardTo {
+    pub enabled: bool,
+    pub host: String,
+    pub port: i32,
+    pub transport: String,
+    pub format: String,
+    pub framing: String,
+    pub ca_pem: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ForwardStatus {
+    pub last_sent_at: Option<String>,
+    pub failing_since: Option<String>,
+    pub last_error: Option<String>,
+    pub waiting: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Forwarding {
+    pub destination: Option<ForwardTo>,
+    pub status: Option<ForwardStatus>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ForwardTest {
+    pub sent: bool,
+    pub error: Option<String>,
+}
+
 /// The proxy of the server and the worker.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct ProxySetting {

@@ -192,7 +192,7 @@ agent refuses to apply a transaction that differs from the approved plan.
 | Install | [Tutorial](docs/deployment/install.md) ([Indonesia](docs/deployment/install.id.md)) · [Deployment reference](docs/deployment/README.md) · [Agent](docs/deployment/agent.md) · [Releases and verification](docs/deployment/releases.md) |
 | Vulnerabilities | [CVE intelligence](docs/operations/cve-intelligence.md) · [Assessment](docs/operations/vulnerability-assessment.md) · [Risk score](docs/operations/risk-scoring.md) · [Accepted CVEs](docs/operations/exceptions.md) |
 | Operate | [CIS benchmarks](docs/operations/benchmarks.md) · [Docker](docs/operations/docker.md) · [Branding](docs/operations/branding.md) · [Patching](docs/operations/patching.md) · [Health checks](docs/operations/health-checks.md) · [Compliance](docs/operations/compliance.md) · [Notifications](docs/operations/notifications.md) · [Agent updates](docs/operations/agent-updates.md) |
-| Integrate | [Integrations](docs/operations/integrations.md) · [Metrics](docs/operations/metrics.md) · API reference at `/api/v1/openapi.json` |
+| Integrate | [Integrations](docs/operations/integrations.md) · [Audit log to a SIEM](docs/operations/audit-forwarding.md) · [Metrics](docs/operations/metrics.md) · API reference at `/api/v1/openapi.json` |
 | Run at scale | [Capacity](docs/operations/capacity.md) · [Disaster recovery](docs/operations/disaster-recovery.md) · [Retention](docs/operations/retention.md) · [Outbound proxy](docs/operations/proxy.md) |
 | Develop | [Product](docs/PRODUCT.md) · [Development](docs/development/README.md) · [Design system](docs/development/ui-redesign.md) · [Decisions](docs/architecture/adr) · [Host access](docs/security/host-access.md) · [Threat model](docs/security/threat-model.md) |
 

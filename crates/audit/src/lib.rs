@@ -4,6 +4,8 @@
 //! Records are written in the same transaction as the change they describe
 //! where possible, so a committed change always has its audit row.
 
+pub mod forward;
+
 use std::net::IpAddr;
 
 use invoker_database::{DbResult, Page, PageRequest};

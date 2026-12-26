@@ -12,6 +12,7 @@
 
 pub mod alerting;
 pub mod assess;
+pub mod audit_forward;
 pub mod benchmarks;
 pub mod compliance;
 pub mod exceptions;
