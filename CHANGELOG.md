@@ -4,6 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
+Accepted CVEs, service restarts, health checks after patching, an outbound proxy, the audit
+log in your SIEM and tickets in Jira or ServiceNow. Six database migrations.
+
 ### Added
 - Accepted CVEs: request to leave a CVE unpatched, with a reason and an end date. A second
   person approves. Accepted findings stay visible but leave the counts, targets and alerts,

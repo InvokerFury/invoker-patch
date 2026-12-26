@@ -9,7 +9,7 @@
 See which servers are exposed, why, and fix them with approved, verified patching.
 
 [![CI](https://github.com/InvokerFury/invoker-patch/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/InvokerFury/invoker-patch/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.5.0-2563eb)
+![Version](https://img.shields.io/badge/version-0.6.0-2563eb)
 ![Rust](https://img.shields.io/badge/Rust-1.97-b7410e?logo=rust&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15%2B-336791?logo=postgresql&logoColor=white)
 ![Agent](https://img.shields.io/badge/agent-x86__64%20Linux-171f2b?logo=linux&logoColor=white)
