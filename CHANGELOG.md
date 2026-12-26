@@ -6,9 +6,17 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
 installation. One record of approvals, with policies. Service checks. Questions to an AI, off by default. Runbooks.
-Eight database migrations.
+The first part of Invoker SOC AI: security events. Nine database migrations.
 
 ### Added
+- Security events: alerts of Wazuh and Suricata, syslog and JSON webhooks are brought into one form,
+  stored once and without known secrets, and can be searched by host, address, user, rule and MITRE
+  ATT&CK technique. New pages *Security events* and *Event sources*, and a tab on each host. A Wazuh
+  integration with an indexer fills them by itself. Syslog is off until a port is set under
+  `[security_events]`, and is for the operator. Events raise no alerts yet. They are kept for
+  `retention.security_events_days` (30). Permissions `security_events.read` for administrators,
+  security analysts and auditors, `security_sources.write` for administrators. See
+  `docs/operations/security-events.md`.
 - Runbooks: fixed steps that a host carries out, such as reading the log of a service, testing a
   configuration, or restarting a service and checking that it runs. Eight come with the platform, own ones
   keep every version. Runs that only read start at once; one that restarts needs a second person or a

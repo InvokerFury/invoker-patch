@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use invoker_database::repo::{metrics as host_metrics, sessions};
+use invoker_database::repo::{metrics as host_metrics, security_events, sessions};
 use invoker_database::scope;
 use invoker_observability::names;
 
@@ -29,6 +29,9 @@ pub fn spawn(state: AppState) {
             }
             if let Err(e) = host_metrics::create_partitions(&state.pool).await {
                 tracing::warn!(error = %e, "creating metric partitions failed");
+            }
+            if let Err(e) = security_events::create_partitions(&state.pool).await {
+                tracing::warn!(error = %e, "creating partitions for security events failed");
             }
             let size = f64::from(state.pool.size());
             let idle = state.pool.num_idle() as f64;

@@ -128,6 +128,8 @@ alerts_days = 180
 compliance_days = 730
 # Resolved Zabbix problems and Wazuh alerts.
 integration_events_days = 90
+# Security events (at least 7).
+security_events_days = 30
 # Every metric sample (at least 2), and their hourly figures.
 metrics_days = 14
 metrics_hourly_days = 180
@@ -160,6 +162,14 @@ dry_run_deadline_minutes = 60
 # Let channels and integrations of customers other than the operator connect
 # to private addresses. See docs/operations/tenants.md.
 private_destinations = false
+
+[security_events]
+# Take syslog on these addresses; empty = off. It is not encrypted: use it in a
+# trusted network only. See docs/operations/security-events.md.
+# syslog_udp_bind = "10.0.0.2:5514"
+# syslog_tcp_bind = "10.0.0.2:5514"
+# Events taken from each source in a minute.
+max_events_per_minute = 6000
 
 [notifications]
 # Dashboard address used for links in Telegram and email messages.

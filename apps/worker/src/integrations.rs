@@ -5,12 +5,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use invoker_database::repo::integrations as repo;
+use invoker_database::repo::{integrations as repo, security_events};
 use invoker_database::scope;
 use invoker_egress::Reach;
 use invoker_integrations::{IntegrationSettings, http::Client};
 use invoker_secrets::SecretBox;
-use sqlx::PgPool;
+use sqlx::{Acquire, PgPool};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -18,6 +18,8 @@ use uuid::Uuid;
 pub const TICK: Duration = Duration::from_secs(15);
 /// A claim older than this is considered abandoned.
 const LEASE_SECS: i64 = 15 * 60;
+/// Security events written in one statement.
+const EVENT_BATCH: usize = 500;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Encryption context binding a credential to its integration (same as the API).
@@ -79,11 +81,54 @@ pub async fn run_one(pool: &PgPool, secrets: &SecretBox, id: Uuid, reach: Reach)
         let snap =
             invoker_integrations::poll(&client, &settings, secret.as_deref(), &stored.cursor)
                 .await?;
+        if !snap.security_events.is_empty() {
+            // The API does this as well, but may be down for longer.
+            if let Err(e) = scope::platform(security_events::create_partitions(pool)).await {
+                tracing::warn!(error = %e, "creating partitions for security events failed");
+            }
+        }
         let mut tx = pool.begin().await?;
         let stats =
             repo::apply_snapshot(&mut tx, id, &snap.hosts, &snap.events, snap.events_complete)
                 .await?;
-        let cursor = snap.cursor.unwrap_or(stored.cursor);
+        // Older ones have no partition, and are of no use to anybody now.
+        let oldest = time::OffsetDateTime::now_utc() - security_events::MAX_AGE;
+        let recent: Vec<_> = snap
+            .security_events
+            .into_iter()
+            .filter(|e| e.occurred_at.is_some_and(|t| t > oldest))
+            .collect();
+        let mut cursor = snap.cursor.unwrap_or_else(|| stored.cursor.clone());
+        if !recent.is_empty() {
+            let source = security_events::integration_source(&mut tx, id).await?;
+            // The state of the hosts counts without the events, too. They are
+            // read again with the next poll.
+            let mut part_of = tx.begin().await?;
+            let mut saved = Ok(());
+            for part in recent.chunks(EVENT_BATCH) {
+                saved = security_events::store(&mut part_of, source, part, 0, None)
+                    .await
+                    .map(|_| ());
+                if saved.is_err() {
+                    break;
+                }
+            }
+            match saved {
+                Ok(()) => part_of.commit().await?,
+                Err(e) => {
+                    part_of.rollback().await?;
+                    tracing::warn!(integration = %id, error = %e, "storing security events failed; reading them again with the next poll");
+                    security_events::count(
+                        &mut tx,
+                        source,
+                        security_events::Stored::default(),
+                        Some("the events could not be stored; they are read again with the next poll"),
+                    )
+                    .await?;
+                    cursor = stored.cursor;
+                }
+            }
+        }
         repo::finish_success(
             &mut tx,
             id,

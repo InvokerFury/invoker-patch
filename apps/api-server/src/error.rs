@@ -127,6 +127,9 @@ impl From<DbError> for ApiError {
             DbError::NotFound => ApiError::NotFound,
             DbError::Conflict(c) => ApiError::Conflict(conflict_message(&c)),
             DbError::Constraint(c) => ApiError::Validation(constraint_message(&c)),
+            DbError::Timeout => ApiError::Validation(
+                "the search took too long: choose a shorter period or add a filter".into(),
+            ),
             other => ApiError::Internal(other.into()),
         }
     }
@@ -155,6 +158,7 @@ fn conflict_message(constraint: &str) -> String {
         "action_policies_name_key" => "a policy with this name already exists".into(),
         "service_checks_name_key" => "a check with this name already exists".into(),
         "ai_providers_name_key" => "a provider with this name already exists".into(),
+        "security_sources_name_key" => "a source with this name already exists".into(),
         "host_groups_name_key" => "a host group with this name already exists".into(),
         // Repository code may raise a conflict with a full sentence.
         c if c.contains(' ') => c.to_owned(),

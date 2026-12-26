@@ -285,6 +285,13 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
         None
     };
 
+    let events_cfg = &state.cfg.security_events;
+    let syslog =
+        invoker_api::syslog::bind(events_cfg.syslog_udp_bind, events_cfg.syslog_tcp_bind).await?;
+    let syslog_task = syslog.map(|l| {
+        tracing::info!(udp = ?events_cfg.syslog_udp_bind, tcp = ?events_cfg.syslog_tcp_bind, "syslog listener started");
+        tokio::spawn(invoker_api::syslog::serve(l, state.clone(), stop_rx.clone()))
+    });
     let live = tokio::spawn(state.live.clone().run(pool.clone(), stop_rx.clone()));
     let app = invoker_api::router(state);
     let listener = tokio::net::TcpListener::bind(bind)
@@ -307,6 +314,9 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
     api_task.await??;
     if let Some(t) = agent_task {
         t.await??;
+    }
+    if let Some(t) = syslog_task {
+        t.await?;
     }
     pool.close().await;
     tracing::info!("shutdown complete");

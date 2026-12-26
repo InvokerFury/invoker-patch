@@ -25,6 +25,7 @@ pub mod restarts;
 pub mod roles;
 pub mod runbooks;
 pub mod settings;
+pub mod soc;
 pub mod sso;
 pub mod two_factor;
 pub mod users;

@@ -15,6 +15,8 @@ pub enum TokenKind {
     Csrf,
     /// One-time agent enrollment token.
     Enrollment,
+    /// Lets a system send security events of one source.
+    EventSource,
 }
 
 impl TokenKind {
@@ -25,6 +27,7 @@ impl TokenKind {
             TokenKind::ApiToken => "ipt_",
             TokenKind::Csrf => "ipc_",
             TokenKind::Enrollment => "ipe_",
+            TokenKind::EventSource => "ipv_",
         }
     }
 }

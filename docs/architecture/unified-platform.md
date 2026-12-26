@@ -45,7 +45,7 @@ Assessed on 2026-12-26 at `develop` 9a5c7cf (version 0.6.0), before any change.
 | Metrics | Load, memory and disk size were reported but only the last value was kept. No history. |
 | AI (added since, [ADR-0012](adr/0012-ai-gateway.md)) | Nothing: no provider, no tool registry, no safety controls. |
 | Policy and approval (added since, [ADR-0011](adr/0011-decisions.md)) | No shared engine. Three separate approvals with the same rule. |
-| Security events | Wazuh alerts are polled into `integration_events`. No ingestion, normalisation, correlation, search or incidents. |
+| Security events (ingestion and search added since, [ADR-0014](adr/0014-security-event-store.md)) | Wazuh alerts are polled into `integration_events`. No ingestion, normalisation, correlation, search or incidents. |
 | Threat intelligence | CISA KEV and EPSS for CVEs. No indicators (addresses, domains, hashes). |
 | Response | No firewall or Cloudflare connection, no action besides patching, restart and reboot. |
 | Compliance frameworks | No control catalogue, evidence store, risk register or assessments. |
@@ -130,9 +130,9 @@ Status: **done** (merged with tests), **in review**, **next**, **planned**.
 | 5 | 2 | Service checks: port, HTTP, certificate expiry, process; processes with the highest use | A stopped service raises an alert ([service checks](../operations/service-checks.md)) | done |
 | 6 | 1 | AI gateway: providers, limits, cost, failover; tool registry; redaction | Works with none, one or a failing provider; tests with hostile log text ([ADR-0012](adr/0012-ai-gateway.md), [AI](../operations/ai.md)) | done |
 | 7 | 2 | Diagnosis that cites metrics, services, changes and alerts | Every fact links to a record; without evidence it says so ([AI](../operations/ai.md#diagnosis)) | done |
-| 8 | 2 | Runbooks and remediation through signed typed jobs | Approved action runs, is verified and audited; high risk always needs a person; a diagnosis can use the log that a runbook read ([ADR-0013](adr/0013-runbooks.md), [runbooks](../operations/runbooks.md)) | in review |
-| 9 | 3 | Event pipeline: ingestion, common schema, deduplication, search, retention; Wazuh, syslog, webhook first | Events of a real Wazuh are found by search | next |
-| 10 | 3 | Detection rules, correlation, alerts, incidents with timeline and tasks | An alert becomes an assigned incident | planned |
+| 8 | 2 | Runbooks and remediation through signed typed jobs | Approved action runs, is verified and audited; high risk always needs a person; a diagnosis can use the log that a runbook read ([ADR-0013](adr/0013-runbooks.md), [runbooks](../operations/runbooks.md)) | done |
+| 9 | 3 | Event pipeline: ingestion, common schema, deduplication, search, retention; Wazuh, syslog, webhook first | Events of a real Wazuh are found by search ([ADR-0014](adr/0014-security-event-store.md), [security events](../operations/security-events.md)). So far tested with a stand-in for Wazuh only | in review |
+| 10 | 3 | Detection rules, correlation, alerts, incidents with timeline and tasks | An alert becomes an assigned incident | next |
 | 11 | 3 | Indicators: AbuseIPDB, OTX, MISP, VirusTotal, TAXII; AI investigation | Matches show source and age; findings cite events | planned |
 | 12 | 3 | Response: Cloudflare, FortiGate, host; allow-list, expiry, rollback | Tested against a controlled account or device; Cloudflare's own addresses are refused | planned |
 | 13 | 4 | Control catalogues for PCI DSS 4.0.1 and ISO 27001:2022, evidence with hashes, assessments, risk register, reports | Both catalogues can be assessed; expired evidence is flagged | planned |

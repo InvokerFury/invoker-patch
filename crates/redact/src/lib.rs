@@ -1,5 +1,6 @@
-//! Removes secrets and personal data from text that goes to a provider or
-//! comes back from a model.
+//! Removes secrets and personal data from text: before it goes to an AI
+//! provider, when it comes back from a model, and before security events are
+//! stored.
 //!
 //! Patterns find what looks like a secret. They cannot find every one, so
 //! tools also leave out fields that may hold secrets, such as raw log lines.
@@ -37,7 +38,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         (
             "token",
-            r"\b(?:sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abeoprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,}|ip[estc]_[A-Za-z0-9_-]{43})",
+            r"\b(?:sk-[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abeoprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,}|ip[estcv]_[A-Za-z0-9_-]{43})",
         ),
         (
             "secret",
@@ -123,9 +124,28 @@ fn luhn(digits: &str) -> bool {
 /// The text without secrets and invisible characters, and how many secrets
 /// were removed.
 pub fn text(s: &str) -> (String, usize) {
+    clean(s, true, true)
+}
+
+/// The same, but email addresses stay: who logged in is what a security event
+/// is about.
+pub fn secrets(s: &str) -> (String, usize) {
+    clean(s, false, true)
+}
+
+/// For the id of a record that is not kept as text: many long numbers pass
+/// the check of card numbers.
+pub fn secrets_in_id(s: &str) -> String {
+    clean(s, false, false).0
+}
+
+fn clean(s: &str, addresses: bool, cards: bool) -> (String, usize) {
     let mut n = 0;
     let mut out: String = s.chars().filter(|c| visible(*c)).collect();
     for r in RULES.iter() {
+        if r.label == "email address" && !addresses {
+            continue;
+        }
         let new = r.pattern.replace_all(&out, |c: &Captures<'_>| {
             let keep = c.name("keep").map_or("", |m| m.as_str());
             // `openvpn@client.service` is a unit of systemd.
@@ -152,7 +172,7 @@ pub fn text(s: &str) -> (String, usize) {
         n += 1;
         out = format!("[private key removed]{}", &out[end.end()..]);
     }
-    if let Some(card) = CARD.as_ref() {
+    if let Some(card) = CARD.as_ref().filter(|_| cards) {
         let new = card.replace_all(&out, |c: &Captures<'_>| {
             if luhn(&c[0]) {
                 n += 1;
@@ -178,6 +198,15 @@ fn visible(c: char) -> bool {
 /// The same for every string in a JSON value, and for the whole value of a
 /// field that is named like a secret. Strings are cut at `max` characters.
 pub fn json(v: &mut Value, max: usize) -> usize {
+    json_with(v, max, text)
+}
+
+/// [`json`] that leaves email addresses, like [`secrets`].
+pub fn json_secrets(v: &mut Value, max: usize) -> usize {
+    json_with(v, max, secrets)
+}
+
+fn json_with(v: &mut Value, max: usize, text: fn(&str) -> (String, usize)) -> usize {
     match v {
         Value::String(s) => {
             let (mut clean, n) = text(s);
@@ -188,7 +217,7 @@ pub fn json(v: &mut Value, max: usize) -> usize {
             *s = clean;
             n
         }
-        Value::Array(a) => a.iter_mut().map(|v| json(v, max)).sum(),
+        Value::Array(a) => a.iter_mut().map(|v| json_with(v, max, text)).sum(),
         Value::Object(o) => {
             // A name can hold what a value can.
             if o.keys().any(|k| text(k).0 != *k) {
@@ -203,10 +232,17 @@ pub fn json(v: &mut Value, max: usize) -> usize {
                         *v = Value::String("[secret removed]".into());
                         1
                     } else {
-                        json(v, max)
+                        json_with(v, max, text)
                     }
                 })
                 .sum()
+        }
+        Value::Number(number) => {
+            let (clean, n) = text(&number.to_string());
+            if n > 0 {
+                *v = Value::String(clean);
+            }
+            n
         }
         _ => 0,
     }
@@ -283,6 +319,21 @@ mod tests {
             assert!(!out.contains(secret), "{out}");
             assert!(out.contains(left), "{out}");
         }
+    }
+
+    #[test]
+    fn events_keep_addresses_but_no_secrets() {
+        let (out, n) = secrets("login of ana@example.com with password=hunter2");
+        assert_eq!(
+            (out.as_str(), n),
+            ("login of ana@example.com with password=[secret removed]", 1)
+        );
+        let mut v = json!({"user": "ana@example.com", "token": "x"});
+        assert_eq!(json_secrets(&mut v, 100), 1);
+        assert_eq!(
+            v,
+            json!({"user": "ana@example.com", "token": "[secret removed]"})
+        );
     }
 
     #[test]

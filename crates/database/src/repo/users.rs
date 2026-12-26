@@ -283,6 +283,7 @@ pub const RESTRICTED_PERMISSIONS: &[&str] = &[
     "patches.execute",
     "reboot.authorize",
     "reports.read",
+    "security_events.read",
     "ai.use",
 ];
 

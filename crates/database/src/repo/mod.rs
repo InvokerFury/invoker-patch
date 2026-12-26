@@ -31,6 +31,7 @@ pub mod restarts;
 pub mod roles;
 pub mod rules;
 pub mod runbooks;
+pub mod security_events;
 pub mod sessions;
 pub mod tenants;
 pub mod two_factor;

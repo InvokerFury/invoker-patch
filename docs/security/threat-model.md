@@ -10,6 +10,7 @@ the ability to change packages on every managed server.
 3. Agent ↔ API (mTLS, signed typed jobs).
 4. External intelligence feeds → worker (untrusted data).
 5. Worker → AI provider (receives redacted data; its answers are untrusted).
+6. Security products and devices → API (webhooks with a token, syslog without proof of the sender; event text is untrusted).
 
 ## Threats and controls (implemented)
 
@@ -77,6 +78,11 @@ the ability to change packages on every managed server.
 | A log line makes the AI repair something for an attacker | It can only name an existing runbook; code checks the name and service; a person sends the form under their own permissions, and a restart needs its approval | `no_tool_changes_anything`, `what_runbooks_printed_is_shared_only_when_allowed` |
 | Service checks used to run code, probe the network or read data | Closed set of typed checks on the host's own addresses; only GET, no redirects; of an answer only the status is read and sent; path and host name take no control characters, so they cannot add to the request; `hosts.write`, audited. Whoever has it can make hosts send a GET request to their own ports: a local program that acts on GET without a login is at risk, as it is from every local user | `checks_are_typed_and_stay_on_the_host`, `bad_checks_and_readers_are_refused`, `checks_say_what_is_wrong` |
 | A host reporting results for checks or hosts that are not its own | The host comes from its certificate; results are stored only for the checks assigned to it, under the version it was given; lengths and counts are limited | `a_check_reaches_the_host_and_its_result_comes_back`, `only_hosts_in_scope_get_a_check` |
+| Events sent for a source or customer by somebody else | A webhook needs its token (256 random bits, stored as a hash, shown once, replaceable, dead at once when the source is off, deleted or its customer paused); the token decides the customer, never the body. Syslog only for the operator and from listed addresses | `what_a_webhook_refuses`, `customers_have_their_own_events`, `syslog_over_udp_and_tcp` |
+| Events of one team or customer shown to another | `security_events.read` with the limit to host groups; row level security, also on each partition by its own name | `limited_users_see_only_their_hosts`, `customers_never_reach_each_other`, `customers_have_their_own_events` |
+| Hostile text in an event (markup, control characters, a faked address or time) | Stored as data, control characters removed, lengths limited, shown as text only; an address is taken from its place in the message and not from a user name; an impossible time is replaced and marked | `finish_cuts_and_removes_secrets`, `a_user_name_does_not_replace_the_address`, `broken_messages`, `times_and_pages` |
+| Secrets inside events | Known forms are removed before storing, also fields named like a secret | `finish_cuts_and_removes_secrets`, `json_fields_named_like_a_secret`, `events_keep_addresses_but_no_secrets` |
+| A flood of events, or an expensive search, stops patching and monitoring | Limit for each source and minute, body and batch limits, syslog queue of fixed size, few database connections for writing, four searches at a time of at most 15 seconds, storage by day with a retention. A receiver that fails on a message starts again | `what_a_webhook_refuses`, `searches_take_turns`, `a_receiver_that_fails_starts_again`, `partitions_come_and_go` |
 | Text on a host or in an alert makes the AI act for an attacker (prompt injection) | Whatever the model does, it has only a closed list of tools that read; input is checked before use; the person's present permissions, host groups and customer apply to each use; host text is marked as data; the answer is plain text for that person only, so no link or image carries data away; references are given by code and unknown ones marked | `a_model_that_obeys_an_attacker_reaches_nothing`, `a_model_sees_only_what_the_person_may_see`, `taking_a_permission_away_stops_a_run`, `no_tool_changes_anything`, `refuses_what_is_not_listed`, `references_that_lead_nowhere_are_marked`, `only_records_make_a_fact_and_allow_confidence`, `a_diagnosis_starts_from_the_records_of_the_host`, `a_diagnosis_without_history_or_rights_says_so`, `a_diagnosis_sees_what_is_stopped_old_or_cut`, `a_diagnosis_is_about_a_host_that_the_person_may_see` |
 | Secrets or data reaching an AI provider | Off by default; only a provider that the customer itself entered; known forms of passwords, tokens, keys, email addresses and card numbers are replaced; the page names the provider before one asks | `ai_is_off_until_it_is_turned_on`, `an_answer_names_records_and_is_audited`, `removes_secrets_and_keeps_the_rest` |
 | A stored AI key is read, or sent to another server | Sealed with the master key, never returned or logged; needed again when the kind, address or certificate changes; customers reach public addresses only | `a_key_is_never_shown_and_goes_nowhere_else`, `errors_say_what_to_do_and_hide_the_key`, `a_customer_cannot_use_an_internal_address` |
@@ -110,6 +116,10 @@ the ability to change packages on every managed server.
   as a plain word in an alert, is sent.
 - Text on a host can make an AI answer wrong. It cannot reach data or actions, but a person can be misled. The page says
   that answers can be wrong and links the records.
+- Syslog has no encryption and no proof of the sender: in the same network, UDP messages can be forged. It is off by
+  default and for the operator only.
+- Whoever controls a source can send false events or hide real ones in many. Events are claims, and no action follows
+  from one.
 - Rate limiter state is per process; multiple replicas multiply the limit.
 - Two-factor login is optional unless `auth.require_two_factor` is set.
 - `/metrics` is open unless `server.metrics_token` is set; restrict it at the proxy otherwise.

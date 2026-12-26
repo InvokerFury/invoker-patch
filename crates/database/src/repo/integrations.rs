@@ -169,6 +169,13 @@ pub async fn update(
 }
 
 pub async fn delete(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
+    // Its security events stay; the name is free again.
+    sqlx::query(
+        "UPDATE security_sources SET deleted_at = now(), enabled = FALSE, updated_at = now() WHERE integration_id = $1",
+    )
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
     let n = sqlx::query("DELETE FROM integrations WHERE id = $1")
         .bind(id)
         .execute(conn)

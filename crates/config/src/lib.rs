@@ -539,6 +539,9 @@ pub struct RetentionConfig {
     /// What the steps of runbooks printed, such as log lines. 0 keeps it
     /// forever. The runs themselves are kept.
     pub runbook_output_days: u32,
+    /// Security events. 0 keeps them forever, otherwise at least 7: events
+    /// that arrive late are stored up to 7 days back.
+    pub security_events_days: u32,
     /// Seconds between retention passes.
     pub interval_secs: u32,
 }
@@ -556,6 +559,7 @@ impl Default for RetentionConfig {
             metrics_hourly_days: 180,
             ai_questions_days: 90,
             runbook_output_days: 30,
+            security_events_days: 30,
             interval_secs: 6 * 3600,
         }
     }
@@ -723,6 +727,43 @@ impl fmt::Debug for OpenBaoConfig {
     }
 }
 
+/// An address, or nothing for an empty text.
+fn address<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<SocketAddr>, D::Error> {
+    match Option::<String>::deserialize(d)?.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(s) => s
+            .parse()
+            .map(Some)
+            .map_err(|_| serde::de::Error::custom(format!("`{s}` is not an address with a port"))),
+    }
+}
+
+/// Receiving security events. The webhook needs no setting.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecurityEventsConfig {
+    /// Where the API listens for syslog over UDP, such as `0.0.0.0:5514`. Off
+    /// when not set. Syslog is neither encrypted nor signed: only open it to
+    /// networks that you trust.
+    #[serde(deserialize_with = "address")]
+    pub syslog_udp_bind: Option<SocketAddr>,
+    /// The same over TCP.
+    #[serde(deserialize_with = "address")]
+    pub syslog_tcp_bind: Option<SocketAddr>,
+    /// Events that one source may send, for each API process.
+    pub max_events_per_minute: u32,
+}
+
+impl Default for SecurityEventsConfig {
+    fn default() -> Self {
+        Self {
+            syslog_udp_bind: None,
+            syslog_tcp_bind: None,
+            max_events_per_minute: 6000,
+        }
+    }
+}
+
 /// Customers other than the operator of the installation.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -803,6 +844,7 @@ pub struct AppConfig {
     pub secrets: SecretsConfig,
     pub notifications: NotificationConfig,
     pub customers: CustomerConfig,
+    pub security_events: SecurityEventsConfig,
 }
 
 impl AppConfig {
@@ -844,6 +886,12 @@ impl AppConfig {
         }
         if !matches!(self.agent.metrics_interval_secs, 0 | 15..=3600) {
             return invalid("agent.metrics_interval_secs must be 0 or between 15 and 3600");
+        }
+        if (1..7).contains(&self.retention.security_events_days) {
+            return invalid("retention.security_events_days must be 0 or at least 7");
+        }
+        if self.security_events.max_events_per_minute == 0 {
+            return invalid("security_events.max_events_per_minute must be at least 1");
         }
         if self.retention.metrics_days == 1 {
             return invalid("retention.metrics_days must be 0 or at least 2");
@@ -1109,6 +1157,27 @@ impl AppConfig {
 mod tests {
     use super::*;
     use figment::Jail;
+
+    #[test]
+    fn an_empty_syslog_address_is_off() {
+        Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.set_env("INVOKER_DATABASE__URL", "postgres://env/db");
+            jail.create_file(
+                "c.toml",
+                "[security_events]\nsyslog_udp_bind = \"\"\nsyslog_tcp_bind = \"10.0.0.2:5514\"",
+            )?;
+            let cfg = AppConfig::load(Some(Path::new("c.toml"))).expect("load");
+            assert_eq!(cfg.security_events.syslog_udp_bind, None);
+            assert_eq!(
+                cfg.security_events.syslog_tcp_bind,
+                "10.0.0.2:5514".parse().ok()
+            );
+            jail.set_env("INVOKER_SECURITY_EVENTS__SYSLOG_TCP_BIND", "5514");
+            assert!(AppConfig::load(Some(Path::new("c.toml"))).is_err());
+            Ok(())
+        });
+    }
 
     #[test]
     fn env_overrides_file_and_defaults() {

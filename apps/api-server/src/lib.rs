@@ -13,6 +13,7 @@ pub mod rate_limit;
 pub mod release_cli;
 pub mod routes;
 pub mod state;
+pub mod syslog;
 
 pub use routes::router;
 pub use state::AppState;
