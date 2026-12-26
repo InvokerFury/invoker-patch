@@ -5,7 +5,7 @@ Enrolls two hosts through install-agent.sh, patches both with a second
 person's approval, then updates the agents and lets a broken agent release
 roll back. Only for throwaway machines.
 """
-import json, pathlib, re, subprocess, sys, threading, time
+import atexit, json, pathlib, re, subprocess, sys, threading, time
 import urllib.error
 
 from common import BASE, NAME, WORK, Api, run, step, wait
@@ -64,6 +64,27 @@ for name, expected in ((UBUNTU, {"nginx", "invoker-api", "invoker-agent"}), ("ro
     print(f"    {name}: {len(running)} running services, failed: {[s['name'] for s in listed if s['state'] == 'failed']}")
     assert expected <= running, running
 assert host("rocky-host")["security_update_count"] > 0
+
+step("rocky-host reaches the server and its repositories through a proxy")
+PROXY_LOG = WORK / "proxy.log"
+gateway = run(["docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"])
+proxy = subprocess.Popen([sys.executable, ROOT / "tests/install/proxy.py", gateway, "3128", PROXY_LOG, "agent:p@ss/1"])
+atexit.register(proxy.kill)
+AGENT_TOML = "/etc/invoker-agent/agent.toml"
+through = f"http://agent:p%40ss%2F1@{gateway}:3128"
+run(["docker", "exec", "-e", f"INVOKER_AGENT_PROXY={through}", "-e", f"INVOKER_PACKAGE_PROXY={through}", "rocky-host",
+     "/opt/invoker/deploy/scripts/install-agent.sh", "--upgrade", "--binary", "/opt/invoker/invoker-agent",
+     "--no-proxy", "localhost,internal.example"])
+assert run([*ROCKY, "stat", "-c", "%a", AGENT_TOML]) == "600"
+
+
+def proxied():
+    return set(PROXY_LOG.read_text().split("\n")) - {""} if PROXY_LOG.exists() else set()
+
+
+wait("the agent uses it", lambda: (f"CONNECT {NAME}:8443" in proxied(), sorted(proxied())), 60)
+seen_at = host("rocky-host")["last_seen_at"]
+wait("the host still reports", lambda: ((t := host("rocky-host")["last_seen_at"]) > seen_at, t), 150)
 
 step("install-agent.sh --upgrade replaces program and units, and keeps the identity")
 for cmd, src in [([], ROOT), (ROCKY, "/opt/invoker")]:
@@ -156,6 +177,9 @@ old = set(run([*ROCKY, "rpm", "-qa"]).splitlines())
 patch("rocky-host", rocky_id, {"kind": "security"})
 new = set(run([*ROCKY, "rpm", "-qa"]).splitlines())
 print(f"    {len(new - old)} new builds installed")
+mirrors = {l for l in proxied() if NAME not in l}
+print(f"    through the proxy: {sorted(mirrors)}")
+assert mirrors, "dnf did not use the proxy"
 assert new - old
 h = wait("no security update left on rocky-host", lambda: ((x := host("rocky-host"))["security_update_count"] == 0, x), 120)
 

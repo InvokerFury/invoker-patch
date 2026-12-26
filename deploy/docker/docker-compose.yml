@@ -46,6 +46,10 @@ services:
       INVOKER_SECRETS__MASTER_KEY: ${INVOKER_SECRETS_MASTER_KEY:-}
       INVOKER_SECRETS__PREVIOUS_KEYS: ${INVOKER_SECRETS_PREVIOUS_KEYS:-[]}
       INVOKER_NOTIFICATIONS__PUBLIC_URL: ${INVOKER_PUBLIC_URL:-}
+      # Used without a proxy in Settings.
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-}
     ports:
       - "${INVOKER_HTTP_BIND:-127.0.0.1:8080}:8080"
       # mTLS agent channel: expose directly (TCP), never through a TLS-terminating proxy.
@@ -79,7 +83,10 @@ services:
       # Optional internal mirrors for restricted networks:
       # INVOKER_INTEL__KEV__URL: https://mirror.example/kev.json
       # INVOKER_INTEL__EPSS__URL: https://mirror.example/epss_scores-current.csv.gz
+      # Used without a proxy in Settings.
       HTTPS_PROXY: ${HTTPS_PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-}
     volumes:
       - secrets:/var/lib/invoker/secrets
       # Vendor advisory archives (Ubuntu's is about 1 GB) are unpacked from a

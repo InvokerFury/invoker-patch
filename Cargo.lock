@@ -1771,6 +1771,7 @@ dependencies = [
  "hex",
  "if-addrs",
  "invoker-agent-protocol",
+ "invoker-egress",
  "invoker-package-inventory",
  "invoker-pki",
  "quick-xml",
@@ -1828,6 +1829,7 @@ dependencies = [
  "invoker-config",
  "invoker-cve-intelligence",
  "invoker-database",
+ "invoker-egress",
  "invoker-integrations",
  "invoker-notification",
  "invoker-observability",
@@ -1906,6 +1908,7 @@ version = "0.5.0"
 dependencies = [
  "bzip2",
  "flate2",
+ "invoker-egress",
  "invoker-package-inventory",
  "quick-xml",
  "reqwest",
@@ -1926,6 +1929,7 @@ version = "0.5.0"
 dependencies = [
  "invoker-agent-protocol",
  "invoker-config",
+ "invoker-egress",
  "invoker-integrations",
  "invoker-package-inventory",
  "invoker-patch-engine",
@@ -1943,10 +1947,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "invoker-egress"
+version = "0.5.0"
+dependencies = [
+ "ipnet",
+ "reqwest",
+ "rustls",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "invoker-integrations"
 version = "0.5.0"
 dependencies = [
  "axum",
+ "invoker-egress",
  "reqwest",
  "rustls",
  "serde",
@@ -1986,6 +2002,7 @@ dependencies = [
  "axum",
  "hex",
  "hmac",
+ "invoker-egress",
  "lettre",
  "reqwest",
  "rustls",

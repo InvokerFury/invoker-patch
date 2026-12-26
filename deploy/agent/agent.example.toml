@@ -7,6 +7,18 @@ state_dir = "/var/lib/invoker-agent"
 # Upper bound for one package query (rpm -qa, dpkg-query), in seconds.
 command_timeout_secs = 300
 
+# Proxy to the Invoker Patch server, if this host cannot reach it directly.
+# proxy = "http://proxy.example.com:3128"
+
+# Proxy for dnf, yum and apt-get when the agent runs them. A proxy in
+# dnf.conf or in apt's configuration wins.
+# package_proxy = "http://proxy.example.com:3128"
+
+# Reached without either proxy: names (with everything below them) and
+# addresses. Networks such as 10.0.0.0/8 count for the server connection only:
+# dnf and apt may ignore them.
+# no_proxy = ["localhost", "mirror.example.com"]
+
 # Self-update. Public Ed25519 keys (base64) allowed to sign agent releases,
 # from `invoker-api agent-release keygen`. Leave empty to disable
 # self-update. The server cannot change this list: it can only offer

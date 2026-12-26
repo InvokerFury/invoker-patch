@@ -96,6 +96,8 @@ invoker-agent status
 `--api-ca-file` adds a private CA for the public API certificate. Plain
 `http://` is accepted only for a loopback server (development).
 
+Behind a proxy, add `--proxy` (to the server) and `--package-proxy` (for dnf, yum and apt-get), see [Outbound proxy](../operations/proxy.md#agents).
+
 ## Enrollment and trust
 
 - The agent generates its P-256 key locally. Only a CSR is sent.

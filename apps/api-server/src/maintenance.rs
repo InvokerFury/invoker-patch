@@ -9,6 +9,14 @@ use invoker_observability::names;
 use crate::state::AppState;
 
 pub fn spawn(state: AppState) {
+    let proxied = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(crate::routes::proxy::REFRESH);
+        loop {
+            tick.tick().await;
+            crate::routes::proxy::apply(&proxied).await;
+        }
+    });
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(300));
         loop {

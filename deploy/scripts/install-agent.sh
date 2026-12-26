@@ -14,6 +14,16 @@
 # Enroll a host again, for example after it was revoked: the first command with
 # a new token and --reenroll. The host keeps its history on the server.
 #
+# A host behind a proxy, with either of the first two commands (--upgrade can
+# also change or, with an empty value, remove it):
+#
+#   --proxy http://proxy.example.com:3128          # to the Invoker Patch server
+#   --package-proxy http://proxy.example.com:3128  # for dnf, yum and apt-get
+#   --no-proxy localhost,mirror.example.com        # reached without a proxy
+#
+# With a password in the address, set INVOKER_AGENT_PROXY and
+# INVOKER_PACKAGE_PROXY instead of the options.
+#
 # The token is read from the environment so it does not show up in `ps`
 # or shell history. Nothing is downloaded by this script.
 set -eu
@@ -25,6 +35,10 @@ API_CA=""
 RELEASE_KEYS=""
 UPGRADE=""
 REENROLL=""
+# "keep" leaves agent.toml as it is.
+PROXY="${INVOKER_AGENT_PROXY-keep}"
+PACKAGE_PROXY="${INVOKER_PACKAGE_PROXY-keep}"
+NO_PROXY_LIST="keep"
 while [ $# -gt 0 ]; do
     case "$1" in
         --binary) BINARY="$2"; shift 2 ;;
@@ -33,6 +47,9 @@ while [ $# -gt 0 ]; do
         --api-ca-file) API_CA="$2"; shift 2 ;;
         --upgrade) UPGRADE=yes; shift ;;
         --reenroll) REENROLL=yes; shift ;;
+        --proxy) PROXY="$2"; shift 2 ;;
+        --package-proxy) PACKAGE_PROXY="$2"; shift 2 ;;
+        --no-proxy) NO_PROXY_LIST="$2"; shift 2 ;;
         --release-key) RELEASE_KEYS="$RELEASE_KEYS $2"; shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
@@ -58,22 +75,61 @@ for k in $RELEASE_KEYS; do
     printf '%s' "$k" | grep -Eq '^[A-Za-z0-9+/]{43}=$' || { echo "--release-key must be a base64 Ed25519 public key" >&2; exit 2; }
 done
 
+for p in "$PROXY" "$PACKAGE_PROXY"; do
+    case "$p" in keep|"") continue ;; esac
+    printf '%s' "$p" | grep -Eq '^https?://[A-Za-z0-9._~:@%+-]+/?$' || { echo "a proxy must look like http://proxy.example.com:3128 (encode special characters in a password, for example %40 for @)" >&2; exit 2; }
+done
+case "$NO_PROXY_LIST" in keep) ;; *)
+    printf '%s' "$NO_PROXY_LIST" | grep -Eq '^[][A-Za-z0-9.,:/_*-]*$' || { echo "--no-proxy is a list of names and addresses with commas" >&2; exit 2; } ;;
+esac
+
 SRC_DIR=$(dirname "$0")
-install -m 0755 "$BINARY" /usr/local/bin/invoker-agent
 install -d -m 0755 /etc/invoker-agent
-[ -f /etc/invoker-agent/agent.toml ] || install -m 0644 "$SRC_DIR/../agent/agent.example.toml" /etc/invoker-agent/agent.toml
-install -m 0644 "$SRC_DIR/../systemd/invoker-agent.service" /etc/systemd/system/invoker-agent.service
-install -m 0644 "$SRC_DIR/../systemd/invoker-agent-exec@.service" /etc/systemd/system/invoker-agent-exec@.service
-install -m 0644 "$SRC_DIR/../systemd/invoker-agent-rollback.service" /etc/systemd/system/invoker-agent-rollback.service
+TOML=/etc/invoker-agent/agent.toml
+[ -f "$TOML" ] || install -m 0644 "$SRC_DIR/../agent/agent.example.toml" "$TOML"
+
+# Changes go into a copy, which must be valid before anything is replaced.
+NEW=$(mktemp "$TOML.XXXXXX")
+trap 'rm -f "$NEW"' EXIT
+cat "$TOML" > "$NEW"
+[ -z "$(tail -c1 "$NEW")" ] || echo >> "$NEW"
+
+# set_key NAME VALUE: replace, add or (with an empty value) remove a setting,
+# also a list over several lines.
+set_key() {
+    awk -v key="$1" '
+        skip { if ($0 ~ /\]/) skip = 0; next }
+        $0 ~ "^[ \t]*" key "[ \t]*=" { if ($0 ~ /=[ \t]*\[/ && $0 !~ /\]/) skip = 1; next }
+        { print }' "$NEW" > "$NEW.2"
+    cat "$NEW.2" > "$NEW"
+    rm -f "$NEW.2"
+    [ -z "$2" ] || printf '%s = %s\n' "$1" "$2" >> "$NEW"
+}
+
 if [ -n "$RELEASE_KEYS" ]; then
     list=""
     for k in $RELEASE_KEYS; do list="$list${list:+, }\"$k\""; done
-    if grep -q '^release_keys' /etc/invoker-agent/agent.toml; then
-        sed -i "s|^release_keys.*|release_keys = [$list]|" /etc/invoker-agent/agent.toml
-    else
-        printf 'release_keys = [%s]\n' "$list" >> /etc/invoker-agent/agent.toml
-    fi
+    set_key release_keys "[$list]"
 fi
+[ "$PROXY" = keep ] || set_key proxy "${PROXY:+\"$PROXY\"}"
+[ "$PACKAGE_PROXY" = keep ] || set_key package_proxy "${PACKAGE_PROXY:+\"$PACKAGE_PROXY\"}"
+if [ "$NO_PROXY_LIST" != keep ]; then
+    list=$(printf '%s' "$NO_PROXY_LIST" | tr ',' '\n' | sed '/^$/d; s/.*/"&"/' | paste -sd, -)
+    set_key no_proxy "${list:+[$list]}"
+fi
+# Agents before 0.6 have neither the proxy settings nor this check.
+if [ "$PROXY$PACKAGE_PROXY$NO_PROXY_LIST" != keepkeepkeep ]; then
+    "$BINARY" check-config --help >/dev/null 2>&1 || { echo "the proxy options need agent 0.6 or later; nothing was changed" >&2; exit 2; }
+    "$BINARY" --config "$NEW" check-config || { echo "nothing was changed" >&2; exit 2; }
+fi
+# The proxy addresses may hold a password: then only root reads the file.
+if [ "$PROXY$PACKAGE_PROXY" = keepkeep ]; then chmod --reference="$TOML" "$NEW"; else chmod 0600 "$NEW"; fi
+mv -f "$NEW" "$TOML"
+
+install -m 0755 "$BINARY" /usr/local/bin/invoker-agent
+install -m 0644 "$SRC_DIR/../systemd/invoker-agent.service" /etc/systemd/system/invoker-agent.service
+install -m 0644 "$SRC_DIR/../systemd/invoker-agent-exec@.service" /etc/systemd/system/invoker-agent-exec@.service
+install -m 0644 "$SRC_DIR/../systemd/invoker-agent-rollback.service" /etc/systemd/system/invoker-agent-rollback.service
 
 if [ -n "$UPGRADE" ]; then
     systemctl daemon-reload

@@ -41,6 +41,20 @@ impl Output {
     }
 }
 
+static PACKAGE_ENV: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
+
+/// Extra environment (the proxy) for package managers, set once at the start.
+pub fn set_package_env(env: Vec<(&'static str, String)>) {
+    let _ = PACKAGE_ENV.set(env);
+}
+
+fn package_env(program: &str) -> &'static [(&'static str, String)] {
+    match program {
+        "dnf" | "yum" | "apt-get" => PACKAGE_ENV.get().map_or(&[], Vec::as_slice),
+        _ => &[],
+    }
+}
+
 /// Last non-empty line of a command's output, shortened.
 pub fn last_line(s: &str) -> String {
     s.lines()
@@ -151,6 +165,9 @@ pub async fn run_typed(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (k, v) in env {
+        cmd.env(k, v);
+    }
+    for (k, v) in package_env(program) {
         cmd.env(k, v);
     }
     // Killed on timeout only when a timeout is given.

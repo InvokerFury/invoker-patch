@@ -12,6 +12,7 @@ members = [
     "crates/config",
     "crates/cve-intelligence",
     "crates/database",
+    "crates/egress",
     "crates/integrations",
     "crates/observability",
     "crates/package-inventory",
@@ -33,6 +34,7 @@ default-members = [
     "crates/config",
     "crates/cve-intelligence",
     "crates/database",
+    "crates/egress",
     "crates/integrations",
     "crates/observability",
     "crates/package-inventory",
@@ -62,6 +64,7 @@ invoker-reporting = { path = "crates/reporting" }
 invoker-integrations = { path = "crates/integrations" }
 invoker-cve-intelligence = { path = "crates/cve-intelligence" }
 invoker-database = { path = "crates/database" }
+invoker-egress = { path = "crates/egress" }
 invoker-notification = { path = "crates/notification" }
 invoker-observability = { path = "crates/observability" }
 invoker-patch-engine = { path = "crates/patch-engine" }

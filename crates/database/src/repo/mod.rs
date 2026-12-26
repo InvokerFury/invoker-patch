@@ -18,6 +18,7 @@ pub mod inventory;
 pub mod patch_runs;
 pub mod patch_schedules;
 pub mod patches;
+pub mod proxy;
 pub mod report_schedules;
 pub mod reports;
 pub mod restarts;

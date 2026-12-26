@@ -19,6 +19,7 @@ use crate::routes;
         routes::users::list, routes::users::get, routes::users::create, routes::users::update,
         routes::users::set_roles, routes::users::set_host_access, routes::users::reset_password,
         routes::branding::get, routes::branding::set,
+        routes::proxy::get, routes::proxy::set, routes::proxy::test,
         routes::events::stream,
         routes::roles::permissions, routes::roles::list, routes::roles::get, routes::roles::create,
         routes::roles::update, routes::roles::delete,

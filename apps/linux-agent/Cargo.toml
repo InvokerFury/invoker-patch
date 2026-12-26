@@ -12,6 +12,7 @@ name = "invoker-agent"
 path = "src/main.rs"
 
 [dependencies]
+invoker-egress.workspace = true
 invoker-agent-protocol.workspace = true
 invoker-package-inventory.workspace = true
 invoker-pki.workspace = true

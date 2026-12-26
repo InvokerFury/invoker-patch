@@ -13,7 +13,7 @@ use crate::components::{
     Icon, PageHeader, Segmented, ago, badge, error_box, humanize, loading_block, use_toasts,
 };
 use crate::theme;
-use crate::types::{Branding, SlaPolicy, SourcesResponse};
+use crate::types::{Branding, ProxySetting, ProxyTest, SlaPolicy, SourcesResponse};
 
 const AREAS: &[(&str, &str, &str, &str, &str)] = &[
     (
@@ -126,7 +126,7 @@ pub fn SettingsPage() -> impl IntoView {
                 <p class="muted">"Saved in this browser."</p>
                 <Segmented label="Theme" value=choice options=&[("dark", "Dark"), ("light", "Light")]/>
             </section>
-            {session.can("settings.write").then(|| view! { <BrandingCard/> })}
+            {session.can("settings.write").then(|| view! { <ProxyCard/><BrandingCard/> })}
             <section class="card">
                 <div class="card-head"><h2>"Platform"</h2></div>
                 {move || match health.get() {
@@ -198,6 +198,134 @@ fn read_base64(file: &web_sys::File, out: RwSignal<Option<String>>) {
     });
     reader.set_onload(Some(done.unchecked_ref()));
     let _ = reader.read_as_data_url(file);
+}
+
+/// Internal networks, offered for a new setting.
+const PRIVATE: &str = "localhost, 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16";
+
+#[component]
+fn ProxyCard() -> impl IntoView {
+    let reload = RwSignal::new(0u32);
+    let stored = LocalResource::new(move || {
+        reload.track();
+        async { api::get::<ProxySetting>("/proxy").await }
+    });
+    view! {
+        <section class="card">
+            <div class="card-head"><h2>"Outbound proxy"</h2></div>
+            <p class="muted">"For everything the server and the worker fetch or send over HTTP: CVE feeds, chat and webhook notifications, integrations and single sign-on. Email (SMTP) does not use it, and agents have a setting of their own."</p>
+            {move || match stored.get() {
+                None => loading_block(),
+                Some(Err(e)) => error_box(&e),
+                Some(Ok(current)) => view! { <ProxyForm current reload/> }.into_any(),
+            }}
+        </section>
+    }
+}
+
+#[component]
+fn ProxyForm(current: ProxySetting, reload: RwSignal<u32>) -> impl IntoView {
+    let toasts = use_toasts();
+    let is_set = current.url.is_some();
+    let url = RwSignal::new(current.url.clone().unwrap_or_default());
+    let username = RwSignal::new(current.username.clone().unwrap_or_default());
+    let password = RwSignal::new(String::new());
+    let direct = RwSignal::new(if is_set {
+        current.direct.join(", ")
+    } else {
+        PRIVATE.to_owned()
+    });
+    let err = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let tested = RwSignal::new(None::<ProxyTest>);
+    let test = move || {
+        busy.set(true);
+        tested.set(None);
+        spawn_local(async move {
+            match api::send::<ProxyTest, ()>("POST", "/proxy/test", None).await {
+                Ok(t) => tested.set(Some(t)),
+                Err(e) => err.set(Some(e.message)),
+            }
+            busy.set(false);
+        });
+    };
+    let send = move |address: Option<String>| {
+        busy.set(true);
+        err.set(None);
+        let text = |s: RwSignal<String>| Some(s.get_untracked()).filter(|s| !s.trim().is_empty());
+        let list = |s: String| -> Vec<String> {
+            s.split([',', ' ', '\n'])
+                .map(str::trim)
+                .filter(|w| !w.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let removed = address.is_none();
+        let body = serde_json::json!({
+            "url": address,
+            "username": text(username),
+            "password": Some(password.get_untracked()).filter(|p| !p.is_empty()),
+            "direct": list(direct.get_untracked()),
+        });
+        spawn_local(async move {
+            match api::send::<ProxySetting, _>("PUT", "/proxy", Some(&body)).await {
+                Ok(_) => {
+                    toasts.ok(if removed {
+                        "Proxy removed."
+                    } else {
+                        "Proxy saved. The worker uses it within 15 seconds."
+                    });
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => err.set(Some(e.message)),
+            }
+            busy.set(false);
+        });
+    };
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        send(Some(url.get_untracked()).filter(|u| !u.trim().is_empty()));
+    };
+    let state = match (&current.url, &current.environment) {
+        (Some(_), _) => None,
+        (None, Some(e)) => Some(format!(
+            "Now in use: {e}, from HTTPS_PROXY or HTTP_PROXY on the server. A proxy saved here replaces it."
+        )),
+        (None, None) => Some("Not set: connections are direct.".to_owned()),
+    };
+    view! {
+        <form on:submit=save autocomplete="off">
+            <ErrorBanner err=err/>
+            {state.map(|s| view! { <p>{s}</p> })}
+            <label>"Address"
+                <input maxlength="300" placeholder="http://proxy.example.com:3128" prop:value=url on:input=move |e| url.set(event_target_value(&e))/>
+            </label>
+            <label>"User (optional)"
+                <input maxlength="200" autocomplete="off" prop:value=username on:input=move |e| username.set(event_target_value(&e))/>
+            </label>
+            <label>"Password (optional)"
+                <input type="password" maxlength="200" autocomplete="new-password"
+                    placeholder=if current.has_password { "Stored; leave empty to keep it" } else { "" }
+                    prop:value=password on:input=move |e| password.set(event_target_value(&e))/>
+            </label>
+            <label>"Reached without the proxy"
+                <textarea rows="2" prop:value=direct on:input=move |e| direct.set(event_target_value(&e))></textarea>
+            </label>
+            <p class="muted small">"Names include everything below them. Add your internal servers by name, for example zabbix.example.com: names are not looked up to see whether their address is private."</p>
+            {move || tested.get().map(|t| {
+                let way = t.via.map_or_else(|| "directly".to_owned(), |v| format!("through {v}"));
+                view! {
+                    <p role="status">{if t.ok { view! { <span class="badge ok">"Works"</span> } } else { view! { <span class="badge bad">"Failed"</span> } }}
+                        {format!(" {} {way}: {}", t.target, t.detail)}</p>
+                }
+            })}
+            <div class="page-actions">
+                <button type="submit" disabled=busy>"Save"</button>
+                <button type="button" class="ghost" disabled=busy on:click=move |_| test()>"Test the saved setting"</button>
+                {is_set.then(|| view! { <button type="button" class="ghost" disabled=busy on:click=move |_| send(None)>"Remove proxy"</button> })}
+            </div>
+        </form>
+    }
 }
 
 /// Name and logo of the organization. The form appears once the stored

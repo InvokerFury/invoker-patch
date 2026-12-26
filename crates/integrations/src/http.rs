@@ -29,6 +29,7 @@ impl Client {
             .timeout(timeout)
             .connect_timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
+            .proxy(invoker_egress::proxy())
             .tls_backend_rustls();
         if let Some(pem) = ca_pem.map(str::trim).filter(|p| !p.is_empty()) {
             let certs = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
