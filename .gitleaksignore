@@ -1,0 +1,5 @@
+# Two made-up values in a test of crates/ai (the words "user:pass" and "openss" in base64).
+# The scan reads the full history, so changing the test does not clear them. Only exact
+# fingerprints belong here, and only for values that were never real.
+f6706c78e2d972f65437f5fbf3ed53b767f3515f:crates/ai/src/redact.rs:curl-auth-header:235
+f6706c78e2d972f65437f5fbf3ed53b767f3515f:crates/ai/src/redact.rs:private-key:221

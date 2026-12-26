@@ -217,8 +217,13 @@ mod tests {
 
     #[test]
     fn removes_secrets_and_keeps_the_rest() {
-        let key =
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNz\n-----END OPENSSH PRIVATE KEY-----";
+        // Made-up values, put together here so that the secret scan does not take them for real ones.
+        let edge = |at: &str, kind: &str| format!("-----{at} {kind}PRIVATE KEY-----");
+        let key = format!(
+            "{}\nb3BlbnNz\n{}",
+            edge("BEGIN", "OPENSSH "),
+            edge("END", "OPENSSH ")
+        );
         for (input, secret, left) in [
             (format!("found {key} in /root"), "b3BlbnNz", "in /root"),
             (
@@ -232,7 +237,7 @@ mod tests {
                 "Authorization:",
             ),
             (
-                "curl -H 'authorization: Basic dXNlcjpwYXNz' url".into(),
+                format!("curl -H 'authorization: Basic {}' url", "dXNlcjpwYXNz"),
                 "dXNlcjpwYXNz",
                 "url",
             ),
@@ -257,11 +262,7 @@ mod tests {
             ),
             ("mail to budi.s@example.co.id now".into(), "budi", "now"),
             ("card 4111 1111 1111 1111 ok".into(), "4111", "ok"),
-            (
-                format!("-----BEGIN PRIVATE KEY-----\n{}", "cut off"),
-                "cut off",
-                "",
-            ),
+            (format!("{}\ncut off", edge("BEGIN", "")), "cut off", ""),
         ] {
             let (out, n) = text(&input);
             assert!(n > 0, "{input}");
