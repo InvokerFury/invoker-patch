@@ -22,7 +22,7 @@ new threat or control goes into the threat model with the test that proves it.
 - Pull requests go to `develop`. Never push to `main`, never force-push a
   shared branch.
 - Never add a way to run a free-form command on a host.
-- Never copy code or assets from PatchMon (AGPL-3.0).
+- Never copy code or assets from other products.
 
 ## Working here
 
