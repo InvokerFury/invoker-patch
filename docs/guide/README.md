@@ -83,10 +83,10 @@ Do this once, in this order.
 |---|---|
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
-| AIOps | Infrastructure, Service checks |
+| AIOps | Infrastructure, Ask AI, Service checks |
 | Security | Vulnerabilities (with Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
-| System | Notifications, Enroll Hosts, Agent Updates, Integrations, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
+| System | Notifications, Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
 
 - You see only the pages and buttons your role allows.
 - **Ctrl K** searches hosts, packages, CVEs and patch jobs.
@@ -151,6 +151,19 @@ A service check says what must work, and raises an alert when it does not. Witho
 3. Choose a host group or an environment, or leave both empty for all hosts. Click **Save**.
 
 Hosts take the check over within a minute or two. The alert comes after two failures in a row and ends by itself. *Agent too old* means that the host needs agent 0.7. More: [Service checks](../operations/service-checks.md).
+
+### Ask AI
+
+![A question to the AI and its answer](../images/guide/ask-ai.png)
+
+Ask about your hosts in your own language. The AI only reads, and only what you may see. It is off until an administrator turns it on:
+
+1. Open **System > AI Settings > Add provider**. Choose the provider, enter the model and the API key, then **Save** and **Test**.
+2. Click **Turn on and limits**, tick **AI is on** and set the limits for tokens and costs.
+
+Then open **AIOps > Ask AI**, write a question and click **Ask**. The answer comes after some seconds up to a few minutes, with links to the records behind it. Check important answers there: an AI can be wrong.
+
+The question and what is looked up for it, such as host names and addresses, are sent to the provider. Known forms of passwords, tokens, email addresses and card numbers are removed first. More: [AI](../operations/ai.md).
 
 ### Criticality, environment and groups
 

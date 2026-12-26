@@ -5,6 +5,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use crate::state::AppState;
 
 pub mod agent_releases;
+pub mod ai;
 pub mod aiops;
 pub mod alerts;
 pub mod audit;
@@ -210,6 +211,21 @@ pub fn api_v1() -> Router<AppState> {
         .route("/aiops/overview", get(aiops::overview))
         .route("/aiops/hosts", get(aiops::hosts))
         .route("/aiops/metrics", get(aiops::trend))
+        .route("/ai/settings", get(ai::settings).put(ai::save_settings))
+        .route("/ai/usage", get(ai::usage))
+        .route("/ai/tools", get(ai::list_tools))
+        .route("/ai/status", get(ai::status))
+        .route("/ai/questions", get(ai::questions).post(ai::ask))
+        .route("/ai/questions/{id}", get(ai::question))
+        .route(
+            "/ai/providers",
+            get(ai::providers).post(ai::create_provider),
+        )
+        .route(
+            "/ai/providers/{id}",
+            put(ai::update_provider).delete(ai::delete_provider),
+        )
+        .route("/ai/providers/{id}/test", post(ai::test_provider))
         .route("/aiops/checks", get(checks::list).post(checks::create))
         .route("/aiops/checks/results", get(checks::results))
         .route(

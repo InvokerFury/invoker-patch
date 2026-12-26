@@ -17,6 +17,7 @@ path = "src/lib.rs"
 
 [dependencies]
 invoker-agent-protocol.workspace = true
+invoker-ai.workspace = true
 invoker-audit.workspace = true
 invoker-config.workspace = true
 invoker-cve-intelligence.workspace = true
@@ -27,6 +28,7 @@ invoker-notification.workspace = true
 invoker-observability.workspace = true
 invoker-package-inventory.workspace = true
 invoker-patch-engine.workspace = true
+invoker-rbac.workspace = true
 invoker-reporting.workspace = true
 invoker-secrets.workspace = true
 invoker-vulnerability-engine.workspace = true

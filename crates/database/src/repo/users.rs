@@ -283,6 +283,7 @@ pub const RESTRICTED_PERMISSIONS: &[&str] = &[
     "patches.execute",
     "reboot.authorize",
     "reports.read",
+    "ai.use",
 ];
 
 /// Union of permission codes from all roles of an active user, without

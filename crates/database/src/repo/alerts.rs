@@ -670,6 +670,7 @@ pub struct AlertEvent {
 
 #[derive(Debug, Default, Clone)]
 pub struct EventFilter<'a> {
+    /// A state, or `unresolved` for open and acknowledged ones.
     pub state: Option<&'a str>,
     pub min_severity: Option<&'a str>,
     pub kind: Option<&'a str>,
@@ -690,7 +691,7 @@ pub async fn list_events(
 ) -> DbResult<Page<AlertEvent>> {
     let page = page.clamped();
     let filter = format!(
-        "($1::text IS NULL OR e.state = $1) \
+        "($1::text IS NULL OR e.state = $1 OR ($1 = 'unresolved' AND e.state <> 'resolved')) \
          AND ($2::text IS NULL OR {} >= {}) \
          AND ($3::text IS NULL OR e.kind = $3) \
          AND ($4::uuid IS NULL OR e.agent_id = $4) \

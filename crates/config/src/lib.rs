@@ -534,6 +534,8 @@ pub struct RetentionConfig {
     pub metrics_days: u32,
     /// Hourly figures of the same metrics. 0 keeps them forever.
     pub metrics_hourly_days: u32,
+    /// Questions to the AI and their answers. 0 keeps them forever.
+    pub ai_questions_days: u32,
     /// Seconds between retention passes.
     pub interval_secs: u32,
 }
@@ -549,6 +551,7 @@ impl Default for RetentionConfig {
             integration_events_days: 90,
             metrics_days: 14,
             metrics_hourly_days: 180,
+            ai_questions_days: 90,
             interval_secs: 6 * 3600,
         }
     }

@@ -79,6 +79,8 @@ permissions! {
     ReportsRead => "reports.read", "View and export reports";
     TenantsWrite => "tenants.write", "Add, rename and pause the customers of the installation";
     IntegrationsWrite => "integrations.write", "Configure external integrations";
+    AiUse => "ai.use", "Ask the AI about what the user may see";
+    AiWrite => "ai.write", "Turn AI on, and manage its providers and limits";
 }
 
 impl fmt::Display for Permission {
@@ -135,6 +137,7 @@ impl BuiltinRole {
                 PoliciesRead,
                 NotificationsRead,
                 ReportsRead,
+                AiUse,
             ],
             BuiltinRole::PatchOperator => &[
                 HostsRead,
@@ -148,6 +151,7 @@ impl BuiltinRole {
                 PatchesExecute,
                 PoliciesRead,
                 NotificationsRead,
+                AiUse,
             ],
             BuiltinRole::Auditor => &[
                 UsersRead,

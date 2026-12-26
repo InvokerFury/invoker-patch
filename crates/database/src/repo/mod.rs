@@ -1,5 +1,6 @@
 pub mod agent_releases;
 pub mod agents;
+pub mod ai;
 pub mod alerts;
 pub mod api_tokens;
 pub mod benchmarks;

@@ -238,6 +238,18 @@ async fn main() -> anyhow::Result<()> {
                 secrets.clone(),
                 stop_rx.clone(),
             ));
+            let assistant = tokio::spawn(invoker_worker::ai::run_loop(
+                invoker_worker::ai::Assistant {
+                    pool: pool.clone(),
+                    secrets: secrets.clone(),
+                    limits: invoker_worker::ai::Limits {
+                        offline_after_secs: cfg.agent.offline_after_secs,
+                        metrics_stale_secs: cfg.agent.metrics_stale_secs(),
+                    },
+                    private_destinations: cfg.customers.private_destinations,
+                },
+                stop_rx.clone(),
+            ));
             let integrations = tokio::spawn(invoker_worker::integrations::run_loop(
                 pool.clone(),
                 secrets,
@@ -272,6 +284,7 @@ async fn main() -> anyhow::Result<()> {
             let _ = snapshots.await;
             let _ = gauges.await;
             let _ = integrations.await;
+            let _ = assistant.await;
             let _ = proxy.await;
             let _ = forwarder.await;
             if let Some(n) = notifier {

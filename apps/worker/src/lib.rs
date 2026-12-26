@@ -10,6 +10,7 @@
 //! daily compliance history ([`compliance`]) and applies data retention to
 //! historical tables.
 
+pub mod ai;
 pub mod alerting;
 pub mod assess;
 pub mod audit_forward;

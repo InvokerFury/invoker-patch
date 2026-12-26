@@ -18,6 +18,7 @@ path = "src/lib.rs"
 [dependencies]
 invoker-egress.workspace = true
 invoker-agent-protocol.workspace = true
+invoker-ai.workspace = true
 invoker-audit.workspace = true
 invoker-auth.workspace = true
 invoker-config.workspace = true
