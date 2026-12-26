@@ -28,7 +28,7 @@ use invoker_agent_protocol::{
 use invoker_audit::{Actor, ActorType, AuditEvent, Outcome};
 use invoker_auth::token::{self, TokenKind};
 use invoker_database::repo::{
-    agents, enrollment_tokens, inventory, metrics as host_metrics, patches,
+    agents, checks, enrollment_tokens, inventory, metrics as host_metrics, patches,
 };
 use invoker_database::scope;
 use invoker_pki::ClientIdentity;
@@ -256,13 +256,19 @@ async fn heartbeat(
         &hb.agent_version,
         hb.reboot_required,
         &health,
+        hb.checks.is_some(),
     )
     .await?;
+    let checks = match &hb.checks {
+        Some(report) => checks::exchange(&state.pool, agent.agent_id, report).await?,
+        None => None,
+    };
     Ok(Json(HeartbeatResponse {
         server_time: OffsetDateTime::now_utc().unix_timestamp(),
         config: agent_config(&state, rt),
         inventory_requested: needs_inventory,
         jobs_pending: patches::has_queued(&state.pool, agent.agent_id).await?,
+        checks,
     }))
 }
 

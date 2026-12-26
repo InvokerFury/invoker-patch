@@ -115,13 +115,16 @@ const NAV: &[(&str, &[NavItem])] = &[
     ),
     (
         "AIOPS",
-        &[item(
-            "/aiops",
-            "activity",
-            "Infrastructure",
-            "metrics.read",
-            &[],
-        )],
+        &[
+            item("/aiops", "activity", "Infrastructure", "metrics.read", &[]),
+            item(
+                "/aiops/checks",
+                "check-circle",
+                "Service checks",
+                "metrics.read",
+                &[],
+            ),
+        ],
     ),
     (
         "SECURITY",
@@ -227,7 +230,12 @@ fn under(path: &str, prefix: &str) -> bool {
 }
 
 fn is_active(i: &NavItem, path: &str) -> bool {
-    under(path, i.href) || i.also.iter().any(|p| under(path, p))
+    // `/aiops/checks` has an entry of its own below `/aiops`.
+    let nested = NAV
+        .iter()
+        .flat_map(|(_, items)| *items)
+        .any(|o| o.href != i.href && i.href != "/" && under(o.href, i.href) && under(path, o.href));
+    !nested && (under(path, i.href) || i.also.iter().any(|p| under(path, p)))
 }
 
 /// Pages below a navigation entry, for breadcrumbs.

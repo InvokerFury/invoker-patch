@@ -52,6 +52,7 @@ who need evidence.
 - Threats, controls and known gaps: [security/threat-model.md](security/threat-model.md)
 - Architecture: [architecture/overview.md](architecture/overview.md) and the
   decisions in [architecture/adr](architecture/adr)
+- Service checks: [operations/service-checks.md](operations/service-checks.md)
 - Approvals and policies: [operations/approvals.md](operations/approvals.md)
 - Several customers in one installation: [operations/tenants.md](operations/tenants.md)
 - Measured speed and limits: [operations/capacity.md](operations/capacity.md)

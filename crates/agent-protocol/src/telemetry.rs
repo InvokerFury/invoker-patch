@@ -13,6 +13,7 @@ use crate::{ValidationError, check_text, invalid};
 pub const MAX_SAMPLES: usize = 120;
 pub const MAX_CORES: usize = 1024;
 pub const MAX_DEVICES: usize = 64;
+pub const MAX_PROCESSES: usize = 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MetricsReport {
@@ -36,6 +37,21 @@ pub struct MetricSample {
     pub interfaces: Vec<InterfaceRate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tcp: Option<TcpUsage>,
+    /// The processes with the highest use, only in the newest sample.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<ProcessUse>,
+}
+
+/// A process. Never its arguments: they can hold passwords.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProcessUse {
+    pub pid: u32,
+    /// As the kernel keeps it, at most 15 bytes.
+    pub name: String,
+    /// Percent of all processor time in the period.
+    pub cpu: f32,
+    /// Resident memory.
+    pub memory_bytes: u64,
 }
 
 /// Percent of all processor time.
@@ -207,6 +223,13 @@ impl MetricSample {
                 &[i.rx_packets, i.tx_packets, i.errors, i.drops],
             )?;
         }
+        if self.processes.len() > MAX_PROCESSES {
+            return Err(invalid("processes", "too many entries"));
+        }
+        for p in &self.processes {
+            check_text("processes.name", &p.name, 64)?;
+            percent("processes.cpu", &[p.cpu])?;
+        }
         if let Some(t) = &self.tcp {
             percent("tcp.retransmitted", &[t.retransmitted.unwrap_or(0.0)])?;
         }
@@ -295,6 +318,13 @@ mod tests {
             |s| {
                 s.disks = vec![DiskRate {
                     queue: f32::NAN,
+                    ..Default::default()
+                }]
+            },
+            |s| s.processes = vec![ProcessUse::default(); MAX_PROCESSES + 1],
+            |s| {
+                s.processes = vec![ProcessUse {
+                    name: "a\nb".into(),
                     ..Default::default()
                 }]
             },

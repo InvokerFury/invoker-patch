@@ -413,3 +413,115 @@ async fn every_assessed_release_has_support_dates(pool: PgPool) {
     .expect("query");
     assert!(missing.is_empty(), "{missing:?}");
 }
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_check_that_fails_twice_raises_one_alert(pool: PgPool) {
+    let a = host(&pool, "web01").await;
+    let check: Uuid = sqlx::query_scalar(
+        "INSERT INTO service_checks (name, probe, severity, updater_name) \
+         VALUES ('Web server', '{\"kind\": \"service\", \"name\": \"nginx\"}', 'critical', 'x') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("check");
+    let found = async |ok: bool, failures: i16| {
+        sqlx::query(
+            "INSERT INTO service_check_results (agent_id, check_id, ok, failures, detail) \
+             VALUES ($1, $2, $3, $4, 'the service is inactive') \
+             ON CONFLICT (agent_id, check_id) DO UPDATE SET ok = $3, failures = $4",
+        )
+        .bind(a)
+        .bind(check)
+        .bind(ok)
+        .bind(failures)
+        .execute(&pool)
+        .await
+        .expect("result");
+    };
+    let run = async || scan(&pool, 0.5, &[]).await.expect("scan");
+    // systemd calls the same service failed: that alert would say it twice.
+    sqlx::query("INSERT INTO host_services (agent_id, name, state) VALUES ($1, 'nginx', 'failed')")
+        .bind(a)
+        .execute(&pool)
+        .await
+        .expect("service");
+
+    found(false, 1).await;
+    assert_eq!(run().await.raised, 0, "once can be a restart");
+    found(false, 2).await;
+    assert_eq!(run().await.raised, 1);
+    assert_eq!(run().await, ScanStats::default(), "told once");
+    let ev = events(&pool, "host.check_failed").await;
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].title, "web01: check Web server failed");
+    assert_eq!(ev[0].severity, "critical");
+    assert!(events(&pool, "host.service_failed").await.is_empty());
+
+    // A change of the check reaches its open alert; a new severity is sent.
+    sqlx::query("UPDATE service_checks SET name = 'Web'")
+        .execute(&pool)
+        .await
+        .expect("name");
+    let s = run().await;
+    assert_eq!((s.updated, s.raised), (1, 0));
+    sqlx::query("UPDATE service_checks SET severity = 'low'")
+        .execute(&pool)
+        .await
+        .expect("severity");
+    assert_eq!(run().await.raised, 1);
+    assert_eq!(run().await, ScanStats::default());
+    let ev = events(&pool, "host.check_failed").await;
+    assert_eq!(
+        (ev[0].state.as_str(), ev[1].severity.as_str()),
+        ("resolved", "low")
+    );
+    assert_eq!(ev[1].title, "web01: check Web failed");
+
+    // Without a result nothing is known: the problem stays.
+    sqlx::query("DELETE FROM service_check_results")
+        .execute(&pool)
+        .await
+        .expect("delete");
+    sqlx::query("DELETE FROM host_services")
+        .execute(&pool)
+        .await
+        .expect("delete");
+    assert_eq!(run().await, ScanStats::default());
+    found(true, 0).await;
+    assert_eq!(run().await.resolved, 1);
+    let ev = events(&pool, "host.check_failed").await;
+    assert_eq!((ev[1].state.as_str(), ev[2].recovery), ("resolved", true));
+
+    // A check that is switched off ends its alert as well.
+    found(false, 2).await;
+    assert_eq!(run().await.raised, 1);
+    sqlx::query("UPDATE service_checks SET enabled = false")
+        .execute(&pool)
+        .await
+        .expect("off");
+    assert_eq!(run().await.resolved, 1);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_new_check_does_not_end_the_alert_of_a_failed_service(pool: PgPool) {
+    let a = host(&pool, "web01").await;
+    sqlx::query("INSERT INTO host_services (agent_id, name, state) VALUES ($1, 'nginx', 'failed')")
+        .bind(a)
+        .execute(&pool)
+        .await
+        .expect("service");
+    assert_eq!(scan(&pool, 0.5, &[]).await.expect("scan").raised, 1);
+    sqlx::query(
+        "WITH c AS (INSERT INTO service_checks (name, probe, severity, updater_name) \
+           VALUES ('Web', '{\"kind\": \"service\", \"name\": \"nginx.service\"}', 'high', 'x') RETURNING id) \
+         INSERT INTO service_check_results (agent_id, check_id, ok, failures) SELECT $1, id, false, 1 FROM c",
+    )
+    .bind(a)
+    .execute(&pool)
+    .await
+    .expect("check");
+    assert_eq!(
+        scan(&pool, 0.5, &[]).await.expect("scan"),
+        ScanStats::default()
+    );
+}

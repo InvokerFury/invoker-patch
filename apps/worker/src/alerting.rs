@@ -21,6 +21,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use invoker_database::repo::alerts::{self, Emitted, NewEvent};
+use invoker_database::repo::checks::{self, ASSIGNED, FailedCheck};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
@@ -110,6 +111,7 @@ pub async fn scan(
     scan_outdated_services(pool, &mut stats).await?;
     scan_end_of_life(pool, &mut stats).await?;
     scan_services(pool, ignored_services, &mut stats).await?;
+    scan_checks(pool, &mut stats).await?;
     scan_containers(pool, &mut stats).await?;
     scan_facts(pool, &mut stats).await?;
     Ok(stats)
@@ -473,6 +475,8 @@ struct FailedService {
     name: String,
     description: String,
     since: String,
+    /// A service check on this host looks at it too.
+    checked: bool,
 }
 
 /// `getty@*` matches `getty@tty1`; without `*` the whole name must match.
@@ -499,12 +503,16 @@ async fn scan_services(
     if !locked {
         return Ok(());
     }
-    let rows: Vec<FailedService> = sqlx::query_as(
+    let rows: Vec<FailedService> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT a.id AS agent_id, a.hostname, s.name, s.description, \
-           to_char(s.since AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS since \
+           to_char(s.since AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS since, \
+           EXISTS (SELECT 1 FROM service_check_results r \
+             JOIN service_checks c ON c.id = r.check_id AND {ASSIGNED} \
+             WHERE r.agent_id = a.id AND c.probe->>'kind' = 'service' \
+               AND regexp_replace(c.probe->>'name', '\\.service$', '') = s.name) AS checked \
          FROM host_services s JOIN agents a ON a.id = s.agent_id AND a.status = 'active' \
-         WHERE s.state = 'failed'",
-    )
+         WHERE s.state = 'failed'"
+    )))
     .fetch_all(&mut *tx)
     .await?;
     let mut now: HashMap<String, FailedService> = rows
@@ -532,7 +540,9 @@ async fn scan_services(
         .await?;
         stats.resolved += 1;
     }
-    for (key, r) in now {
+    // A service with its own check raises that alert instead of two. One that
+    // was open before the check was added stays until the service recovers.
+    for (key, r) in now.into_iter().filter(|(_, r)| !r.checked) {
         let what = if r.description.is_empty() {
             String::new()
         } else {
@@ -562,6 +572,103 @@ async fn scan_services(
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// One problem per host and check that failed twice in a row. It ends when
+/// the check works, or no longer applies to the host. A host that stops
+/// reporting keeps its open problems.
+async fn scan_checks(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()> {
+    const KIND: &str = "host.check_failed";
+    let mut tx = pool.begin().await?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
+        .bind(KIND)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !locked {
+        return Ok(());
+    }
+    let mut now: HashMap<(Uuid, Uuid), FailedCheck> = checks::not_working(&mut tx)
+        .await?
+        .into_iter()
+        .map(|r| ((r.agent_id, r.check_id), r))
+        .collect();
+    for ev in alerts::open_problems(&mut tx, KIND).await? {
+        let check = ev.details.0["check_id"]
+            .as_str()
+            .and_then(|c| c.parse().ok());
+        if let Some(r) = ev
+            .agent_id
+            .zip(check)
+            .and_then(|k: (Uuid, Uuid)| now.remove(&k))
+        {
+            if !r.certain {
+                continue;
+            }
+            let e = failed_check(KIND, &r);
+            if e.severity != ev.severity {
+                // Another severity can concern other rules, so it is sent.
+                if let Emitted::New(id) = alerts::emit(&mut tx, &e).await? {
+                    alerts::supersede(&mut tx, ev.id, id).await?;
+                    stats.raised += 1;
+                }
+            } else if alerts::stored_title(&e.title) != ev.title || e.summary != ev.summary {
+                alerts::refresh(
+                    &mut tx,
+                    ev.id,
+                    &e.severity,
+                    &e.title,
+                    &e.summary,
+                    &e.details,
+                )
+                .await?;
+                stats.updated += 1;
+            }
+            continue;
+        }
+        let host = ev.details.0["hostname"].as_str().unwrap_or("host");
+        let check = ev.details.0["check"].as_str().unwrap_or("check");
+        alerts::resolve(
+            &mut tx,
+            &ev.dedup_key,
+            &NewEvent {
+                kind: KIND.into(),
+                title: format!("{host}: check {check} passes again"),
+                summary: "The check passes, or it no longer runs on this host.".into(),
+                details: serde_json::json!({ "hostname": host, "check": check }),
+                ..NewEvent::default()
+            },
+        )
+        .await?;
+        stats.resolved += 1;
+    }
+    for r in now.into_values().filter(|r| r.certain) {
+        alerts::emit(&mut tx, &failed_check(KIND, &r)).await?;
+        stats.raised += 1;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+fn failed_check(kind: &str, r: &FailedCheck) -> NewEvent {
+    let since = r.since.to_offset(time::UtcOffset::UTC);
+    NewEvent {
+        kind: kind.into(),
+        severity: r.severity.clone(),
+        dedup_key: format!("{kind}:{}:{}:{}", r.agent_id, r.check_id, r.severity),
+        title: format!("{}: check {} failed", r.hostname, r.name),
+        summary: format!(
+            "Found: {}. Failing since {} {:02}:{:02} UTC.",
+            r.detail.as_deref().unwrap_or("no reason given"),
+            since.date(),
+            since.hour(),
+            since.minute()
+        ),
+        details: serde_json::json!({
+            "hostname": r.hostname, "check": r.name, "check_id": r.check_id, "found": r.detail,
+        }),
+        agent_id: Some(r.agent_id),
+        ..NewEvent::default()
+    }
 }
 
 /// One problem per host while any of its services still uses replaced files.

@@ -17,8 +17,9 @@ their hosts.
 | Filesystems | `statvfs` | Percent as `df` shows it: space reserved for root counts as used. Local filesystems only: a network filesystem can hang the agent, and one that is read-only cannot fill up |
 | Network | `/proc/net/dev` | Without loopback and container ends. Totals of a host count physical interfaces, or all when it has none |
 | TCP | `/proc/net/snmp` | Open connections, and the share of segments sent again |
+| Processes | `/proc/<pid>` | The 8 that use the most CPU and the 8 that use the most memory, at most 20 in all, by name. Arguments are never read: they can hold passwords. Only the newest list is kept |
 
-Not measured yet: single processes, SMART, disk temperature, containers.
+Not measured yet: SMART, disk temperature, containers.
 
 What the kernel does not offer is shown as not available, never as 0.
 

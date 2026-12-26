@@ -83,7 +83,7 @@ Do this once, in this order.
 |---|---|
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
-| AIOps | Infrastructure |
+| AIOps | Infrastructure, Service checks |
 | Security | Vulnerabilities (with Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
 | System | Notifications, Enroll Hosts, Agent Updates, Integrations, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
@@ -118,11 +118,11 @@ Click a host name to open it.
 |---|---|
 | Overview | System, support end, agent health, services to restart |
 | Updates | Available updates; *Security only* narrows them |
-| Metrics | CPU, memory, disk and network use now and over time |
+| Metrics | CPU, memory, disk and network use now and over time, and the processes with the highest use |
 | Vulnerabilities | Open findings of this host, and its criticality, environment and groups |
 | Packages, Package history | What is installed, and what changed and when |
 | Repositories | Where its packages come from |
-| Services | Running, failed and outdated services |
+| Services | Results of the service checks; running, failed and outdated services |
 | Docker | Containers and images, read-only |
 | CIS benchmark | Result of the last scan |
 | System | Hardware, disks and network |
@@ -139,6 +139,18 @@ Click a host name to open it.
 **Filesystems that will be full** lists what is expected to run out of space within 90 days, with the dates between which that will probably happen. A host needs 8 full days of history first. An alert is raised when CPU or memory stays at 90 % for 15 minutes, when a filesystem reaches 90 %, and when one is expected to be full within 7 days. The administrator can change these limits; see [host metrics](../operations/host-metrics.md).
 
 *Not reporting* means that the host runs an agent older than 0.7. *No recent data* means that the host is off or its agent cannot connect. These states do not send alerts yet. More: [Host metrics](../operations/host-metrics.md).
+
+### Service checks
+
+![Service checks and their results](../images/guide/service-checks.png)
+
+A service check says what must work, and raises an alert when it does not. Without one, only services that crash raise an alert, not services that were stopped.
+
+1. Open **AIOps > Service checks > Add check**.
+2. Enter a name and choose what to check: a service, a process, a port, a web page or a TLS certificate.
+3. Choose a host group or an environment, or leave both empty for all hosts. Click **Save**.
+
+Hosts take the check over within a minute or two. The alert comes after two failures in a row and ends by itself. *Agent too old* means that the host needs agent 0.7. More: [Service checks](../operations/service-checks.md).
 
 ### Criticality, environment and groups
 
@@ -383,6 +395,7 @@ Open **Alert rules > New rule**. Good rules to start with:
 |---|---|---|
 | Urgent risks | Vulnerability: KEV, Vulnerability: critical | Critical |
 | Work for approvers | Patch: approval needed, Exception: approval needed, Service restart: approval needed | Info |
+| Services that stop | Host: check failed, Host: service failed | Low |
 | Problems when patching | Patch: failed, Patch: health failed, Patch: schedule missed | Medium |
 
 An empty choice means everything. *Also send recoveries* tells you when a problem is over. *Escalate* informs another channel when nobody reacts.

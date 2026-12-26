@@ -126,9 +126,9 @@ Status: **done** (merged with tests), **in review**, **next**, **planned**.
 | 1 | 1, 2 | Host metrics: CPU, memory, disks, network; history; Infrastructure page | An enrolled agent's samples show on the dashboard and can be queried back | done |
 | 2 | 2 | Alerts on resource limits; deterministic forecast of full filesystems, with its uncertainty | A host over its limit raises one alert, which ends by itself; a forecast needs enough history or says so | done |
 | 3 | 1 | Tenants: a default tenant for existing data, tenant on users, hosts, tokens, integrations and audit; row level security as second line | A test walks every route as another tenant and finds nothing | done |
-| 4 | 1 | Policy and approval engine; the three existing approvals move onto it | Old API answers unchanged; no action runs without a decision on record ([ADR-0011](adr/0011-decisions.md)) | in review |
-| 5 | 2 | Service checks: port, HTTP, certificate expiry, process; processes with the highest use | A stopped service raises an alert | next |
-| 6 | 1 | AI gateway: providers, limits, cost, failover; tool registry; redaction | Works with none, one or a failing provider; tests with hostile log text | planned |
+| 4 | 1 | Policy and approval engine; the three existing approvals move onto it | Old API answers unchanged; no action runs without a decision on record ([ADR-0011](adr/0011-decisions.md)) | done |
+| 5 | 2 | Service checks: port, HTTP, certificate expiry, process; processes with the highest use | A stopped service raises an alert ([service checks](../operations/service-checks.md)) | in review |
+| 6 | 1 | AI gateway: providers, limits, cost, failover; tool registry; redaction | Works with none, one or a failing provider; tests with hostile log text | next |
 | 7 | 2 | Diagnosis that cites metrics, services, changes and alerts | Every statement links to a record; without evidence it says so | planned |
 | 8 | 2 | Runbooks and remediation through signed typed jobs | Approved action runs, is verified and audited; high risk always needs a person | planned |
 | 9 | 3 | Event pipeline: ingestion, common schema, deduplication, search, retention; Wazuh, syslog, webhook first | Events of a real Wazuh are found by search | planned |

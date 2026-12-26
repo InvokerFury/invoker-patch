@@ -12,6 +12,7 @@ pub mod audit_forwarding;
 pub mod auth;
 pub mod benchmarks;
 pub mod branding;
+pub mod checks;
 pub mod compliance;
 pub mod events;
 pub mod exceptions;
@@ -209,6 +210,12 @@ pub fn api_v1() -> Router<AppState> {
         .route("/aiops/overview", get(aiops::overview))
         .route("/aiops/hosts", get(aiops::hosts))
         .route("/aiops/metrics", get(aiops::trend))
+        .route("/aiops/checks", get(checks::list).post(checks::create))
+        .route("/aiops/checks/results", get(checks::results))
+        .route(
+            "/aiops/checks/{id}",
+            put(checks::update).delete(checks::delete),
+        )
         .route("/hosts/{id}/revoke", post(hosts::revoke))
         .route(
             "/enrollment-tokens",

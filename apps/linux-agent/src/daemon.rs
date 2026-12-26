@@ -20,6 +20,7 @@ use crate::client::{self, AgentClient, SendError};
 use crate::collect;
 use crate::config::AgentConfigFile;
 use crate::jobs;
+use crate::monitor;
 use crate::state::{State, spool};
 use crate::update;
 
@@ -80,6 +81,9 @@ struct Agent {
     /// `None` while the server does not want metrics.
     next_sample: Option<Instant>,
     metrics: collect::metrics::Recorder,
+    monitor: monitor::Monitor,
+    /// `None` while there are no checks, and once they started.
+    next_checks: Option<Instant>,
     executed: jobs::Executed,
     runner: jobs::Runner,
     /// The job being executed, at most one at a time.
@@ -164,6 +168,8 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         next_renew_check: now,
         next_sample: None,
         metrics: collect::metrics::Recorder::default(),
+        monitor: monitor::Monitor::default(),
+        next_checks: None,
     };
     agent.schedule_metrics();
 
@@ -176,6 +182,7 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
             .min(agent.next_inventory)
             .min(agent.next_renew_check);
         let wake = agent.next_sample.map_or(wake, |t| wake.min(t));
+        let wake = agent.next_checks.map_or(wake, |t| wake.min(t));
         let finished = tokio::select! {
             _ = sleep_until(wake) => None,
             r = async {
@@ -194,6 +201,10 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         // First, so that the slower work below does not shift the samples.
         if agent.next_sample.is_some_and(|t| now >= t) {
             agent.sample_metrics();
+        }
+        if agent.next_checks.is_some_and(|t| now >= t) {
+            agent.next_checks = None;
+            agent.monitor.start().await;
         }
         if now >= agent.next_renew_check {
             agent.renew_if_due().await;
@@ -309,6 +320,7 @@ impl Agent {
             load_average: live.load_average,
             health: self.health.clone(),
             running_job: self.running.as_ref().map(|(id, _)| *id),
+            checks: Some(self.monitor.report().await),
         };
         match self
             .client
@@ -348,6 +360,12 @@ impl Agent {
                     }
                     self.schedule_metrics();
                 }
+                self.monitor.delivered();
+                if let Some(plan) = resp.checks {
+                    tracing::info!(checks = plan.checks.len(), "server changed the checks");
+                    self.monitor.set_plan(plan);
+                    self.monitor.start().await;
+                }
                 self.deliver_metrics().await;
                 if resp.inventory_requested {
                     self.next_inventory = Instant::now();
@@ -368,6 +386,7 @@ impl Agent {
                 }
                 self.report_service_changes().await;
                 self.next_heartbeat = Instant::now() + self.hb_interval();
+                self.next_checks = self.monitor.before(self.next_heartbeat);
             }
             Err(e) => {
                 self.hb_failures += 1;
@@ -379,6 +398,8 @@ impl Agent {
                 self.note_error("heartbeat", &e.to_string());
                 self.check_probation().await;
                 self.next_heartbeat = Instant::now() + delay;
+                // The next one that arrives has to tell how it is then.
+                self.next_checks = self.monitor.before(self.next_heartbeat);
             }
         }
     }

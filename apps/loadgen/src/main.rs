@@ -17,13 +17,14 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use clap::Parser;
+use invoker_agent_protocol::monitor::{CheckPlan, CheckReport, CheckResult};
 use invoker_agent_protocol::telemetry::{
     CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MemoryUsage, MetricSample, MetricsReport,
-    TcpUsage,
+    ProcessUse, TcpUsage,
 };
 use invoker_agent_protocol::{
-    AgentHealth, CpuInfo, EnrollRequest, EnrollResponse, Heartbeat, HostFacts, InventoryReport,
-    OsInfo, PROTOCOL_VERSION, PackageManager, Repository, headers, paths,
+    AgentHealth, CpuInfo, EnrollRequest, EnrollResponse, Heartbeat, HeartbeatResponse, HostFacts,
+    InventoryReport, OsInfo, PROTOCOL_VERSION, PackageManager, Repository, headers, paths,
 };
 use invoker_package_inventory::{Package, PackageFormat};
 use serde::Serialize;
@@ -176,6 +177,7 @@ struct Agent {
     packages: Vec<Package>,
     generation: u64,
     template: Arc<Template>,
+    checks: std::sync::Mutex<CheckPlan>,
 }
 
 #[tokio::main]
@@ -461,6 +463,7 @@ async fn enroll(
         packages: template.packages.clone(),
         generation: 0,
         template,
+        checks: std::sync::Mutex::default(),
     })
 }
 
@@ -482,7 +485,7 @@ fn synthetic_packages(n: usize) -> Vec<Package> {
         .collect()
 }
 
-async fn post(a: &Agent, path: &str, body: Vec<u8>, gzip: bool) -> anyhow::Result<()> {
+async fn post(a: &Agent, path: &str, body: Vec<u8>, gzip: bool) -> anyhow::Result<Vec<u8>> {
     let mut req = a
         .http
         .post(format!("{}{path}", a.endpoint))
@@ -509,9 +512,27 @@ async fn post(a: &Agent, path: &str, body: Vec<u8>, gzip: bool) -> anyhow::Resul
             .collect();
         bail!("{path} HTTP {}: {body}", status.as_u16());
     }
-    // Drain the body so the connection is reused.
-    let _ = resp.bytes().await?;
-    Ok(())
+    // Reading all of it lets the connection be used again.
+    Ok(resp.bytes().await?.to_vec())
+}
+
+/// Every check works, except the first one on each fifth host.
+fn check_report(a: &Agent) -> CheckReport {
+    let plan = a.checks.lock().unwrap_or_else(|e| e.into_inner());
+    let results = plan.checks.iter().enumerate().map(|(i, c)| {
+        let ok = i > 0 || !a.index.is_multiple_of(5);
+        CheckResult {
+            id: c.id,
+            ok,
+            detail: (!ok).then(|| "simulated failure".to_owned()),
+            expires_at: None,
+        }
+    });
+    CheckReport {
+        version: plan.version.clone(),
+        run: time::OffsetDateTime::now_utc().unix_timestamp(),
+        results: (!plan.checks.is_empty()).then(|| results.collect()),
+    }
 }
 
 async fn send_heartbeat(a: &Agent) -> anyhow::Result<()> {
@@ -522,8 +543,14 @@ async fn send_heartbeat(a: &Agent) -> anyhow::Result<()> {
         load_average: [0.1, 0.1, 0.1],
         health: AgentHealth::default(),
         running_job: None,
+        checks: Some(check_report(a)),
     };
-    post(a, paths::HEARTBEAT, serde_json::to_vec(&hb)?, false).await
+    let answer = post(a, paths::HEARTBEAT, serde_json::to_vec(&hb)?, false).await?;
+    let answer: HeartbeatResponse = serde_json::from_slice(&answer)?;
+    if let Some(plan) = answer.checks {
+        *a.checks.lock().unwrap_or_else(|e| e.into_inner()) = plan;
+    }
+    Ok(())
 }
 
 /// A sample shaped like that of a small server. The load differs from host
@@ -590,13 +617,20 @@ async fn send_metrics(a: &Agent, period_secs: u64) -> anyhow::Result<()> {
             established: 40,
             retransmitted: Some(0.1),
         }),
+        processes: vec![ProcessUse {
+            pid: 1200,
+            name: "simulated".into(),
+            cpu: used * 0.8,
+            memory_bytes: GIB / 2,
+        }],
     };
     let json = serde_json::to_vec(&MetricsReport {
         samples: vec![sample],
     })?;
     let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     enc.write_all(&json)?;
-    post(a, paths::METRICS, enc.finish()?, true).await
+    post(a, paths::METRICS, enc.finish()?, true).await?;
+    Ok(())
 }
 
 async fn send_inventory(a: &mut Agent, args: &Args) -> anyhow::Result<()> {
@@ -686,5 +720,6 @@ async fn send_inventory(a: &mut Agent, args: &Args) -> anyhow::Result<()> {
     let json = serde_json::to_vec(&report)?;
     let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     enc.write_all(&json)?;
-    post(a, paths::INVENTORY, enc.finish()?, true).await
+    post(a, paths::INVENTORY, enc.finish()?, true).await?;
+    Ok(())
 }

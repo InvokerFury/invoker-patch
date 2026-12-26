@@ -918,6 +918,7 @@ fn ServicesTab(id: String) -> impl IntoView {
         })
     };
     view! {
+        <crate::pages::checks::HostChecks id=host.get_value()/>
         {move || match services.get() {
             Some(Ok(s)) if s.reported_at.is_none() => view! {
                 <section class="card"><EmptyState icon="server" title="No services reported"
