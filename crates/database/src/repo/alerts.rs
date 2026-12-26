@@ -124,6 +124,14 @@ pub const KINDS: &[(&str, &str)] = &[
         "service_restart.failed",
         "A requested restart of services failed on a host",
     ),
+    (
+        "runbook.approval_needed",
+        "Someone asks to run a runbook that changes a host and waits for approval",
+    ),
+    (
+        "runbook.failed",
+        "A runbook that changes a host failed or got no answer",
+    ),
     ("report.failed", "A scheduled report could not be sent"),
 ];
 

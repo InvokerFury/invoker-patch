@@ -16,6 +16,7 @@ pub const ACTIONS: &[&str] = &[
     "agent.update",
     "exception.accept",
     "policy.activate",
+    "runbook.run",
 ];
 
 /// Who decided.
@@ -92,8 +93,8 @@ pub async fn approval(conn: &mut PgConnection, action: &str, subject: Uuid) -> D
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
 pub struct Decision {
     pub id: Uuid,
-    /// `patch.apply`, `service.restart`, `agent.update`, `exception.accept`
-    /// or `policy.activate`.
+    /// `patch.apply`, `service.restart`, `agent.update`, `exception.accept`,
+    /// `policy.activate` or `runbook.run`.
     pub action: String,
     pub subject_id: Uuid,
     pub title: String,
@@ -179,6 +180,7 @@ pub struct WaitingFilter<'a> {
     pub patches: bool,
     pub exceptions: bool,
     pub policies: bool,
+    pub runbooks: bool,
     /// Only these hosts and groups; `None` for all hosts.
     pub hosts: Option<&'a [Uuid]>,
     pub groups: &'a [Uuid],
@@ -211,16 +213,22 @@ pub async fn waiting(
          WHERE $2 AND e.status = 'requested' AND ($4 IS NULL OR e.agent_id = ANY ($4) OR e.group_id = ANY ($5)) \
          UNION ALL \
          SELECT 'policy.activate', p.id, p.name, 'high', p.updated_by, p.updater_name, p.updated_at, NULL \
-         FROM action_policies p WHERE $3 AND p.status = 'waiting') w"
+         FROM action_policies p WHERE $3 AND p.status = 'waiting' \
+         UNION ALL \
+         SELECT 'runbook.run', r.id, a.hostname || ': ' || r.name, r.risk, \
+           r.requested_by, r.requester_name, r.requested_at, r.policy_note \
+         FROM runbook_runs r JOIN agents a ON a.id = r.agent_id \
+         WHERE $6 AND r.status = 'requested' AND ($4 IS NULL OR r.agent_id = ANY ($4))) w"
     );
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT * {from} ORDER BY requested_at, subject_id LIMIT $6 OFFSET $7"
+        "SELECT * {from} ORDER BY requested_at, subject_id LIMIT $7 OFFSET $8"
     )))
     .bind(f.patches)
     .bind(f.exceptions)
     .bind(f.policies)
     .bind(f.hosts)
     .bind(f.groups)
+    .bind(f.runbooks)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
@@ -231,6 +239,7 @@ pub async fn waiting(
         .bind(f.policies)
         .bind(f.hosts)
         .bind(f.groups)
+        .bind(f.runbooks)
         .fetch_one(pool)
         .await?;
     Ok(Page {

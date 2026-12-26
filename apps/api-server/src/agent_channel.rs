@@ -443,11 +443,20 @@ struct ResultAck {
 async fn job_result(
     State(state): State<AppState>,
     agent: AgentPrincipal,
-    Json(result): Json<JobResult>,
+    Json(mut result): Json<JobResult>,
 ) -> ApiResult<Json<ResultAck>> {
     result
         .validate()
         .map_err(|e| ApiError::validation(e.to_string()))?;
+    if !result.steps.is_empty() {
+        // Logs can hold passwords and tokens: they are not stored.
+        let clean = |s: &mut String| *s = invoker_ai::redact::text(s).0;
+        for s in &mut result.steps {
+            clean(&mut s.output);
+            s.detail.as_mut().map(clean);
+        }
+        result.error.as_mut().map(clean);
+    }
     let mut tx = state.pool.begin().await?;
     let Some(done) = patches::complete(&mut tx, agent.agent_id, &result).await? else {
         return Err(ApiError::Conflict(

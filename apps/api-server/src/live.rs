@@ -27,16 +27,18 @@ pub enum Topic {
     Alerts,
     Intel,
     Integrations,
+    Runbooks,
 }
 
 impl Topic {
-    pub const ALL: [Topic; 6] = [
+    pub const ALL: [Topic; 7] = [
         Topic::Hosts,
         Topic::Vulnerabilities,
         Topic::PatchJobs,
         Topic::Alerts,
         Topic::Intel,
         Topic::Integrations,
+        Topic::Runbooks,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -47,6 +49,7 @@ impl Topic {
             Topic::Alerts => "alerts",
             Topic::Intel => "intel",
             Topic::Integrations => "integrations",
+            Topic::Runbooks => "runbooks",
         }
     }
 
@@ -59,6 +62,7 @@ impl Topic {
             Topic::Alerts => Permission::NotificationsRead,
             Topic::Intel => Permission::CvesRead,
             Topic::Integrations => Permission::SettingsRead,
+            Topic::Runbooks => Permission::RunbooksRead,
         }
     }
 

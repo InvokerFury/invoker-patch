@@ -17,14 +17,16 @@ pub const PATCH_JOBS: &str = "patch_jobs";
 pub const ALERTS: &str = "alerts";
 pub const INTEL: &str = "intel";
 pub const INTEGRATIONS: &str = "integrations";
+pub const RUNBOOKS: &str = "runbooks";
 
-const TOPICS: [&str; 6] = [
+const TOPICS: [&str; 7] = [
     HOSTS,
     VULNERABILITIES,
     PATCH_JOBS,
     ALERTS,
     INTEL,
     INTEGRATIONS,
+    RUNBOOKS,
 ];
 
 #[derive(Clone, Copy)]

@@ -133,6 +133,8 @@ metrics_days = 14
 metrics_hourly_days = 180
 # Questions to the AI and their answers.
 ai_questions_days = 90
+# What the steps of runbooks printed, such as log lines.
+runbook_output_days = 30
 interval_secs = 21600
 
 [log]

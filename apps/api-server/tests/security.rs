@@ -1055,6 +1055,11 @@ async fn rest_of_a_customer(h: &Harness, pool: &PgPool) {
         "INSERT INTO vulnerability_exceptions (cve_id, scope, agent_id, scope_name, kind, reason, expires_at, requester_name) \
          SELECT 'CVE-2024-7777', 'host', id, 'zzhidden', 'accepted_risk', 'zzhidden reason', now() + interval '9 days', 'zzhidden' FROM agents LIMIT 1",
         "INSERT INTO service_restarts (agent_id, services, requester_name) SELECT id, '{zzhidden.service}', 'zzhidden' FROM agents",
+        "INSERT INTO runbooks (name, steps, updater_name) VALUES ('zzhidden', '[{\"step\": \"top_processes\"}]', 'zzhidden')",
+        "INSERT INTO runbook_versions (runbook_id, version, name, description, steps, author_name) \
+         SELECT id, version, name, description, steps, updater_name FROM runbooks",
+        "INSERT INTO runbook_runs (agent_id, runbook_id, name, version, steps, changes_host, risk, requester_name, results) \
+         SELECT a.id, r.id, 'zzhidden', 1, r.steps, false, 'medium', 'zzhidden', '[{\"ok\": true, \"output\": \"zzhidden\"}]' FROM agents a, runbooks r",
         "INSERT INTO roles (name, description) VALUES ('zzhidden', 'zzhidden')",
         "INSERT INTO role_permissions (role_id, permission_code) SELECT id, 'hosts.read' FROM roles WHERE name = 'zzhidden'",
         "INSERT INTO api_tokens (user_id, name, token_hash, token_prefix) SELECT id, 'zzhidden', repeat('a', 64), 'zzhidden' FROM users",

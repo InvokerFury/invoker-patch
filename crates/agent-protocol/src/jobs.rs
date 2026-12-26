@@ -168,6 +168,10 @@ pub enum Operation {
     CheckHealth {
         checks: Vec<crate::health::HealthCheck>,
     },
+    /// Carry out the steps of a runbook in order.
+    RunSteps {
+        steps: Vec<crate::runbook::Step>,
+    },
 }
 
 impl Operation {
@@ -183,6 +187,7 @@ impl Operation {
             Operation::BenchmarkScan { .. } => "benchmark_scan",
             Operation::RestartServices { .. } => "restart_services",
             Operation::CheckHealth { .. } => "check_health",
+            Operation::RunSteps { .. } => "run_steps",
         }
     }
 }
@@ -344,20 +349,14 @@ pub struct JobResult {
     /// The checks of `CheckHealth`, or those before an `Apply`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub health: Vec<crate::health::HealthResult>,
+    /// What the steps of `RunSteps` found.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<crate::runbook::StepResult>,
 }
 
 impl JobResult {
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.output.len() > MAX_OUTPUT + 1024 {
-            return Err(invalid("output", "too long"));
-        }
-        if self
-            .output
-            .chars()
-            .any(|c| c.is_control() && c != '\n' && c != '\t')
-        {
-            return Err(invalid("output", "contains control characters"));
-        }
+        check_output("output", &self.output, MAX_OUTPUT)?;
         if let Some(e) = &self.error {
             crate::check_text("error", e, 4096)?;
         }
@@ -375,6 +374,12 @@ impl JobResult {
         }
         for h in &self.health {
             h.validate()?;
+        }
+        if self.steps.len() > crate::runbook::MAX_STEPS {
+            return Err(invalid("steps", "too many"));
+        }
+        for s in &self.steps {
+            s.validate()?;
         }
         if self.finished_at < self.started_at {
             return Err(invalid("finished_at", "before started_at"));
@@ -399,17 +404,40 @@ impl JobResult {
     }
 }
 
-/// Keep the last `MAX_OUTPUT` bytes of text, on a character boundary, with
-/// control characters other than newline and tab removed.
+/// Output that went through [`tail`] with the same limit.
+pub(crate) fn check_output(
+    field: &'static str,
+    text: &str,
+    max: usize,
+) -> Result<(), ValidationError> {
+    if text.len() > max + 1024 {
+        return Err(invalid(field, "too long"));
+    }
+    if text
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t')
+    {
+        return Err(invalid(field, "contains control characters"));
+    }
+    Ok(())
+}
+
+/// Keep the last `MAX_OUTPUT` bytes of text.
 pub fn output_tail(text: &str) -> String {
+    tail(text, MAX_OUTPUT)
+}
+
+/// Keep the last `max` bytes of text, on a character boundary, with control
+/// characters other than newline and tab removed.
+pub fn tail(text: &str, max: usize) -> String {
     let clean: String = text
         .chars()
         .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
         .collect();
-    if clean.len() <= MAX_OUTPUT {
+    if clean.len() <= max {
         return clean;
     }
-    let mut start = clean.len() - MAX_OUTPUT;
+    let mut start = clean.len() - max;
     while !clean.is_char_boundary(start) {
         start += 1;
     }
@@ -586,6 +614,7 @@ mod tests {
             scan: None,
             restarts: vec![],
             health: vec![],
+            steps: vec![],
         };
         assert_eq!(ok.validate(), Ok(()));
         let mut bad = ok.clone();

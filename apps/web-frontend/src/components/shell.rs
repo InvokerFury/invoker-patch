@@ -125,6 +125,7 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "metrics.read",
                 &[],
             ),
+            item("/runbooks", "play", "Runbooks", "runbooks.read", &[]),
         ],
     ),
     (
@@ -252,6 +253,7 @@ fn child_title(path: &str) -> Option<&'static str> {
         "/exceptions" => "Accepted CVEs",
         "/host-groups" => "Host groups",
         "/service-restarts" => "Service restarts",
+        "/runbooks/runs" => "Runs",
         "/approvals/decisions" => "Decisions",
         "/approvals/policies" => "Policies",
         "/patch-schedules" => "Patch schedules",

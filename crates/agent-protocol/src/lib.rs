@@ -20,6 +20,7 @@ pub mod jobs;
 pub mod monitor;
 pub mod release;
 pub mod replay;
+pub mod runbook;
 pub mod services;
 pub mod telemetry;
 

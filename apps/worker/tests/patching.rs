@@ -96,6 +96,7 @@ fn result(id: Uuid, outcome: JobOutcome, plan: Option<Plan>, reboot: bool) -> Jo
         scan: None,
         restarts: vec![],
         health: vec![],
+        steps: vec![],
     }
 }
 

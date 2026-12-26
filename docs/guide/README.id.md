@@ -172,7 +172,20 @@ Pertanyaan dan data yang dicari untuk menjawabnya, misalnya nama dan alamat host
 
 Kalau sebuah host bermasalah, klik **Diagnose** di halamannya, atau buka alert di **Notifications** lalu klik **Diagnose** di sana. Tulis apa yang Anda lihat kalau mau, lalu klik **Diagnose** lagi. Hasilnya memakai bahasa yang Anda tulis.
 
-Hasilnya terdiri dari empat bagian: apa yang terlihat di data, dugaan penyebab, apa yang belum diketahui, dan apa yang bisa Anda lakukan. Penyebab adalah dugaan AI, jadi periksa data pendukungnya sebelum bertindak. AI tidak punya log host dan tidak mengubah apa pun. Selengkapnya: [AI](../operations/ai.md#diagnosis).
+Hasilnya terdiri dari empat bagian: apa yang terlihat di data, dugaan penyebab, apa yang belum diketahui, dan apa yang bisa Anda lakukan. Penyebab adalah dugaan AI, jadi periksa data pendukungnya sebelum bertindak. AI tidak mengubah apa pun. AI bisa menyarankan runbook: **Prepare** membuka formulir yang sudah terisi, dan Anda yang memutuskan. Selengkapnya: [AI](../operations/ai.md#diagnosis).
+
+### Runbook
+
+![Hasil setiap langkah sebuah runbook](../images/guide/runbook-run.png)
+
+Runbook adalah daftar langkah tetap yang dijalankan host, misalnya membaca log, menguji konfigurasi, atau me-restart service. Buka **AIOps > Runbooks**.
+
+1. Klik **Run runbook** di sana atau di halaman host. Pilih host, runbook, dan service kalau diminta.
+2. Baca langkah-langkahnya di **What the host will do**, lalu klik **Run** atau **Request**.
+3. Runbook yang hanya membaca langsung berjalan. Runbook yang me-restart service menunggu sampai orang kedua mengklik **Approve** di detailnya.
+4. Hasil setiap langkah muncul di panel. Semua run ada di **Runs**.
+
+**Add runbook** atau **Make a copy** membuat runbook Anda sendiri. Output bisa berisi baris log, jadi dihapus setelah 30 hari. Selengkapnya: [Runbook](../operations/runbooks.md).
 
 ### Kepentingan, environment dan grup
 

@@ -95,7 +95,7 @@ async fn changes_reach_open_streams(pool: PgPool) {
     assert_eq!(h.state.live.open_streams(), 2);
     assert_eq!(
         next(&mut admin, 2000).await.as_deref(),
-        Some("ready hosts,vulnerabilities,patch_jobs,alerts,intel,integrations")
+        Some("ready hosts,vulnerabilities,patch_jobs,alerts,intel,integrations,runbooks")
     );
     assert_eq!(
         next(&mut limited, 2000).await.as_deref(),

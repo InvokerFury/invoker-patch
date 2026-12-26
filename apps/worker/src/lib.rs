@@ -29,6 +29,7 @@ pub mod reports;
 pub mod resources;
 pub mod restarts;
 pub mod retention;
+pub mod runbooks;
 pub mod sync;
 
 pub use sync::{Feed, RunOutcome, Syncer};

@@ -6,7 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use invoker_agent_protocol::telemetry::{
     CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MAX_CORES, MAX_DEVICES, MAX_SAMPLES,
@@ -346,6 +346,51 @@ fn top_processes(
             out.push(p);
         }
     }
+    out
+}
+
+/// The processes with the highest use of the processor during `sample`, and
+/// those with the most memory, as text. Names only: arguments can hold
+/// passwords. Empty when nothing can be read.
+pub async fn busiest(sample: Duration, top: usize) -> String {
+    let (before, start) = (processes(), Instant::now());
+    tokio::time::sleep(sample).await;
+    let now = processes();
+    let ticks = start.elapsed().as_secs_f64() * rustix::param::clock_ticks_per_second() as f64;
+    let mut all: Vec<(u32, &Process, f64)> = now
+        .iter()
+        .map(|(pid, p)| {
+            let old = before.get(pid).filter(|b| b.started == p.started);
+            let used = p.ticks.saturating_sub(old.map_or(0, |b| b.ticks));
+            (*pid, p, used as f64 * 100.0 / ticks)
+        })
+        .collect();
+    if all.is_empty() {
+        return String::new();
+    }
+    let line = |(pid, p, cpu): &(u32, &Process, f64)| {
+        let mib = p.memory_bytes / (1024 * 1024);
+        format!("{cpu:>6.1} %  {mib:>8} MiB  {pid:>8}  {}\n", p.name)
+    };
+    all.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+    let mut out = format!(
+        "Highest CPU use in the last {:.0} seconds (100 % is one core): CPU, memory, process id, name\n",
+        sample.as_secs_f64()
+    );
+    let busy: Vec<String> = all
+        .iter()
+        .filter(|p| p.2 > 0.0)
+        .take(top)
+        .map(line)
+        .collect();
+    out.push_str(&if busy.is_empty() {
+        "none\n".into()
+    } else {
+        busy.concat()
+    });
+    all.sort_by(|a, b| b.1.memory_bytes.cmp(&a.1.memory_bytes).then(a.0.cmp(&b.0)));
+    out.push_str("Highest memory use\n");
+    out.extend(all.iter().take(top).map(line));
     out
 }
 

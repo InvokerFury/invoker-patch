@@ -18,6 +18,7 @@
 | Compliance history (`host_compliance_daily`) | `retention.compliance_days` (default 730, 0 = keep) | One row per active host per UTC day, refreshed hourly by the worker (about 365k rows a year for 1,000 hosts) |
 | Questions to the AI (`ai_runs`) | `retention.ai_questions_days` (default 90, 0 = keep) | Question, answer and what was looked up; deleted earlier with the user |
 | Requests to AI providers (`ai_calls`) | 400 days | Figures only: provider, model, tokens, cost. A few rows for each question |
+| Output of runbooks (`runbook_runs.results`) | `retention.runbook_output_days` (default 30, 0 = keep) | At most 16 KB for each of ten steps. The run stays, with which steps worked |
 | Integration events (`integration_events`) | `retention.integration_events_days` (default 90, 0 = keep) | Resolved Zabbix problems and Wazuh alerts older than the period |
 
 Export records as CSV before they expire: *Audit log → Export CSV*, or

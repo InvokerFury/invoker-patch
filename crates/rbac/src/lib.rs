@@ -78,6 +78,10 @@ permissions! {
     NotificationsWrite => "notifications.write", "Manage channels and alert rules";
     ReportsRead => "reports.read", "View and export reports";
     TenantsWrite => "tenants.write", "Add, rename and pause the customers of the installation";
+    RunbooksRead => "runbooks.read", "View runbooks, their runs and what they printed";
+    RunbooksWrite => "runbooks.write", "Create, change and delete runbooks";
+    RunbooksRun => "runbooks.run", "Start runbooks that only read, and ask for those that change a host";
+    RunbooksApprove => "runbooks.approve", "Approve runbooks that change a host";
     IntegrationsWrite => "integrations.write", "Configure external integrations";
     AiUse => "ai.use", "Ask the AI about what the user may see";
     AiWrite => "ai.write", "Turn AI on, and manage its providers and limits";
@@ -137,6 +141,8 @@ impl BuiltinRole {
                 PoliciesRead,
                 NotificationsRead,
                 ReportsRead,
+                RunbooksRead,
+                RunbooksRun,
                 AiUse,
             ],
             BuiltinRole::PatchOperator => &[
@@ -151,6 +157,8 @@ impl BuiltinRole {
                 PatchesExecute,
                 PoliciesRead,
                 NotificationsRead,
+                RunbooksRead,
+                RunbooksRun,
                 AiUse,
             ],
             BuiltinRole::Auditor => &[

@@ -5,10 +5,19 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
-installation. One record of approvals, with policies. Service checks. Questions to an AI, off by default.
-Seven database migrations.
+installation. One record of approvals, with policies. Service checks. Questions to an AI, off by default. Runbooks.
+Eight database migrations.
 
 ### Added
+- Runbooks: fixed steps that a host carries out, such as reading the log of a service, testing a
+  configuration, or restarting a service and checking that it runs. Eight come with the platform, own ones
+  keep every version. Runs that only read start at once; one that restarts needs a second person or a
+  policy, and policies for restarts apply too. There is no step for a command. Output is cleaned of known
+  secrets and deleted after `retention.runbook_output_days` (30). A diagnosis can suggest a runbook, and
+  read what runbooks printed if an administrator allows it. New page *Runbooks*, alerts
+  `runbook.approval_needed` and `runbook.failed`, and four permissions: `runbooks.read` and `runbooks.run` for
+  administrators, security analysts and patch operators, `runbooks.write` and `runbooks.approve` for
+  administrators. Needs agent 0.7. See `docs/operations/runbooks.md`.
 - Diagnosis of a host: *Diagnose* on a host or an alert lets the AI look at figures, services, package
   changes, patch jobs and alerts, and shows apart what the records prove, what may be the cause, what is
   not known and what a person can do. A statement without a record is never shown as a fact. Four new

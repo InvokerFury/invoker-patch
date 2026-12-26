@@ -54,6 +54,7 @@ who need evidence.
   decisions in [architecture/adr](architecture/adr)
 - AI, its limits and what is sent: [operations/ai.md](operations/ai.md)
 - Service checks: [operations/service-checks.md](operations/service-checks.md)
+- Runbooks: [operations/runbooks.md](operations/runbooks.md)
 - Approvals and policies: [operations/approvals.md](operations/approvals.md)
 - Several customers in one installation: [operations/tenants.md](operations/tenants.md)
 - Measured speed and limits: [operations/capacity.md](operations/capacity.md)

@@ -536,6 +536,9 @@ pub struct RetentionConfig {
     pub metrics_hourly_days: u32,
     /// Questions to the AI and their answers. 0 keeps them forever.
     pub ai_questions_days: u32,
+    /// What the steps of runbooks printed, such as log lines. 0 keeps it
+    /// forever. The runs themselves are kept.
+    pub runbook_output_days: u32,
     /// Seconds between retention passes.
     pub interval_secs: u32,
 }
@@ -552,6 +555,7 @@ impl Default for RetentionConfig {
             metrics_days: 14,
             metrics_hourly_days: 180,
             ai_questions_days: 90,
+            runbook_output_days: 30,
             interval_secs: 6 * 3600,
         }
     }

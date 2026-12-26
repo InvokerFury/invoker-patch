@@ -14,9 +14,9 @@ use crate::exec::{self, Arg};
 use crate::patch::Outcome;
 
 /// A service may take long to stop, for example a database.
-const RESTART_TIMEOUT: Duration = Duration::from_secs(300);
+pub const RESTART_TIMEOUT: Duration = Duration::from_secs(300);
 /// A service with a wrong configuration often ends moments after its start.
-const SETTLE: Duration = Duration::from_secs(5);
+pub const SETTLE: Duration = Duration::from_secs(5);
 
 pub async fn run(services: &[ServiceName], timeout: Duration) -> Outcome {
     let outdated = match stale::check(timeout).await {
@@ -129,7 +129,7 @@ async fn state(s: &ServiceName) -> anyhow::Result<String> {
     Ok(out.stdout.trim().to_owned())
 }
 
-async fn running(s: &ServiceName) -> anyhow::Result<()> {
+pub async fn running(s: &ServiceName) -> anyhow::Result<()> {
     match state(s).await?.as_str() {
         "active" | "reloading" => Ok(()),
         state => anyhow::bail!(

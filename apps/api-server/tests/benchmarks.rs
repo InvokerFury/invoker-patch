@@ -26,6 +26,7 @@ fn result(job: &SignedJob, scan: Option<ScanReport>) -> JobResult {
     JobResult {
         restarts: vec![],
         health: vec![],
+        steps: vec![],
         job_id: job.job.id,
         outcome: JobOutcome::Succeeded,
         started_at: 1,

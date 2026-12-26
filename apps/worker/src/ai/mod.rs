@@ -163,6 +163,7 @@ impl Assistant {
             evidence: vec![],
             steps: vec![],
             hosts: Default::default(),
+            runbooks: vec![],
         };
         let talk = converse(&run, &mut gateway, &mut tools);
         let result = match tokio::time::timeout(MAX_RUN, talk).await {
@@ -313,7 +314,7 @@ async fn converse(
         for (i, call) in reply.calls.iter().enumerate() {
             let (content, is_error) = if call.name == end {
                 let done = if about {
-                    diagnosis::finished(&call.input, &tools.evidence)
+                    diagnosis::finished(&call.input, &tools.evidence, &tools.runbooks)
                 } else {
                     finished(&call.input, &tools.evidence)
                 };
