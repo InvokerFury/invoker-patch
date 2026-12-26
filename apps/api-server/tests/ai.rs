@@ -11,6 +11,7 @@ use sqlx::PgPool;
 
 const PROVIDERS: &str = "/api/v1/ai/providers";
 const QUESTIONS: &str = "/api/v1/ai/questions";
+const DIAGNOSES: &str = "/api/v1/ai/diagnoses";
 const SETTINGS: &str = "/api/v1/ai/settings";
 const KEY: &str = "sk-very-secret-0123456789";
 
@@ -321,6 +322,90 @@ async fn answers_need_the_permissions_they_were_made_with(pool: PgPool) {
     assert_eq!((s, &v["hidden"]), (StatusCode::OK, &json!(true)));
     let (s, v) = h.admin("POST", QUESTIONS, Some(ask)).await;
     assert_eq!(s, StatusCode::CREATED, "{v}");
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_diagnosis_is_about_a_host_that_the_person_may_see(pool: PgPool) {
+    let (h, _) = harness(&pool).await;
+    sqlx::raw_sql(
+        "INSERT INTO agents (machine_id, hostname, agent_version) VALUES (md5('a'), 'web-a', '1'), (md5('b'), 'web-b', '1'); \
+         INSERT INTO alert_events (kind, severity, title, summary, dedup_key, agent_id) \
+           SELECT 'host.reboot', 'high', hostname, 'x', hostname, id FROM agents;",
+    )
+    .execute(&pool)
+    .await
+    .expect("hosts");
+    let hosts: Vec<(uuid::Uuid, i64)> = sqlx::query_as(
+        "SELECT a.id, e.id FROM agents a JOIN alert_events e ON e.agent_id = a.id ORDER BY a.hostname",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("hosts");
+    let [(a, alert_a), (b, alert_b)] = hosts[..] else {
+        panic!("two hosts");
+    };
+    let body = |host: uuid::Uuid, alert: Option<i64>| {
+        Some(json!({"host_id": host, "alert_id": alert, "question": " "}))
+    };
+    // Off, like everything else of the AI.
+    let (s, _) = h.admin("POST", DIAGNOSES, body(a, None)).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    h.admin("PUT", SETTINGS, turned(true)).await;
+    h.admin("POST", PROVIDERS, Some(provider("https://llm.example.com")))
+        .await;
+    for (host, alert) in [
+        (uuid::Uuid::new_v4(), None),
+        (a, Some(alert_b)),
+        (b, Some(9999)),
+    ] {
+        let (s, _) = h.admin("POST", DIAGNOSES, body(host, alert)).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+    let (s, q) = h.admin("POST", DIAGNOSES, body(a, Some(alert_a))).await;
+    assert_eq!(s, StatusCode::CREATED, "{q}");
+    assert_eq!(
+        (&q["kind"], &q["hostname"], &q["question"]),
+        (
+            &json!("diagnosis"),
+            &json!("web-a"),
+            &json!("What is wrong with this host?")
+        )
+    );
+    let details: Value =
+        sqlx::query_scalar("SELECT details FROM audit_logs WHERE action = 'ai.ask'")
+            .fetch_one(&pool)
+            .await
+            .expect("audit");
+    assert_eq!(
+        (&details["host"], &details["alert"]),
+        (&json!(a), &json!(alert_a))
+    );
+
+    // Nor does a token that may not see hosts get the name, although nothing
+    // was looked up yet.
+    let token = json!({"name": "t", "permissions": ["ai.use"]});
+    let (_, t) = h.admin("POST", "/api/v1/auth/tokens", Some(token)).await;
+    let bearer = format!("Bearer {}", t["secret"].as_str().expect("secret"));
+    let v = with_token(&h, QUESTIONS, &bearer).await;
+    assert_eq!(v[0]["hidden"], json!(true));
+    let text = v.to_string();
+    assert!(
+        !text.contains("web-a") && !text.contains(&a.to_string()),
+        "{text}"
+    );
+
+    // Limited to host groups: neither a new one nor the name in the old one.
+    sqlx::query("UPDATE users SET restricted_to_groups = true")
+        .execute(&pool)
+        .await
+        .expect("limit");
+    let (s, _) = h.admin("POST", DIAGNOSES, body(a, None)).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (_, v) = h.admin("GET", QUESTIONS, None).await;
+    assert_eq!(
+        (&v[0]["hidden"], &v[0]["hostname"]),
+        (&json!(true), &Value::Null)
+    );
 }
 
 async fn with_token(h: &Harness, uri: &str, bearer: &str) -> Value {

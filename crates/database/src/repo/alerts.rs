@@ -670,6 +670,7 @@ pub struct AlertEvent {
 
 #[derive(Debug, Default, Clone)]
 pub struct EventFilter<'a> {
+    pub id: Option<i64>,
     /// A state, or `unresolved` for open and acknowledged ones.
     pub state: Option<&'a str>,
     pub min_severity: Option<&'a str>,
@@ -698,7 +699,8 @@ pub async fn list_events(
          AND ($5::text IS NULL OR split_part(e.kind, '.', 1) = $5) \
          AND ($6::text IS NULL OR e.title ILIKE $6 OR e.summary ILIKE $6 OR e.cve_id ILIKE $6) \
          AND ($7::bool IS NULL OR $7 <> EXISTS (SELECT 1 FROM alert_reads r \
-              WHERE r.alert_id = e.id AND r.user_id = $8))",
+              WHERE r.alert_id = e.id AND r.user_id = $8)) \
+         AND ($9::bigint IS NULL OR e.id = $9)",
         rank("e.severity"),
         rank("$2::text")
     );
@@ -718,6 +720,7 @@ pub async fn list_events(
     .bind(&pattern)
     .bind(f.unread)
     .bind(user)
+    .bind(f.id)
     .fetch_one(pool)
     .await?;
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -734,7 +737,7 @@ pub async fn list_events(
            EXISTS (SELECT 1 FROM alert_reads r WHERE r.alert_id = e.id AND r.user_id = $8) AS read \
          FROM alert_events e LEFT JOIN agents a ON a.id = e.agent_id \
          LEFT JOIN users u ON u.id = e.acknowledged_by \
-         WHERE {filter} ORDER BY e.created_at DESC, e.id DESC LIMIT $9 OFFSET $10"
+         WHERE {filter} ORDER BY e.created_at DESC, e.id DESC LIMIT $10 OFFSET $11"
     )))
     .bind(f.state)
     .bind(f.min_severity)
@@ -744,6 +747,7 @@ pub async fn list_events(
     .bind(&pattern)
     .bind(f.unread)
     .bind(user)
+    .bind(f.id)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
@@ -754,6 +758,17 @@ pub async fn list_events(
         limit: page.limit,
         offset: page.offset,
     })
+}
+
+/// Whether there is such an alert, and about this host.
+pub async fn is_about(pool: &PgPool, id: i64, agent_id: Uuid) -> DbResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM alert_events WHERE id = $1 AND agent_id = $2)",
+    )
+    .bind(id)
+    .bind(agent_id)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Alert counts for the notification center.

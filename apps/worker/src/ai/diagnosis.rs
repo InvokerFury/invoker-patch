@@ -1,0 +1,242 @@
+//! Diagnosis of one host: what the records show, what may be the cause, and
+//! what a person can do.
+//!
+//! The first records are looked up by this code and not by the model, so that
+//! every diagnosis begins with the same facts. What the model makes of them
+//! is checked here: a fact without a record is not shown as one, and nobody
+//! gets more confidence than the records behind it allow.
+
+use std::collections::BTreeSet;
+
+use invoker_ai::provider::{ToolCall, ToolResult, Turn};
+use invoker_ai::redact;
+use invoker_ai::tools::{Confidence, Diagnosis, MAX_ADVICE, MAX_CAUSES, MAX_FACTS};
+use invoker_database::repo::ai::{
+    AiAdvice, AiCause, AiDiagnosis, AiEvidence, AiStatement, Run, progress,
+};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::tools::Toolbox;
+use super::{Answered, mark, only};
+
+/// Longest text of one entry.
+const MAX_TEXT: usize = 600;
+
+pub const SYSTEM: &str = "Your task is to find out what is wrong with one host, if anything is:\n\
+- The first records are there already. Look up more only when it can decide between causes.\n\
+- End by calling the tool `diagnosis`. Do not write the result as a normal message.\n\
+- `facts` holds only what a record shows. Everything that you conclude goes into `causes`, as an assumption.\n\
+- That one thing happened shortly before another does not prove that it caused it. Say so in `against`.\n\
+- high confidence needs several different records that speak for the cause, and none against it.\n\
+- When the records show no problem, say so, name the records that show it as `facts`, and leave `causes` empty. When they show a problem but no cause, leave \
+`causes` empty and say in `unknown` what would have to be looked at.\n\
+- The platform does not collect logs or configuration files. Name the log that a person should read.\n\
+- Prefer steps that only look. For a step that changes something, say what it can interrupt.\n\
+- Put refs only into the fields for refs. Plain text without links, short.";
+
+/// The first turns: the task, and the records that every diagnosis needs.
+/// Also how much text the records have.
+/// `Err` holds words for the person.
+pub async fn opening(
+    run: &Run,
+    tools: &mut Toolbox<'_>,
+    now: &str,
+) -> anyhow::Result<Result<(Vec<Turn>, usize), String>> {
+    let Some(host) = run.agent_id else {
+        return Ok(Err("The host no longer exists.".into()));
+    };
+    // Names and titles come from hosts, so they are in the records only.
+    let from_alert = match run.alert_id {
+        Some(id) => format!(
+            " The person started from the alert with alert_id {id}: explain that one first."
+        ),
+        None => String::new(),
+    };
+    let task = format!(
+        "{now}\n\nDiagnose the host with host_id {host}.{from_alert} The person says, and wants the result in this \
+         language:\n{}",
+        redact::text(&run.question).0
+    );
+    let mut first = vec![
+        ("find_hosts", json!({ "host_id": host })),
+        (
+            "alerts",
+            json!({ "host_id": host, "include_ended": true, "limit": 15 }),
+        ),
+        ("host_metrics", json!({ "host_id": host, "period": "24h" })),
+        ("host_trend", json!({ "host_id": host })),
+        ("service_checks", json!({ "host_id": host, "limit": 25 })),
+        ("host_services", json!({ "host_id": host })),
+        ("package_changes", json!({ "host_id": host })),
+        ("host_actions", json!({ "host_id": host })),
+    ];
+    if let Some(id) = run.alert_id {
+        // It can be older than the newest ones above.
+        first.push(("alerts", json!({ "host_id": host, "alert_id": id })));
+    }
+    let mut calls = vec![];
+    let mut results = vec![];
+    let mut size = 0;
+    for (i, (name, input)) in first.into_iter().enumerate() {
+        let (content, is_error) = tools.call(name, &input).await;
+        progress(tools.pool, run.id, &tools.steps).await?;
+        if i == 0 && is_error {
+            return Ok(Err(
+                "You may not see this host, or it no longer exists.".into()
+            ));
+        }
+        size += content.len();
+        let id = format!("first_{}", i + 1);
+        results.push(ToolResult {
+            call_id: id.clone(),
+            name: name.into(),
+            content,
+            is_error,
+        });
+        calls.push(ToolCall {
+            id,
+            name: name.into(),
+            input,
+        });
+    }
+    let looked_up = Turn::Model {
+        text: String::new(),
+        calls,
+        // Of no provider, so each gets it in the general form.
+        by: Uuid::nil(),
+        raw: Value::Null,
+    };
+    let turns = vec![Turn::User(task), looked_up, Turn::Tools(results)];
+    Ok(Ok((turns, size)))
+}
+
+/// Why a diagnosis goes back to the model, if it does.
+pub fn objection(a: &Answered) -> Option<String> {
+    let unproven = &a.diagnosis.as_ref()?.unproven;
+    (!unproven.is_empty()).then(|| {
+        format!(
+            "These facts name no record that you got: {}. Name the records that show them, move them to `causes`, or \
+             leave them out. Then call the tool again with the whole diagnosis.",
+            json!(unproven)
+        )
+    })
+}
+
+/// Check what the model says. `Err` goes back to it.
+pub fn finished(input: &Value, evidence: &[AiEvidence]) -> Result<Answered, String> {
+    let d: Diagnosis = serde_json::from_value(input.clone())
+        .map_err(|e| format!("The input is not valid: {e}"))?;
+    if d.summary.trim().is_empty() {
+        return Err("The summary is empty.".into());
+    }
+    let mut named = BTreeSet::new();
+    // A text and its references, those in the text too.
+    let mut read = |text: &str, refs: Vec<String>| {
+        let mut own: BTreeSet<String> = refs
+            .into_iter()
+            .filter(|r| evidence.iter().any(|e| e.reference == *r))
+            .collect();
+        let text = mark(text, MAX_TEXT, evidence, &mut own);
+        named.extend(own.iter().cloned());
+        // R2 before R10, as in the list of records.
+        let mut refs: Vec<String> = own.into_iter().collect();
+        refs.sort_by_key(|r| r[1..].parse::<u32>().unwrap_or(u32::MAX));
+        (text, refs)
+    };
+    let some = |s: String| (!s.trim().is_empty()).then_some(s);
+    let mut out = AiDiagnosis::default();
+    for f in d.facts.into_iter().take(MAX_FACTS) {
+        let (text, refs) = read(&f.text, f.refs);
+        match (text.is_empty(), refs.is_empty()) {
+            (true, _) => {}
+            (false, true) => out.unproven.push(text),
+            (false, false) => out.facts.push(AiStatement { text, refs }),
+        }
+    }
+    for c in d.causes.into_iter().take(MAX_CAUSES) {
+        let (text, refs) = read(&c.text, c.refs);
+        if text.is_empty() {
+            continue;
+        }
+        let most = match refs.len() {
+            0 => Confidence::Low,
+            1 => Confidence::Medium,
+            _ => Confidence::High,
+        };
+        out.causes.push(AiCause {
+            text,
+            confidence: match c.confidence.min(most) {
+                Confidence::Low => "low",
+                Confidence::Medium => "medium",
+                Confidence::High => "high",
+            }
+            .into(),
+            refs,
+            against: some(read(&c.against, vec![]).0),
+        });
+    }
+    for a in d.advice.into_iter().take(MAX_ADVICE) {
+        let (text, refs) = read(&a.text, a.refs);
+        if !text.is_empty() {
+            out.advice.push(AiAdvice {
+                text,
+                side_effects: some(read(&a.side_effects, vec![]).0),
+                refs,
+            });
+        }
+    }
+    out.unknown = (d.unknown.iter().take(MAX_ADVICE))
+        .filter_map(|u| some(read(u, vec![]).0))
+        .collect();
+    let (text, _) = read(&d.summary, vec![]);
+    Ok(Answered {
+        text,
+        diagnosis: Some(out),
+        evidence: only(evidence, &named),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_records_make_a_fact_and_allow_confidence() {
+        let evidence: Vec<AiEvidence> = (1..12)
+            .map(|i| AiEvidence {
+                reference: format!("R{i}"),
+                label: "x".into(),
+                path: "/".into(),
+            })
+            .collect();
+        let cause = |refs: &[&str]| json!({ "text": "Maybe", "confidence": "high", "refs": refs, "against": " " });
+        let said = json!({
+            "summary": "Full disk [R1] password=hunter2hunter2",
+            "facts": [
+                { "text": "Shown", "refs": ["R10", "R2", "R99"] },
+                { "text": "Made up", "refs": ["R99"] },
+            ],
+            "causes": [cause(&[]), cause(&["R1"]), cause(&["R1", "R2"]), cause(&["R1", "R1"])],
+            "unknown": ["The log", ""],
+            "advice": [{ "text": "Look", "side_effects": "", "refs": [] }],
+        });
+        let Ok(a) = finished(&said, &evidence) else {
+            panic!("must fit");
+        };
+        let why = objection(&a).expect("goes back");
+        assert!(why.contains("Made up") && !why.contains("Shown"), "{why}");
+        assert!(!a.text.contains("hunter2"), "{}", a.text);
+        let d = a.diagnosis.expect("diagnosis");
+        assert_eq!(d.facts.len(), 1);
+        assert_eq!(d.facts[0].refs, ["R2", "R10"]);
+        assert_eq!(d.unproven, ["Made up"]);
+        let levels: Vec<&str> = d.causes.iter().map(|c| c.confidence.as_str()).collect();
+        assert_eq!(levels, ["low", "medium", "high", "medium"]);
+        assert!(d.causes[0].against.is_none());
+        assert_eq!(d.unknown, ["The log"]);
+        let refs: Vec<&str> = a.evidence.iter().map(|e| e.reference.as_str()).collect();
+        assert_eq!(refs, ["R1", "R2", "R10"]);
+        assert!(finished(&json!({ "summary": "x" }), &evidence).is_err());
+    }
+}

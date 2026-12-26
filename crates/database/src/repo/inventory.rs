@@ -617,6 +617,32 @@ pub async fn list_changes(
     })
 }
 
+/// Changes since then, the newest `limit` of them, and how many there are.
+pub async fn changes_since(
+    pool: &PgPool,
+    agent_id: Uuid,
+    since: OffsetDateTime,
+    limit: i64,
+) -> DbResult<(Vec<PackageChange>, i64)> {
+    let items = sqlx::query_as(
+        "SELECT id, observed_at, change, name, arch, from_evr, to_evr FROM package_inventory_history \
+         WHERE agent_id = $1 AND observed_at >= $2 ORDER BY observed_at DESC, id DESC LIMIT $3",
+    )
+    .bind(agent_id)
+    .bind(since)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let total = sqlx::query_scalar(
+        "SELECT count(*) FROM package_inventory_history WHERE agent_id = $1 AND observed_at >= $2",
+    )
+    .bind(agent_id)
+    .bind(since)
+    .fetch_one(pool)
+    .await?;
+    Ok((items, total))
+}
+
 #[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub struct HostRepository {
     pub repo_id: String,

@@ -514,13 +514,59 @@ pub struct AiStep {
     pub records: usize,
 }
 
+/// A sentence of a diagnosis with the records behind it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AiStatement {
+    pub text: String,
+    pub refs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AiCause {
+    pub text: String,
+    /// `low`, `medium` or `high`: what the model says, but no more than the
+    /// number of records behind it allows.
+    pub confidence: String,
+    pub refs: Vec<String>,
+    /// What speaks against it.
+    pub against: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AiAdvice {
+    pub text: String,
+    pub side_effects: Option<String>,
+    pub refs: Vec<String>,
+}
+
+/// The result of a diagnosis. Its summary is the answer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AiDiagnosis {
+    /// Each names at least one record.
+    pub facts: Vec<AiStatement>,
+    /// Assumptions, the most likely first.
+    pub causes: Vec<AiCause>,
+    /// What could not be found out.
+    pub unknown: Vec<String>,
+    pub advice: Vec<AiAdvice>,
+    /// Said as a fact by the model, but no record shows it.
+    pub unproven: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
 pub struct AiQuestion {
     pub id: Uuid,
+    /// `question` or `diagnosis`.
+    pub kind: String,
+    /// The host that a diagnosis is about; null when it no longer exists.
+    pub agent_id: Option<Uuid>,
+    pub hostname: Option<String>,
     pub question: String,
     /// `waiting`, `running`, `answered` or `failed`.
     pub status: String,
     pub answer: Option<String>,
+    #[schema(value_type = Option<AiDiagnosis>)]
+    pub diagnosis: Option<Json<AiDiagnosis>>,
     /// Records that the answer names. Empty: nothing supports it.
     #[schema(value_type = Vec<AiEvidence>)]
     pub evidence: Json<Vec<AiEvidence>>,
@@ -545,7 +591,7 @@ pub struct AiQuestion {
     pub finished_at: Option<OffsetDateTime>,
 }
 
-const QUESTION: &str = "SELECT id, question, status, answer, evidence, steps, error, host_ids, provider_name, model, \
+const QUESTION: &str = "SELECT id, kind, agent_id, (SELECT a.hostname FROM agents a WHERE a.id = agent_id) AS hostname, question, status, answer, diagnosis, evidence, steps, error, host_ids, provider_name, model, \
     created_at, finished_at FROM ai_runs";
 
 /// The newest questions of one person.
@@ -571,13 +617,21 @@ pub async fn question<'e>(db: impl PgExecutor<'e>, id: Uuid, user: Uuid) -> DbRe
     .ok_or(DbError::NotFound)
 }
 
-/// Queue a question. Call [`lock_settings`] before, in the same transaction.
+/// What a diagnosis is about.
+#[derive(Debug, Clone, Copy)]
+pub struct Subject {
+    pub host: Uuid,
+    pub alert: Option<i64>,
+}
+
+/// Queue a question, or a diagnosis when there is a `subject`. Call [`lock_settings`] before, in the same transaction.
 pub async fn ask(
     conn: &mut PgConnection,
     user: Uuid,
     requester: &str,
     permissions: &[&str],
     question: &str,
+    subject: Option<Subject>,
 ) -> DbResult<Uuid> {
     let (mine, all): (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE user_id = $1), count(*) FROM ai_runs \
@@ -593,12 +647,16 @@ pub async fn ask(
         ));
     }
     sqlx::query_scalar(
-        "INSERT INTO ai_runs (user_id, requester_name, permissions, question) VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO ai_runs (user_id, requester_name, permissions, question, kind, agent_id, alert_id) \
+         VALUES ($1, $2, $3, $4, CASE WHEN $5::uuid IS NULL THEN 'question' ELSE 'diagnosis' END, $5, $6) \
+         RETURNING id",
     )
     .bind(user)
     .bind(requester)
     .bind(permissions)
     .bind(question)
+    .bind(subject.map(|s| s.host))
+    .bind(subject.and_then(|s| s.alert))
     .fetch_one(conn)
     .await
     .map_err(DbError::classify)
@@ -612,6 +670,10 @@ pub struct Run {
     pub requester_name: String,
     pub permissions: Vec<String>,
     pub question: String,
+    /// `question` or `diagnosis`.
+    pub kind: String,
+    pub agent_id: Option<Uuid>,
+    pub alert_id: Option<i64>,
 }
 
 /// Take the oldest question whose customer has a free place.
@@ -627,7 +689,7 @@ pub async fn claim(pool: &PgPool) -> DbResult<Option<Run>> {
            WHERE r.status = 'waiting' \
              AND (SELECT count(*) FROM ai_runs o WHERE o.tenant_id = r.tenant_id AND o.status = 'running') < $1 \
            ORDER BY r.created_at, r.id LIMIT 1) \
-         RETURNING id, tenant_id, user_id, requester_name, permissions, question",
+         RETURNING id, tenant_id, user_id, requester_name, permissions, question, kind, agent_id, alert_id",
     )
     .bind(MAX_RUNNING_TENANT)
     .fetch_optional(&mut *tx)
@@ -648,6 +710,7 @@ pub async fn progress(pool: &PgPool, id: Uuid, steps: &[AiStep]) -> DbResult<()>
 
 pub struct Finished<'a> {
     pub result: Result<(&'a str, &'a [AiEvidence]), &'a str>,
+    pub diagnosis: Option<&'a AiDiagnosis>,
     pub steps: &'a [AiStep],
     pub host_ids: &'a [Uuid],
     pub provider_name: Option<&'a str>,
@@ -662,7 +725,8 @@ pub async fn finish(conn: &mut PgConnection, id: Uuid, f: &Finished<'_>) -> DbRe
     };
     Ok(sqlx::query(
         "UPDATE ai_runs SET status = CASE WHEN $2::text IS NULL THEN 'failed' ELSE 'answered' END, \
-           answer = $2, evidence = $3, error = $4, steps = $5, provider_name = $6, model = $7, host_ids = $8, finished_at = now() \
+           answer = $2, evidence = $3, error = $4, steps = $5, provider_name = $6, model = $7, host_ids = $8, diagnosis = $9, \
+           finished_at = now() \
          WHERE id = $1 AND status = 'running'",
     )
     .bind(id)
@@ -673,6 +737,7 @@ pub async fn finish(conn: &mut PgConnection, id: Uuid, f: &Finished<'_>) -> DbRe
     .bind(f.provider_name)
     .bind(f.model)
     .bind(f.host_ids)
+    .bind(f.diagnosis.map(Json))
     .execute(conn)
     .await?
     .rows_affected()

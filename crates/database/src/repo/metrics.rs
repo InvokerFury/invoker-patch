@@ -345,6 +345,113 @@ pub async fn host(
     }))
 }
 
+/// A figure of the last hour next to what is usual at this time of day.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Compared {
+    /// `cpu`, `memory` and `iowait` in percent, `load`, and bytes per second
+    /// for `disk_read`, `disk_write`, `received` and `sent`.
+    pub name: String,
+    /// Null without a sample in the last hour.
+    pub now: Option<f64>,
+    /// Median, and the range that eight of ten hours were in.
+    pub usual: Option<f64>,
+    pub usual_low: Option<f64>,
+    pub usual_high: Option<f64>,
+    /// `higher`, `lower`, `usual` or `unknown`.
+    pub verdict: &'static str,
+}
+
+#[derive(Clone, Debug)]
+pub struct Comparison {
+    /// Samples in the last hour.
+    pub samples: i64,
+    /// Days with figures for this time of day.
+    pub days: i64,
+    pub figures: Vec<Compared>,
+}
+
+/// Days of history that a comparison needs.
+pub const MIN_DAYS_COMPARED: i64 = 5;
+
+/// Outside the usual range, and far enough from the median to matter.
+fn verdict(name: &str, now: f64, low: f64, usual: f64, high: f64) -> &'static str {
+    let matters = match name {
+        "cpu" | "memory" | "iowait" => (now - usual).abs() >= 10.0,
+        "load" => (now - usual).abs() >= (usual * 0.5).max(1.0),
+        _ => (now - usual).abs() >= usual.max(1_000_000.0),
+    };
+    // Traffic can only fall by what there usually is.
+    let fell = match name {
+        "cpu" | "memory" | "iowait" | "load" => matters,
+        _ => usual >= 1_000_000.0 && now <= usual * 0.2,
+    };
+    if now > high && matters {
+        "higher"
+    } else if now < low && fell {
+        "lower"
+    } else {
+        "usual"
+    }
+}
+
+/// The last hour of a host against the same time of day, an hour more or
+/// less, on the 14 days before.
+pub async fn compare(pool: &PgPool, agent_id: Uuid) -> DbResult<Comparison> {
+    type Row = (String, Option<f64>, Option<Vec<f64>>, i64, i64);
+    let rows: Vec<Row> = sqlx::query_as(
+        "WITH recent AS ( \
+           SELECT count(*) AS n, avg(cpu) AS cpu, avg(memory) AS memory, avg(iowait) AS iowait, avg(load1) AS load1, \
+             avg(disk_read)::float8 AS disk_read, avg(disk_write)::float8 AS disk_write, \
+             avg(net_rx)::float8 AS net_rx, avg(net_tx)::float8 AS net_tx \
+           FROM host_metrics WHERE agent_id = $1 AND sampled_at > now() - interval '1 hour'), \
+         past AS ( \
+           SELECT * FROM host_metrics_hourly WHERE agent_id = $1 AND samples > 0 \
+             AND hour > now() - interval '15 days' AND hour <= now() - interval '22 hours' \
+             AND (extract(hour FROM hour AT TIME ZONE 'UTC')::int \
+                  - extract(hour FROM now() AT TIME ZONE 'UTC')::int + 36) % 24 BETWEEN 11 AND 13), \
+         usual AS ( \
+           SELECT v.name, percentile_cont(ARRAY[0.1, 0.5, 0.9]) WITHIN GROUP (ORDER BY v.x) AS p \
+           FROM past CROSS JOIN LATERAL (VALUES ('cpu', cpu_sum / samples), ('memory', memory_sum / samples), \
+             ('iowait', iowait_sum / samples), ('load', load1_sum / samples), ('disk_read', disk_read_sum / samples), \
+             ('disk_write', disk_write_sum / samples), ('received', net_rx_sum / samples), \
+             ('sent', net_tx_sum / samples)) AS v(name, x) GROUP BY 1) \
+         SELECT v.name, v.x, u.p, r.n, \
+           (SELECT count(DISTINCT (hour AT TIME ZONE 'UTC')::date) FROM past) AS days \
+         FROM recent r CROSS JOIN LATERAL (VALUES (1, 'cpu', r.cpu), (2, 'memory', r.memory), (3, 'iowait', r.iowait), \
+           (4, 'load', r.load1), (5, 'disk_read', r.disk_read), (6, 'disk_write', r.disk_write), \
+           (7, 'received', r.net_rx), (8, 'sent', r.net_tx)) AS v(i, name, x) \
+         LEFT JOIN usual u ON u.name = v.name ORDER BY v.i",
+    )
+    .bind(agent_id)
+    .fetch_all(pool)
+    .await?;
+    let (samples, days) = rows.first().map_or((0, 0), |r| (r.3, r.4));
+    let figures = rows
+        .into_iter()
+        .map(|(name, now, p, ..)| {
+            let p = p.filter(|p| p.len() == 3 && days >= MIN_DAYS_COMPARED);
+            let at = |i: usize| p.as_ref().map(|p| p[i]);
+            let verdict = match (now, &p) {
+                (Some(now), Some(p)) => verdict(&name, now, p[0], p[1], p[2]),
+                _ => "unknown",
+            };
+            Compared {
+                now,
+                usual_low: at(0),
+                usual: at(1),
+                usual_high: at(2),
+                verdict,
+                name,
+            }
+        })
+        .collect();
+    Ok(Comparison {
+        samples,
+        days,
+        figures,
+    })
+}
+
 /// Active hosts by state. The five states add up to `hosts`.
 #[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub struct MetricsOverview {

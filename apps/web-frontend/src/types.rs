@@ -2138,8 +2138,41 @@ pub struct AiStep {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiStatement {
+    pub text: String,
+    pub refs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiCause {
+    pub text: String,
+    pub confidence: String,
+    pub refs: Vec<String>,
+    pub against: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiAdvice {
+    pub text: String,
+    pub side_effects: Option<String>,
+    pub refs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiDiagnosis {
+    pub facts: Vec<AiStatement>,
+    pub causes: Vec<AiCause>,
+    pub unknown: Vec<String>,
+    pub advice: Vec<AiAdvice>,
+    pub unproven: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct AiQuestion {
     pub id: String,
+    pub kind: String,
+    pub hostname: Option<String>,
+    pub diagnosis: Option<AiDiagnosis>,
     pub question: String,
     pub status: String,
     pub answer: Option<String>,

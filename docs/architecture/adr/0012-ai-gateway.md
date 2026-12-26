@@ -24,6 +24,11 @@ by somebody else, and it can fail at any time.
 - **Nothing leaves through the answer.** It is plain text: no link or image is
   followed. References to records are given by code. Those that lead nowhere are
   marked, and an answer without any says so.
+- **A diagnosis keeps facts and assumptions apart** (added with slice 7). Its result
+  has a field for each. Code looks up the first records, refuses a fact that names no
+  record and limits the confidence by the number of records. Comparisons and forecasts
+  come from code. The task holds the id of the host and the person's words, never a
+  name or a title that a host sent.
 - **Less is sent.** Passwords, tokens, keys, email addresses and card numbers
   are replaced before text goes to a provider and before a question is stored.
   Fields, results and whole runs have a length limit.

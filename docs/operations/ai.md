@@ -55,12 +55,41 @@ What a provider does with the data is a matter of your contract with it.
 | Service checks | `metrics.read` |
 | Alerts | `notifications.read` |
 | Vulnerabilities of a host | `vulnerabilities.read` |
+| The last hour of a host compared with what is usual, and the forecast of its filesystems | `metrics.read` |
+| Services and containers of a host with a problem | `inventory.read` |
+| Package changes of a host | `inventory.read` |
+| Patch jobs and restarts on a host | `patches.read` |
 
 The person needs the permission at the moment of use. Limits to host groups apply. With
 an API token, the permissions of the token count.
 
 An answer can be wrong. It names the records behind it, and says so when there is none.
 A mark `[no record]` stands where the model named a record that it never got.
+
+## Diagnosis
+
+*Diagnose* on a host, or on an alert under *Notifications*, asks what is wrong with that host. Say what you
+noticed, or leave it empty. The result comes in the language that you write in.
+
+The platform itself looks up the first records, so each diagnosis begins with the same ones: the host, its
+alerts, its use in the last 24 hours, the comparison and forecast below, service checks, services and
+containers with a problem, package changes, patch jobs and restarts of the last 7 days. The model can look up more.
+
+| Part | What it holds |
+|---|---|
+| What the records show | Facts. Each has at least one record behind it |
+| Possible causes | Assumptions, with what speaks against them |
+| What is not known | What would decide between the causes |
+| What you can do | Steps for a person, with their side effects |
+
+- A statement that names no record goes back to the model once. If it still names none, it is shown apart with a warning.
+- A cause with no record behind it has low confidence at most, and with one record medium.
+- That a named record really shows the statement is not checked by code. Open the record.
+- *Compared with what is usual* is calculated by the platform: the mean of the last hour against the same time of day
+  (an hour more or less) on the 14 days before. *Higher* and *lower* mean outside the range of eight in ten of those
+  hours, and far enough from their median to matter. It needs 5 days of history, otherwise it is *unknown*.
+- Logs and configuration files are not collected, so the result can only name the log to read.
+- Nothing is changed on the host.
 
 ## Limits and costs
 
@@ -114,7 +143,7 @@ and renewed by `invoker-api rotate-secrets`. A new address needs the key again.
 
 - Tested against stand-ins for all four formats, not yet with an account at Anthropic,
   OpenAI or Google, nor with a real Ollama.
-- Causes and next steps for a problem, and any action. Both are planned as separate steps.
+- Logs of a host, and any action on it. Both are planned as a separate step.
 - A chat with follow-up questions: each question stands alone.
 
 ## Permissions and API
@@ -128,10 +157,13 @@ GET  /api/v1/ai/status
 GET  /api/v1/ai/questions
 POST /api/v1/ai/questions            {"question": "Which hosts are offline?"}
 GET  /api/v1/ai/questions/{id}       until status is answered or failed
+POST /api/v1/ai/diagnoses            {"host_id": "...", "alert_id": 12, "question": "Slow since 9"}
 GET  /api/v1/ai/settings, PUT
 GET  /api/v1/ai/providers, POST;  PUT, DELETE /api/v1/ai/providers/{id}
 POST /api/v1/ai/providers/{id}/test
 GET  /api/v1/ai/usage, /api/v1/ai/tools
 ```
+
+A diagnosis is read like a question. `alert_id` and `question` are optional, and an alert needs `notifications.read`.
 
 Prices and costs in the API are millionths of a US dollar: `5000000` is $5.
