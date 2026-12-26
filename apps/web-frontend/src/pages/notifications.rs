@@ -253,6 +253,7 @@ pub fn AlertsPage() -> impl IntoView {
                         {a.cve_id.clone().map(|c| view! { <dt>"CVE"</dt><dd><a href=format!("/cves/{c}")>{c.clone()}</a></dd> })}
                         {a.acknowledged_at.clone().map(|t| view! { <dt>"Acknowledged"</dt><dd>{ago(Some(&t))}{a.acknowledged_by_name.clone().map(|n| format!(" by {n}"))}</dd> })}
                         {a.escalated_at.clone().map(|t| view! { <dt>"Escalated"</dt><dd>{ago(Some(&t))}</dd> })}
+                        {(!a.tickets.is_empty()).then(|| view! { <dt>"Tickets"</dt><dd>{a.tickets.iter().map(|t| view! { {ticket_link(&t.label, t.url.as_deref())}" " }).collect_view()}</dd> })}
                         <dt>"Messages"</dt><dd>{format!("{} sent", a.deliveries_sent)}
                             {(a.deliveries_failed > 0).then(|| view! { " "{badge("badge bad", format!("{} failed", a.deliveries_failed))} })}</dd>
                     </dl>
@@ -267,6 +268,20 @@ pub fn AlertsPage() -> impl IntoView {
 }
 
 // ------------------------------------------------------------------ channels
+
+const TICKET_HINT: &str = "Alert rules decide what becomes a ticket. Later news about the same problem or patch job is added as a comment. Tickets are never closed automatically.";
+
+/// A link to another system, only when it is a web address.
+fn ticket_link(label: &str, url: Option<&str>) -> AnyView {
+    let label = label.to_owned();
+    match url.filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
+        Some(u) => {
+            view! { <a href=u.to_owned() target="_blank" rel="noopener noreferrer">{label}</a> }
+                .into_any()
+        }
+        None => view! { <span>{label}</span> }.into_any(),
+    }
+}
 
 #[component]
 pub fn ChannelsPage() -> impl IntoView {
@@ -299,6 +314,10 @@ pub fn ChannelsPage() -> impl IntoView {
     let topic = RwSignal::new(String::new());
     let url = RwSignal::new(String::new());
     let auth = RwSignal::new("signature".to_owned());
+    let project = RwSignal::new(String::new());
+    let issue_type = RwSignal::new("Task".to_owned());
+    let table = RwSignal::new("incident".to_owned());
+    let group = RwSignal::new(String::new());
 
     let reset = move || {
         editing.set(None);
@@ -317,6 +336,10 @@ pub fn ChannelsPage() -> impl IntoView {
         topic.set(String::new());
         url.set(String::new());
         auth.set("signature".into());
+        project.set(String::new());
+        issue_type.set("Task".into());
+        table.set("incident".into());
+        group.set(String::new());
     };
     let edit = move |c: Channel| {
         let s = &c.settings;
@@ -351,6 +374,10 @@ pub fn ChannelsPage() -> impl IntoView {
         topic.set(text("topic", ""));
         url.set(text("url", ""));
         auth.set(text("auth", "none"));
+        project.set(text("project", ""));
+        issue_type.set(text("issue_type", "Task"));
+        table.set(text("table", "incident"));
+        group.set(text("assignment_group", ""));
         err.set(None);
         editing.set(Some(c));
         form.set(true);
@@ -366,6 +393,12 @@ pub fn ChannelsPage() -> impl IntoView {
             json!({"kind": k, "server": server.get().trim(), "topic": topic.get().trim()})
         } else if k == "webhook" {
             json!({"kind": k, "url": url.get().trim(), "auth": auth.get()})
+        } else if k == "jira" {
+            json!({"kind": k, "url": url.get().trim(), "project": project.get().trim().to_uppercase(),
+                "issue_type": issue_type.get().trim(), "username": user.get().trim()})
+        } else if k == "servicenow" {
+            json!({"kind": k, "url": url.get().trim(), "table": table.get(),
+                "username": user.get().trim(), "assignment_group": group.get().trim()})
         } else if k == "telegram" {
             let t = thread.get();
             let t = t.trim();
@@ -430,8 +463,12 @@ pub fn ChannelsPage() -> impl IntoView {
             }
         });
     };
-    let test = move |id: String| {
-        toasts.ok("Sending a test message.");
+    let test = move |id: String, ticket: bool| {
+        toasts.ok(if ticket {
+            "Opening a test ticket."
+        } else {
+            "Sending a test message."
+        });
         spawn_local(async move {
             match api::send::<TestResult, ()>(
                 "POST",
@@ -440,6 +477,7 @@ pub fn ChannelsPage() -> impl IntoView {
             )
             .await
             {
+                Ok(r) if r.sent && ticket => toasts.ok("Test ticket opened. You can close it."),
                 Ok(r) if r.sent => toasts.ok("Test message sent."),
                 Ok(r) => toasts.error(format!("Test failed: {}", r.error.unwrap_or_default())),
                 Err(e) => toasts.error(e.message),
@@ -467,6 +505,9 @@ pub fn ChannelsPage() -> impl IntoView {
             "ntfy" => "Access token (optional)",
             "webhook" if auth.get() == "bearer" => "Bearer token",
             "webhook" => "Signing key",
+            "jira" => "API token",
+            "servicenow" if user.get().trim().is_empty() => "API key",
+            "servicenow" => "Password",
             _ => "Webhook URL",
         };
         match editing.get() {
@@ -493,6 +534,7 @@ pub fn ChannelsPage() -> impl IntoView {
                     let id = c.id.clone();
                     let which = (c.id.clone(), c.name.clone());
                     let c2 = c.clone();
+                    let ticket = matches!(c.kind.as_str(), "jira" | "servicenow");
                     let (kind_label, icon) = c.kind_display();
                     let last = match (&c.last_success_at, &c.last_failure_at) {
                         (_, Some(f)) if c.last_success_at.as_ref().is_none_or(|s| s < f) => view! {
@@ -513,7 +555,7 @@ pub fn ChannelsPage() -> impl IntoView {
                             <td class="nowrap">{format!("{} waiting", c.pending)}
                                 {(c.dead > 0).then(|| view! { " "<a href="/notifications/deliveries">{badge("badge bad", format!("{} not delivered", c.dead))}</a> })}</td>
                             <td class="right"><div class="row-actions">{can_write().then(|| view! {
-                                <button type="button" class="ghost small" on:click=move |_| test(id.clone())>"Test"</button>
+                                <button type="button" class="ghost small" on:click=move |_| test(id.clone(), ticket)>"Test"</button>
                                 <button type="button" class="ghost small" on:click=move |_| edit(c2.clone())>"Edit"</button>
                                 <button type="button" class="ghost small" on:click=move |_| { doomed.set(which.clone()); deleting.set(true); }>"Delete"</button>
                             })}</div></td>
@@ -583,6 +625,34 @@ pub fn ChannelsPage() -> impl IntoView {
                             </select>
                         </label>
                         <p class="muted small">"The URL is shown to everyone who can see channels. Do not put a secret in it."</p>
+                        }.into_any(),
+                        "jira" => view! {
+                        <label>"Address" <input type="url" required placeholder="https://example.atlassian.net" prop:value=move || url.get()
+                            on:input=move |e| url.set(event_target_value(&e))/></label>
+                        <div class="form-row">
+                            <label>"Project key" <input required maxlength="100" placeholder="OPS" prop:value=move || project.get()
+                                on:input=move |e| project.set(event_target_value(&e))/></label>
+                            <label>"Issue type" <input required maxlength="100" prop:value=move || issue_type.get()
+                                on:input=move |e| issue_type.set(event_target_value(&e))/></label>
+                        </div>
+                        <label>"Email of the token's account" <input autocomplete="off" placeholder="patch@example.com" prop:value=move || user.get()
+                            on:input=move |e| user.set(event_target_value(&e))/></label>
+                        <p class="muted small">"Leave the email empty for a personal access token of Jira Data Center. "{TICKET_HINT}</p>
+                        }.into_any(),
+                        "servicenow" => view! {
+                        <label>"Address" <input type="url" required placeholder="https://example.service-now.com" prop:value=move || url.get()
+                            on:input=move |e| url.set(event_target_value(&e))/></label>
+                        <label>"Create"
+                            <select prop:value=move || table.get() on:change=move |e| table.set(event_target_value(&e))>
+                                <option value="incident">"Incidents"</option>
+                                <option value="change_request">"Change requests"</option>
+                            </select>
+                        </label>
+                        <label>"User (empty for an API key)" <input autocomplete="off" prop:value=move || user.get()
+                            on:input=move |e| user.set(event_target_value(&e))/></label>
+                        <label>"Assignment group, sys_id (optional)" <input maxlength="32" prop:value=move || group.get()
+                            on:input=move |e| group.set(event_target_value(&e))/></label>
+                        <p class="muted small">{TICKET_HINT}</p>
                         }.into_any(),
                         "slack" => view! { <p class="muted small">"In Slack, create an app with an incoming webhook for the channel, then copy its webhook URL."</p> }.into_any(),
                         "teams" => view! { <p class="muted small">"In Teams, add a workflow to the channel that posts when a webhook request is received, then copy its URL."</p> }.into_any(),
@@ -949,6 +1019,7 @@ pub fn DeliveriesPage() -> impl IntoView {
                             <td>{d.channel_name.clone()}<div class="muted small">{d.rule_name.clone()}</div></td>
                             <td>{state(&d.status)}{d.sent_at.as_ref().map(|s| view! { " "<span class="muted small">{ago(Some(s))}</span> })}
                                 {(d.status == "failed").then(|| view! { <div class="muted small">{format!("Next try {} UTC", short_time(&d.next_attempt_at))}</div> })}
+                                {d.ticket_label.clone().map(|l| view! { <div class="small">{ticket_link(&l, d.ticket_url.as_deref())}</div> })}
                                 {d.last_error.clone().map(|e| view! { <div class="error small">{e}</div> })}</td>
                             <td class="tnum">{d.attempts}</td>
                             <td class="nowrap">{ago(Some(&d.created_at))}</td>

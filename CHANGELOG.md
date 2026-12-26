@@ -17,6 +17,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Outbound proxy: *Settings > Outbound proxy* for the feeds, notifications, integrations and
   single sign-on, with a password, exceptions and a test. Agents can reach the server and
   their package repositories through a proxy (`install-agent.sh --proxy`, `--package-proxy`).
+- Tickets in Jira (Cloud and Data Center) and ServiceNow, as new notification channels. One ticket
+  for each problem or patch job, with later news as comments; alerts link to the ticket.
 - The audit log can be sent to a syslog server or SIEM over TLS, TCP or UDP, as JSON or CEF.
   Records wait while the receiver is down. New alert `audit.forwarding_failed`.
 

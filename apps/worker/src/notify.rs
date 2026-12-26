@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use invoker_config::NotificationConfig;
 use invoker_database::repo::alerts::{self, Claimed};
-use invoker_notification::{ChannelSettings, Message, Purpose, Sender, backoff};
+use invoker_notification::{ChannelSettings, Message, Purpose, Sender, Subject, backoff};
 use invoker_secrets::SecretBox;
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -71,9 +71,21 @@ impl Notifier {
             }
         }
         stats.escalated = alerts::escalate_due(&self.pool).await?.len();
-        let lock = i64::try_from(self.cfg.send_timeout_secs.saturating_mul(2)).unwrap_or(600) + 30;
+        // A ticket takes up to three requests.
+        let lock = i64::try_from(self.cfg.send_timeout_secs.saturating_mul(4)).unwrap_or(600) + 30;
         let claimed = alerts::claim_due(&self.pool, BATCH, lock).await?;
         for d in claimed {
+            // Two workers must not open two tickets for one problem.
+            let _ticket = if matches!(d.channel_kind.as_str(), "jira" | "servicenow") {
+                Some(alerts::lock_ticket(&self.pool, d.channel_id, &ticket_subject(&d)).await?)
+            } else {
+                None
+            };
+            // The locks of a batch start together, and the ones before may
+            // have been slow.
+            if !alerts::renew(&self.pool, &d, lock).await? {
+                continue;
+            }
             match self.deliver(&d).await {
                 Ok(()) => {
                     alerts::mark_sent(&self.pool, d.id, d.channel_id).await?;
@@ -133,7 +145,52 @@ impl Notifier {
             None => None,
         };
         let msg = message_for(d, &self.cfg.public_url);
-        self.sender.send(&settings, secret.as_deref(), &msg).await
+        let Some(server) = settings.ticket_server() else {
+            return self.sender.send(&settings, secret.as_deref(), &msg).await;
+        };
+        let key = ticket_subject(d);
+        let stored = |e| SendError::retry(format!("the ticket could not be looked up: {e}"));
+        let known = alerts::ticket(&self.pool, d.channel_id, &key, &server)
+            .await
+            .map_err(stored)?;
+        let subject = Subject {
+            // Another channel or installation has its own tickets.
+            key: &format!("{}:{key}", d.channel_id),
+            known: known.as_deref(),
+            over: d.over,
+        };
+        let ticket = self
+            .sender
+            .send_ticket(&settings, secret.as_deref(), &msg, Some(subject))
+            .await?;
+        if let Some(t) = ticket {
+            let used = alerts::UsedTicket {
+                channel: d.channel_id,
+                subject: &key,
+                server: &server,
+                reference: &t.reference,
+                label: &t.label,
+                url: t.url.as_deref(),
+            };
+            // The message has arrived: trying again would send it twice.
+            if let Err(e) = alerts::set_ticket(&self.pool, d.id, &used).await {
+                tracing::warn!(delivery = d.id, ticket = t.label, error = %e, "the ticket could not be stored");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What gets one ticket: a patch job, the findings of one kind on one host,
+/// or a single problem.
+fn ticket_subject(d: &Claimed) -> String {
+    match (d.patch_job_id, d.agent_id) {
+        (Some(job), _) => format!("job:{job}"),
+        // Their key changes with every new CVE.
+        (None, Some(host)) if d.kind.starts_with("vulnerability.") => {
+            format!("{}:{host}", d.kind)
+        }
+        _ => d.dedup_key.clone(),
     }
 }
 

@@ -36,7 +36,7 @@ See which servers are exposed, why, and fix them with approved, verified patchin
 | 📦 **Controlled patching** | Dry-run on every host, approval by a second person, schedules per host group, maintenance windows, canary and batches, then verification from a fresh inventory. |
 | 📊 **Compliance and reports** | Remediation targets per severity, trends, CSV or PDF export, and scheduled reports by email. |
 | 📋 **CIS benchmarks** | OpenSCAP scans against CIS Level 1 and 2 Server, on request or on a schedule, with score and failed rules. A scan never changes a host. |
-| 🔔 **Notifications** | Telegram, email, Slack, Teams, Discord, ntfy and webhooks, with alert rules, retries, escalation and recovery messages. |
+| 🔔 **Notifications** | Telegram, email, Slack, Teams, Discord, ntfy and webhooks, tickets in Jira and ServiceNow, with alert rules, retries, escalation and recovery messages. |
 | 🔌 **Optional integrations** | Prometheus and Grafana, Zabbix, Wazuh and OpenBao. Nothing depends on them. |
 | 🔐 **Security by design** | Typed and signed agent jobs with no remote shell, role-based access, access per host group, single sign-on (OpenID Connect), two-factor login, an audit log that cannot be edited, and signed agent updates with automatic rollback. |
 
@@ -153,7 +153,7 @@ flowchart LR
   API <--> DB
   W <--> DB
   F[NVD, KEV, EPSS,<br/>vendor advisories] --> W
-  W --> N[Telegram, email, Slack, Teams, Discord, ntfy, webhooks]
+  W --> N[Telegram, email, Slack, Teams, Discord, ntfy, webhooks, Jira, ServiceNow]
   I[Zabbix, Wazuh] -. optional .-> W
 ```
 
@@ -198,7 +198,7 @@ agent refuses to apply a transaction that differs from the approved plan.
 
 ## Known limits
 
-- The developers have not yet run it against real Zabbix, Wazuh, Telegram, Slack, Teams, Discord or
+- The developers have not yet run it against real Zabbix, Wazuh, Telegram, Slack, Teams, Discord, Jira, ServiceNow or
   SMTP servers.
 - The agent runs on x86_64 and 64-bit ARM. The prebuilt server is x86_64 only.
 - The prebuilt server and worker need glibc 2.34 or newer (RHEL 9, Debian 12,
