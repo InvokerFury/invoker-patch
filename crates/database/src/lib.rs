@@ -30,6 +30,9 @@ pub enum DbError {
          or not granted to the database user"
     )]
     TenantRole,
+    /// A search was ended because it took too long.
+    #[error("the search took too long")]
+    Timeout,
     #[error(transparent)]
     Sqlx(#[from] sqlx::Error),
     #[error(transparent)]

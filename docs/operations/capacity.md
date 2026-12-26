@@ -190,6 +190,35 @@ as long as the query; JIT is off for these connections.
 
 All hosts belonged to one customer. Not measured: hundreds of customers.
 
+## Security events
+
+Measured on 2026-12-26 with a release build: API, PostgreSQL 16 and the sender on one
+machine with 4 cores. Four senders posted batches of 500 events of about 0.6 KB for 25
+seconds. Then the table was filled to 3.6 million events in seven days, about 1.1 million
+of them in the last 24 hours, and each search was run three times (median).
+
+| Action | Result |
+|---|---|
+| Receive and store (webhook) | 22,700 events a second; 81 ms for a batch of 500, at most 275 ms |
+| Space with indexes | 1.1 KB for each event: about 1.1 GB a day for a million events |
+| Newest events, 24 hours and 7 days | 8 ms, 10 ms |
+| Figures and chart, 24 hours and 7 days | 1.9 s, 5.7 s |
+| One address, 7 days | 0.43 s |
+| Figures of one user, 7 days | 25 ms |
+| Text that does not occur, 24 hours and 7 days | 4.2 s, 14 s |
+
+The way repeats without a usable time are found was changed after this. Receiving was then
+measured again, old and new in turn on the same machine: 29,200 events a second before
+and 29,500 to 30,500 after, so it costs nothing that can be measured.
+
+Receiving is not the limit, reading is. Searches end after 15 seconds, which text over
+the whole week nearly reached here. Up to about a million events a day this works well
+for a day and with a filter for longer. Beyond several million a day, raise the
+severity from which sources send, or change the store
+([ADR-0014](../architecture/adr/0014-security-event-store.md)).
+
+Not measured: syslog at this rate, many customers, and searches while events arrive.
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

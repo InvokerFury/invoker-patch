@@ -129,6 +129,25 @@ const NAV: &[(&str, &[NavItem])] = &[
         ],
     ),
     (
+        "SECURITY OPERATIONS",
+        &[
+            item(
+                "/soc/events",
+                "shield",
+                "Security events",
+                "security_events.read",
+                &[],
+            ),
+            item(
+                "/soc/sources",
+                "plug",
+                "Event sources",
+                "security_events.read",
+                &[],
+            ),
+        ],
+    ),
+    (
         "SECURITY",
         &[
             item(
@@ -395,6 +414,8 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
                 items
                     .iter()
                     .filter(|i| session.shows(i.needs))
+                    // The sources are about the whole fleet.
+                    .filter(|i| i.href != "/soc/sources" || !session.limited())
                     .collect::<Vec<_>>()
             };
             view! {

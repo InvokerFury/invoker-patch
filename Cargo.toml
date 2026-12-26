@@ -21,8 +21,10 @@ members = [
     "crates/pki",
     "crates/policy",
     "crates/rbac",
+    "crates/redact",
     "crates/reporting",
     "crates/secrets",
+    "crates/security-events",
     "crates/notification",
     "crates/vulnerability-engine",
 ]
@@ -45,8 +47,10 @@ default-members = [
     "crates/pki",
     "crates/policy",
     "crates/rbac",
+    "crates/redact",
     "crates/reporting",
     "crates/secrets",
+    "crates/security-events",
     "crates/notification",
     "crates/vulnerability-engine",
 ]
@@ -77,6 +81,8 @@ invoker-package-inventory = { path = "crates/package-inventory" }
 invoker-pki = { path = "crates/pki" }
 invoker-policy = { path = "crates/policy" }
 invoker-rbac = { path = "crates/rbac" }
+invoker-redact = { path = "crates/redact" }
+invoker-security-events = { path = "crates/security-events" }
 invoker-secrets = { path = "crates/secrets" }
 invoker-vulnerability-engine = { path = "crates/vulnerability-engine" }
 

@@ -82,6 +82,8 @@ permissions! {
     RunbooksWrite => "runbooks.write", "Create, change and delete runbooks";
     RunbooksRun => "runbooks.run", "Start runbooks that only read, and ask for those that change a host";
     RunbooksApprove => "runbooks.approve", "Approve runbooks that change a host";
+    SecurityEventsRead => "security_events.read", "Search security events";
+    SecuritySourcesWrite => "security_sources.write", "Manage what sends security events";
     IntegrationsWrite => "integrations.write", "Configure external integrations";
     AiUse => "ai.use", "Ask the AI about what the user may see";
     AiWrite => "ai.write", "Turn AI on, and manage its providers and limits";
@@ -143,6 +145,7 @@ impl BuiltinRole {
                 ReportsRead,
                 RunbooksRead,
                 RunbooksRun,
+                SecurityEventsRead,
                 AiUse,
             ],
             BuiltinRole::PatchOperator => &[
@@ -166,6 +169,7 @@ impl BuiltinRole {
                 RolesRead,
                 AuditRead,
                 SettingsRead,
+                SecurityEventsRead,
                 HostsRead,
                 InventoryRead,
                 MetricsRead,

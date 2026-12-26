@@ -9,5 +9,5 @@
 //! `docs/architecture/adr/0012-ai-gateway.md`.
 
 pub mod provider;
-pub mod redact;
+pub use invoker_redact as redact;
 pub mod tools;

@@ -34,6 +34,7 @@ invoker-pki.workspace = true
 invoker-rbac.workspace = true
 invoker-reporting.workspace = true
 invoker-secrets.workspace = true
+invoker-security-events.workspace = true
 invoker-vulnerability-engine.workspace = true
 
 anyhow.workspace = true

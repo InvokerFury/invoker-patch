@@ -35,6 +35,7 @@ pub mod restarts;
 pub mod roles;
 pub mod runbooks;
 pub mod sessions;
+pub mod soc;
 pub mod tenants;
 pub mod tokens;
 pub mod two_factor;
@@ -340,6 +341,16 @@ pub fn api_v1() -> Router<AppState> {
                 .put(integrations::update)
                 .delete(integrations::delete),
         )
+        .route("/soc/ingest", post(soc::ingest))
+        .route("/soc/events", get(soc::events))
+        .route("/soc/events/summary", get(soc::events_summary))
+        .route("/soc/events/{id}", get(soc::event))
+        .route("/soc/sources", get(soc::sources).post(soc::create_source))
+        .route(
+            "/soc/sources/{id}",
+            put(soc::update_source).delete(soc::delete_source),
+        )
+        .route("/soc/sources/{id}/token", post(soc::renew_token))
         .route("/integrations/{id}/test", post(integrations::test))
         .route("/integrations/{id}/sync", post(integrations::sync))
         .route("/integrations/{id}/hosts", get(integrations::hosts))

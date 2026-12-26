@@ -9,7 +9,7 @@ use invoker_agent_protocol::replay::NonceCache;
 use invoker_pki::AgentCa;
 
 use crate::live::LiveHub;
-use crate::rate_limit::RateLimiter;
+use crate::rate_limit::{EventLimiter, RateLimiter};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -29,12 +29,25 @@ pub struct AppState {
     pub live: Arc<LiveHub>,
     /// Single sign-on, when configured.
     pub oidc: Option<Arc<crate::oidc::Provider>>,
+    /// Security events that a source may still send in this minute.
+    pub event_limiter: Arc<EventLimiter>,
+    /// Bounds concurrent writes of webhooks, so that they leave connections
+    /// for the dashboard.
+    pub event_slots: Arc<tokio::sync::Semaphore>,
+    /// Bounds searches in security events, which can take seconds each.
+    pub search_slots: Arc<tokio::sync::Semaphore>,
     /// The public answer with the organization's name and logo.
     pub branding: Arc<tokio::sync::Mutex<Option<(Instant, axum::body::Bytes)>>>,
 }
 
 /// Metric reports written at the same time. One takes a few milliseconds.
 const METRICS_SLOTS: usize = 4;
+
+/// Webhook requests that write events at the same time.
+const EVENT_SLOTS: usize = 4;
+
+/// Searches in security events at the same time, of all users.
+const SEARCH_SLOTS: usize = 4;
 
 /// Agent-channel state: CA, replay cache and enrollment rate limiter.
 pub struct AgentRuntime {
@@ -67,6 +80,9 @@ impl AppState {
         let limiter = RateLimiter::new(cfg.auth.login_max_attempts, window);
         let ip_limiter = RateLimiter::new(cfg.auth.login_max_attempts.saturating_mul(4), window);
         Self {
+            event_limiter: Arc::new(EventLimiter::new(cfg.security_events.max_events_per_minute)),
+            event_slots: Arc::new(tokio::sync::Semaphore::new(EVENT_SLOTS)),
+            search_slots: Arc::new(tokio::sync::Semaphore::new(SEARCH_SLOTS)),
             pool,
             cfg: Arc::new(cfg),
             metrics,

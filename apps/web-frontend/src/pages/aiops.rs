@@ -69,16 +69,16 @@ fn meter(percent: Option<f64>, note: Option<String>) -> AnyView {
 
 /// Every period between the start and the end of the chart, so that times
 /// without samples show as a gap.
-struct Periods {
-    x: Vec<f64>,
-    labels: Vec<String>,
+pub(crate) struct Periods {
+    pub x: Vec<f64>,
+    pub labels: Vec<String>,
     /// The time of day, or the day in longer charts.
-    short: Vec<String>,
+    pub short: Vec<String>,
     /// The point of each period, if there is one.
-    index: Vec<Option<usize>>,
+    pub index: Vec<Option<usize>>,
 }
 
-fn periods(ats: &[&str], secs: i64, bucket: i64) -> Periods {
+pub(crate) fn periods(ats: &[&str], secs: i64, bucket: i64) -> Periods {
     let step = bucket as f64 * 1000.0;
     let slot = |ms: f64| (ms / step).floor() as i64;
     let slots: Vec<i64> = ats

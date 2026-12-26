@@ -5,7 +5,7 @@ use std::time::Duration;
 use invoker_config::RetentionConfig;
 use invoker_database::repo::{
     ai, alerts, compliance, cves, fleet, forecast, integrations, inventory,
-    metrics as host_metrics, runbooks, vulns,
+    metrics as host_metrics, runbooks, security_events, vulns,
 };
 use sqlx::PgPool;
 use tokio::sync::watch;
@@ -42,6 +42,8 @@ pub struct Purged {
     pub ai_calls: u64,
     /// Runs of runbooks whose output was deleted.
     pub runbook_outputs: u64,
+    /// Days of security events, each dropped as one table.
+    pub security_event_days: u64,
 }
 
 /// One retention pass. A period of 0 days keeps that data forever.
@@ -90,6 +92,10 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
         p.runbook_outputs =
             runbooks::purge_output_older_than(pool, i64::from(cfg.runbook_output_days)).await?;
     }
+    if cfg.security_events_days > 0 {
+        p.security_event_days =
+            security_events::drop_older_than(pool, cfg.security_events_days).await?;
+    }
     p.ai_calls = ai::purge_calls_older_than(pool, AI_CALLS_DAYS).await?;
     for (table, n) in [
         ("audit_logs", p.audit),
@@ -124,6 +130,7 @@ pub async fn run_loop(pool: PgPool, cfg: RetentionConfig, mut stop: watch::Recei
                 package_trend = p.package_trend,
                 integration_events = p.integration_events,
                 metric_days = p.metric_days,
+                security_event_days = p.security_event_days,
                 metrics_hourly = p.metrics_hourly,
                 filesystem_days = p.filesystem_days,
                 "retention pass complete"

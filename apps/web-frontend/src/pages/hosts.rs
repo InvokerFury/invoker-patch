@@ -472,6 +472,9 @@ pub fn HostDetailPage() -> impl IntoView {
         if session.can("vulnerabilities.read") {
             t.push(("benchmark", "CIS benchmark".into()));
         }
+        if session.can("security_events.read") {
+            t.push(("events", "Events".into()));
+        }
         t.extend([
             ("system", "System".to_owned()),
             ("monitoring", "Monitoring & security".to_owned()),
@@ -522,6 +525,7 @@ pub fn HostDetailPage() -> impl IntoView {
                 "metrics" => view! { <crate::pages::aiops::MetricsTab id=id/> }.into_any(),
                 "docker" => view! { <crate::pages::docker::DockerTab id=id/> }.into_any(),
                 "benchmark" => view! { <crate::pages::benchmarks::BenchmarkTab id=id/> }.into_any(),
+                "events" => view! { <crate::pages::soc::EventsTab id=id/> }.into_any(),
                 "system" => view! { <FactsTab detail=detail/> }.into_any(),
                 "monitoring" => view! { <ExternalTab id=id/> }.into_any(),
                 _ => view! { <OverviewTab detail=detail tab=tab/> }.into_any(),

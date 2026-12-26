@@ -84,6 +84,7 @@ Do this once, in this order.
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
 | AIOps | Infrastructure, Ask AI, Service checks |
+| Security operations | Security events, Event sources |
 | Security | Vulnerabilities (with Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
 | System | Notifications, Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
@@ -248,6 +249,18 @@ A finding closes only when a new inventory shows the fixed version. **Reassess n
 ### Keep the data current
 
 **CVE Intelligence** lists each source with its last success. *Stale* or *Failed* means that new CVEs may be missing. **Sync now** starts a source at once. Sources: [CVE intelligence](../operations/cve-intelligence.md).
+
+### Security events
+
+![Security events with figures, filters and list](../images/guide/security-events.png)
+
+Alerts of Wazuh, Suricata, firewalls and your own programs in one list.
+
+1. Connect a source: open **Security operations > Event sources > Add source**, choose the format, save, and copy the token. It is shown once. Run the command on the page to try it. Wazuh alerts appear by themselves when the Wazuh integration has an indexer.
+2. Open **Security events**. Choose a period, search for text, or filter by severity, category and source.
+3. **Details** shows everything about an event. **Find events with this** searches for the same address, user or rule.
+
+An event is what its source claims, and it raises no alert by itself yet. Syslog, for firewalls, first needs a port in the server configuration. More: [Security events](../operations/security-events.md).
 
 ## 7. Accept a CVE
 

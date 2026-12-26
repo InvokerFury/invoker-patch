@@ -85,6 +85,7 @@ Lakukan sekali, dengan urutan ini.
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
 | AIOps | Infrastructure, Ask AI, Service checks |
+| Security operations | Security events, Event sources |
 | Security | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
 | System | Notifications, Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
@@ -249,6 +250,18 @@ Temuan baru ditutup setelah inventaris baru menunjukkan versi yang sudah diperba
 ### Menjaga data tetap baru
 
 **CVE Intelligence** menampilkan setiap sumber dan waktu berhasil terakhirnya. *Stale* atau *Failed* berarti CVE baru mungkin belum terlihat. **Sync now** langsung menjalankan satu sumber. Daftar sumber: [CVE intelligence](../operations/cve-intelligence.md).
+
+### Event keamanan
+
+![Event keamanan dengan ringkasan, filter dan daftar](../images/guide/security-events.png)
+
+Alert dari Wazuh, Suricata, firewall dan program Anda sendiri dalam satu daftar.
+
+1. Hubungkan sumber: buka **Security operations > Event sources > Add source**, pilih formatnya, simpan, lalu salin tokennya. Token hanya tampil sekali. Jalankan perintah di halaman itu untuk mencobanya. Alert Wazuh muncul sendiri kalau integrasi Wazuh memakai indexer.
+2. Buka **Security events**. Pilih periode, cari teks, atau saring menurut tingkat, kategori dan sumber.
+3. **Details** menampilkan semua isi sebuah event. **Find events with this** mencari alamat, pengguna atau rule yang sama.
+
+Isi event adalah klaim dari sumbernya, dan event belum memicu alert. Untuk firewall lewat syslog, port harus dibuka dulu di konfigurasi server. Rincian: [Security events](../operations/security-events.md).
 
 ## 7. Menerima risiko CVE
 

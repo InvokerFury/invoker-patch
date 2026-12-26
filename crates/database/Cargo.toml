@@ -14,6 +14,7 @@ invoker-integrations.workspace = true
 invoker-agent-protocol.workspace = true
 invoker-patch-engine.workspace = true
 invoker-policy.workspace = true
+invoker-security-events.workspace = true
 invoker-package-inventory.workspace = true
 invoker-vulnerability-engine.workspace = true
 hex.workspace = true

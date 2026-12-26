@@ -54,6 +54,10 @@ const SELF_SERVICE: &[(&str, &str)] = &[
     ("DELETE", "/api/v1/auth/tokens/{id}"),
 ];
 
+/// Routes for systems that hold a token of their own. No session and no API
+/// token opens them.
+const OWN_TOKEN: &[(&str, &str)] = &[("POST", "/api/v1/soc/ingest")];
+
 const NIL: &str = "00000000-0000-4000-8000-000000000001";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -282,6 +286,10 @@ async fn users_without_roles_are_refused_everywhere(pool: PgPool) {
             .await;
             seen.push(s);
         }
+        if r.is(OWN_TOKEN) {
+            assert!(seen.iter().all(|s| *s == StatusCode::UNAUTHORIZED));
+            continue;
+        }
         // 403 is the answer. A 400/422 means the JSON body or path was rejected by
         // the extractor before the handler ran its permission check: nothing was
         // read or changed, so it is still a refusal (see docs/security/threat-model.md).
@@ -308,7 +316,7 @@ async fn cookie_sessions_need_csrf_for_every_change(pool: PgPool) {
     let h = Harness::new(&pool).await;
     let mut failures = Vec::new();
     for r in openapi_routes(&h).await {
-        if !r.mutating() || r.is(PUBLIC) {
+        if !r.mutating() || r.is(PUBLIC) || r.is(OWN_TOKEN) {
             continue;
         }
         let (s, _, _) = raw(
@@ -650,6 +658,7 @@ async fn split_fleet(h: &Harness, pool: &PgPool) -> (String, Hidden) {
             "INSERT INTO host_metrics_hourly (agent_id, hour, samples, cpu_sum, cpu_max, iowait_sum, steal_sum, load1_sum, memory_sum, memory_max, disk_read_sum, disk_write_sum, net_rx_sum, net_tx_sum) SELECT $1, date_trunc('hour', now()), 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0 WHERE $2 <> ''",
             "INSERT INTO host_filesystem_forecast (agent_id, mount_point, status, used_bytes, available_bytes, history_days, full_earliest, full_at) VALUES ($1, '/' || $2, 'filling', 1, 1, 9, now(), now())",
             "WITH c AS (INSERT INTO service_checks (name, probe, severity, environment, updater_name) VALUES ($2, '{\"kind\": \"port\", \"port\": 1}', 'high', $2, 'x') RETURNING id) INSERT INTO service_check_results (agent_id, check_id, ok, detail) SELECT $1, id, false, $2 FROM c",
+            "WITH s AS (INSERT INTO security_sources (name, kind) VALUES ($2, 'syslog') RETURNING id) INSERT INTO security_events (id, source_id, fingerprint, occurred_at, agent_id, host, source_ip, username, category, severity, title, raw) SELECT gen_random_uuid(), id, md5($2), now(), $1, $2, '10.0.0.1', $2, 'other', 'high', $2, $2 FROM s",
             "INSERT INTO alert_events (agent_id, kind, severity, dedup_key, title, summary) VALUES ($1, 'host.reboot_required', 'low', $2, $2, $2)",
             "INSERT INTO audit_logs (actor_type, action, outcome, target_type, target_id) SELECT 'system', 'x.y', 'success', 'agent', $2 WHERE $1::uuid IS NOT NULL",
         ] {
@@ -850,6 +859,7 @@ async fn limited_users_see_only_their_hosts(pool: PgPool) {
         ("/api/v1/aiops/hosts", "total"),
         ("/api/v1/aiops/forecasts", "total"),
         ("/api/v1/aiops/checks/results", "total"),
+        ("/api/v1/soc/events/summary", "total"),
         ("/api/v1/patch-jobs", "total"),
         ("/api/v1/patch-jobs/summary", "total"),
     ] {
@@ -858,6 +868,12 @@ async fn limited_users_see_only_their_hosts(pool: PgPool) {
     assert_eq!(get("/api/v1/cves/CVE-2024-7777/hosts").await["total"], 0);
     assert_eq!(get("/api/v1/compliance/history").await[0]["hosts"], 1);
     assert_eq!(get("/api/v1/aiops/metrics").await[0]["hosts"], 1);
+    let events = get("/api/v1/soc/events").await;
+    assert_eq!(
+        events["items"].as_array().map(Vec::len),
+        Some(1),
+        "{events}"
+    );
     let checks = get("/api/v1/aiops/checks").await;
     assert_eq!(checks.as_array().map(Vec::len), Some(1), "{checks}");
     assert_eq!(checks[0]["failing"], 1);
@@ -1121,8 +1137,8 @@ async fn other_customer(h: &Harness, pool: &PgPool) -> (String, String) {
 /// Tables with row level security.
 async fn protected_tables(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar(
-        "SELECT relname::text FROM pg_class WHERE relrowsecurity AND relnamespace = 'public'::regnamespace \
-         ORDER BY 1",
+        "SELECT relname::text FROM pg_class WHERE relrowsecurity AND NOT relispartition \
+         AND relnamespace = 'public'::regnamespace ORDER BY 1",
     )
     .fetch_all(pool)
     .await
@@ -1218,6 +1234,26 @@ async fn customers_never_reach_each_other(pool: PgPool) {
     let auth = Some((cookie.as_str(), csrf.as_str()));
 
     let first = invoker_database::scope::DEFAULT_TENANT.to_string();
+    // A partition read by its own name shows nothing, not even one's own rows.
+    let partitions: Vec<String> = sqlx::query_scalar(
+        "SELECT inhrelid::regclass::text FROM pg_inherits WHERE inhparent = 'security_events'::regclass",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("partitions");
+    assert!(!partitions.is_empty());
+    let mut tx = pool.begin().await.expect("tx");
+    invoker_database::scope::within(&mut tx, invoker_database::scope::DEFAULT_TENANT)
+        .await
+        .expect("scope");
+    for p in &partitions {
+        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {p}")))
+            .fetch_one(&mut *tx)
+            .await
+            .expect("count");
+        assert_eq!(n, 0, "{p}");
+    }
+    drop(tx);
     let before = seen_by(&pool, &first).await;
     let empty: Vec<&str> = before
         .iter()

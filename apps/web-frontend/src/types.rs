@@ -2247,3 +2247,95 @@ pub struct AiQuestion {
     pub model: Option<String>,
     pub created_at: String,
 }
+
+/// What sends security events.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct EventSource {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub format: Option<String>,
+    pub enabled: bool,
+    pub senders: Vec<String>,
+    pub utc_offset_minutes: i32,
+    pub stored: i64,
+    pub duplicates: i64,
+    pub refused: i64,
+    pub last_event_at: Option<String>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct EventSources {
+    pub sources: Vec<EventSource>,
+    pub syslog_udp_port: Option<u16>,
+    pub syslog_tcp_port: Option<u16>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct EventSourceWithToken {
+    pub source: EventSource,
+    pub token: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SecurityEvent {
+    pub id: String,
+    pub occurred_at: String,
+    pub source_name: String,
+    pub agent_id: Option<String>,
+    pub host: Option<String>,
+    pub source_ip: Option<String>,
+    pub destination_ip: Option<String>,
+    pub destination_port: Option<i32>,
+    pub username: Option<String>,
+    pub category: String,
+    pub severity: String,
+    pub outcome: Option<String>,
+    pub title: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SecurityEvents {
+    pub items: Vec<SecurityEvent>,
+    pub next: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SecurityEventDetail {
+    #[serde(flatten)]
+    pub event: SecurityEvent,
+    pub received_at: String,
+    pub time_adjusted: bool,
+    pub hostname: Option<String>,
+    pub source_port: Option<i32>,
+    pub rule_id: Option<String>,
+    pub techniques: Vec<String>,
+    pub confidence: Option<i16>,
+    pub correlation_id: Option<String>,
+    pub raw: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct EventCount {
+    pub name: String,
+    pub events: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct EventBucket {
+    pub start: String,
+    pub events: i64,
+    pub severe: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct EventSummary {
+    pub total: i64,
+    pub severities: Vec<EventCount>,
+    pub source_ips: Vec<EventCount>,
+    pub hosts: Vec<EventCount>,
+    pub step_secs: i64,
+    pub timeline: Vec<EventBucket>,
+}
