@@ -10,7 +10,7 @@ customer's data to another, and new queries are written all the time.
 ## Decision
 - A customer is a row in `tenants`. Data that exists already belongs to the
   first one, the **operator** of the installation.
-- 18 tables carry `tenant_id`. The others belong to a customer through a parent,
+- Tables such as users, hosts, jobs and the audit log carry `tenant_id`. The others belong to a customer through a parent,
   such as a host. What comes from outside and is the same for everybody is
   shared: CVEs, advisories, agent releases. Nothing that a host reports is
   written to a shared table, and the role cannot write those that feeds fill.

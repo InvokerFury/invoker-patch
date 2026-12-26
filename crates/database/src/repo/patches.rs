@@ -11,6 +11,7 @@ use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use super::decisions::{self, By, NewDecision};
 use crate::{DbError, DbResult, Page, PageRequest};
 
 // ---------------------------------------------------------------- windows
@@ -87,7 +88,36 @@ pub async fn create_window(
     .map_err(DbError::classify)
 }
 
+/// Change a window. Its times stay as they are while an automatic policy uses
+/// it: a second person approved the policy with these times.
 pub async fn update_window(conn: &mut PgConnection, id: Uuid, w: &WindowInput<'_>) -> DbResult<()> {
+    let same_or_off: Option<bool> = sqlx::query_scalar(
+        "SELECT days_of_week = $2 AND start_time = $3 AND duration_minutes = $4 \
+           AND utc_offset_minutes = $5 AND (enabled OR NOT $6) \
+         FROM maintenance_windows WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(w.days_of_week)
+    .bind(w.start_time)
+    .bind(w.duration_minutes)
+    .bind(w.utc_offset_minutes)
+    .bind(w.enabled)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if same_or_off == Some(false) {
+        let used: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM action_policies WHERE maintenance_window_id = $1 \
+               AND status IN ('waiting', 'active') LIMIT 1",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some(name) = used {
+            return Err(DbError::Conflict(format!(
+                "the policy \"{name}\" was approved with the times of this window; turn the policy off first"
+            )));
+        }
+    }
     let n = sqlx::query(
         "UPDATE maintenance_windows SET name = $2, description = $3, days_of_week = $4, \
            start_time = $5, duration_minutes = $6, utc_offset_minutes = $7, enabled = $8, \
@@ -122,6 +152,17 @@ pub async fn delete_window(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
     if let Some(name) = used {
         return Err(DbError::Conflict(format!(
             "the patch schedule \"{name}\" uses this window; change or delete it first"
+        )));
+    }
+    let used: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM action_policies WHERE maintenance_window_id = $1 LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some(name) = used {
+        return Err(DbError::Conflict(format!(
+            "the policy \"{name}\" uses this window; change or delete it first"
         )));
     }
     let n = sqlx::query("DELETE FROM maintenance_windows WHERE id = $1")
@@ -437,7 +478,8 @@ pub async fn create(
     Ok(id)
 }
 
-/// Queue a job for an agent, valid for `valid_for` from now.
+/// Queue a job that only reads, valid for `valid_for` from now. The database
+/// refuses any other kind without a decision.
 pub async fn enqueue(
     conn: &mut PgConnection,
     agent_id: Uuid,
@@ -445,17 +487,42 @@ pub async fn enqueue(
     op: &Operation,
     valid_for: Duration,
 ) -> DbResult<Uuid> {
+    insert_job(conn, agent_id, target_id, op, valid_for, None).await
+}
+
+/// Queue a job that changes the host. The database refuses it unless the
+/// decision approved exactly this for this host.
+pub async fn enqueue_approved(
+    conn: &mut PgConnection,
+    agent_id: Uuid,
+    target_id: Option<i64>,
+    op: &Operation,
+    valid_for: Duration,
+    decision: Uuid,
+) -> DbResult<Uuid> {
+    insert_job(conn, agent_id, target_id, op, valid_for, Some(decision)).await
+}
+
+async fn insert_job(
+    conn: &mut PgConnection,
+    agent_id: Uuid,
+    target_id: Option<i64>,
+    op: &Operation,
+    valid_for: Duration,
+    decision: Option<Uuid>,
+) -> DbResult<Uuid> {
     let json =
         serde_json::to_value(op).map_err(|e| DbError::Conflict(format!("operation: {e}")))?;
     Ok(sqlx::query_scalar(
-        "INSERT INTO agent_jobs (agent_id, target_id, kind, operation, deadline) \
-         VALUES ($1, $2, $3, $4, now() + $5) RETURNING id",
+        "INSERT INTO agent_jobs (agent_id, target_id, kind, operation, deadline, decision_id) \
+         VALUES ($1, $2, $3, $4, now() + $5, $6) RETURNING id",
     )
     .bind(agent_id)
     .bind(target_id)
     .bind(op.kind())
     .bind(Json(json))
     .bind(valid_for)
+    .bind(decision)
     .fetch_one(conn)
     .await?)
 }
@@ -545,9 +612,37 @@ pub async fn record_decision(
     .bind(user)
     .bind(if approve { "approve" } else { "reject" })
     .bind(comment)
-    .bind(Json(digests))
+    .bind(Json(&digests))
     .bind(reboot_authorized)
     .execute(&mut *conn)
+    .await?;
+    let (title, creator, creator_name): (String, Uuid, String) = sqlx::query_as(
+        "SELECT j.name, j.created_by, u.username FROM patch_jobs j JOIN users u ON u.id = j.created_by \
+         WHERE j.id = $1",
+    )
+    .bind(job_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    let decider: String = sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(&mut *conn)
+        .await?;
+    decisions::record(
+        &mut *conn,
+        &NewDecision {
+            action: "patch.apply",
+            subject: job_id,
+            title: &title,
+            high_risk: true,
+            approved: approve,
+            by: By::Person(user, &decider),
+            requested_by: Some(creator),
+            requester_name: &creator_name,
+            comment,
+            scope: digests,
+            reboot: reboot_authorized,
+        },
+    )
     .await?;
     if approve {
         sqlx::query(
@@ -965,7 +1060,8 @@ pub async fn take_next(
 /// Close queued jobs past their deadline; their targets fail with a reason.
 /// A dry-run is not late while its host is busy with a benchmark scan, and a
 /// service restart, reboot or health check not while its host is busy with
-/// any other job.
+/// any other job. What a policy approved is late in any case, because its
+/// maintenance window may have closed.
 pub async fn expire_queued(conn: &mut PgConnection, agent_id: Option<Uuid>) -> DbResult<u64> {
     let expired: Vec<(Option<i64>, String)> = sqlx::query_as(
         "UPDATE agent_jobs q SET status = 'expired', completed_at = now() \
@@ -973,7 +1069,8 @@ pub async fn expire_queued(conn: &mut PgConnection, agent_id: Option<Uuid>) -> D
            AND NOT (q.kind = 'dry_run' AND EXISTS (SELECT 1 FROM agent_jobs s \
              WHERE s.agent_id = q.agent_id AND s.kind = 'benchmark_scan' AND s.status = 'delivered')) \
            AND NOT (q.kind IN ('restart_services', 'reboot', 'check_health') AND EXISTS (SELECT 1 FROM agent_jobs s \
-             WHERE s.agent_id = q.agent_id AND s.status = 'delivered' AND s.delivered_at > now() - interval '1 day')) \
+             WHERE s.agent_id = q.agent_id AND s.status = 'delivered' AND s.delivered_at > now() - interval '1 day') \
+             AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.id = q.decision_id AND d.basis = 'policy')) \
          RETURNING q.target_id, q.kind",
     )
     .bind(agent_id)
@@ -1047,7 +1144,8 @@ pub async fn complete(
     sqlx::query(
         "UPDATE agent_jobs SET deadline = greatest(deadline, now() + $2) \
          WHERE agent_id = $1 AND status = 'queued' \
-           AND kind IN ('restart_services', 'reboot', 'check_health')",
+           AND kind IN ('restart_services', 'reboot', 'check_health') \
+           AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.id = decision_id AND d.basis = 'policy')",
     )
     .bind(agent_id)
     .bind(super::restarts::GRACE)

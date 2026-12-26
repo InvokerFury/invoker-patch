@@ -157,6 +157,13 @@ const NAV: &[(&str, &[NavItem])] = &[
                 ],
             ),
             item(
+                "/approvals",
+                "check-circle",
+                "Approvals",
+                "patches.read",
+                &[],
+            ),
+            item(
                 "/compliance",
                 "shield-check",
                 "Compliance",
@@ -229,6 +236,8 @@ fn child_title(path: &str) -> Option<&'static str> {
         "/exceptions" => "Accepted CVEs",
         "/host-groups" => "Host groups",
         "/service-restarts" => "Service restarts",
+        "/approvals/decisions" => "Decisions",
+        "/approvals/policies" => "Policies",
         "/patch-schedules" => "Patch schedules",
         "/maintenance-windows" => "Maintenance windows",
         "/notifications/channels" => "Channels",

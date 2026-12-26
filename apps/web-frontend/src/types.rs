@@ -390,6 +390,57 @@ pub struct ServiceRestart {
     pub finished_at: Option<String>,
     pub error: Option<String>,
     pub results: Vec<serde_json::Value>,
+    pub risk: String,
+    pub policy_note: Option<String>,
+}
+
+/// A request that waits for a person.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Waiting {
+    pub action: String,
+    pub subject_id: String,
+    pub title: String,
+    pub risk: String,
+    pub requester_name: String,
+    pub requested_at: String,
+    pub note: Option<String>,
+    pub can_decide: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Decision {
+    pub action: String,
+    pub subject_id: String,
+    pub title: String,
+    pub risk: String,
+    pub outcome: String,
+    pub basis: String,
+    pub hosts: i64,
+    pub reboot: bool,
+    pub requester_name: String,
+    pub decider_name: String,
+    pub comment: Option<String>,
+    pub decided_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ActionPolicy {
+    pub id: String,
+    pub name: String,
+    pub action: String,
+    pub mode: String,
+    pub group_id: Option<String>,
+    pub group_name: Option<String>,
+    pub environment: Option<String>,
+    pub maintenance_window_id: Option<String>,
+    pub window_name: Option<String>,
+    pub max_per_day: i32,
+    pub used_today: i64,
+    pub status: String,
+    pub updater_name: String,
+    pub updated_at: String,
+    pub decider_name: Option<String>,
+    pub decided_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

@@ -390,6 +390,16 @@ pub async fn reject(
     decide(state, principal, id, body, false).await
 }
 
+/// A policy can forbid carrying out patch jobs, for example in a freeze.
+async fn refuse_when_blocked(tx: &mut sqlx::PgConnection, job: Uuid) -> ApiResult<()> {
+    match invoker_database::repo::policies::blocks_patch_job(tx, job).await? {
+        Some(policy) => Err(ApiError::Conflict(format!(
+            "the policy \"{policy}\" allows plans for these hosts, but not their installation"
+        ))),
+        None => Ok(()),
+    }
+}
+
 async fn decide(
     state: AppState,
     principal: Principal,
@@ -409,13 +419,14 @@ async fn decide(
             job.status.replace('_', " ")
         )));
     }
-    if job.created_by == principal.user.id && !state.cfg.patching.allow_self_approval {
-        return Err(ApiError::Denied(
-            "a second person must approve this job: its creator cannot approve it".into(),
-        ));
-    }
+    principal.require_second_person(
+        &state,
+        Some(job.created_by),
+        "a second person must approve this job: its creator cannot approve it",
+    )?;
     let mut reboot_authorized = false;
     if approve {
+        refuse_when_blocked(&mut tx, id).await?;
         if job.reboot == "if_required" {
             if !body.authorize_reboot {
                 return Err(ApiError::validation(
@@ -534,6 +545,7 @@ pub async fn start(
             job.status.replace('_', " ")
         )));
     }
+    refuse_when_blocked(&mut tx, id).await?;
     start_locked(&mut tx, &principal, &job).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)

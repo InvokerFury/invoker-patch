@@ -5,7 +5,7 @@ An update replaces files on disk, but a running service keeps the old ones in me
 ## Restart them from the dashboard
 
 1. Someone with `patches.plan` opens the *Services* tab, chooses *Request restart* and picks the services.
-2. A second person with `patches.approve` approves it under *Patch jobs > Service restarts*. The requester cannot, unless `patching.allow_self_approval` is on.
+2. A second person with `patches.approve` approves it under *Patch jobs > Service restarts*. The requester cannot, unless `patching.allow_self_approval` is on. A [policy](approvals.md) can approve restarts outside production instead, or forbid them.
 3. The host collects the job when it checks in, normally within a minute, and restarts the services one after the other. Each is interrupted for a moment.
 4. The result is shown per service: *Restarted* (and still running five seconds later), *Not needed*, *Refused by the host* or *Failed*. A new inventory follows and shows whether old files are still in use.
 

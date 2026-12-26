@@ -85,7 +85,7 @@ Do this once, in this order.
 | Assets | Hosts, Repositories, Packages, Containers |
 | AIOps | Infrastructure |
 | Security | Vulnerabilities (with Accepted CVEs), CVE Intelligence |
-| Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Compliance, CIS Benchmarks, Reports |
+| Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
 | System | Notifications, Enroll Hosts, Agent Updates, Integrations, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
 
 - You see only the pages and buttons your role allows.
@@ -262,6 +262,8 @@ A second person with the right to approve opens the job:
 3. If the job may reboot, tick the authorisation.
 4. Click **Approve plans** or **Reject**.
 
+**Approvals** in the menu lists everything that waits for a decision, and shows earlier decisions. Under **Approvals > Policies** an administrator can stop patching for a while (*Nothing is carried out*). See [Approvals and policies](../operations/approvals.md).
+
 A host installs only what was approved. If its updates changed in the meantime, it refuses; click **Plan again** and have the new plan approved.
 
 ### Start and follow
@@ -301,7 +303,7 @@ Every patch job checks the hosts of the group before and after the update. A che
 After an update, a running service can still use the old files. Its host shows **Restart needed** on the *Services* tab.
 
 1. Open the host > **Services > Request restart** and choose the services.
-2. A second person opens **Patch Jobs > Service restarts > Review** and approves.
+2. A second person opens **Patch Jobs > Service restarts > Review** and approves. Outside production, a [policy](../operations/approvals.md) can do this instead.
 3. The host restarts them, normally within a minute, and the page shows the result per service.
 
 Only services that still use old files can be restarted. Core services such as D-Bus, networking and Docker are never restarted from here: reboot the host. There is no start or stop. The host needs agent 0.6 or later. Details: [Service restarts](../operations/service-restarts.md).

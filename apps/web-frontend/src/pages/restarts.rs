@@ -151,6 +151,8 @@ pub fn ServiceRestartsPage() -> impl IntoView {
                 {r.finished_at.as_deref().map(|t| view! { <dt>"Finished"</dt><dd>{short_time(t)}</dd> })}
                 {r.note.clone().map(|n| view! { <dt>"Note"</dt><dd class="pre-wrap">{n}</dd> })}
             </dl>
+            {(requested && r.risk == "high").then(|| view! { <p>{badge("badge warn", "High risk")}</p> })}
+            {r.policy_note.clone().filter(|_| requested).map(|n| view! { <p class="muted small">{n}</p> })}
             {r.error.clone().map(|e| view! { <div class="notice warn">{e}</div> })}
             <h3>"Services"</h3>
             {services(&r)}
@@ -175,7 +177,7 @@ pub fn ServiceRestartsPage() -> impl IntoView {
     view! {
         <a class="back" href="/patching"><Icon name="arrow-left" class="icon sm"/>"Patch jobs"</a>
         <PageHeader title="Service restarts"
-            subtitle="Services that still ran old files after an update. Ask for a restart on the Services tab of a host; a second person approves it here."/>
+            subtitle="Services that still ran old files after an update. Ask for a restart on the Services tab of a host; a second person or a policy approves it."/>
         <div class="toolbar">
             <FilterDropdown label="Status" value=status offset=offset options=options(STATUSES)/>
         </div>
@@ -254,8 +256,12 @@ pub fn RequestRestart(
             let r = api::post::<ServiceRestart, _>("/service-restarts", &body).await;
             busy.set(false);
             match r {
-                Ok(_) => {
-                    toasts.ok("Requested. Someone else has to approve it.");
+                Ok(r) => {
+                    toasts.ok(if r.status == "requested" {
+                        "Requested. Someone else has to approve it."
+                    } else {
+                        "Approved by a policy. The host restarts the services when it checks in."
+                    });
                     form.set(false);
                     reload.update(|n| *n += 1);
                 }

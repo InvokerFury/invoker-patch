@@ -210,6 +210,7 @@ pub async fn rollout(
         &signed,
         body.agent_ids.as_deref(),
         Duration::hours(hours),
+        (principal.user.id, &principal.user.username),
     )
     .await?;
     invoker_audit::record(

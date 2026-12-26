@@ -1836,6 +1836,7 @@ dependencies = [
  "invoker-package-inventory",
  "invoker-patch-engine",
  "invoker-pki",
+ "invoker-policy",
  "invoker-rbac",
  "invoker-reporting",
  "invoker-secrets",
@@ -1933,6 +1934,7 @@ dependencies = [
  "invoker-integrations",
  "invoker-package-inventory",
  "invoker-patch-engine",
+ "invoker-policy",
  "invoker-rbac",
  "invoker-vulnerability-engine",
  "serde",
@@ -2068,6 +2070,15 @@ dependencies = [
  "tracing",
  "uuid",
  "x509-parser",
+]
+
+[[package]]
+name = "invoker-policy"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "time",
+ "uuid",
 ]
 
 [[package]]

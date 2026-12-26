@@ -72,6 +72,8 @@ permissions! {
     PatchesExecute => "patches.execute", "Execute approved patch jobs";
     RebootAuthorize => "reboot.authorize", "Authorize host reboots";
     MaintenanceWrite => "maintenance.write", "Manage maintenance windows and patch policies";
+    PoliciesRead => "policies.read", "View action policies and the record of decisions";
+    PoliciesWrite => "policies.write", "Create, change and approve action policies";
     NotificationsRead => "notifications.read", "View notifications and delivery history";
     NotificationsWrite => "notifications.write", "Manage channels and alert rules";
     ReportsRead => "reports.read", "View and export reports";
@@ -130,6 +132,7 @@ impl BuiltinRole {
                 BenchmarksScan,
                 PatchesRead,
                 PatchesPlan,
+                PoliciesRead,
                 NotificationsRead,
                 ReportsRead,
             ],
@@ -143,6 +146,7 @@ impl BuiltinRole {
                 PatchesRead,
                 PatchesPlan,
                 PatchesExecute,
+                PoliciesRead,
                 NotificationsRead,
             ],
             BuiltinRole::Auditor => &[
@@ -156,6 +160,7 @@ impl BuiltinRole {
                 CvesRead,
                 VulnerabilitiesRead,
                 PatchesRead,
+                PoliciesRead,
                 NotificationsRead,
                 ReportsRead,
             ],

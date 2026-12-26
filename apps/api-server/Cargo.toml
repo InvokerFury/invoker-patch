@@ -28,6 +28,7 @@ invoker-notification.workspace = true
 invoker-observability.workspace = true
 invoker-package-inventory.workspace = true
 invoker-patch-engine.workspace = true
+invoker-policy.workspace = true
 invoker-pki.workspace = true
 invoker-rbac.workspace = true
 invoker-reporting.workspace = true
