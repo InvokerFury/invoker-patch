@@ -1080,6 +1080,11 @@ async fn rest_of_a_customer(h: &Harness, pool: &PgPool) {
          VALUES (now(), 1, 1, 1, 1, 1)",
         "INSERT INTO host_metrics (agent_id, sampled_at, cpu, iowait, steal, load1, memory, disk_read, disk_write, net_rx, net_tx, net_problems) \
          SELECT id, now(), 1, 0, 0, 1, 1, 1, 1, 1, 1, 0 FROM agents",
+        "INSERT INTO ai_settings (enabled, updater_name) VALUES (true, 'zzhidden')",
+        "INSERT INTO ai_providers (id, name, settings) VALUES (gen_random_uuid(), 'zzhidden', '{\"kind\": \"ollama\", \"model\": \"zzhidden\", \"url\": \"https://zzhidden.example\"}')",
+        "INSERT INTO ai_runs (user_id, requester_name, permissions, question) SELECT id, 'zzhidden', '{}', 'zzhidden' FROM users",
+        "INSERT INTO ai_calls (run_id, provider_id, provider_name, model, purpose, input_tokens, output_tokens) \
+         SELECT r.id, p.id, 'zzhidden', 'zzhidden', 'question', 1, 1 FROM ai_runs r, ai_providers p",
         "INSERT INTO host_filesystem_daily (agent_id, mount_point, day, sampled_at, used_bytes, available_bytes) SELECT id, '/zzhidden', current_date, now(), 1, 1 FROM agents",
     ] {
         sqlx::query(sql)

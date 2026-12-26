@@ -15,6 +15,8 @@ const PAGE: i64 = 50;
 /// `patch_job.approve` as `Patch job: approve`.
 pub fn action_text(action: &str) -> String {
     match action.split_once('.') {
+        Some(("ai", what)) => format!("AI: {what}"),
+        Some(("ai_provider", what)) => format!("AI provider: {what}"),
         Some((area, what)) => format!("{}: {}", humanize(area), what.replace(['_', '.'], " ")),
         None => humanize(action),
     }

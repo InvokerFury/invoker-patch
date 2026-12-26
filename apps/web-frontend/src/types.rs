@@ -2043,3 +2043,111 @@ pub struct HostCheck {
     pub expires_at: Option<String>,
     pub checked_at: Option<String>,
 }
+
+/// Whether and with what limits a customer uses AI.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiSettings {
+    pub enabled: bool,
+    pub monthly_tokens: i64,
+    /// Millionths of a US dollar.
+    pub monthly_cost: Option<i64>,
+    pub requests_per_minute: i64,
+    pub updater_name: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiProviderSettings {
+    pub kind: String,
+    pub model: String,
+    pub url: Option<String>,
+    pub ca_pem: Option<String>,
+    pub max_output_tokens: i64,
+    pub timeout_secs: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiProvider {
+    pub id: String,
+    pub name: String,
+    pub settings: AiProviderSettings,
+    pub has_secret: bool,
+    pub secret_hint: Option<String>,
+    pub enabled: bool,
+    pub position: i64,
+    /// Millionths of a US dollar for a million tokens.
+    pub input_price: Option<i64>,
+    pub output_price: Option<i64>,
+    pub state: String,
+    pub paused_until: Option<String>,
+    pub last_error: Option<String>,
+    pub last_success_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiTest {
+    pub ok: bool,
+    pub duration_ms: i64,
+    pub error: Option<String>,
+    pub models: Vec<String>,
+}
+
+/// Use of one model in this month.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiUse {
+    pub provider_name: String,
+    pub model: String,
+    pub requests: i64,
+    pub failed: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cost: i64,
+    pub without_price: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiTool {
+    pub name: String,
+    pub description: String,
+    pub permission: String,
+    pub risk: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiStatus {
+    pub enabled: bool,
+    pub ready: bool,
+    pub destinations: Vec<String>,
+}
+
+/// A record that an answer names.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiEvidence {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub label: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiStep {
+    pub tool: String,
+    pub input: serde_json::Value,
+    pub outcome: String,
+    pub records: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiQuestion {
+    pub id: String,
+    pub question: String,
+    pub status: String,
+    pub answer: Option<String>,
+    pub evidence: Vec<AiEvidence>,
+    pub steps: Vec<AiStep>,
+    pub hidden: bool,
+    pub error: Option<String>,
+    pub provider_name: Option<String>,
+    pub model: Option<String>,
+    pub created_at: String,
+}

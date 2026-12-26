@@ -4,13 +4,16 @@ use std::time::Duration;
 
 use invoker_config::RetentionConfig;
 use invoker_database::repo::{
-    alerts, compliance, cves, fleet, forecast, integrations, inventory, metrics as host_metrics,
-    vulns,
+    ai, alerts, compliance, cves, fleet, forecast, integrations, inventory,
+    metrics as host_metrics, vulns,
 };
 use sqlx::PgPool;
 use tokio::sync::watch;
 
 use crate::forecast::HISTORY_DAYS;
+
+/// Long enough to compare a month with the same one a year ago.
+const AI_CALLS_DAYS: i64 = 400;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Purged {
@@ -33,6 +36,10 @@ pub struct Purged {
     pub metrics_hourly: u64,
     /// Daily figures of filesystems (same period as the hourly metrics).
     pub filesystem_days: u64,
+    /// Questions to the AI.
+    pub ai_runs: u64,
+    /// Figures of requests to AI providers.
+    pub ai_calls: u64,
 }
 
 /// One retention pass. A period of 0 days keeps that data forever.
@@ -74,6 +81,10 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
         let days = i64::from(cfg.metrics_hourly_days).max(i64::from(HISTORY_DAYS) + 1);
         p.filesystem_days = forecast::purge_older_than(pool, days).await?;
     }
+    if cfg.ai_questions_days > 0 {
+        p.ai_runs = ai::purge_runs_older_than(pool, i64::from(cfg.ai_questions_days)).await?;
+    }
+    p.ai_calls = ai::purge_calls_older_than(pool, AI_CALLS_DAYS).await?;
     for (table, n) in [
         ("audit_logs", p.audit),
         ("package_inventory_history", p.inventory_history),
@@ -85,6 +96,8 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
         ("integration_events", p.integration_events),
         ("host_metrics_hourly", p.metrics_hourly),
         ("host_filesystem_daily", p.filesystem_days),
+        ("ai_runs", p.ai_runs),
+        ("ai_calls", p.ai_calls),
     ] {
         metrics::counter!("invoker_retention_deleted_rows_total", "table" => table).increment(n);
     }

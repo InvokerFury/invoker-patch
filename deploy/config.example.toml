@@ -131,6 +131,8 @@ integration_events_days = 90
 # Every metric sample (at least 2), and their hourly figures.
 metrics_days = 14
 metrics_hourly_days = 180
+# Questions to the AI and their answers.
+ai_questions_days = 90
 interval_secs = 21600
 
 [log]

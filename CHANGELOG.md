@@ -5,9 +5,18 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
-installation. One record of approvals, with policies. Service checks. Five database migrations.
+installation. One record of approvals, with policies. Service checks. Questions to an AI, off by default.
+Six database migrations.
 
 ### Added
+- Ask AI: questions about hosts in your own language, answered by a language model with links to the
+  records it used. Off until an administrator adds a provider (Anthropic, OpenAI, Google Gemini,
+  Ollama or another server with the OpenAI format) and turns it on. It only reads, through a fixed
+  list of tools, and only what the person who asks may see. Known forms of passwords, tokens, email
+  addresses and card numbers are removed first. Limits per month and minute, costs from prices you
+  enter, and the next provider when one fails. New pages *Ask AI* and *AI Settings*. Permissions
+  `ai.use` for administrators, security analysts and patch operators, and `ai.write` for
+  administrators. See `docs/operations/ai.md`.
 - Service checks: a systemd service, process, TCP port, web page or TLS certificate that must
   work on all hosts, a host group or an environment. Hosts check themselves with every heartbeat;
   `host.check_failed` is raised after two failures in a row, so a service that was stopped now

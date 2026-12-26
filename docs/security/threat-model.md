@@ -9,6 +9,7 @@ the ability to change packages on every managed server.
 2. API ↔ PostgreSQL.
 3. Agent ↔ API (mTLS, signed typed jobs).
 4. External intelligence feeds → worker (untrusted data).
+5. Worker → AI provider (receives redacted data; its answers are untrusted).
 
 ## Threats and controls (implemented)
 
@@ -71,6 +72,10 @@ the ability to change packages on every managed server.
 | Service restarts used to stop a host's work | No start or stop operation; the agent restarts only services that its own check finds outdated, refuses those the system depends on, and takes only plain service names; second person approves | `only_outdated_unprotected_services_restart`, `only_plain_service_names`, `a_second_person_restarts_outdated_services` |
 | Service checks used to run code, probe the network or read data | Closed set of typed checks on the host's own addresses; only GET, no redirects; of an answer only the status is read and sent; path and host name take no control characters, so they cannot add to the request; `hosts.write`, audited. Whoever has it can make hosts send a GET request to their own ports: a local program that acts on GET without a login is at risk, as it is from every local user | `checks_are_typed_and_stay_on_the_host`, `bad_checks_and_readers_are_refused`, `checks_say_what_is_wrong` |
 | A host reporting results for checks or hosts that are not its own | The host comes from its certificate; results are stored only for the checks assigned to it, under the version it was given; lengths and counts are limited | `a_check_reaches_the_host_and_its_result_comes_back`, `only_hosts_in_scope_get_a_check` |
+| Text on a host or in an alert makes the AI act for an attacker (prompt injection) | Whatever the model does, it has only a closed list of tools that read; input is checked before use; the person's present permissions, host groups and customer apply to each use; host text is marked as data; the answer is plain text for that person only, so no link or image carries data away; references are given by code and unknown ones marked | `a_model_that_obeys_an_attacker_reaches_nothing`, `a_model_sees_only_what_the_person_may_see`, `taking_a_permission_away_stops_a_run`, `no_tool_changes_anything`, `refuses_what_is_not_listed`, `references_that_lead_nowhere_are_marked` |
+| Secrets or data reaching an AI provider | Off by default; only a provider that the customer itself entered; known forms of passwords, tokens, keys, email addresses and card numbers are replaced; the page names the provider before one asks | `ai_is_off_until_it_is_turned_on`, `an_answer_names_records_and_is_audited`, `removes_secrets_and_keeps_the_rest` |
+| A stored AI key is read, or sent to another server | Sealed with the master key, never returned or logged; needed again when the kind, address or certificate changes; customers reach public addresses only | `a_key_is_never_shown_and_goes_nowhere_else`, `errors_say_what_to_do_and_hide_the_key`, `a_customer_cannot_use_an_internal_address` |
+| AI used to run up costs or to block the platform | Limits per month and minute, counted under a lock before each request; limits for open questions, requests and time of each; a loop of its own in the worker | `limits_hold_for_requests_at_the_same_time`, `a_model_that_never_answers_is_stopped`, `the_next_provider_takes_over` |
 | Passwords in process arguments reaching the server | The agent reads names only, never `/proc/<pid>/cmdline` | code review rule |
 | Health checks used to run code or probe the network | Only a service name or a port number, checked by the agent on its own addresses; no command, script or other host; at most 20 per group; inside signed jobs | `checks_are_typed`, the health checks part of `groups_environments_and_filters` in `apps/api-server/tests/groups.rs` |
 | Audit forwarding turned off, redirected or flooded to hide an action | `settings.write` and `audit.read` only; turning it off or changing the destination is recorded and sent to the receiver in use before; records are queued in the transaction of the action and leave the queue only after sending; TLS certificates are always checked; names with line breaks cannot forge a message | `audit_forwarding_setting`, `the_old_receiver_hears_that_it_was_replaced`, `records_are_delayed_but_not_lost`, `tls_needs_a_trusted_certificate_for_the_host`, `a_name_cannot_forge_a_second_message` |
@@ -96,6 +101,10 @@ the ability to change packages on every managed server.
   policy still approves only restarts of services that the host reports as outdated.
 - Deleting or turning off a strict policy takes one person. An automatic policy that a second person approved before may
   then act.
+- The search for secrets in text sent to an AI provider knows common forms only. A password in an unknown form, for example
+  as a plain word in an alert, is sent.
+- Text on a host can make an AI answer wrong. It cannot reach data or actions, but a person can be misled. The page says
+  that answers can be wrong and links the records.
 - Rate limiter state is per process; multiple replicas multiply the limit.
 - Two-factor login is optional unless `auth.require_two_factor` is set.
 - `/metrics` is open unless `server.metrics_token` is set; restrict it at the proxy otherwise.

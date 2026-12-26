@@ -1810,6 +1810,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "invoker-ai"
+version = "0.6.0"
+dependencies = [
+ "axum",
+ "invoker-egress",
+ "invoker-integrations",
+ "invoker-rbac",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
 name = "invoker-api-server"
 version = "0.6.0"
 dependencies = [
@@ -1825,6 +1843,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "invoker-agent-protocol",
+ "invoker-ai",
  "invoker-audit",
  "invoker-auth",
  "invoker-config",
@@ -2164,6 +2183,7 @@ dependencies = [
  "flate2",
  "hex",
  "invoker-agent-protocol",
+ "invoker-ai",
  "invoker-audit",
  "invoker-config",
  "invoker-cve-intelligence",
@@ -2174,6 +2194,7 @@ dependencies = [
  "invoker-observability",
  "invoker-package-inventory",
  "invoker-patch-engine",
+ "invoker-rbac",
  "invoker-reporting",
  "invoker-secrets",
  "invoker-vulnerability-engine",

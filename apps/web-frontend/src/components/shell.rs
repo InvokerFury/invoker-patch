@@ -117,6 +117,7 @@ const NAV: &[(&str, &[NavItem])] = &[
         "AIOPS",
         &[
             item("/aiops", "activity", "Infrastructure", "metrics.read", &[]),
+            item("/ai", "sparkle", "Ask AI", "ai.use", &[]),
             item(
                 "/aiops/checks",
                 "check-circle",
@@ -211,6 +212,13 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "/integrations",
                 "plug",
                 "Integrations",
+                "settings.read",
+                &[],
+            ),
+            item(
+                "/ai/settings",
+                "sparkle",
+                "AI Settings",
                 "settings.read",
                 &[],
             ),

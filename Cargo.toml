@@ -7,6 +7,7 @@ members = [
     "apps/web-frontend",
     "apps/worker",
     "crates/agent-protocol",
+    "crates/ai",
     "crates/audit",
     "crates/auth",
     "crates/config",
@@ -30,6 +31,7 @@ default-members = [
     "apps/linux-agent",
     "apps/worker",
     "crates/agent-protocol",
+    "crates/ai",
     "crates/audit",
     "crates/auth",
     "crates/config",
@@ -59,6 +61,7 @@ publish = false
 
 [workspace.dependencies]
 invoker-agent-protocol = { path = "crates/agent-protocol" }
+invoker-ai = { path = "crates/ai" }
 invoker-audit = { path = "crates/audit" }
 invoker-auth = { path = "crates/auth" }
 invoker-config = { path = "crates/config" }
@@ -92,6 +95,7 @@ hmac = "0.13"
 http-body-util = "0.1"
 futures-util = { version = "0.3", default-features = false }
 bzip2 = "0.6"
+regex = "1"
 quick-xml = "0.43"
 metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }

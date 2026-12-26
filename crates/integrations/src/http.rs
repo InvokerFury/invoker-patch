@@ -14,6 +14,38 @@ use crate::IntegrationError;
 /// Largest response body accepted (32 MiB).
 pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
+/// A client that verifies certificates, follows no redirects and uses the
+/// outbound proxy. Call [`invoker_egress::check`] before each request.
+pub fn connector(
+    ca_pem: Option<&str>,
+    timeout: Duration,
+    reach: Reach,
+) -> Result<reqwest::Client, String> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut b = reqwest::Client::builder()
+        .user_agent(concat!("invoker-patch/", env!("CARGO_PKG_VERSION")))
+        .timeout(timeout)
+        .connect_timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .proxy(invoker_egress::proxy())
+        .tls_backend_rustls();
+    if reach == Reach::Public {
+        b = b.dns_resolver(std::sync::Arc::new(invoker_egress::PublicDns));
+    }
+    if let Some(pem) = ca_pem.map(str::trim).filter(|p| !p.is_empty()) {
+        let certs = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
+            .map_err(|e| format!("the CA certificate is not valid PEM: {e}"))?;
+        if certs.is_empty() {
+            return Err("the CA certificate field holds no certificate".into());
+        }
+        for c in certs {
+            b = b.add_root_certificate(c);
+        }
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -24,31 +56,8 @@ pub struct Client {
 impl Client {
     /// `ca_pem`: extra trusted CA certificate(s) in PEM form.
     pub fn new(ca_pem: Option<&str>, timeout: Duration, reach: Reach) -> Result<Self, String> {
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut b = reqwest::Client::builder()
-            .user_agent(concat!("invoker-patch/", env!("CARGO_PKG_VERSION")))
-            .timeout(timeout)
-            .connect_timeout(Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
-            .proxy(invoker_egress::proxy())
-            .tls_backend_rustls();
-        if reach == Reach::Public {
-            b = b.dns_resolver(std::sync::Arc::new(invoker_egress::PublicDns));
-        }
-        if let Some(pem) = ca_pem.map(str::trim).filter(|p| !p.is_empty()) {
-            let certs = reqwest::Certificate::from_pem_bundle(pem.as_bytes())
-                .map_err(|e| format!("the CA certificate is not valid PEM: {e}"))?;
-            if certs.is_empty() {
-                return Err("the CA certificate field holds no certificate".into());
-            }
-            for c in certs {
-                b = b.add_root_certificate(c);
-            }
-        }
-        let http = b.build().map_err(|e| e.to_string())?;
         Ok(Self {
-            http,
+            http: connector(ca_pem, timeout, reach)?,
             reach,
             max_body: MAX_BODY_BYTES,
         })
@@ -166,7 +175,7 @@ impl Auth<'_> {
 }
 
 /// reqwest errors embed the URL; drop it so query strings never reach logs.
-fn without_url(e: &reqwest::Error) -> String {
+pub fn without_url(e: &reqwest::Error) -> String {
     use std::error::Error as _;
     let mut msg = if e.is_timeout() {
         "timed out".to_owned()

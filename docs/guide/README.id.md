@@ -84,10 +84,10 @@ Lakukan sekali, dengan urutan ini.
 |---|---|
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
-| AIOps | Infrastructure, Service checks |
+| AIOps | Infrastructure, Ask AI, Service checks |
 | Security | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
-| System | Notifications, Enroll Hosts, Agent Updates, Integrations, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
+| System | Notifications, Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
 
 - Anda hanya melihat halaman dan tombol yang diizinkan oleh role Anda.
 - **Ctrl K** mencari host, paket, CVE dan patch job.
@@ -152,6 +152,19 @@ Service check menentukan apa yang harus berfungsi, dan mengirim alert kalau tida
 3. Pilih grup host atau environment, atau kosongkan keduanya untuk semua host. Klik **Save**.
 
 Host mengambil check itu dalam satu sampai dua menit. Alert muncul setelah dua kali gagal berturut-turut dan selesai sendiri. *Agent too old* berarti host perlu agent 0.7. Selengkapnya: [Service checks](../operations/service-checks.md).
+
+### Ask AI
+
+![Pertanyaan ke AI dan jawabannya](../images/guide/ask-ai.png)
+
+Tanyakan apa saja tentang host Anda dalam bahasa Anda sendiri. AI hanya membaca, dan hanya data yang boleh Anda lihat. Fitur ini mati sampai administrator mengaktifkannya:
+
+1. Buka **System > AI Settings > Add provider**. Pilih penyedia, isi nama model dan API key, lalu klik **Save** dan **Test**.
+2. Klik **Turn on and limits**, centang **AI is on**, dan tentukan batas token dan biaya.
+
+Setelah itu buka **AIOps > Ask AI**, tulis pertanyaan, lalu klik **Ask**. Jawaban muncul dalam beberapa detik sampai beberapa menit, lengkap dengan link ke data yang menjadi dasarnya. Periksa jawaban penting di sana, karena AI bisa salah.
+
+Pertanyaan dan data yang dicari untuk menjawabnya, misalnya nama dan alamat host, dikirim ke penyedia AI. Password, token, alamat email, dan nomor kartu dalam bentuk yang dikenal dihapus lebih dulu. Selengkapnya: [AI](../operations/ai.md).
 
 ### Kepentingan, environment dan grup
 

@@ -16,6 +16,8 @@
 | Host metrics, newest sample (`host_metrics_latest`) | One row per host, replaced in place | Deleted with the host |
 | Fleet package trend (`fleet_package_history`) | `retention.compliance_days` (default 730, 0 = keep) | One row per hour for the whole fleet, written by the worker |
 | Compliance history (`host_compliance_daily`) | `retention.compliance_days` (default 730, 0 = keep) | One row per active host per UTC day, refreshed hourly by the worker (about 365k rows a year for 1,000 hosts) |
+| Questions to the AI (`ai_runs`) | `retention.ai_questions_days` (default 90, 0 = keep) | Question, answer and what was looked up; deleted earlier with the user |
+| Requests to AI providers (`ai_calls`) | 400 days | Figures only: provider, model, tokens, cost. A few rows for each question |
 | Integration events (`integration_events`) | `retention.integration_events_days` (default 90, 0 = keep) | Resolved Zabbix problems and Wazuh alerts older than the period |
 
 Export records as CSV before they expire: *Audit log → Export CSV*, or

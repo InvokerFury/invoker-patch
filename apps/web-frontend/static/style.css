@@ -514,3 +514,6 @@ table[aria-label="Hosts"] th:first-child, table[aria-label="Hosts"] td:first-chi
 .grid.charts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
 .hbars + p { margin-top: .75rem; }
 .legend + .chart { margin-top: .85rem; }
+.plain-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; }
+form.card > .toolbar { margin-top: .6rem; }
+form.card > .toolbar button { white-space: normal; text-align: left; }

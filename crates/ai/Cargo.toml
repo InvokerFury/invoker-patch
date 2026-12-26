@@ -1,0 +1,27 @@
+[package]
+name = "invoker-ai"
+description = "AI providers, the tools a model may use, and what is removed before text leaves the server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+invoker-egress.workspace = true
+invoker-integrations.workspace = true
+invoker-rbac.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
