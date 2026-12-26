@@ -1,6 +1,6 @@
 # Approvals and policies
 
-*Approvals* shows what waits for a person, what was decided, and the policies. Requests are decided where they are made: at the patch job, the service restart, the accepted CVE or the policy.
+*Approvals* shows what waits for a person, what was decided, and the policies. Requests are decided where they are made: at the patch job, the service restart, the runbook, the accepted CVE or the policy.
 
 | Tab | Shows | Permission |
 |---|---|---|
@@ -14,11 +14,13 @@ Users limited to host groups see only *Waiting*, for their own hosts.
 
 Without a policy a person approves every action. A policy covers one kind of action, on all hosts or on those of a group, an environment or both.
 
-| Mode | Service restarts | Patch jobs |
-|---|---|---|
-| A person approves | Excludes hosts from an automatic policy | The same as without a policy |
-| Nothing is carried out | Refused, also requests that already wait | A freeze: plans can be made, but not approved or started |
-| Approved automatically | Carried out without a second person | Not possible |
+| Mode | Service restarts | Runbooks that change a host | Patch jobs |
+|---|---|---|---|
+| A person approves | Excludes hosts from an automatic policy | The same | The same as without a policy |
+| Nothing is carried out | Refused, also requests that already wait and restarts in a runbook | Refused, also requests that already wait | A freeze: plans can be made, but not approved or started |
+| Approved automatically | Carried out without a second person | Carried out without a second person, unless a policy for restarts asks for one | Not possible |
+
+[Runbooks](runbooks.md) that only read need no approval and follow no policy.
 
 If several cover a host, the strictest wins. A freeze does not stop a patch job that already runs or waits for its maintenance window; cancel it.
 

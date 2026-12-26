@@ -394,6 +394,57 @@ pub struct ServiceRestart {
     pub policy_note: Option<String>,
 }
 
+/// Typed steps that a host carries out.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Runbook {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub version: i32,
+    pub builtin: bool,
+    pub steps: Vec<serde_json::Value>,
+    pub needs_service: bool,
+    pub changes_host: bool,
+    pub updater_name: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RunbookVersion {
+    pub version: i32,
+    pub name: String,
+    pub steps: Vec<serde_json::Value>,
+    pub author_name: String,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RunbookRun {
+    pub id: String,
+    pub agent_id: String,
+    pub hostname: String,
+    pub name: String,
+    pub version: i32,
+    pub steps: Vec<serde_json::Value>,
+    pub changes_host: bool,
+    pub note: Option<String>,
+    pub status: String,
+    pub risk: String,
+    pub policy_note: Option<String>,
+    pub requester_name: String,
+    pub requested_at: String,
+    pub decider_name: Option<String>,
+    pub decided_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub error: Option<String>,
+    /// Empty in a list.
+    pub results: Vec<serde_json::Value>,
+    pub output_deleted: bool,
+    /// Missing in a list.
+    #[serde(default)]
+    pub can_decide: bool,
+}
+
 /// A request that waits for a person.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Waiting {
@@ -2052,6 +2103,7 @@ pub struct AiSettings {
     /// Millionths of a US dollar.
     pub monthly_cost: Option<i64>,
     pub requests_per_minute: i64,
+    pub share_output: bool,
     pub updater_name: Option<String>,
     pub updated_at: Option<String>,
 }
@@ -2156,6 +2208,15 @@ pub struct AiAdvice {
     pub text: String,
     pub side_effects: Option<String>,
     pub refs: Vec<String>,
+    #[serde(default)]
+    pub runbook: Option<AiRunbook>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiRunbook {
+    pub id: String,
+    pub name: String,
+    pub service: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -2169,6 +2230,8 @@ pub struct AiDiagnosis {
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct AiQuestion {
+    /// The host of a diagnosis.
+    pub agent_id: Option<String>,
     pub id: String,
     pub kind: String,
     pub hostname: Option<String>,

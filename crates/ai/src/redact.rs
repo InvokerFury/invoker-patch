@@ -57,6 +57,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     .collect()
 });
 
+static KEY_END: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"-----END [A-Z ]*PRIVATE KEY-----").ok());
+
 static CARD: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"\b[2-6](?:[ -]?[0-9]){12,18}\b").ok());
 
@@ -144,6 +147,11 @@ pub fn text(s: &str) -> (String, usize) {
             out = new;
         }
     }
+    // The start of a key can be cut off. Whole keys are gone by now.
+    if let Some(end) = KEY_END.as_ref().and_then(|r| r.find_iter(&out).last()) {
+        n += 1;
+        out = format!("[private key removed]{}", &out[end.end()..]);
+    }
     if let Some(card) = CARD.as_ref() {
         let new = card.replace_all(&out, |c: &Captures<'_>| {
             if luhn(&c[0]) {
@@ -208,6 +216,12 @@ pub fn json(v: &mut Value, max: usize) -> usize {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_key_without_its_beginning_is_removed() {
+        let (out, n) = text("bm90IGEga2V5\nmore\n-----END RSA PRIVATE KEY-----\nnext line");
+        assert_eq!((out.as_str(), n), ("[private key removed]\nnext line", 1));
+    }
 
     #[test]
     fn every_pattern_is_valid() {

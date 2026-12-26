@@ -29,13 +29,15 @@ pub struct AiSettings {
     /// Millionths of a US dollar for each calendar month; null for no limit.
     pub monthly_cost: Option<i64>,
     pub requests_per_minute: i32,
+    /// Whether a model may read what runbooks printed, such as lines of a log.
+    pub share_output: bool,
     pub updater_name: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     #[schema(value_type = Option<String>)]
     pub updated_at: Option<OffsetDateTime>,
 }
 
-const SETTINGS: &str = "SELECT enabled, monthly_tokens, monthly_cost, requests_per_minute, updater_name, \
+const SETTINGS: &str = "SELECT enabled, monthly_tokens, monthly_cost, requests_per_minute, share_output, updater_name, \
     CASE WHEN updater_name IS NOT NULL THEN updated_at END AS updated_at FROM ai_settings WHERE tenant_id = $1";
 
 pub async fn settings(conn: &mut PgConnection, tenant: Uuid) -> DbResult<AiSettings> {
@@ -48,6 +50,7 @@ pub async fn settings(conn: &mut PgConnection, tenant: Uuid) -> DbResult<AiSetti
         monthly_tokens: 2_000_000,
         monthly_cost: None,
         requests_per_minute: 30,
+        share_output: false,
         updater_name: None,
         updated_at: None,
     }))
@@ -73,6 +76,7 @@ pub struct SettingsInput {
     pub monthly_tokens: i64,
     pub monthly_cost: Option<i64>,
     pub requests_per_minute: i32,
+    pub share_output: bool,
 }
 
 pub async fn save_settings(
@@ -83,7 +87,7 @@ pub async fn save_settings(
 ) -> DbResult<()> {
     sqlx::query(
         "UPDATE ai_settings SET enabled = $2, monthly_tokens = $3, monthly_cost = $4, \
-           requests_per_minute = $5, updater_name = $6, updated_at = now() WHERE tenant_id = $1",
+           requests_per_minute = $5, updater_name = $6, share_output = $7, updated_at = now() WHERE tenant_id = $1",
     )
     .bind(tenant)
     .bind(s.enabled)
@@ -91,6 +95,7 @@ pub async fn save_settings(
     .bind(s.monthly_cost)
     .bind(s.requests_per_minute)
     .bind(updater)
+    .bind(s.share_output)
     .execute(conn)
     .await
     .map_err(DbError::classify)?;
@@ -537,6 +542,17 @@ pub struct AiAdvice {
     pub text: String,
     pub side_effects: Option<String>,
     pub refs: Vec<String>,
+    /// A runbook that does this. A person has to start it.
+    #[serde(default)]
+    pub runbook: Option<AiRunbook>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AiRunbook {
+    pub id: Uuid,
+    pub name: String,
+    /// Set when the runbook needs one.
+    pub service: Option<String>,
 }
 
 /// The result of a diagnosis. Its summary is the answer.

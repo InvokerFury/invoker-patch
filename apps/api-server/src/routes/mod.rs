@@ -33,6 +33,7 @@ pub mod report_schedules;
 pub mod reports;
 pub mod restarts;
 pub mod roles;
+pub mod runbooks;
 pub mod sessions;
 pub mod tenants;
 pub mod tokens;
@@ -291,6 +292,20 @@ pub fn api_v1() -> Router<AppState> {
         .route("/service-restarts/{id}/approve", post(restarts::approve))
         .route("/service-restarts/{id}/reject", post(restarts::reject))
         .route("/service-restarts/{id}/cancel", post(restarts::cancel))
+        .route("/runbooks", get(runbooks::list).post(runbooks::create))
+        .route(
+            "/runbooks/{id}",
+            put(runbooks::update).delete(runbooks::delete),
+        )
+        .route("/runbooks/{id}/versions", get(runbooks::versions))
+        .route(
+            "/runbook-runs",
+            get(runbooks::list_runs).post(runbooks::start),
+        )
+        .route("/runbook-runs/{id}", get(runbooks::get_run))
+        .route("/runbook-runs/{id}/approve", post(runbooks::approve))
+        .route("/runbook-runs/{id}/reject", post(runbooks::reject))
+        .route("/runbook-runs/{id}/cancel", post(runbooks::cancel))
         .route("/approvals", get(policies::waiting))
         .route("/decisions", get(policies::list_decisions))
         .route("/policies", get(policies::list).post(policies::create))

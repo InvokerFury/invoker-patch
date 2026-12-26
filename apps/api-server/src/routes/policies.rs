@@ -40,11 +40,12 @@ pub async fn waiting(
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<WaitingItem>>> {
     let has = |p| principal.permissions.contains(p);
-    let (patches, exceptions) = (
+    let (patches, exceptions, runbooks) = (
         has(Permission::PatchesRead),
         has(Permission::VulnerabilitiesRead),
+        has(Permission::RunbooksRead),
     );
-    if !patches && !exceptions {
+    if !patches && !exceptions && !runbooks {
         principal.require_hosts(Permission::PatchesRead)?;
     }
     let found = decisions::waiting(
@@ -52,6 +53,7 @@ pub async fn waiting(
         WaitingFilter {
             patches,
             exceptions,
+            runbooks,
             policies: principal.require(Permission::PoliciesRead).is_ok(),
             hosts: principal.allowed_hosts.as_deref(),
             groups: &principal.user.host_group_ids,
@@ -63,6 +65,7 @@ pub async fn waiting(
         let needed = match request.action.as_str() {
             "exception.accept" => Permission::VulnerabilitiesTriage,
             "policy.activate" => Permission::PoliciesWrite,
+            "runbook.run" => Permission::RunbooksApprove,
             _ => Permission::PatchesApprove,
         };
         WaitingItem {
@@ -109,11 +112,12 @@ pub async fn list_decisions(
 #[serde(deny_unknown_fields)]
 pub struct PolicyBody {
     pub name: String,
-    /// `service.restart` or `patch.apply`.
+    /// `service.restart`, `patch.apply`, or `runbook.run` for runbooks that
+    /// change a host.
     pub action: String,
     /// `recommend`: nothing is carried out. `approval`: a person approves.
-    /// `autonomous`: the policy approves; only for `service.restart`, with an
-    /// environment, and after a second person approved the policy.
+    /// `autonomous`: the policy approves; not for `patch.apply`, only with
+    /// an environment, and after a second person approved the policy.
     pub mode: String,
     /// Only hosts of this group. Omit for every group.
     pub group_id: Option<Uuid>,
@@ -143,7 +147,7 @@ fn input(b: &PolicyBody) -> ApiResult<PolicyInput<'_>> {
         return bad("the name must have 1 to 100 printable characters");
     }
     if !POLICY_ACTIONS.contains(&b.action.as_str()) {
-        return bad("action must be service.restart or patch.apply");
+        return bad("action must be service.restart, patch.apply or runbook.run");
     }
     let Some(mode) = Mode::parse(&b.mode) else {
         return bad("mode must be recommend, approval or autonomous");

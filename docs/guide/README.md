@@ -171,7 +171,20 @@ The question and what is looked up for it, such as host names and addresses, are
 
 When a host has a problem, click **Diagnose** on its page, or open an alert under **Notifications** and click **Diagnose** there. Write what you noticed if you like, then click **Diagnose** again.
 
-The result has four parts: what the records show, possible causes, what is not known, and what you can do. Causes are assumptions of the AI, so check the records behind them before you act. The AI has no logs of the host and changes nothing. More: [AI](../operations/ai.md#diagnosis).
+The result has four parts: what the records show, possible causes, what is not known, and what you can do. Causes are assumptions of the AI, so check the records behind them before you act. The AI changes nothing. It may suggest a runbook: **Prepare** opens the filled-in form, and you decide. More: [AI](../operations/ai.md#diagnosis).
+
+### Runbooks
+
+![A run with the result of each step](../images/guide/runbook-run.png)
+
+A runbook is a list of fixed steps that a host carries out, for example read a log, test a configuration or restart a service. Open **AIOps > Runbooks**.
+
+1. Click **Run runbook** there or on the page of a host. Choose the host, the runbook and, if asked, the service.
+2. Read under **What the host will do** which steps follow, then click **Run** or **Request**.
+3. A runbook that only reads starts at once. One that restarts a service waits until a second person clicks **Approve** in its details.
+4. The result of each step appears in the panel. All runs are under **Runs**.
+
+**Add runbook** or **Make a copy** creates your own. Output can hold log lines, so it is deleted after 30 days. More: [Runbooks](../operations/runbooks.md).
 
 ### Criticality, environment and groups
 

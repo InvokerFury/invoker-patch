@@ -9,8 +9,8 @@ use invoker_ai::tools::{self, Call, DEFAULT_DAYS, Problem};
 use invoker_database::PageRequest;
 use invoker_database::repo::ai::{AiEvidence, AiStep, Run};
 use invoker_database::repo::{
-    agents, alerts, checks, docker, forecast, inventory, metrics, patches, restarts, tenants,
-    users, vulns,
+    agents, ai, alerts, checks, docker, forecast, inventory, metrics, patches, restarts, runbooks,
+    tenants, users, vulns,
 };
 use invoker_rbac::Permission;
 use serde_json::{Value, json};
@@ -31,6 +31,10 @@ const DEFAULT_RECORDS: u8 = 10;
 /// Entries of a list inside a record.
 const MAX_LIST: usize = 25;
 const MAX_CHANGES: i64 = 100;
+/// Most runbooks that a model is told about.
+const MAX_RUNBOOKS: usize = 60;
+/// Longest output of all steps of one run.
+const MAX_OUTPUT: usize = 12_000;
 
 /// What the person may see now.
 struct Rights {
@@ -47,12 +51,15 @@ pub struct Toolbox<'a> {
     pub steps: Vec<AiStep>,
     /// Hosts whose data the model got.
     pub hosts: BTreeSet<Uuid>,
+    /// Runbooks that the model was told about.
+    pub runbooks: Vec<runbooks::Runbook>,
 }
 
 /// A result before it is cleaned.
 struct Found {
     records: Vec<Record>,
     total: i64,
+    runbooks: Vec<runbooks::Runbook>,
 }
 
 struct Record {
@@ -117,7 +124,10 @@ impl Toolbox<'_> {
             records: 0,
         };
         let (text, failed) = match self.look_up(name, input).await {
-            Ok(Some(found)) => {
+            Ok(Some(mut found)) => {
+                if !found.runbooks.is_empty() {
+                    self.runbooks = std::mem::take(&mut found.runbooks);
+                }
                 let (text, n) = self.describe(found);
                 step.records = n;
                 (text, false)
@@ -203,6 +213,7 @@ impl Toolbox<'_> {
                 Ok(Found {
                     records: records.collect(),
                     total: p.total,
+                    runbooks: vec![],
                 })
             }
             Call::HostMetrics(c) => {
@@ -271,6 +282,7 @@ impl Toolbox<'_> {
                 Ok(Found {
                     records: records.collect(),
                     total: p.total,
+                    runbooks: vec![],
                 })
             }
             Call::Alerts(c) => {
@@ -306,6 +318,7 @@ impl Toolbox<'_> {
                 Ok(Found {
                     records: records.collect(),
                     total: p.total,
+                    runbooks: vec![],
                 })
             }
             Call::HostVulnerabilities(c) => {
@@ -335,6 +348,7 @@ impl Toolbox<'_> {
                 Ok(Found {
                     records: records.collect(),
                     total: p.total,
+                    runbooks: vec![],
                 })
             }
             Call::HostTrend(c) => {
@@ -510,6 +524,60 @@ impl Toolbox<'_> {
                     host: Some(h.id),
                 }))
             }
+            Call::Runbooks => {
+                let mut all = runbooks::list(self.pool, self.run.tenant_id).await?;
+                // Those of the platform first, so that they are never cut.
+                all.sort_by_key(|r| !r.builtin);
+                let total = all.len();
+                all.truncate(MAX_RUNBOOKS);
+                let shown: Vec<Value> = all
+                    .iter()
+                    .map(|r| {
+                        json!({
+                            "name": r.name, "description": r.description,
+                            "needs_service": r.needs_service, "changes_host": r.changes_host,
+                        })
+                    })
+                    .collect();
+                Ok(Found {
+                    runbooks: all,
+                    ..one(Record {
+                        value: json!({ "runbooks": shown, "runbooks_total": total }),
+                        label: "Runbooks".into(),
+                        path: "/runbooks".into(),
+                        host: None,
+                    })
+                })
+            }
+            Call::RunbookRuns(c) => {
+                let h = host(c.host_id).await?;
+                let mut conn = self.pool.acquire().await?;
+                let shared = ai::settings(&mut conn, self.run.tenant_id)
+                    .await?
+                    .share_output;
+                drop(conn);
+                let f = runbooks::RunFilter {
+                    agent_id: Some(h.id),
+                    ..Default::default()
+                };
+                let p = runbooks::runs(self.pool, &f, page(c.limit), hosts, true).await?;
+                let records = p.items.into_iter().map(|r| Record {
+                    label: format!("Runbook \"{}\" on {}", r.name, h.hostname),
+                    path: format!("/runbooks/runs?run={}", r.id),
+                    host: Some(h.id),
+                    value: json!({
+                        "hostname": h.hostname, "runbook": r.name, "state": r.status,
+                        "requested_at": at(Some(r.requested_at)), "finished_at": at(r.finished_at),
+                        "error": r.error.as_ref().filter(|_| shared), "output_shared": shared,
+                        "steps": step_results(&r, shared),
+                    }),
+                });
+                Ok(Found {
+                    records: records.collect(),
+                    total: p.total,
+                    runbooks: vec![],
+                })
+            }
         }
     }
 
@@ -559,6 +627,40 @@ impl Toolbox<'_> {
     }
 }
 
+/// The steps of a run with what each found. The end of an output is the
+/// newest part of a log.
+fn step_results(r: &runbooks::RunbookRun, shared: bool) -> Vec<Value> {
+    let (Some(steps), Some(results)) = (r.steps.as_array(), r.results.as_array()) else {
+        return vec![];
+    };
+    let most = MAX_OUTPUT / steps.len().max(1);
+    steps
+        .iter()
+        .enumerate()
+        .map(|(i, step)| {
+            let found = results.get(i);
+            let mut v = json!({ "step": step, "worked": found.map(|f| &f["ok"]) });
+            if let Some(f) = found.filter(|_| shared) {
+                let mut size = 0;
+                let mut lines: Vec<&str> = f["output"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .lines()
+                    .rev()
+                    .take_while(|l| {
+                        size += l.len().min(MAX_FIELD) + 3;
+                        size <= most
+                    })
+                    .collect();
+                lines.reverse();
+                v["why_not"] = f["detail"].clone();
+                v["printed_at_the_end"] = json!(lines);
+            }
+            v
+        })
+        .collect()
+}
+
 /// The first entries, and how many there are.
 fn list<'a, T: 'a>(
     all: impl Iterator<Item = &'a T>,
@@ -579,6 +681,7 @@ fn one(record: Record) -> Found {
     Found {
         records: vec![record],
         total: 1,
+        runbooks: vec![],
     }
 }
 

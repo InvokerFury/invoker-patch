@@ -34,6 +34,7 @@ See which servers are exposed, why, and fix them with approved, verified patchin
 | 🖥️ **Host inventory** | A small Rust agent reports packages, repositories, pending updates, services, Docker containers and reboot state over mTLS. |
 | 📈 **Host metrics** | CPU, memory, disk and network use of every host with history, hosts that run short first. |
 | 🚦 **Service checks** | Services, processes, ports, web pages and TLS certificates, checked by each host itself. A service that stops raises an alert. |
+| 🧰 **Runbooks** | Read the log of a service, test a configuration, or restart and check it, as fixed steps with every version and run on record. Restarts need approval, and there is no step for a command. |
 | ✨ **Ask AI** | Optional: questions about your hosts in your own language, answered with links to the records behind them, and a diagnosis of a host that keeps facts and assumptions apart. It only reads, and only what the person may see. Anthropic, OpenAI, Gemini, or a model on your own server. |
 | 🛡️ **CVE intelligence** | NVD, CISA KEV, FIRST EPSS and vendor advisories, collected centrally. Stale sources are flagged, never hidden. |
 | 🎯 **Accurate assessment** | Matches each distribution's own advisories, so vendor backports count as fixed. Every finding shows its evidence and risk score. A CVE can be accepted with a reason, an end date and a second person's approval. |

@@ -21,6 +21,7 @@ const PAGE: i64 = 50;
 const ACTIONS: &[(&str, &str)] = &[
     ("patch.apply", "Patch job"),
     ("service.restart", "Service restart"),
+    ("runbook.run", "Runbook"),
     ("agent.update", "Agent update"),
     ("exception.accept", "Accepted CVE"),
     ("policy.activate", "Policy"),
@@ -48,6 +49,7 @@ fn href(action: &str, id: &str) -> Option<String> {
     Some(match action {
         "patch.apply" => format!("/patching/{}", api::enc(id)),
         "service.restart" => "/service-restarts".into(),
+        "runbook.run" => format!("/runbooks/runs?run={}", api::enc(id)),
         "exception.accept" => "/exceptions".into(),
         "policy.activate" => "/approvals/policies".into(),
         "agent.update" => "/agent-updates".into(),
@@ -73,9 +75,13 @@ pub fn ApprovalsPage() -> impl IntoView {
     let reload = RwSignal::new(0u32);
     let offset = RwSignal::new(0i64);
     let live = use_live();
-    live.on(&[live::PATCH_JOBS, live::VULNERABILITIES], 2, move || {
-        reload.update(|n| *n += 1);
-    });
+    live.on(
+        &[live::PATCH_JOBS, live::VULNERABILITIES, live::RUNBOOKS],
+        2,
+        move || {
+            reload.update(|n| *n += 1);
+        },
+    );
     live.fallback(20, move || reload.update(|n| *n += 1));
     let list = LocalResource::new(move || {
         reload.track();
@@ -118,9 +124,13 @@ pub fn DecisionsPage() -> impl IntoView {
     let offset = RwSignal::new(0i64);
     let action = RwSignal::new(String::new());
     let basis = RwSignal::new(String::new());
-    use_live().on(&[live::PATCH_JOBS, live::VULNERABILITIES], 5, move || {
-        reload.update(|n| *n += 1);
-    });
+    use_live().on(
+        &[live::PATCH_JOBS, live::VULNERABILITIES, live::RUNBOOKS],
+        5,
+        move || {
+            reload.update(|n| *n += 1);
+        },
+    );
     let list = LocalResource::new(move || {
         reload.track();
         let mut url = format!("/decisions?limit={PAGE}&offset={}", offset.get());
@@ -149,7 +159,7 @@ pub fn DecisionsPage() -> impl IntoView {
             <tbody>
                 {move || table_rows(list.get().map(|r| r.map(|p| p.items)), 7, "No decisions match this filter.", |d| {
                     // A list of requests does not show a closed one.
-                    let link = href(&d.action, &d.subject_id).filter(|_| d.action == "patch.apply");
+                    let link = href(&d.action, &d.subject_id).filter(|_| matches!(d.action.as_str(), "patch.apply" | "runbook.run"));
                     let by = match d.basis.as_str() {
                         "policy" => badge("badge info", "Policy"),
                         "direct" => badge("badge", "Started directly"),
@@ -393,6 +403,7 @@ fn PolicyForm(
                     }
                 }>
                     <option value="service.restart">"Service restart"</option>
+                    <option value="runbook.run">"Runbook that changes a host"</option>
                     <option value="patch.apply">"Patch job"</option>
                 </select></label>
             <label>"How it is approved"
@@ -404,8 +415,9 @@ fn PolicyForm(
                 </select></label>
             <p class="muted small">{move || match (mode.get().as_str(), action.get().as_str()) {
                 ("recommend", "patch.apply") => "A freeze: plans can still be made, but nobody can approve or start them. Jobs that already run go on; cancel them if needed.",
-                ("recommend", _) => "Restarts are refused, also those that already wait.",
+                ("recommend", _) => "Restarts are refused, also those that already wait and those in a runbook. Runbooks that only read still run.",
                 ("autonomous", _) => "Requests are carried out without a second person. The policy itself has to be approved by somebody else first.",
+                ("approval", "service.restart") => "Useful to exclude hosts from an automatic policy, also for runbooks that restart a service.",
                 _ => "Useful to exclude hosts from an automatic policy.",
             }}</p>
             <label>"Host group"

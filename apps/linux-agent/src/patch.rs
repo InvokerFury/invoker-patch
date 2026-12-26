@@ -67,6 +67,7 @@ pub struct Outcome {
     pub scan: Option<ScanReport>,
     pub restarts: Vec<ServiceRestart>,
     pub health: Vec<invoker_agent_protocol::health::HealthResult>,
+    pub steps: Vec<invoker_agent_protocol::runbook::StepResult>,
 }
 
 impl Outcome {
@@ -662,6 +663,7 @@ pub async fn apply(
         scan: None,
         restarts: vec![],
         health: vec![],
+        steps: vec![],
     }
 }
 

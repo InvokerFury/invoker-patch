@@ -59,6 +59,8 @@ What a provider does with the data is a matter of your contract with it.
 | Services and containers of a host with a problem | `inventory.read` |
 | Package changes of a host | `inventory.read` |
 | Patch jobs and restarts on a host | `patches.read` |
+| Runbooks that a person could run | `runbooks.read` |
+| Runs of runbooks on a host: which steps worked, and what they printed if you allow it | `runbooks.read` |
 
 The person needs the permission at the moment of use. Limits to host groups apply. With
 an API token, the permissions of the token count.
@@ -73,7 +75,7 @@ noticed, or leave it empty. The result comes in the language that you write in.
 
 The platform itself looks up the first records, so each diagnosis begins with the same ones: the host, its
 alerts, its use in the last 24 hours, the comparison and forecast below, service checks, services and
-containers with a problem, package changes, patch jobs and restarts of the last 7 days. The model can look up more.
+containers with a problem, package changes, patch jobs and restarts of the last 7 days, the last two runs of [runbooks](runbooks.md) and the list of runbooks. The model can look up more.
 
 | Part | What it holds |
 |---|---|
@@ -88,8 +90,12 @@ containers with a problem, package changes, patch jobs and restarts of the last 
 - *Compared with what is usual* is calculated by the platform: the mean of the last hour against the same time of day
   (an hour more or less) on the 14 days before. *Higher* and *lower* mean outside the range of eight in ten of those
   hours, and far enough from their median to matter. It needs 5 days of history, otherwise it is *unknown*.
-- Logs and configuration files are not collected, so the result can only name the log to read.
-- Nothing is changed on the host.
+- Logs are not collected by themselves. Run the runbook *Look into a service* first, turn on *The AI may read what
+  runbooks printed* in *AI Settings* and diagnose again: the log is then one of the records. Without that, the
+  result can only name the log to read.
+- A step can suggest a runbook. *Prepare* opens the form with host, runbook and service filled in. You check and
+  send it, and a restart still needs its approval. The AI cannot do either.
+- Nothing is changed on the host by a diagnosis.
 
 ## Limits and costs
 
@@ -143,7 +149,7 @@ and renewed by `invoker-api rotate-secrets`. A new address needs the key again.
 
 - Tested against stand-ins for all four formats, not yet with an account at Anthropic,
   OpenAI or Google, nor with a real Ollama.
-- Logs of a host, and any action on it. Both are planned as a separate step.
+- Actions of its own. The AI can suggest a runbook, but not start or approve one.
 - A chat with follow-up questions: each question stands alone.
 
 ## Permissions and API

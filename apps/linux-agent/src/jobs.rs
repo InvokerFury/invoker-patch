@@ -457,6 +457,7 @@ pub fn rejected(job_id: Uuid, reason: String, now: i64) -> JobResult {
         scan: None,
         restarts: vec![],
         health: vec![],
+        steps: vec![],
     }
 }
 
@@ -546,6 +547,7 @@ pub async fn execute(op: &Operation, timeout: Duration) -> Outcome {
             },
         },
         Operation::RestartServices { services } => crate::restart::run(services, timeout).await,
+        Operation::RunSteps { steps } => crate::runbook::run(steps).await,
         Operation::UpdateAgent { .. } => Outcome {
             outcome: Some(JobOutcome::Rejected),
             error: Some("self-update runs only through the systemd exec unit".into()),
@@ -588,6 +590,7 @@ pub fn into_result(
         scan: o.scan,
         restarts: o.restarts,
         health: o.health,
+        steps: o.steps,
     }
 }
 

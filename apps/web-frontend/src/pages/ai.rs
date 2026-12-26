@@ -13,6 +13,7 @@ use crate::components::{
     capital, error_box, loading_block, table_rows, thousands, use_toasts,
 };
 use crate::live::every;
+use crate::pages::runbooks::run_href;
 use crate::types::{
     AiDiagnosis, AiEvidence, AiProvider, AiQuestion, AiSettings, AiStatus, AiStep, AiTest, AiTool,
     AiUse, HostDetail,
@@ -119,7 +120,12 @@ fn is_inside(path: &str) -> bool {
 }
 
 /// What is known, what is assumed and what to do, each under its own title.
-fn diagnosis(d: AiDiagnosis, evidence: &[AiEvidence]) -> impl IntoView + use<> {
+fn diagnosis(
+    d: AiDiagnosis,
+    evidence: &[AiEvidence],
+    host: Option<&str>,
+    can_run: bool,
+) -> impl IntoView + use<> {
     let nothing = d.facts.is_empty() && d.causes.is_empty() && !evidence.is_empty();
     view! {
         {nothing.then(|| view! { <div class="notice">"No record shows a problem or its cause."</div> })}
@@ -143,7 +149,12 @@ fn diagnosis(d: AiDiagnosis, evidence: &[AiEvidence]) -> impl IntoView + use<> {
         {(!d.advice.is_empty()).then(|| view! {
             <h3>"What you can do"</h3>
             <ol>{d.advice.iter().map(|a| view! { <li>{a.text.clone()}{ref_tags(&a.refs, evidence)}
-                {a.side_effects.clone().map(|e| view! { <div class="muted small">{format!("Side effects: {e}")}</div> })}</li> }).collect_view()}</ol>
+                {a.side_effects.clone().map(|e| view! { <div class="muted small">{format!("Side effects: {e}")}</div> })}
+                {a.runbook.clone().filter(|_| can_run).map(|r| view! { <div>
+                    <a class="button ghost small" href=run_href(host, Some(&r.id), r.service.as_deref())><Icon name="play" class="icon sm"/>{match &r.service {
+                        Some(s) => format!("Prepare {}: {s}", r.name),
+                        None => format!("Prepare {}", r.name),
+                    }}</a></div> })}</li> }).collect_view()}</ol>
         })}
         {(!d.unproven.is_empty()).then(|| view! {
             <div class="notice warn">"The AI also said this, but named no record that shows it:"
@@ -152,7 +163,7 @@ fn diagnosis(d: AiDiagnosis, evidence: &[AiEvidence]) -> impl IntoView + use<> {
     }
 }
 
-fn question_card(q: AiQuestion) -> impl IntoView {
+fn question_card(q: AiQuestion, can_run: bool) -> impl IntoView {
     let title = match (q.kind.as_str(), &q.hostname) {
         ("diagnosis", Some(h)) => format!("Diagnosis of {h}"),
         ("diagnosis", None) if q.hidden => "Diagnosis".into(),
@@ -187,7 +198,7 @@ fn question_card(q: AiQuestion) -> impl IntoView {
                 <div class="notice warn">"This answer names no record. Check it before you rely on it."</div>
             })}
             {q.answer.clone().map(|a| view! { <p class="pre-wrap">{a}</p> })}
-            {q.diagnosis.clone().map(|d| diagnosis(d, &q.evidence))}
+            {q.diagnosis.clone().map(|d| diagnosis(d, &q.evidence, q.agent_id.as_deref(), can_run))}
             {(!q.evidence.is_empty()).then(|| view! {
                 <h3>"Records behind it"</h3>
                 <ul class="plain-list">
@@ -214,6 +225,7 @@ fn question_card(q: AiQuestion) -> impl IntoView {
 pub fn AskPage() -> impl IntoView {
     let session = use_session();
     let toasts = use_toasts();
+    let can_run = session.can("runbooks.run");
     let status = LocalResource::new(|| async { api::get::<AiStatus>("/ai/status").await });
     let reload = RwSignal::new(0u32);
     let list = LocalResource::new(move || {
@@ -356,7 +368,7 @@ pub fn AskPage() -> impl IntoView {
             Some(Ok(l)) if l.is_empty() => ().into_any(),
             Some(Ok(l)) => view! {
                 <h2 class="section-title">"Your questions"</h2>
-                {l.into_iter().map(question_card).collect_view()}
+                {l.into_iter().map(|q| question_card(q, can_run)).collect_view()}
             }.into_any(),
         }}
     }
@@ -584,6 +596,7 @@ fn LimitsForm(settings: AiSettings, #[prop(into)] on_saved: Callback<AiSettings>
     let enabled = RwSignal::new(settings.enabled);
     let tokens = RwSignal::new(settings.monthly_tokens.to_string());
     let cost = RwSignal::new(from_micros(settings.monthly_cost));
+    let share = RwSignal::new(settings.share_output);
     let rate = RwSignal::new(settings.requests_per_minute.to_string());
     let err = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
@@ -601,6 +614,7 @@ fn LimitsForm(settings: AiSettings, #[prop(into)] on_saved: Callback<AiSettings>
         let body = json!({
             "enabled": enabled.get_untracked(), "monthly_tokens": number(tokens),
             "monthly_cost": cost, "requests_per_minute": number(rate),
+            "share_output": share.get_untracked(),
         });
         busy.set(true);
         spawn_local(async move {
@@ -618,6 +632,9 @@ fn LimitsForm(settings: AiSettings, #[prop(into)] on_saved: Callback<AiSettings>
             <label class="check"><input type="checkbox" prop:checked=move || enabled.get()
                 on:change=move |e| enabled.set(event_target_checked(&e))/>"AI is on"</label>
             <p class="muted small">"When it is on, questions and what is looked up for them are sent to the providers: host names, addresses, versions, alerts and measurements. Passwords, tokens, email addresses and card numbers are removed first, as far as they can be recognised."</p>
+            <label class="check"><input type="checkbox" prop:checked=move || share.get()
+                on:change=move |e| share.set(event_target_checked(&e))/>"The AI may read what runbooks printed"</label>
+            <p class="muted small">"This sends lines of service logs, names of processes and directories to the providers. Without it the AI only sees whether a step worked."</p>
             <label>"Tokens per month"<input type="number" min="0" max="1000000000000" required prop:value=move || tokens.get()
                 on:input=move |e| tokens.set(event_target_value(&e))/></label>
             <label>"Costs per month in US dollars (empty for no limit)"<input inputmode="decimal" prop:value=move || cost.get()

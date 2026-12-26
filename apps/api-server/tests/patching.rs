@@ -93,6 +93,7 @@ fn result(job_id: Uuid, outcome: JobOutcome, plan: Option<Plan>) -> JobResult {
     JobResult {
         restarts: vec![],
         health: vec![],
+        steps: vec![],
         job_id,
         outcome,
         started_at: now,

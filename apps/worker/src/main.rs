@@ -182,6 +182,10 @@ async fn main() -> anyhow::Result<()> {
                 pool.clone(),
                 stop_rx.clone(),
             ));
+            let runbooks = tokio::spawn(invoker_worker::runbooks::run_loop(
+                pool.clone(),
+                stop_rx.clone(),
+            ));
             let rollout = tokio::spawn(patching::run_loop(pool.clone(), stop_rx.clone()));
             let scans = tokio::spawn(benchmarks::run_loop(pool.clone(), stop_rx.clone()));
             let planner = tokio::spawn(patch_schedules::run_loop(
@@ -275,6 +279,7 @@ async fn main() -> anyhow::Result<()> {
             let _ = assessor.await;
             let _ = exceptions.await;
             let _ = restarts.await;
+            let _ = runbooks.await;
             let _ = rollout.await;
             let _ = planner.await;
             let _ = scans.await;

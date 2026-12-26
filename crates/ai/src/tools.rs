@@ -342,6 +342,45 @@ pub const TOOLS: &[Tool] = &[
             ])
         },
     ),
+    reads(
+        "runbooks",
+        "The runbooks that a person can run on a host: name, what it does, whether it needs a service, and whether it \
+         changes the host (then another person must approve it). You cannot run one.",
+        Permission::RunbooksRead,
+        || object(json!({}), &[]),
+        || {
+            record(&[
+                ("ref", "string"),
+                ("runbooks", "array"),
+                ("runbooks_total", "integer"),
+            ])
+        },
+    ),
+    reads(
+        "runbook_runs",
+        "The newest runs of runbooks on one host. Each step has its result, and the end of what it printed, such as \
+         lines of a service log, if the customer lets you read that (`output_shared`).",
+        Permission::RunbooksRead,
+        || {
+            object(
+                json!({ "host_id": host_id(), "limit": limit() }),
+                &["host_id"],
+            )
+        },
+        || {
+            record(&[
+                ("ref", "string"),
+                ("hostname", "string"),
+                ("runbook", "string"),
+                ("state", "string"),
+                ("requested_at", "string"),
+                ("finished_at", "string"),
+                ("error", "string"),
+                ("output_shared", "boolean"),
+                ("steps", "array"),
+            ])
+        },
+    ),
 ];
 
 /// The model ends its work with this tool, so that the answer has a form
@@ -410,8 +449,10 @@ pub fn diagnosis_schema() -> Value {
                         "text": text("One step for a person, the first one to do first. Prefer steps that only look"),
                         "side_effects": text("What this step can break or interrupt. Empty if it only looks"),
                         "refs": refs("Refs of the records that are the reason for it"),
+                        "runbook": text("The exact name of a runbook from the tool `runbooks` that does this step. Empty if none does"),
+                        "service": text("The service that the runbook needs, without .service. Empty if it needs none"),
                     }),
-                    &["text", "side_effects", "refs"],
+                    &["text", "side_effects", "refs", "runbook", "service"],
                 ),
                 "What a person could do next",
             ),
@@ -486,6 +527,17 @@ pub struct OneHost {
     pub host_id: Uuid,
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostLimit {
+    pub host_id: Uuid,
+    pub limit: Option<u8>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoInput {}
+
 /// Input of the tools that look back over some days.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -526,6 +578,10 @@ pub struct Advice {
     pub text: String,
     pub side_effects: String,
     pub refs: Vec<String>,
+    #[serde(default)]
+    pub runbook: String,
+    #[serde(default)]
+    pub service: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -557,6 +613,8 @@ pub enum Call {
     HostServices(OneHost),
     PackageChanges(HostDays),
     HostActions(HostDays),
+    Runbooks,
+    RunbookRuns(HostLimit),
 }
 
 fn typed<T: serde::de::DeserializeOwned>(input: &Value) -> Result<T, String> {
@@ -587,6 +645,11 @@ impl Call {
             "host_services" => Self::HostServices(typed(input)?),
             "package_changes" => Self::PackageChanges(typed(input)?),
             "host_actions" => Self::HostActions(typed(input)?),
+            "runbooks" => {
+                typed::<NoInput>(input)?;
+                Self::Runbooks
+            }
+            "runbook_runs" => Self::RunbookRuns(typed(input)?),
             _ => return Err("there is no such tool".into()),
         };
         let schema = tool.input_schema();
@@ -676,6 +739,7 @@ mod tests {
             ("package_changes", json!({"host_id": id, "days": 0})),
             ("host_actions", json!({"host_id": id, "days": 31})),
             (DIAGNOSIS, json!({})),
+            ("runbooks", json!({"run": "Recover a service"})),
             (
                 "host_metrics",
                 json!({"host_id": "web-1; rm -rf /", "period": "1h"}),

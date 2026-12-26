@@ -57,6 +57,9 @@ pub struct SettingsBody {
     /// With a limit, providers without a price are not asked.
     pub monthly_cost: Option<i64>,
     pub requests_per_minute: i32,
+    /// Whether a model may read what runbooks printed, such as lines of a
+    /// log. Omit to leave it as it is.
+    pub share_output: Option<bool>,
 }
 
 #[utoipa::path(get, path = "/api/v1/ai/settings", tag = "ai",
@@ -104,6 +107,7 @@ pub async fn save_settings(
         monthly_tokens: b.monthly_tokens,
         monthly_cost: b.monthly_cost,
         requests_per_minute: b.requests_per_minute,
+        share_output: b.share_output.unwrap_or(before.share_output),
     };
     repo::save_settings(&mut tx, tenant, &new, &principal.user.username).await?;
     let after = repo::settings(&mut tx, tenant).await?;
@@ -111,6 +115,7 @@ pub async fn save_settings(
         serde_json::json!({
             "enabled": s.enabled, "monthly_tokens": s.monthly_tokens,
             "monthly_cost": s.monthly_cost, "requests_per_minute": s.requests_per_minute,
+            "share_output": s.share_output,
         })
     };
     invoker_audit::record(

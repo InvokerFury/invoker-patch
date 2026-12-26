@@ -1091,14 +1091,15 @@ pub async fn take_next(
         .execute(&mut *conn)
         .await?;
         super::benchmarks::started(&mut *conn, *id).await?;
-        super::restarts::started(conn, *id).await?;
+        super::restarts::started(&mut *conn, *id).await?;
+        super::runbooks::started(conn, *id).await?;
     }
     Ok(row.map(|(id, op, deadline)| (id, op.0, deadline)))
 }
 
 /// Close queued jobs past their deadline; their targets fail with a reason.
 /// A dry-run is not late while its host is busy with a benchmark scan, and a
-/// service restart, reboot or health check not while its host is busy with
+/// service restart, runbook, reboot or health check not while its host is busy with
 /// any other job. What a policy approved is late in any case, because its
 /// maintenance window may have closed.
 pub async fn expire_queued(conn: &mut PgConnection, agent_id: Option<Uuid>) -> DbResult<u64> {
@@ -1107,7 +1108,7 @@ pub async fn expire_queued(conn: &mut PgConnection, agent_id: Option<Uuid>) -> D
          WHERE q.status = 'queued' AND q.deadline <= now() AND ($1::uuid IS NULL OR q.agent_id = $1) \
            AND NOT (q.kind = 'dry_run' AND EXISTS (SELECT 1 FROM agent_jobs s \
              WHERE s.agent_id = q.agent_id AND s.kind = 'benchmark_scan' AND s.status = 'delivered')) \
-           AND NOT (q.kind IN ('restart_services', 'reboot', 'check_health') AND EXISTS (SELECT 1 FROM agent_jobs s \
+           AND NOT (q.kind IN ('restart_services', 'reboot', 'check_health', 'run_steps') AND EXISTS (SELECT 1 FROM agent_jobs s \
              WHERE s.agent_id = q.agent_id AND s.status = 'delivered' AND s.delivered_at > now() - interval '1 day') \
              AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.id = q.decision_id AND d.basis = 'policy')) \
          RETURNING q.target_id, q.kind",
@@ -1183,7 +1184,7 @@ pub async fn complete(
     sqlx::query(
         "UPDATE agent_jobs SET deadline = greatest(deadline, now() + $2) \
          WHERE agent_id = $1 AND status = 'queued' \
-           AND kind IN ('restart_services', 'reboot', 'check_health') \
+           AND kind IN ('restart_services', 'reboot', 'check_health', 'run_steps') \
            AND NOT EXISTS (SELECT 1 FROM decisions d WHERE d.id = decision_id AND d.basis = 'policy')",
     )
     .bind(agent_id)
@@ -1195,6 +1196,9 @@ pub async fn complete(
     }
     if kind == "restart_services" {
         super::restarts::finish(&mut *conn, r).await?;
+    }
+    if kind == "run_steps" {
+        super::runbooks::finish(&mut *conn, r).await?;
     }
     let Some(target_id) = target_id else {
         return Ok(Some(Completed {

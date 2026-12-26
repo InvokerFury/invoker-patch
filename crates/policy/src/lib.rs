@@ -51,12 +51,12 @@ impl Mode {
 }
 
 /// Actions a policy can be about.
-pub const POLICY_ACTIONS: &[&str] = &["service.restart", "patch.apply"];
+pub const POLICY_ACTIONS: &[&str] = &["service.restart", "patch.apply", "runbook.run"];
 
 /// Whether a policy may ever approve this action. Installing packages can
 /// replace a kernel and always needs a person.
 pub fn can_be_autonomous(action: &str) -> bool {
-    action == "service.restart"
+    matches!(action, "service.restart" | "runbook.run")
 }
 
 /// What is known about a host that an action touches.
@@ -210,6 +210,14 @@ pub fn restart_risk(host: &Host, services: &[String]) -> (Risk, Option<String>) 
         return high(format!("{s} is a database, access or cluster service"));
     }
     (Risk::Medium, None)
+}
+
+/// The rules for a runbook that restarts services: its own, and those for
+/// restarts as far as they forbid or ask a person. So a runbook is no way
+/// around them, and a policy that approves restarts does not approve it.
+pub fn runbook_rules(mut runbooks: Vec<Rule>, restarts: Vec<Rule>) -> Vec<Rule> {
+    runbooks.extend(restarts.into_iter().filter(|r| r.mode != Mode::Autonomous));
+    runbooks
 }
 
 /// The policy that forbids the action on any of the hosts.
@@ -419,6 +427,21 @@ mod tests {
                 name: "freeze".into()
             }
         );
+    }
+
+    #[test]
+    fn a_runbook_is_no_way_around_the_rules_for_restarts() {
+        let h = host(Some("staging"), "low");
+        let auto = || vec![rule("runbooks", Mode::Autonomous)];
+        let with = |restarts| verdict(&h, &["nginx"], &runbook_rules(auto(), restarts));
+        assert!(by_policy(&with(vec![])));
+        assert!(!by_policy(&with(vec![rule("ask", Mode::Approval)])));
+        assert!(matches!(
+            with(vec![rule("freeze", Mode::Recommend)]),
+            Verdict::Blocked { .. }
+        ));
+        let only = runbook_rules(vec![], vec![rule("restarts", Mode::Autonomous)]);
+        assert!(!by_policy(&verdict(&h, &["nginx"], &only)));
     }
 
     #[test]

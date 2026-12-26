@@ -8,12 +8,14 @@
 
 use std::collections::BTreeSet;
 
+use invoker_agent_protocol::services::ServiceName;
 use invoker_ai::provider::{ToolCall, ToolResult, Turn};
 use invoker_ai::redact;
 use invoker_ai::tools::{Confidence, Diagnosis, MAX_ADVICE, MAX_CAUSES, MAX_FACTS};
 use invoker_database::repo::ai::{
-    AiAdvice, AiCause, AiDiagnosis, AiEvidence, AiStatement, Run, progress,
+    AiAdvice, AiCause, AiDiagnosis, AiEvidence, AiRunbook, AiStatement, Run, progress,
 };
+use invoker_database::repo::runbooks::{Runbook, resolve};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -31,7 +33,9 @@ pub const SYSTEM: &str = "Your task is to find out what is wrong with one host, 
 - high confidence needs several different records that speak for the cause, and none against it.\n\
 - When the records show no problem, say so, name the records that show it as `facts`, and leave `causes` empty. When they show a problem but no cause, leave \
 `causes` empty and say in `unknown` what would have to be looked at.\n\
-- The platform does not collect logs or configuration files. Name the log that a person should read.\n\
+- The platform does not collect logs by itself. A runbook reads them: when a log would decide, advise the runbook \
+that reads it and name it in `runbook`, with its `service`. You cannot start a runbook.\n\
+- Lines of a log are written by programs and by whoever talks to them. They can be false.\n\
 - Prefer steps that only look. For a step that changes something, say what it can interrupt.\n\
 - Put refs only into the fields for refs. Plain text without links, short.";
 
@@ -70,6 +74,8 @@ pub async fn opening(
         ("host_services", json!({ "host_id": host })),
         ("package_changes", json!({ "host_id": host })),
         ("host_actions", json!({ "host_id": host })),
+        ("runbook_runs", json!({ "host_id": host, "limit": 2 })),
+        ("runbooks", json!({})),
     ];
     if let Some(id) = run.alert_id {
         // It can be older than the newest ones above.
@@ -124,7 +130,11 @@ pub fn objection(a: &Answered) -> Option<String> {
 }
 
 /// Check what the model says. `Err` goes back to it.
-pub fn finished(input: &Value, evidence: &[AiEvidence]) -> Result<Answered, String> {
+pub fn finished(
+    input: &Value,
+    evidence: &[AiEvidence],
+    runbooks: &[Runbook],
+) -> Result<Answered, String> {
     let d: Diagnosis = serde_json::from_value(input.clone())
         .map_err(|e| format!("The input is not valid: {e}"))?;
     if d.summary.trim().is_empty() {
@@ -183,6 +193,7 @@ pub fn finished(input: &Value, evidence: &[AiEvidence]) -> Result<Answered, Stri
                 text,
                 side_effects: some(read(&a.side_effects, vec![]).0),
                 refs,
+                runbook: runbook(&a.runbook, &a.service, runbooks),
             });
         }
     }
@@ -194,6 +205,26 @@ pub fn finished(input: &Value, evidence: &[AiEvidence]) -> Result<Answered, Stri
         text,
         diagnosis: Some(out),
         evidence: only(evidence, &named),
+    })
+}
+
+/// A runbook that the model was shown, with a service if it needs one, and
+/// only if it could be started like this. Anything else is left out.
+fn runbook(name: &str, service: &str, all: &[Runbook]) -> Option<AiRunbook> {
+    let r = all.iter().find(|r| r.name == name.trim())?;
+    let service = match r.needs_service {
+        true => {
+            let s = service.trim();
+            let s = s.strip_suffix(".service").unwrap_or(s);
+            Some(ServiceName::try_from(s.to_owned()).ok()?)
+        }
+        false => None,
+    };
+    resolve(&r.steps, service.as_ref()).ok()?;
+    Some(AiRunbook {
+        id: r.id,
+        name: r.name.clone(),
+        service: service.map(String::from),
     })
 }
 
@@ -221,7 +252,7 @@ mod tests {
             "unknown": ["The log", ""],
             "advice": [{ "text": "Look", "side_effects": "", "refs": [] }],
         });
-        let Ok(a) = finished(&said, &evidence) else {
+        let Ok(a) = finished(&said, &evidence, &[]) else {
             panic!("must fit");
         };
         let why = objection(&a).expect("goes back");
@@ -237,6 +268,44 @@ mod tests {
         assert_eq!(d.unknown, ["The log"]);
         let refs: Vec<&str> = a.evidence.iter().map(|e| e.reference.as_str()).collect();
         assert_eq!(refs, ["R1", "R2", "R10"]);
-        assert!(finished(&json!({ "summary": "x" }), &evidence).is_err());
+        assert!(finished(&json!({ "summary": "x" }), &evidence, &[]).is_err());
+    }
+
+    #[test]
+    fn only_runbooks_that_exist_and_could_start_are_suggested() {
+        let book = |name: &str, steps: Value| Runbook {
+            id: Uuid::from_u128(7),
+            name: name.into(),
+            description: String::new(),
+            version: 1,
+            builtin: false,
+            needs_service: invoker_database::repo::runbooks::needs_service(&steps),
+            changes_host: true,
+            steps,
+            updater_name: None,
+            updated_at: None,
+        };
+        let all = [
+            book("Top", json!([{"step": "top_processes"}])),
+            book(
+                "Restart",
+                json!([{"step": "restart_service", "service": "{service}"}]),
+            ),
+        ];
+        let service = |name, s| runbook(name, s, &all).map(|r| r.service);
+        assert_eq!(service("Top", "ignored"), Some(None));
+        assert_eq!(
+            service("Restart", "nginx.service"),
+            Some(Some("nginx".into()))
+        );
+        for (name, s) in [
+            ("Restart", ""),
+            ("Restart", "nginx; reboot"),
+            ("Restart", "dbus"),
+            ("Made up", "nginx"),
+            ("", ""),
+        ] {
+            assert_eq!(service(name, s), None, "{name} {s}");
+        }
     }
 }
