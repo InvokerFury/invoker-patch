@@ -199,7 +199,8 @@ Use a non-production host with a fresh VM snapshot. Rollback is not automatic.
    means that a new inventory confirmed the installed versions.
 
 Maintenance windows, canaries, kernel updates and reboots are in
-[patching](../operations/patching.md).
+[patching](../operations/patching.md). Every page is explained in the
+[user guide](../guide/README.md).
 
 ## 7. Upgrade, back up, remove
 
@@ -256,7 +257,7 @@ see [agent.md](agent.md#uninstall).
 | The host enrolls but stays offline | TCP 8443 is blocked or goes through a TLS proxy. Test with `nc -vz patch.example.com 8443`, then read `journalctl -u invoker-agent`. |
 | A CVE source is `failed` | The worker retries by itself, first after 5 minutes. Up to 0.2.0 two sources could block each other during the very first load, so one failure there is normal. If it keeps failing, check HTTPS access to the internet and the worker log. |
 | Vendor sources fail with `Read-only file system` | A Docker installation of 0.2.0 made without this script. Update `docker-compose.yml` from the repository, which gives the worker a temporary volume. |
-| Forgot the administrator password | Another administrator can set a new one under **Users**. |
+| Forgot the administrator password | Another administrator can set a temporary one through the [API](../guide/README.md#20-api). If there is none, create a new administrator with `create-admin`, see the [deployment guide](README.md). |
 
 For a problem report, include the output of the script, the logs from
 [Where things are](#where-things-are) and `cat /etc/os-release`. Remove tokens

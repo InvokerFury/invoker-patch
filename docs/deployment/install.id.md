@@ -202,7 +202,8 @@ Pakai host non-produksi yang VM-nya baru di-snapshot. Rollback tidak otomatis.
    inventaris baru sudah memastikan versi yang terpasang.
 
 Maintenance window, canary, update kernel dan reboot dijelaskan di
-[patching](../operations/patching.md).
+[patching](../operations/patching.md). Cara memakai semua halaman ada di
+[panduan penggunaan](../guide/README.id.md).
 
 ## 7. Upgrade, backup, hapus
 
@@ -259,7 +260,7 @@ agent, lihat [agent.md](agent.md#uninstall).
 | Host terdaftar tetapi tetap offline | TCP 8443 terblokir atau lewat proxy TLS. Uji dengan `nc -vz patch.example.com 8443`, lalu baca `journalctl -u invoker-agent`. |
 | Sumber CVE berstatus `failed` | Worker mencoba lagi sendiri, pertama setelah 5 menit. Sampai versi 0.2.0 dua sumber bisa saling mengunci saat pemuatan pertama, jadi satu kegagalan di awal itu wajar. Kalau terus gagal, periksa akses HTTPS ke internet dan log worker. |
 | Sumber vendor gagal dengan `Read-only file system` | Instalasi Docker 0.2.0 yang dibuat tanpa script ini. Perbarui `docker-compose.yml` dari repo, supaya worker punya volume sementara. |
-| Lupa password administrator | Administrator lain bisa membuat password baru di **Users**. |
+| Lupa password administrator | Administrator lain bisa membuat password sementara lewat [API](../guide/README.id.md#20-api). Kalau tidak ada, buat administrator baru dengan `create-admin`, lihat [panduan deployment](README.md). |
 
 Saat melaporkan masalah, sertakan keluaran script, log dari
 [Letak file](#letak-file), dan `cat /etc/os-release`. Hapus dulu token dan

@@ -1,0 +1,518 @@
+# User guide
+
+[Bahasa Indonesia](README.id.md)
+
+How to use Invoker Patch every day, page by page. It starts after the
+installation; if there is no server yet, begin with the
+[installation tutorial](../deployment/install.md).
+
+The screenshots come from a demo with sample data.
+
+**Start**
+1. [How it works](#1-how-it-works)
+2. [First setup](#2-first-setup)
+3. [Find your way around](#3-find-your-way-around)
+
+**Daily work**
+
+4. [Hosts](#4-hosts)
+5. [Packages, repositories and containers](#5-packages-repositories-and-containers)
+6. [Vulnerabilities and CVEs](#6-vulnerabilities-and-cves)
+7. [Accept a CVE](#7-accept-a-cve)
+8. [Patch jobs](#8-patch-jobs)
+9. [Health checks after patching](#9-health-checks-after-patching)
+10. [Service restarts](#10-service-restarts)
+11. [Maintenance windows and schedules](#11-maintenance-windows-and-schedules)
+
+**Evidence and alerts**
+
+12. [Compliance and reports](#12-compliance-and-reports)
+13. [CIS benchmarks](#13-cis-benchmarks)
+14. [Notifications and tickets](#14-notifications-and-tickets)
+
+**Administration**
+
+15. [Users, roles and host access](#15-users-roles-and-host-access)
+16. [Your account](#16-your-account)
+17. [Audit log and SIEM](#17-audit-log-and-siem)
+18. [Settings, proxy and integrations](#18-settings-proxy-and-integrations)
+19. [Agent updates](#19-agent-updates)
+20. [API](#20-api)
+
+**Reference**
+
+21. [Routine](#21-routine)
+22. [Questions and problems](#22-questions-and-problems)
+23. [Terms](#23-terms)
+
+## 1. How it works
+
+1. An **agent** on each Linux server reports its packages, services and reboot state.
+2. The server compares them with the **security data** of the distribution and shows which CVEs are open.
+3. You plan a **patch job**. Every host first runs a dry-run that changes nothing.
+4. A **second person** approves exactly that plan.
+5. The hosts install it in small groups. A fresh inventory then proves that the new versions are there.
+
+Three rules explain most of what you see:
+
+- **Nobody patches alone.** Whoever creates a patch job, a service restart or a CVE exception cannot approve it.
+- **Unknown is shown as unknown.** A host without data is "Not assessed", never "safe".
+- **There is no remote shell.** The dashboard can only start the actions described here.
+
+## 2. First setup
+
+Do this once, in this order.
+
+| Step | Where | Why |
+|---|---|---|
+| 1. Change the first password | *My Account* | The installer created it |
+| 2. Turn on two-factor login | *My Account > Two-factor login* | A stolen password alone is then not enough |
+| 3. Add a second administrator | *Users > Add user* | Someone else has to approve patch jobs |
+| 4. Wait for the security data | *CVE Intelligence* | Sources must be *Current* before the results are complete |
+| 5. Enroll the first host | *Enroll Hosts* | See [Add a host](#add-a-host) |
+| 6. Create groups | *Hosts > Groups* | For filters, reports, alerts and schedules |
+| 7. Set the criticality of each host | Host > *Vulnerabilities* > *Host context* | It feeds the risk score and the order of patching |
+| 8. Create a channel and a rule | *Notifications* | Otherwise alerts stay in the dashboard |
+| 9. Run a small patch job on a test host | *Patch Jobs* | Learn the flow before production |
+
+## 3. Find your way around
+
+![Dashboard with host counts, update status and trends](../images/dashboard.png)
+
+| Menu | Pages |
+|---|---|
+| Overview | Dashboard |
+| Assets | Hosts, Repositories, Packages, Containers |
+| Security | Vulnerabilities (with Accepted CVEs), CVE Intelligence |
+| Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Compliance, CIS Benchmarks, Reports |
+| System | Notifications, Enroll Hosts, Agent Updates, Integrations, Users, Roles, Audit Log, My Account, Settings |
+
+- You see only the pages and buttons your role allows.
+- **Ctrl K** searches hosts, packages, CVEs and patch jobs.
+- **Live** in the top bar means that pages update by themselves. **Timed** means that they refresh on a timer.
+- The sun or moon icon switches between the dark and the light theme.
+- **Customize** on the dashboard chooses its panels, for your browser only.
+- Times marked *UTC* are UTC. Jakarta (WIB) is UTC+7.
+
+## 4. Hosts
+
+![List of hosts with status, updates and risk](../images/guide/hosts.png)
+
+### Add a host
+
+![Form for an enrollment token](../images/guide/enroll.png)
+
+1. Open **Enroll Hosts**. Enter a name, how many hosts may use the token and for how many hours. Click **Create token**.
+2. Copy the commands shown. The secret appears **only once**.
+3. Run them as an administrator on each Linux host. If the server uses its own private CA, first copy `ca.pem` to the host, as the page explains. Never copy `ca.key`.
+4. The host appears under **Hosts** within a minute.
+
+The host must reach the server on TCP 443 and 8443. Click **Revoke** on a token that is no longer needed; enrolled hosts keep working. Behind a proxy, see [Outbound proxy](../operations/proxy.md#agents).
+
+### Read a host
+
+Click a host name to open it.
+
+| Tab | Shows |
+|---|---|
+| Overview | System, support end, agent health, services to restart |
+| Updates | Available updates; *Security only* narrows them |
+| Vulnerabilities | Open findings of this host, and its criticality, environment and groups |
+| Packages, Package history | What is installed, and what changed and when |
+| Repositories | Where its packages come from |
+| Services | Running, failed and outdated services |
+| Docker | Containers and images, read-only |
+| CIS benchmark | Result of the last scan |
+| System | Hardware, disks and network |
+| Monitoring & security | Data from Zabbix and Wazuh, when connected |
+
+**Refresh** reloads the page. **Plan patch job** starts a job for this host.
+
+### Criticality, environment and groups
+
+Open the *Vulnerabilities* tab of a host. Under **Host context** set the business criticality, whether the host is reachable from the internet, its environment (for example `production`) and its groups, then **Save**. Findings get a new risk score at once.
+
+To manage groups, open **Hosts > Groups**: **New group**, then **Members**. A host can be in several groups.
+
+### Several hosts at once
+
+Tick hosts in the list, then choose **Plan patch job** or **Reassess**. Filters narrow the list by state, updates, system, group and environment. **Export CSV** saves the list.
+
+### Remove a host
+
+Open the host, then the **⋯** menu > **Revoke agent**. The host is cut off at once and can neither report nor be patched until it is enrolled again with a new token. The agent stays on the host; [remove it there](../deployment/agent.md#uninstall).
+
+## 5. Packages, repositories and containers
+
+- **Packages** lists every installed package across all hosts. Click one to see the hosts and versions, then **Plan an update for this package** to update only that one. Packages it depends on can be part of the plan.
+- **Repositories** shows which package sources are in use and which are switched off or use plain HTTP.
+- **Containers** lists the Docker containers of all hosts. Filter *With a problem* to find unhealthy or restarting ones. It is read-only: nothing is started, stopped or pulled. Packages inside images are not scanned. More: [Docker monitoring](../operations/docker.md).
+
+## 6. Vulnerabilities and CVEs
+
+![Vulnerabilities by severity and by risk](../images/guide/vulnerabilities.png)
+
+**Vulnerabilities** shows what is open on *your* hosts. **CVE Intelligence** is the catalogue of all known CVEs and the state of the data sources.
+
+### Decide what to fix first
+
+1. Filter **Known exploited**. Attackers already use these.
+2. Then sort by **Risk**: critical (80–100), high (60–79), medium (35–59), low (0–34).
+3. Tick **Fix available** to see what you can act on now.
+4. Open **Why?** on the *Vulnerabilities* tab of a host to see how the score was reached.
+
+| Value | Meaning |
+|---|---|
+| Severity, CVSS | How bad the flaw is in general, as published |
+| EPSS | Estimated chance that it is exploited in the next 30 days |
+| KEV | CISA has confirmed that it is being exploited |
+| Risk | Our ranking from all of these plus the host's criticality and exposure |
+
+### Fix one CVE
+
+1. Click the CVE. The page shows affected hosts, fixed versions and references.
+2. Click **Plan a patch job for this CVE**, choose the hosts and click **Plan job**.
+3. Continue with [Patch jobs](#8-patch-jobs).
+
+### What the status means
+
+| Status | Meaning | What to do |
+|---|---|---|
+| Fix available | The vendor has released a fix | Plan a patch job |
+| Not in repositories | A fix exists, but the host's mirror does not offer it yet | Try again later, or check the mirror |
+| Fix needs a subscription | Only in a paid repository, such as Ubuntu Pro | Get the subscription or accept the CVE |
+| No fix yet | The vendor has not released one | Protect the host in another way |
+| Potentially affected | Judged with data of a related distribution | Check it by hand |
+| Not assessed | No result for this host | Open its *Vulnerabilities* tab for the reason |
+
+A finding closes only when a new inventory shows the fixed version. **Reassess now** checks the host again right away.
+
+### Keep the data current
+
+**CVE Intelligence** lists each source with its last success. *Stale* or *Failed* means that new CVEs may be missing. **Sync now** starts a source at once. Sources: [CVE intelligence](../operations/cve-intelligence.md).
+
+## 7. Accept a CVE
+
+Use this when a CVE stays unpatched on purpose, for a limited time.
+
+![Form to accept a CVE](../images/guide/accept-cve.png)
+
+1. Open **Vulnerabilities > Accepted CVEs > Request**, or **Accept this CVE** on the page of the CVE.
+2. Choose the scope (one host, a group or all hosts), why, the number of days (1 to 365) and a reason that an auditor understands.
+3. Click **Request approval**.
+4. A second person opens the same page, clicks **Review**, then **Approve** or **Reject**.
+
+Accepted findings stay visible under *Accepted*, but no longer count as open, overdue or alerting. They count again when the time is over, when someone clicks **End now**, or when the CVE becomes known to be exploited. Details: [Accepted CVEs](../operations/exceptions.md).
+
+## 8. Patch jobs
+
+> Try a job on a test host first and take a snapshot of important machines. Rollback is not automatic.
+
+### Create
+
+![Form for a new patch job](../images/guide/new-patch-job.png)
+
+1. Open **Patch Jobs > New patch job** and give it a name.
+2. Choose the operation:
+
+| Operation | Installs |
+|---|---|
+| Security updates only | What the repositories mark as security updates |
+| All available updates | Everything |
+| Specific packages | Only the packages you name, and what they need |
+| Fix specific CVEs | The packages that fix those CVEs on each host |
+| Vendor advisories | The packages of an advisory such as `RHSA-2024:1234` |
+| Kernel only | The kernel; it is used after a reboot |
+| Install packages, Remove packages | New packages, or removal. Removing needs *Allow plans that remove packages* |
+
+3. Choose the hosts and, if you like, a maintenance window.
+4. Check the rollout:
+
+| Setting | Meaning | Start with |
+|---|---|---|
+| Canary hosts | Patched first; must succeed before the others start | 1 |
+| Batch size | Hosts in each following group | 10 |
+| Hosts at once | How many install at the same moment | 5 |
+| Failures allowed | More failures than this stop the job | 0 |
+| Minutes per host | How long a host may take | 120 |
+
+5. Tick *Reboot hosts that need it* if a reboot is allowed. The approver must authorise it as well.
+6. Click **Plan job**. Each host runs a dry-run; **nothing is installed yet**.
+
+### Approve
+
+![Job that waits for approval](../images/guide/approve-patch-job.png)
+
+A second person with the right to approve opens the job:
+
+1. Look at **Package changes**, removals and **Rollback**. **Details** on a host lists every package.
+2. Write the change ticket in the comment.
+3. If the job may reboot, tick the authorisation.
+4. Click **Approve plans** or **Reject**.
+
+A host installs only what was approved. If its updates changed in the meantime, it refuses; click **Plan again** and have the new plan approved.
+
+### Start and follow
+
+1. The creator or another operator clicks **Start rollout**. With a maintenance window, the hosts wait until it opens.
+2. The page updates by itself. The canary host goes first, then the batches.
+3. The job is done when the hosts are **Verified**.
+
+![Completed patch job](../images/patch-job.png)
+
+| Host status | Meaning |
+|---|---|
+| Verified | A new inventory confirmed the versions, and the health checks passed |
+| Failed | The package manager reported an error; see the log under **Details** |
+| Health failed | Installed, but a service or port that worked before no longer does, or the host did not come back |
+| Verification failed | The versions differ from the plan |
+| Timed out | No answer in time; a late result is still counted |
+
+- **Cancel job** starts no further hosts. A host that is already installing finishes, because stopping halfway would damage it.
+- **Retry failed hosts** creates a new job for them. It is planned and approved again.
+
+All safeguards: [Patch jobs](../operations/patching.md).
+
+## 9. Health checks after patching
+
+They stop a rollout when an update breaks something.
+
+![Form for the health checks of a group](../images/guide/health-checks.png)
+
+1. Open **Hosts > Groups** and click **Health checks** on a group.
+2. Enter services such as `nginx, php-fpm` and TCP ports such as `80, 443`, then **Save checks**.
+
+Every patch job checks the hosts of the group before and after the update. A check that already failed before does not stop anything. The hosts need agent 0.6 or later with systemd. Details: [Health checks](../operations/health-checks.md).
+
+## 10. Service restarts
+
+After an update, a running service can still use the old files. Its host shows **Restart needed** on the *Services* tab.
+
+1. Open the host > **Services > Request restart** and choose the services.
+2. A second person opens **Patch Jobs > Service restarts > Review** and approves.
+3. The host restarts them, normally within a minute, and the page shows the result per service.
+
+Only services that still use old files can be restarted. Core services such as D-Bus, networking and Docker are never restarted from here: reboot the host. There is no start or stop. The host needs agent 0.6 or later. Details: [Service restarts](../operations/service-restarts.md).
+
+## 11. Maintenance windows and schedules
+
+**A maintenance window** says when hosts may install. Open **Patch Jobs > Maintenance windows > New window**, choose the days, the start, the duration in hours and the UTC offset in minutes (420 for WIB).
+
+**A schedule** creates a job for a group regularly. It never installs anything without approval.
+
+![Form for a patch schedule](../images/guide/schedule.png)
+
+1. Open **Patch Jobs > Schedules > New schedule**.
+2. Choose the group, the updates, the day, the time and the time zone, for example `Asia/Jakarta`.
+3. Choose the maintenance window. Plan a few hours to a day before it, so that someone can approve in time and the plan is still valid.
+4. Optional: *Start when approved* saves the separate click on **Start rollout**. It needs a window.
+
+Example: plan on Friday at 09:00, approve during the day, install on Saturday at 22:00.
+
+If nobody approves, nothing is installed, and the next run replaces the job. An alert rule for *Patch: approval needed* reminds the approver.
+
+## 12. Compliance and reports
+
+![Compliance page](../images/compliance-light.png)
+
+**Compliance** measures whether findings are fixed in time. The targets are 24 hours for critical, 7 days for high, 30 for medium and 90 for low risk; an administrator changes them in the [server configuration](../operations/compliance.md).
+
+- A host is **compliant** when it was assessed and nothing is past its target.
+- **Not assessed** hosts are counted separately, never as compliant.
+- **Accepted** findings are left out, and their number is shown.
+
+**Reports** exports the data:
+
+1. Choose the report: vulnerabilities, compliance, CIS benchmarks, host inventory or patch execution.
+2. Set the dates, group, environment or severity.
+3. Click **Export CSV** (all rows, for Excel) or **Export PDF** (up to 2,000 rows, for people).
+
+To send one regularly, click **New schedule** under *Scheduled reports*. It needs an email channel. **Send now** tests it.
+
+## 13. CIS benchmarks
+
+Checks how far a host follows the CIS recommendations. **A scan never changes a host.**
+
+1. Install OpenSCAP on the host. The [commands per system](../operations/benchmarks.md#prepare-a-host) also work through a patch job of the kind *Install packages*.
+2. Open **CIS Benchmarks**, choose *Level 1 Server* (the sensible base) or *Level 2 Server* (stricter), and click **Scan all hosts**; or **Scan now** on the *CIS benchmark* tab of one host.
+3. Read the failed rules, fix what you decide to fix on the host, and scan again.
+
+*Automatic scans* repeats this every day, week, 30 or 90 days. The score is a technical check, not a certificate.
+
+## 14. Notifications and tickets
+
+Alerts always appear under **Notifications**. To receive them elsewhere you need a **channel** (where to) and a **rule** (what).
+
+### Create a channel
+
+1. Open **Notifications > Channels > New channel** and choose the kind.
+2. Fill in the fields. Passwords and tokens are encrypted and never shown again.
+3. Click **Test** in the list.
+
+| Kind | What you need |
+|---|---|
+| Telegram | A bot token from @BotFather and the chat id |
+| Email | Your SMTP server, sender and recipients |
+| Slack, Microsoft Teams, Discord | A webhook URL from that application |
+| ntfy | The topic and, for protected topics, an access token |
+| Webhook | Your own URL, optionally signed |
+| Jira | Address, project key, and email with API token |
+| ServiceNow | Address, table, and user with password or an API key |
+
+### Create a rule
+
+![Form for an alert rule](../images/guide/alert-rule.png)
+
+Open **Alert rules > New rule**. Good rules to start with:
+
+| Rule | Alert kinds | Lowest severity |
+|---|---|---|
+| Urgent risks | Vulnerability: KEV, Vulnerability: critical | Critical |
+| Work for approvers | Patch: approval needed, Exception: approval needed, Service restart: approval needed | Info |
+| Problems when patching | Patch: failed, Patch: health failed, Patch: schedule missed | Medium |
+
+An empty choice means everything. *Also send recoveries* tells you when a problem is over. *Escalate* informs another channel when nobody reacts.
+
+### Work with alerts
+
+- **Acknowledge** says that someone is on it and stops the escalation. The problem stays open until it is really solved.
+- **Mute 4 h** pauses a rule. Alerts are still recorded.
+- **Delivery history** shows every message. **Queue again** repeats a failed one after you fixed the channel.
+
+With **Jira** or **ServiceNow**, each problem or patch job gets one ticket; later news become comments. Invoker Patch never closes a ticket. **Test** opens a real one. Details and every kind of alert: [Notifications](../operations/notifications.md).
+
+## 15. Users, roles and host access
+
+![Form for a new user](../images/guide/new-user.png)
+
+Open **Users > Add user**, set a temporary password and choose a role. The user must change the password at the first sign-in.
+
+| Role | May | May not |
+|---|---|---|
+| Administrator | Everything | Approve their own requests |
+| Patch operator | Plan and start patch jobs, scan | Approve, see reports |
+| Security analyst | Judge vulnerabilities, accept CVEs (with a second person), plan jobs, scan, reports | Approve or start patch jobs |
+| Auditor | Read everything, including the audit log | Change anything |
+
+**Only administrators can approve patch jobs at first.** For approvers without full rights, open **Roles > Add role** and tick at least: view hosts, package inventory, vulnerabilities and patch jobs; *Approve patch jobs*; and *Authorize host reboots* if they may allow reboots. You can only grant rights that you hold yourself.
+
+| Task | How |
+|---|---|
+| Limit a user to some hosts | *Host access* > *Only the hosts of these groups*, see [Access per host group](../security/host-access.md) |
+| Someone leaves | **Disable**. It keeps their history |
+| Lost phone | **Reset 2FA**, after you made sure who is asking |
+| Suspicious sign-in | **Sign out** ends every session of the user |
+| Change the role or reset a password | Through the [API](#20-api); the dashboard has no button for it yet |
+
+Single sign-on with OpenID Connect and mandatory two-factor login are set up on the server: [Deployment reference](../deployment/README.md).
+
+## 16. Your account
+
+**My Account** holds your own settings:
+
+- **Password**: at least 12 characters. A change signs out your other sessions.
+- **Two-factor login**: click **Set up**, scan the code with an authenticator app, enter the code, and keep the recovery codes in a safe place away from this computer.
+- **Active sessions**: where you are signed in. **End** closes one.
+- **API tokens**: for scripts, see [API](#20-api).
+
+## 17. Audit log and SIEM
+
+**Audit Log** records who did what, from where, and whether it was allowed. Nobody can change a record. Filter by action (for example `patch_job.`), result and date; **Export CSV** saves the result.
+
+**Send to a SIEM** passes every new record to a syslog server, preferably over TLS. Use **Send a test message** before you save. Details: [Audit log to a SIEM](../operations/audit-forwarding.md).
+
+## 18. Settings, proxy and integrations
+
+- **Theme**: dark or light, for your browser.
+- **Outbound proxy**: for a server without direct internet access. Enter the address, list internal names under *Reached without the proxy*, save, then **Test the saved setting**. Hosts have a setting of their own: [Outbound proxy](../operations/proxy.md).
+- **Branding**: name and logo of your organization in the menu, on the login page and on PDF reports.
+- **Integrations**: connect Zabbix or Wazuh to see their data beside each host. Both are only read. [Integrations](../operations/integrations.md) also covers Grafana and OpenBao.
+
+## 19. Agent updates
+
+Upgrade the server first, then the agents. An older agent keeps working, without the newest features.
+
+| Way | When |
+|---|---|
+| `install-agent.sh --upgrade` on the host | Always possible, see [Agent](../deployment/agent.md) |
+| **Agent Updates > Roll out** | For many hosts. Needs a release signed with your own key, see [Agent updates](../operations/agent-updates.md) |
+
+A new agent that cannot reach the server within 10 minutes is replaced by the previous one.
+
+## 20. API
+
+Everything in the dashboard is also available under `/api/v1`. The server describes it at `/api/v1/openapi.json`.
+
+1. Open **My Account > New API token**, tick only the rights the script needs, and copy the token. It is shown once and expires after 90 days.
+2. Send it with each request:
+
+```bash
+export URL=https://patch.example.com/api/v1
+export TOKEN='ipt_...'
+
+# Hosts
+curl -s -H "Authorization: Bearer $TOKEN" "$URL/hosts?limit=50"
+
+# Compliance figures
+curl -s -H "Authorization: Bearer $TOKEN" "$URL/compliance/summary"
+
+# Vulnerability report as CSV
+curl -s -H "Authorization: Bearer $TOKEN" -o report.csv "$URL/reports/vulnerabilities?format=csv"
+```
+
+With a private CA, add `--cacert ca.pem`. Never turn the certificate check off.
+
+Two tasks need the API. The token must hold every right that the user has or gets, so create one with all rights ticked for this, and click **Revoke** when you are done:
+
+```bash
+# Find the ids
+curl -s -H "Authorization: Bearer $TOKEN" "$URL/users"
+curl -s -H "Authorization: Bearer $TOKEN" "$URL/roles"
+
+# Give a user another role
+curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"role_ids": ["<role id>"]}' "$URL/users/<user id>/roles"
+
+# Set a temporary password; the user must change it. It is read from a file, not typed in the command
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d @password.json "$URL/users/<user id>/reset-password"      # {"new_password": "..."}
+```
+
+## 21. Routine
+
+| When | Do |
+|---|---|
+| Every day | Look at **Notifications**, offline hosts and *Known exploited* |
+| Every week | Approve and follow the scheduled patch jobs; restart outdated services |
+| Every month | Check **Compliance**, accepted CVEs that end soon, and send the report |
+| Every quarter | Review users, roles and API tokens; test restoring a [backup](../operations/disaster-recovery.md); upgrade Invoker Patch |
+
+## 22. Questions and problems
+
+| Question | Answer |
+|---|---|
+| I cannot approve my own job | Intended. Someone else has to do it. |
+| A page or button is missing | Your role does not include it. |
+| A host is *Offline* | On the host: `systemctl status invoker-agent` and `journalctl -u invoker-agent`. Check TCP 8443 to the server. |
+| A host is *Not assessed* | Open its *Vulnerabilities* tab. Often the source for its distribution has not been loaded yet. |
+| The dry-run found nothing for a CVE | The mirror of the host does not have the fix yet. |
+| `plan_changed` | The updates changed after the approval. Click **Plan again**. |
+| *Restart needed* stays after patching | The service still runs old files. See [Service restarts](#10-service-restarts). |
+| A CVE is still open after patching | Wait for the next inventory, or click **Reassess now**. Check that the host installed the fixed version. |
+| No message arrives | **Channels > Test**, then **Delivery history** for the error. Check that a rule matches. |
+| Can I undo a patch? | Not automatically. The job shows what is possible before the approval. Use snapshots. |
+| Lost phone, and no other administrator | On the server: [reset two-factor login](../deployment/README.md#two-factor-login). |
+| Problems with the installation | [Installation tutorial](../deployment/install.md#8-troubleshooting) |
+
+## 23. Terms
+
+| Term | Meaning |
+|---|---|
+| Agent | The small program on each managed host |
+| Advisory | A vendor's notice about a fix, such as RHSA or USN |
+| Batch, canary | A group of hosts patched together; the first group, as a test |
+| CVE | The public number of a security flaw |
+| Dry-run | A rehearsal that shows the plan and changes nothing |
+| Finding | One CVE in one package on one host |
+| Inventory | What a host reports about itself, normally once an hour |
+| Verified | Confirmed by a new inventory, not only by the installer |
