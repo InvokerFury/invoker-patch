@@ -77,7 +77,7 @@ pub async fn rotate_secrets(
     secrets: &invoker_secrets::SecretBox,
     key_id: &str,
 ) -> anyhow::Result<usize> {
-    use invoker_database::repo::{channels, integrations, two_factor};
+    use invoker_database::repo::{channels, integrations, proxy, two_factor};
     let stale = channels::sealed_with_other_key(pool, key_id).await?;
     let mut tx = pool.begin().await?;
     let mut n = 0;
@@ -114,6 +114,16 @@ pub async fn rotate_secrets(
             .seal(&ctx, &plain)
             .map_err(|e| anyhow::anyhow!("two-factor login of user {id}: {e}"))?;
         if two_factor::replace_sealed(&mut *tx, id, &sealed, &resealed).await? {
+            n += 1;
+        }
+    }
+    let sealed = proxy::lock(&mut *tx).await?.and_then(|p| p.password);
+    if let Some(sealed) = sealed.filter(|s| secrets.needs_rotation(s)) {
+        let resealed = secrets
+            .open(proxy::SEAL_CONTEXT, &sealed)
+            .and_then(|plain| secrets.seal(proxy::SEAL_CONTEXT, &plain))
+            .map_err(|e| anyhow::anyhow!("password of the outbound proxy: {e}"))?;
+        if proxy::replace_sealed(&mut *tx, &sealed, &resealed).await? {
             n += 1;
         }
     }

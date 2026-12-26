@@ -24,7 +24,7 @@ who need evidence.
 4. **No remote shell.** Agents run a closed set of typed, signed operations.
 5. **Every important action leaves an audit record** that cannot be edited.
 6. **Integrations are optional.** The product works without Grafana, Zabbix,
-   Wazuh or OpenBao.
+   Wazuh, OpenBao, a SIEM or a ticket system.
 
 ## Out of scope
 
@@ -34,14 +34,10 @@ who need evidence.
 - Windows, FreeBSD and package managers other than dnf, yum and apt.
 - Automatic rollback of packages.
 
-## Relation to PatchMon
-
-PatchMon is a reference for behaviour only. It is AGPL-3.0: never copy its
-code, schema text, assets or name into this repository.
-
 ## Related documents
 
 - Interface rules: [development/ui-redesign.md](development/ui-redesign.md)
 - Threats, controls and known gaps: [security/threat-model.md](security/threat-model.md)
-- Architecture decisions: [architecture/adr](architecture/adr)
+- Architecture: [architecture/overview.md](architecture/overview.md) and the
+  decisions in [architecture/adr](architecture/adr)
 - Measured speed and limits: [operations/capacity.md](operations/capacity.md)

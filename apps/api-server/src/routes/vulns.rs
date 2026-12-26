@@ -239,9 +239,11 @@ fn validate(filter: &vulns::VulnFilter) -> ApiResult<()> {
         return Err(ApiError::validation("search term too long"));
     }
     if let Some(s) = filter.status.as_deref()
-        && !matches!(s, "open" | "resolved" | "all")
+        && !matches!(s, "open" | "accepted" | "resolved" | "all")
     {
-        return Err(ApiError::validation("status must be open, resolved or all"));
+        return Err(ApiError::validation(
+            "status must be open, accepted, resolved or all",
+        ));
     }
     if let Some(s) = filter.severity.as_deref()
         && !matches!(s, "critical" | "high" | "medium" | "low" | "none")
@@ -319,6 +321,7 @@ const CSV_HEADER: &[&str] = &[
     "last_detected_at",
     "resolved_at",
     "resolution",
+    "accepted_until",
 ];
 
 fn findings_csv(hostname: &str, rows: &[vulns::HostVulnerability]) -> String {
@@ -365,6 +368,7 @@ fn findings_csv(hostname: &str, rows: &[vulns::HostVulnerability]) -> String {
                 fmt(v.last_detected_at),
                 v.resolved_at.map(fmt).unwrap_or_default(),
                 v.resolution.clone().unwrap_or_default(),
+                v.accepted_until.map(fmt).unwrap_or_default(),
             ]
             .into_iter(),
         );

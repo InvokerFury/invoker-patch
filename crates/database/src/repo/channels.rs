@@ -229,6 +229,8 @@ pub struct Delivery {
     #[schema(value_type = String)]
     pub next_attempt_at: OffsetDateTime,
     pub last_error: Option<String>,
+    pub ticket_label: Option<String>,
+    pub ticket_url: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
     #[schema(value_type = Option<String>)]
     pub sent_at: Option<OffsetDateTime>,
@@ -256,7 +258,7 @@ pub async fn deliveries(
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT d.id, d.event_id, e.title AS event_title, e.severity, d.channel_id, c.name AS channel_name, \
            r.name AS rule_name, d.purpose, (e.recovery_of IS NOT NULL) AS recovery, d.status, d.attempts, \
-           d.next_attempt_at, d.last_error, d.sent_at, d.created_at \
+           d.next_attempt_at, d.last_error, d.ticket_label, d.ticket_url, d.sent_at, d.created_at \
          FROM notification_deliveries d JOIN alert_events e ON e.id = d.event_id \
          JOIN notification_channels c ON c.id = d.channel_id LEFT JOIN alert_rules r ON r.id = d.rule_id \
          WHERE {FILTER} ORDER BY d.created_at DESC, d.id DESC LIMIT $3 OFFSET $4"

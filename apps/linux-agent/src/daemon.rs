@@ -89,7 +89,7 @@ struct Agent {
 pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
     let state = State::load(&cfg.state_dir)
         .context("agent is not enrolled; run `invoker-agent enroll` first")?;
-    let client = AgentClient::new(&state)?;
+    let client = AgentClient::new(&state, cfg.server_proxy()?)?;
     tracing::info!(
         agent = %state.identity.agent_id,
         endpoint = %state.identity.agent_endpoint,
@@ -713,7 +713,8 @@ impl Agent {
                     tracing::error!(error = %e, "saving renewed certificate failed");
                     return;
                 }
-                match AgentClient::new(&self.state) {
+                let proxy = self.cfg.server_proxy();
+                match proxy.and_then(|p| AgentClient::new(&self.state, p)) {
                     Ok(c) => self.client = c,
                     Err(e) => tracing::error!(error = %e, "reloading client after renewal failed"),
                 }

@@ -53,12 +53,14 @@ const TARGET_STATUSES: &[&str] = &[
     "queued",
     "running",
     "verifying",
+    "checking",
     "verified",
     "failed",
     "plan_changed",
     "rejected",
     "timed_out",
     "verification_failed",
+    "health_failed",
     "cancelled",
     "skipped",
 ];
@@ -119,7 +121,7 @@ fn filter(kind: &str, q: &ReportQuery) -> ApiResult<ReportFilter> {
     let status = q.status.clone().filter(|s| !s.is_empty());
     if let Some(s) = status.as_deref() {
         let ok = match kind {
-            "vulnerabilities" => matches!(s, "open" | "resolved" | "all"),
+            "vulnerabilities" => matches!(s, "open" | "accepted" | "resolved" | "all"),
             "patches" => TARGET_STATUSES.contains(&s),
             _ => false,
         };

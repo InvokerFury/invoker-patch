@@ -121,7 +121,7 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "shield-alert",
                 "Vulnerabilities",
                 "vulnerabilities.read",
-                &[],
+                &["/exceptions"],
             ),
             item(
                 "/intel",
@@ -140,7 +140,11 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "wrench",
                 "Patch Jobs",
                 "patches.read",
-                &["/patch-schedules", "/maintenance-windows"],
+                &[
+                    "/patch-schedules",
+                    "/maintenance-windows",
+                    "/service-restarts",
+                ],
             ),
             item(
                 "/compliance",
@@ -211,7 +215,9 @@ fn is_active(i: &NavItem, path: &str) -> bool {
 /// Pages below a navigation entry, for breadcrumbs.
 fn child_title(path: &str) -> Option<&'static str> {
     Some(match path {
+        "/exceptions" => "Accepted CVEs",
         "/host-groups" => "Host groups",
+        "/service-restarts" => "Service restarts",
         "/patch-schedules" => "Patch schedules",
         "/maintenance-windows" => "Maintenance windows",
         "/notifications/channels" => "Channels",

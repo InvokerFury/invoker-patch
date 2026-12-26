@@ -1,0 +1,20 @@
+[package]
+name = "invoker-egress"
+description = "Which outbound HTTP connections go through a proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ipnet = "2"
+reqwest.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+rustls.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

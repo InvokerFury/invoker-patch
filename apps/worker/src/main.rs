@@ -70,6 +70,22 @@ async fn main() -> anyhow::Result<()> {
     } else if invoker_database::pending_migrations(&pool).await? > 0 {
         bail!("the database is not up to date; start the API server or run `invoker-api migrate`");
     }
+    // Notification, integration and proxy credentials are sealed with the
+    // master key. A command that runs once needs it only for the proxy.
+    let secrets =
+        if matches!(command, Command::Run) || invoker_worker::proxy::needs_key(&pool).await? {
+            let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
+                .await
+                .context("loading the secrets master key")?;
+            tracing::info!(%source, key_id = secrets.key_id(), "secrets master key loaded");
+            secrets
+        } else {
+            invoker_secrets::SecretBox::disabled()
+        };
+    let secrets = std::sync::Arc::new(secrets);
+    invoker_worker::proxy::refresh(&pool, &secrets)
+        .await
+        .context("reading the outbound proxy")?;
     let intel = &cfg.intel;
     let fetcher = Fetcher::new(
         Duration::from_secs(intel.http_timeout_secs),
@@ -155,6 +171,14 @@ async fn main() -> anyhow::Result<()> {
                 invoker_database::repo::vulns::sla_from(&cfg.risk.sla),
                 stop_rx.clone(),
             ));
+            let exceptions = tokio::spawn(invoker_worker::exceptions::run_loop(
+                pool.clone(),
+                stop_rx.clone(),
+            ));
+            let restarts = tokio::spawn(invoker_worker::restarts::run_loop(
+                pool.clone(),
+                stop_rx.clone(),
+            ));
             let rollout = tokio::spawn(patching::run_loop(pool.clone(), stop_rx.clone()));
             let scans = tokio::spawn(benchmarks::run_loop(pool.clone(), stop_rx.clone()));
             let planner = tokio::spawn(patch_schedules::run_loop(
@@ -162,12 +186,6 @@ async fn main() -> anyhow::Result<()> {
                 time::Duration::minutes(cfg.patching.dry_run_deadline_minutes.into()),
                 stop_rx.clone(),
             ));
-            // Notification and integration credentials are sealed with the master key.
-            let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
-                .await
-                .context("loading the secrets master key")?;
-            tracing::info!(%source, key_id = secrets.key_id(), "secrets master key loaded");
-            let secrets = std::sync::Arc::new(secrets);
             let notifier = if cfg.notifications.enabled {
                 let n = notify::Notifier::new(
                     pool.clone(),
@@ -196,6 +214,15 @@ async fn main() -> anyhow::Result<()> {
                 stop_rx.clone(),
             ));
             let snapshots = tokio::spawn(compliance::run_loop(pool.clone(), stop_rx.clone()));
+            let forwarder = tokio::spawn(invoker_worker::audit_forward::run_loop(
+                pool.clone(),
+                stop_rx.clone(),
+            ));
+            let proxy = tokio::spawn(invoker_worker::proxy::run_loop(
+                pool.clone(),
+                secrets.clone(),
+                stop_rx.clone(),
+            ));
             let integrations = tokio::spawn(invoker_worker::integrations::run_loop(
                 pool.clone(),
                 secrets,
@@ -218,6 +245,8 @@ async fn main() -> anyhow::Result<()> {
             let _ = stop_tx.send(true);
             let _ = scheduler.await;
             let _ = assessor.await;
+            let _ = exceptions.await;
+            let _ = restarts.await;
             let _ = rollout.await;
             let _ = planner.await;
             let _ = scans.await;
@@ -225,6 +254,8 @@ async fn main() -> anyhow::Result<()> {
             let _ = snapshots.await;
             let _ = gauges.await;
             let _ = integrations.await;
+            let _ = proxy.await;
+            let _ = forwarder.await;
             if let Some(n) = notifier {
                 let _ = n.await;
             }

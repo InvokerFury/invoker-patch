@@ -135,6 +135,11 @@ pub enum Operation {
         expected_plan: String,
         #[serde(default)]
         allow_removals: bool,
+        /// Run before anything changes, to know afterwards what the update
+        /// broke. Left out when empty: older agents would see a wrong
+        /// signature.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        health_checks: Vec<crate::health::HealthCheck>,
     },
     /// Requires a separate reboot authorization on the server.
     Reboot {
@@ -154,6 +159,15 @@ pub enum Operation {
     BenchmarkScan {
         profile: crate::benchmark::BenchmarkProfile,
     },
+    /// Restart those of the named services that still use files an update
+    /// replaced. The agent checks that itself and skips the others.
+    RestartServices {
+        services: Vec<crate::services::ServiceName>,
+    },
+    /// Check services and ports after patching. Changes nothing.
+    CheckHealth {
+        checks: Vec<crate::health::HealthCheck>,
+    },
 }
 
 impl Operation {
@@ -167,6 +181,8 @@ impl Operation {
             Operation::Reboot { .. } => "reboot",
             Operation::UpdateAgent { .. } => "update_agent",
             Operation::BenchmarkScan { .. } => "benchmark_scan",
+            Operation::RestartServices { .. } => "restart_services",
+            Operation::CheckHealth { .. } => "check_health",
         }
     }
 }
@@ -322,6 +338,12 @@ pub struct JobResult {
     /// What a `BenchmarkScan` found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan: Option<crate::benchmark::ScanReport>,
+    /// What `RestartServices` did, one entry per named service.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restarts: Vec<crate::services::ServiceRestart>,
+    /// The checks of `CheckHealth`, or those before an `Apply`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub health: Vec<crate::health::HealthResult>,
 }
 
 impl JobResult {
@@ -341,6 +363,18 @@ impl JobResult {
         }
         if let Some(s) = &self.scan {
             s.validate()?;
+        }
+        if self.restarts.len() > crate::services::MAX_RESTARTS {
+            return Err(invalid("restarts", "too many"));
+        }
+        for r in &self.restarts {
+            r.validate()?;
+        }
+        if self.health.len() > crate::health::MAX_CHECKS {
+            return Err(invalid("health", "too many"));
+        }
+        for h in &self.health {
+            h.validate()?;
         }
         if self.finished_at < self.started_at {
             return Err(invalid("finished_at", "before started_at"));
@@ -492,6 +526,7 @@ mod tests {
             selection: PackageSelection::All,
             expected_plan: String::new(),
             allow_removals: true,
+            health_checks: vec![],
         };
         assert_eq!(
             verify(&tampered, &vk, agent, 1500),
@@ -549,6 +584,8 @@ mod tests {
             output: "line\n\tindented".into(),
             error: None,
             scan: None,
+            restarts: vec![],
+            health: vec![],
         };
         assert_eq!(ok.validate(), Ok(()));
         let mut bad = ok.clone();

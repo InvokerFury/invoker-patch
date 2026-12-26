@@ -157,7 +157,7 @@ impl Service {
 
 /// An absolute https URL without a user name or password. Plain http is
 /// accepted only to this machine.
-fn endpoint(raw: &str) -> Result<Url, String> {
+pub(crate) fn endpoint(raw: &str) -> Result<Url, String> {
     let raw = raw.trim();
     if raw.len() > 2048 {
         return Err("the URL is too long".into());
@@ -422,13 +422,7 @@ async fn post(
     if status.is_success() {
         return Ok(());
     }
-    let retry_after = resp
-        .headers()
-        .get(RETRY_AFTER)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|s| (0.0..=86_400.0).contains(s))
-        .map(Duration::from_secs_f64);
+    let retry_after = retry_after(&resp);
     let mut desc = format!("HTTP {}", status.as_u16());
     if show_answer
         && let Ok(Some(first)) = { resp }.chunk().await
@@ -437,12 +431,32 @@ async fn post(
     {
         desc = format!("{desc}: {}", truncate(text.trim(), 200));
     }
+    Err(classify(name, status, retry_after, &desc))
+}
+
+/// How long the service asks to wait.
+pub(crate) fn retry_after(resp: &reqwest::Response) -> Option<Duration> {
+    resp.headers()
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|s| (0.0..=86_400.0).contains(s))
+        .map(Duration::from_secs_f64)
+}
+
+/// The error for an answer that is not a success.
+pub(crate) fn classify(
+    name: &str,
+    status: reqwest::StatusCode,
+    retry_after: Option<Duration>,
+    desc: &str,
+) -> SendError {
     if status.is_redirection() {
-        return Err(SendError::permanent(format!(
+        return SendError::permanent(format!(
             "{name} answered with a redirect ({desc}); enter the final address"
-        )));
+        ));
     }
-    Err(match status.as_u16() {
+    match status.as_u16() {
         429 => SendError {
             message: format!("{name} rate limit: {desc}"),
             retryable: true,
@@ -454,7 +468,7 @@ async fn post(
             retry_after,
         },
         _ => SendError::permanent(format!("{name} refused: {desc}")),
-    })
+    }
 }
 
 #[cfg(test)]

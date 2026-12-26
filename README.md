@@ -9,10 +9,10 @@
 See which servers are exposed, why, and fix them with approved, verified patching.
 
 [![CI](https://github.com/InvokerFury/invoker-patch/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/InvokerFury/invoker-patch/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-0.5.0-2563eb)
+![Version](https://img.shields.io/badge/version-0.6.0-2563eb)
 ![Rust](https://img.shields.io/badge/Rust-1.97-b7410e?logo=rust&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15%2B-336791?logo=postgresql&logoColor=white)
-![Agent](https://img.shields.io/badge/agent-x86__64%20Linux-171f2b?logo=linux&logoColor=white)
+![Agent](https://img.shields.io/badge/agent-x86__64%20%7C%20ARM64-171f2b?logo=linux&logoColor=white)
 ![License](https://img.shields.io/badge/license-proprietary-687789)
 
 [Features](#features) ·
@@ -32,12 +32,14 @@ See which servers are exposed, why, and fix them with approved, verified patchin
 |---|---|
 | 🖥️ **Host inventory** | A small Rust agent reports packages, repositories, pending updates, services, Docker containers and reboot state over mTLS. |
 | 🛡️ **CVE intelligence** | NVD, CISA KEV, FIRST EPSS and vendor advisories, collected centrally. Stale sources are flagged, never hidden. |
-| 🎯 **Accurate assessment** | Matches each distribution's own advisories, so vendor backports count as fixed. Every finding shows its evidence and risk score. |
+| 🎯 **Accurate assessment** | Matches each distribution's own advisories, so vendor backports count as fixed. Every finding shows its evidence and risk score. A CVE can be accepted with a reason, an end date and a second person's approval. |
 | 📦 **Controlled patching** | Dry-run on every host, approval by a second person, schedules per host group, maintenance windows, canary and batches, then verification from a fresh inventory. |
+| 🩺 **After patching** | Health checks of services and ports stop a rollout that breaks something. Services that still run old files can be restarted with approval. |
 | 📊 **Compliance and reports** | Remediation targets per severity, trends, CSV or PDF export, and scheduled reports by email. |
 | 📋 **CIS benchmarks** | OpenSCAP scans against CIS Level 1 and 2 Server, on request or on a schedule, with score and failed rules. A scan never changes a host. |
-| 🔔 **Notifications** | Telegram, email, Slack, Teams, Discord, ntfy and webhooks, with alert rules, retries, escalation and recovery messages. |
-| 🔌 **Optional integrations** | Prometheus and Grafana, Zabbix, Wazuh and OpenBao. Nothing depends on them. |
+| 🔔 **Notifications** | Telegram, email, Slack, Teams, Discord, ntfy and webhooks, tickets in Jira and ServiceNow, with alert rules, retries, escalation and recovery messages. |
+| 🔌 **Optional integrations** | Prometheus and Grafana, Zabbix, Wazuh, OpenBao, and the audit log to a syslog server or SIEM. Nothing depends on them. |
+| 🌐 **Restricted networks** | Server, agents and package managers work through an outbound HTTP proxy. |
 | 🔐 **Security by design** | Typed and signed agent jobs with no remote shell, role-based access, access per host group, single sign-on (OpenID Connect), two-factor login, an audit log that cannot be edited, and signed agent updates with automatic rollback. |
 
 ### Supported systems
@@ -54,7 +56,7 @@ Stream 9, Debian 12, and Ubuntu 22.04 and 24.04.
 
 ## Screenshots
 
-Taken from a demo environment.
+Taken from a demo environment with sample data.
 
 | Patch job, from dry-run to verification | Host vulnerabilities |
 |---|---|
@@ -75,7 +77,8 @@ Taken from a demo environment.
 | Server free disk | 20 GB | 40 GB | 80 GB |
 
 Open TCP 443 (dashboard) and 8443 (agents) on the server, and allow it to reach
-the internet over HTTPS for the CVE feeds.
+the internet over HTTPS for the CVE feeds, directly or through an
+[outbound proxy](docs/operations/proxy.md).
 
 ### Install the server
 
@@ -153,7 +156,7 @@ flowchart LR
   API <--> DB
   W <--> DB
   F[NVD, KEV, EPSS,<br/>vendor advisories] --> W
-  W --> N[Telegram, email, Slack, Teams, Discord, ntfy, webhooks]
+  W --> N[Telegram, email, Slack, Teams, Discord, ntfy, webhooks, Jira, ServiceNow]
   I[Zabbix, Wazuh] -. optional .-> W
 ```
 
@@ -178,7 +181,8 @@ agent refuses to apply a transaction that differs from the approved plan.
 | `crates/cve-intelligence` | Feed adapters |
 | `crates/vulnerability-engine` | Distribution-aware matching and risk score |
 | `crates/patch-engine` | Patch selection, windows and rollout rules |
-| `crates/notification`, `crates/secrets` | Alert channels; encrypted credentials and key sources |
+| `crates/notification`, `crates/secrets` | Alert channels, tickets and syslog; encrypted credentials and key sources |
+| `crates/egress` | Outbound proxy for connections to the internet |
 | `crates/reporting`, `crates/integrations` | CSV and PDF reports; Zabbix and Wazuh clients |
 | `migrations/` | SQL migrations, applied on start |
 | `deploy/` | Docker, systemd units, monitoring examples, scripts |
@@ -190,15 +194,15 @@ agent refuses to apply a transaction that differs from the approved plan.
 | Topic | Guides |
 |---|---|
 | Install | [Tutorial](docs/deployment/install.md) ([Indonesia](docs/deployment/install.id.md)) · [Deployment reference](docs/deployment/README.md) · [Agent](docs/deployment/agent.md) · [Releases and verification](docs/deployment/releases.md) |
-| Vulnerabilities | [CVE intelligence](docs/operations/cve-intelligence.md) · [Assessment](docs/operations/vulnerability-assessment.md) · [Risk score](docs/operations/risk-scoring.md) |
-| Operate | [CIS benchmarks](docs/operations/benchmarks.md) · [Docker](docs/operations/docker.md) · [Branding](docs/operations/branding.md) · [Patching](docs/operations/patching.md) · [Compliance](docs/operations/compliance.md) · [Notifications](docs/operations/notifications.md) · [Agent updates](docs/operations/agent-updates.md) |
-| Integrate | [Integrations](docs/operations/integrations.md) · [Metrics](docs/operations/metrics.md) · API reference at `/api/v1/openapi.json` |
-| Run at scale | [Capacity](docs/operations/capacity.md) · [Disaster recovery](docs/operations/disaster-recovery.md) · [Retention](docs/operations/retention.md) |
-| Develop | [Product](docs/PRODUCT.md) · [Development](docs/development/README.md) · [Design system](docs/development/ui-redesign.md) · [Decisions](docs/architecture/adr) · [Host access](docs/security/host-access.md) · [Threat model](docs/security/threat-model.md) |
+| Vulnerabilities | [CVE intelligence](docs/operations/cve-intelligence.md) · [Assessment](docs/operations/vulnerability-assessment.md) · [Risk score](docs/operations/risk-scoring.md) · [Accepted CVEs](docs/operations/exceptions.md) |
+| Operate | [CIS benchmarks](docs/operations/benchmarks.md) · [Docker](docs/operations/docker.md) · [Branding](docs/operations/branding.md) · [Patching](docs/operations/patching.md) · [Health checks](docs/operations/health-checks.md) · [Service restarts](docs/operations/service-restarts.md) · [Compliance](docs/operations/compliance.md) · [Notifications](docs/operations/notifications.md) · [Agent updates](docs/operations/agent-updates.md) |
+| Integrate | [Integrations](docs/operations/integrations.md) · [Audit log to a SIEM](docs/operations/audit-forwarding.md) · [Metrics](docs/operations/metrics.md) · API reference at `/api/v1/openapi.json` |
+| Run at scale | [Capacity](docs/operations/capacity.md) · [Disaster recovery](docs/operations/disaster-recovery.md) · [Retention](docs/operations/retention.md) · [Outbound proxy](docs/operations/proxy.md) |
+| Develop | [Product](docs/PRODUCT.md) · [Architecture](docs/architecture/overview.md) · [Development](docs/development/README.md) · [Design system](docs/development/ui-redesign.md) · [Decisions](docs/architecture/adr) · [Host access](docs/security/host-access.md) · [Threat model](docs/security/threat-model.md) |
 
 ## Known limits
 
-- The developers have not yet run it against real Zabbix, Wazuh, Telegram, Slack, Teams, Discord or
+- The developers have not yet run it against real Zabbix, Wazuh, Telegram, Slack, Teams, Discord, Jira, ServiceNow or
   SMTP servers.
 - The agent runs on x86_64 and 64-bit ARM. The prebuilt server is x86_64 only.
 - The prebuilt server and worker need glibc 2.34 or newer (RHEL 9, Debian 12,
@@ -216,6 +220,3 @@ public issue.
 ## License
 
 Proprietary. All rights reserved by the repository owner until a license is chosen.
-
-Invoker Patch is an independent product inspired by the concept of
-[PatchMon](https://github.com/PatchMon/PatchMon). It contains no PatchMon source code.

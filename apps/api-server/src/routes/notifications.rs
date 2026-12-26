@@ -39,10 +39,14 @@ pub struct ChannelBody {
     /// "username": "alerts", "from": "patch@example.com", "to": ["secops@example.com"]}` or
     /// `{"kind": "slack"}`, `{"kind": "teams"}`, `{"kind": "discord"}` or
     /// `{"kind": "ntfy", "server": "https://ntfy.sh", "topic": "patch-alerts"}` or
-    /// `{"kind": "webhook", "url": "https://example.com/hook", "auth": "none|signature|bearer"}`.
+    /// `{"kind": "webhook", "url": "https://example.com/hook", "auth": "none|signature|bearer"}` or
+    /// `{"kind": "jira", "url": "https://example.atlassian.net", "project": "OPS",
+    /// "issue_type": "Task", "username": "me@example.com"}` or
+    /// `{"kind": "servicenow", "url": "https://example.service-now.com",
+    /// "table": "incident|change_request", "username": "invoker", "assignment_group": null}`.
     #[schema(value_type = Object)]
     pub settings: serde_json::Value,
-    /// Bot token, SMTP password, ntfy token, signing key or bearer token; for
+    /// Bot token, SMTP password, ntfy token, Jira API token, ServiceNow password or API key, signing key or bearer token; for
     /// Slack, Teams and Discord the webhook URL. Write-only. On update, leave out to keep
     /// the stored one; it is needed again when the server or the kind of
     /// authentication changes.

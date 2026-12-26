@@ -5,7 +5,7 @@ Enrolls two hosts through install-agent.sh, patches both with a second
 person's approval, then updates the agents and lets a broken agent release
 roll back. Only for throwaway machines.
 """
-import json, pathlib, re, subprocess, sys, threading, time
+import atexit, json, pathlib, re, subprocess, sys, threading, time
 import urllib.error
 
 from common import BASE, NAME, WORK, Api, run, step, wait
@@ -64,6 +64,27 @@ for name, expected in ((UBUNTU, {"nginx", "invoker-api", "invoker-agent"}), ("ro
     print(f"    {name}: {len(running)} running services, failed: {[s['name'] for s in listed if s['state'] == 'failed']}")
     assert expected <= running, running
 assert host("rocky-host")["security_update_count"] > 0
+
+step("rocky-host reaches the server and its repositories through a proxy")
+PROXY_LOG = WORK / "proxy.log"
+gateway = run(["docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"])
+proxy = subprocess.Popen([sys.executable, ROOT / "tests/install/proxy.py", gateway, "3128", PROXY_LOG, "agent:p@ss/1"])
+atexit.register(proxy.kill)
+AGENT_TOML = "/etc/invoker-agent/agent.toml"
+through = f"http://agent:p%40ss%2F1@{gateway}:3128"
+run(["docker", "exec", "-e", f"INVOKER_AGENT_PROXY={through}", "-e", f"INVOKER_PACKAGE_PROXY={through}", "rocky-host",
+     "/opt/invoker/deploy/scripts/install-agent.sh", "--upgrade", "--binary", "/opt/invoker/invoker-agent",
+     "--no-proxy", "localhost,internal.example"])
+assert run([*ROCKY, "stat", "-c", "%a", AGENT_TOML]) == "600"
+
+
+def proxied():
+    return set(PROXY_LOG.read_text().split("\n")) - {""} if PROXY_LOG.exists() else set()
+
+
+wait("the agent uses it", lambda: (f"CONNECT {NAME}:8443" in proxied(), sorted(proxied())), 60)
+seen_at = host("rocky-host")["last_seen_at"]
+wait("the host still reports", lambda: ((t := host("rocky-host")["last_seen_at"]) > seen_at, t), 150)
 
 step("install-agent.sh --upgrade replaces program and units, and keeps the identity")
 for cmd, src in [([], ROOT), (ROCKY, "/opt/invoker")]:
@@ -129,16 +150,25 @@ def patch(name, agent_id, selection):
     j = wait("applied and verified from a new inventory", reach("completed"), 900)
     t = j["targets"][0]
     assert t["status"] == "verified", t
-    return t
+    return admin("GET", f"{path}/targets/{t['id']}")
 
 
 def versions(cmd):
     return dict(line.split(" ", 1) for line in run(cmd).splitlines())
 
 
+checks = [{"kind": "service", "name": "nginx"}, {"kind": "port", "port": 443}, {"kind": "port", "port": 9}]
+group = admin("POST", "/host-groups", {"name": "web servers"})["id"]
+admin("PUT", f"/host-groups/{group}/members", {"agent_ids": [ubuntu_id]})
+admin("PUT", f"/host-groups/{group}/health-checks", {"checks": checks})
 dpkg = ["dpkg-query", "-W", "-f", "${Package} ${Version}\n", "jq", "libjq1"]
 old = versions(dpkg)
-patch(UBUNTU, ubuntu_id, {"kind": "packages", "names": ["jq", "libjq1"]})
+health = patch(UBUNTU, ubuntu_id, {"kind": "packages", "names": ["jq", "libjq1"]})["health"]
+for phase in ("before", "after"):
+    # Nothing listens on port 9, before and after: that is not the update's fault.
+    found = {r["check"].get("name") or r["check"]["port"]: r["ok"] for r in health[phase]}
+    assert found == {"nginx": True, 443: True, 9: False}, health
+print("  ok: health checks before and after patching")
 new = versions(dpkg)
 print(f"    {old} -> {new}")
 assert all(new[p] != old[p] for p in old)
@@ -147,6 +177,9 @@ old = set(run([*ROCKY, "rpm", "-qa"]).splitlines())
 patch("rocky-host", rocky_id, {"kind": "security"})
 new = set(run([*ROCKY, "rpm", "-qa"]).splitlines())
 print(f"    {len(new - old)} new builds installed")
+mirrors = {l for l in proxied() if NAME not in l}
+print(f"    through the proxy: {sorted(mirrors)}")
+assert mirrors, "dnf did not use the proxy"
 assert new - old
 h = wait("no security update left on rocky-host", lambda: ((x := host("rocky-host"))["security_update_count"] == 0, x), 120)
 
@@ -167,20 +200,45 @@ print(f"    open findings: {before} -> {after}, resolved: {findings('resolved')}
 for f in admin("GET", f"/hosts/{rocky_id}/vulnerabilities?status=open&limit=20")["items"]:
     print("    still open:", json.dumps(f)[:700])
 
-step("a service that runs a replaced program is reported until it is restarted")
+step("services that run a replaced program are reported and restarted on request")
 for name, cmd in HOSTS.items():
     # Not a copy of sleep: Rocky images have one coreutils program that looks at
     # the name it is started with.
     unit = "[Service]\\nExecStart=/opt/stale-test -c \"sleep infinity; :\"\\n"
-    run([*cmd, "sh", "-c", f"cp /usr/bin/bash /opt/stale-test && printf '{unit}' > /etc/systemd/system/stale-test.service"
-         " && systemctl daemon-reload && systemctl start stale-test && sleep 1"
+    run([*cmd, "sh", "-c", f"cp /usr/bin/bash /opt/stale-test && printf '{unit}' | tee /etc/systemd/system/stale-test.service > /etc/systemd/system/stale-bad.service"
+         " && systemctl daemon-reload && systemctl start stale-test stale-bad && sleep 1"
+         # This one runs, but does not survive a restart.
+         " && sed -i 's|^ExecStart=.*|ExecStart=/bin/false|' /etc/systemd/system/stale-bad.service && systemctl daemon-reload"
          " && cp /usr/bin/bash /opt/stale-test.new && mv -f /opt/stale-test.new /opt/stale-test"
          " && systemctl restart invoker-agent"])
 for name in HOSTS:
     seen = wait(f"{name} reports it", lambda: ("stale-test" in (o := outdated(name)), o), 120)
     assert seen["stale-test"] == ["/opt/stale-test"], seen
+
+
+def restart(name, services):
+    r = admin("POST", "/service-restarts", {"agent_id": host(name)["id"], "services": services})
+    path = f"/service-restarts/{r['id']}"
+    admin("POST", f"{path}/approve", {}, expect=403)
+    approver("POST", f"{path}/approve", {})
+
+    def ended():
+        items = admin("GET", f"/service-restarts?agent_id={r['agent_id']}")["items"]
+        now = next(x for x in items if x["id"] == r["id"])
+        return now["finished_at"] is not None, now
+
+    done = wait(f"{name} answers", ended, 240)
+    return done["status"], {x["service"]: x["result"] for x in done["results"]}
+
+
 for name, cmd in HOSTS.items():
-    run([*cmd, "systemctl", "restart", "stale-test"])
+    pid = run([*cmd, "systemctl", "show", "-p", "MainPID", "stale-test"])
+    admin("POST", "/service-restarts", {"agent_id": host(name)["id"], "services": ["invoker-agent"]}, expect=422)
+    result = restart(name, ["stale-test"])
+    assert result == ("completed", {"stale-test": "restarted"}), result
+    assert pid != run([*cmd, "systemctl", "show", "-p", "MainPID", "stale-test"])
+    result = restart(name, ["stale-bad"])
+    assert result == ("failed", {"stale-bad": "failed"}), result
 for name, cmd in HOSTS.items():
     wait(f"{name} reports the restart early", lambda: ("stale-test" not in (o := outdated(name)), o), 480)
     run([*cmd, "systemctl", "stop", "stale-test"])

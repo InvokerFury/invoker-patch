@@ -296,6 +296,8 @@ async fn rollout_delivers_signed_jobs_and_guards_the_binary(pool: PgPool) {
 
     // Result accepted once.
     let result = JobResult {
+        restarts: vec![],
+        health: vec![],
         job_id: job.job.id,
         outcome: JobOutcome::Succeeded,
         started_at: 1,

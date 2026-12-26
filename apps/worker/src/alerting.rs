@@ -37,8 +37,8 @@ const LIST_MAX: usize = 10;
 /// Severity rank used in SQL (platform risk level first, else CVE severity).
 const RANK: &str = "max(CASE COALESCE(v.risk_level, c.severity) WHEN 'critical' THEN 4 WHEN 'high' THEN 3 \
     WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END)";
-/// Findings that count as exposure.
-const OPEN: &str = "v.resolved_at IS NULL AND v.state IN ('vulnerable', 'potentially_affected')";
+/// Findings that count as exposure. Accepted ones do not alert.
+const OPEN: &str = "v.resolved_at IS NULL AND v.exception_id IS NULL AND v.state IN ('vulnerable', 'potentially_affected')";
 
 fn severity(rank: i32) -> &'static str {
     match rank {
@@ -107,6 +107,7 @@ pub async fn scan(
         scan_problem(pool, p, epss_threshold, &mut stats).await?;
     }
     scan_reboots(pool, &mut stats).await?;
+    scan_outdated_services(pool, &mut stats).await?;
     scan_end_of_life(pool, &mut stats).await?;
     scan_services(pool, ignored_services, &mut stats).await?;
     scan_containers(pool, &mut stats).await?;
@@ -208,7 +209,7 @@ async fn scan_problem(
                     kind: p.kind.into(),
                     title: format!("{host}: no {} remain", p.what),
                     summary: format!(
-                        "The {} listed earlier ({}) were remediated or are no longer detected.",
+                        "The {} listed earlier ({}) were remediated, accepted or are no longer detected.",
                         p.what,
                         listing(&before)
                     ),
@@ -563,6 +564,83 @@ async fn scan_services(
     Ok(())
 }
 
+/// One problem per host while any of its services still uses replaced files.
+async fn scan_outdated_services(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()> {
+    const KIND: &str = "host.services_outdated";
+    let mut tx = pool.begin().await?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
+        .bind(KIND)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !locked {
+        return Ok(());
+    }
+    let rows: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as(
+        "SELECT a.id, a.hostname, array_agg(s.name ORDER BY s.name) FROM host_services s \
+           JOIN agents a ON a.id = s.agent_id AND a.status = 'active' \
+         WHERE cardinality(s.outdated_files) > 0 GROUP BY a.id, a.hostname",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    // Without a check there is no news: an open problem stays open.
+    let unchecked: HashSet<Uuid> = sqlx::query_scalar(
+        "SELECT s.agent_id FROM host_services s JOIN agents a ON a.id = s.agent_id AND a.status = 'active' \
+         WHERE s.state = 'running' GROUP BY s.agent_id HAVING count(s.outdated_files) = 0",
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .collect();
+    let mut now: HashMap<Uuid, (String, Vec<String>)> =
+        rows.into_iter().map(|(id, h, s)| (id, (h, s))).collect();
+    for ev in alerts::open_problems(&mut tx, KIND).await? {
+        let Some(agent) = ev.agent_id else { continue };
+        if now.remove(&agent).is_some() || unchecked.contains(&agent) {
+            continue;
+        }
+        let host = ev.details.0["hostname"].as_str().unwrap_or("host");
+        alerts::resolve(
+            &mut tx,
+            &ev.dedup_key,
+            &NewEvent {
+                kind: KIND.into(),
+                title: format!("{host}: no service needs a restart any more"),
+                summary:
+                    "The services were restarted or stopped, or the host was rebooted or revoked."
+                        .into(),
+                details: serde_json::json!({ "hostname": host }),
+                ..NewEvent::default()
+            },
+        )
+        .await?;
+        stats.resolved += 1;
+    }
+    for (agent, (host, services)) in now {
+        let n = services.len();
+        alerts::emit(
+            &mut tx,
+            &NewEvent {
+                kind: KIND.into(),
+                severity: "medium".into(),
+                dedup_key: format!("{KIND}:{agent}"),
+                title: format!("{host}: {n} service(s) need a restart"),
+                summary: format!(
+                    "They still run files that an update replaced, so fixed vulnerabilities stay active: {}. \
+                     Request a restart on the Services tab of the host, or reboot it.",
+                    listing(&services.iter().cloned().collect())
+                ),
+                details: serde_json::json!({ "hostname": host, "services": services }),
+                agent_id: Some(agent),
+                ..NewEvent::default()
+            },
+        )
+        .await?;
+        stats.raised += 1;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 #[derive(sqlx::FromRow)]
 struct BadContainer {
     agent_id: Uuid,
@@ -743,6 +821,39 @@ pub async fn verification_failed(
             details: serde_json::json!({ "hostname": host, "job": job, "target": target_id }),
             agent_id: Some(agent_id),
             patch_job_id: Some(job_id),
+            ..NewEvent::default()
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn health_failed(
+    conn: &mut PgConnection,
+    job_id: Uuid,
+    target_id: i64,
+    agent_id: Uuid,
+    error: &str,
+) -> anyhow::Result<()> {
+    let (host, job): (String, String) = sqlx::query_as(
+        "SELECT a.hostname, j.name FROM agents a, patch_jobs j WHERE a.id = $1 AND j.id = $2",
+    )
+    .bind(agent_id)
+    .bind(job_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    alerts::emit(
+        conn,
+        &NewEvent {
+            kind: "patch.health_failed".into(),
+            severity: "high".into(),
+            dedup_key: format!("patch.health_failed:{target_id}"),
+            title: format!("{host}: not healthy after patching"),
+            summary: format!("Patch job \"{job}\": {error} The updates are installed."),
+            details: serde_json::json!({ "hostname": host, "job": job, "target": target_id }),
+            agent_id: Some(agent_id),
+            patch_job_id: Some(job_id),
+            informational: true,
             ..NewEvent::default()
         },
     )

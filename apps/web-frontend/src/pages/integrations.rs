@@ -422,6 +422,8 @@ pub fn IntegrationsPage() -> impl IntoView {
             {move || channel_card("discord", "send", "Discord", "Alerts to a Discord channel through a webhook.")}
             {move || channel_card("ntfy", "bell", "ntfy", "Push messages to phones and desktops, with ntfy.sh or your own server.")}
             {move || channel_card("webhook", "plug", "Webhook", "Alerts as signed JSON to your own system, for example a ticket tool.")}
+            {move || channel_card("jira", "check", "Jira", "A ticket for each problem or patch job, with later news as comments.")}
+            {move || channel_card("servicenow", "check", "ServiceNow", "An incident or change request for each problem or patch job.")}
             {info_card("key", "OpenBao", "Server setting", "Holds the key that encrypts stored credentials. Without it, the server creates a key file on first start.",
                 "Set under secrets.openbao in the server configuration. Its state is written to the server log, not shown here.")}
         </div>

@@ -1,7 +1,8 @@
 # Notifications
 
 Invoker Patch sends alerts to **Telegram**, **email (SMTP)**, **Slack**,
-**Microsoft Teams**, **Discord**, **ntfy** and **webhook** channels, and
+**Microsoft Teams**, **Discord**, **ntfy** and **webhook** channels, opens
+tickets in **Jira** and **ServiceNow**, and
 keeps every alert in the dashboard. Delivery is built so that an alert is
 never silently lost.
 
@@ -94,6 +95,8 @@ re-encrypted, remove the old key.
 | `discord` | none | Webhook URL (`https://discord.com/api/webhooks/...`) |
 | `ntfy` | `server` (default `https://ntfy.sh`), `topic` | Access token (optional) |
 | `webhook` | `url`, `auth` (`none`, `signature`, `bearer`) | Signing key or bearer token |
+| `jira` | `url`, `project` (key), `issue_type` (default `Task`), `username` | Jira Cloud: API token of the account in `username` (its email). Data Center: personal access token, without `username` |
+| `servicenow` | `url`, `table` (`incident`, `change_request`), optional `username`, optional `assignment_group` (`sys_id`) | Password of `username`, or an API key without it |
 
 Addresses must use https; plain http is accepted only to localhost. Redirects
 are not followed. A server with a private CA works when that CA is in the
@@ -107,6 +110,46 @@ Content from external data (CVE descriptions, package and host names) is
 treated as text: control characters are removed, header injection is
 impossible, and markup is escaped or sent as plain text. Mentions such as
 `@everyone` or `<!channel>` in such content notify nobody.
+
+### Tickets in Jira and ServiceNow
+
+An alert rule decides what becomes a ticket. Good rules to start with:
+
+- `vulnerability.kev` and `vulnerability.critical`, minimum severity critical.
+- `patch.approval_needed`, `patch.failed` and `patch.health_failed`, minimum
+  severity info.
+
+What gets one ticket:
+
+- all findings of one alert kind on one host (new CVEs become comments),
+- one patch job, from the approval to its result,
+- any other single problem.
+
+While the ticket is open, what follows is added as a comment (Jira) or work
+note (ServiceNow), also the end of the problem. **People close tickets; Invoker
+Patch never does.** A resolved
+or closed ticket counts as finished: if the problem returns, a new one is
+opened. After a change of the project, new tickets go there. A problem that
+ended before its ticket could be opened gets none.
+The alert and *Notifications > Deliveries* link to the ticket.
+
+Setting up:
+
+- **Jira Cloud:** use an account that may browse the project, create issues and
+  comment. For a token with scopes, the address is
+  `https://api.atlassian.com/ex/jira/<cloud id>`; alerts then show the ticket
+  number without a link. API tokens expire after a year at most: a failing
+  channel shows `HTTP 401`.
+- An issue type with more required fields than project, type and summary cannot
+  be used. Jira's message names the field.
+- **ServiceNow:** the user or API key needs to read, create and update the
+  table (for incidents usually the role `itil`), including `correlation_id`.
+  Critical alerts get impact 2 and urgency 1.
+- *Test* opens a real ticket, which you can close.
+
+A ticket is found again by a label (Jira) or `correlation_id` (ServiceNow) that
+starts with `invoker-`. If the answer to a comment is lost, that comment can
+appear twice.
 
 ### Webhook format
 
@@ -171,6 +214,7 @@ send_timeout_secs = 30
 | `vulnerability.sla_overdue` | A host has open findings past their remediation target | highest among them | Problem |
 | `host.reboot_required` | A host reports a pending reboot | medium | Problem |
 | `host.end_of_life` | The OS release or an installed module stream is past the end of vendor support; one alert per item | high | Problem |
+| `host.services_outdated` | Running services still use files that an update replaced; one alert per host | medium | Problem |
 | `host.service_failed` | A systemd service is in the `failed` state; one alert per service | high | Problem |
 | `host.container_unhealthy` | A Docker container fails its health check or keeps restarting; one alert per container | high | Problem |
 | `vulnerability.new` | New findings on a host (since the last scan) | highest among them | Fact |
@@ -182,7 +226,13 @@ send_timeout_secs = 30
 | `patch.completed` | Every host was patched and verified | info | Fact |
 | `patch.failed` | A job failed or completed with failures | high | Fact |
 | `patch.cancelled` | A job was cancelled | low | Fact |
+| `exception.approval_needed` | Someone asks to [accept a CVE](exceptions.md) | info | Fact |
+| `exception.ended` | An accepted CVE counts again: expired, now exploited (critical), or its host or group is gone | medium, critical | Fact |
+| `service_restart.approval_needed` | Someone asks to [restart services](service-restarts.md) | info | Fact |
+| `service_restart.failed` | A requested restart failed, or the host did not answer | high | Fact |
+| `audit.forwarding_failed` | The [audit log](audit-forwarding.md) has not reached the syslog server for 5 minutes | high | Fact |
 | `report.failed` | A scheduled report could not be sent | high | Fact |
+| `patch.health_failed` | A host failed its [health checks](health-checks.md) after patching, or did not come back from the reboot | high | Fact |
 | `patch.verification_failed` | A host's packages do not match its approved plan after patching | high | Problem |
 
 `GET /api/v1/alert-kinds` lists them.

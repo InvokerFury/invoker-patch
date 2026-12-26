@@ -1,7 +1,9 @@
 //! Host groups and environments: used to filter hosts and reports and to
 //! route alerts. A host can belong to several groups.
 
+use invoker_agent_protocol::health::HealthCheck;
 use serde::Serialize;
+use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -15,6 +17,10 @@ pub struct HostGroup {
     pub description: String,
     /// Enrolled (not revoked) hosts in the group.
     pub host_count: i64,
+    /// Checked on each host before and after patching, at most 20:
+    /// `{"kind": "service", "name": "nginx"}` or `{"kind": "port", "port": 443}`.
+    #[schema(value_type = Vec<Object>)]
+    pub health_checks: Json<Vec<HealthCheck>>,
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String)]
     pub created_at: OffsetDateTime,
@@ -25,7 +31,7 @@ pub struct HostGroup {
 
 const SELECT: &str = "SELECT g.id, g.name, g.description, \
     (SELECT count(*) FROM host_group_members m JOIN agents a ON a.id = m.agent_id \
-     WHERE m.group_id = g.id AND a.status <> 'revoked') AS host_count, \
+     WHERE m.group_id = g.id AND a.status <> 'revoked') AS host_count, g.health_checks, \
     g.created_at, g.updated_at FROM host_groups g";
 
 /// `production`, `staging`, ...: lowercase letter first, then letters,
@@ -78,6 +84,24 @@ pub async fn update(
     .await
     .map_err(DbError::classify)?
     .rows_affected();
+    if n == 0 {
+        return Err(DbError::NotFound);
+    }
+    Ok(())
+}
+
+pub async fn set_health_checks(
+    conn: &mut PgConnection,
+    id: Uuid,
+    checks: &[HealthCheck],
+) -> DbResult<()> {
+    let n =
+        sqlx::query("UPDATE host_groups SET health_checks = $2, updated_at = now() WHERE id = $1")
+            .bind(id)
+            .bind(Json(checks))
+            .execute(conn)
+            .await?
+            .rows_affected();
     if n == 0 {
         return Err(DbError::NotFound);
     }

@@ -58,7 +58,7 @@ x86_64 or 64-bit ARM. The agent uses about 8 MB of memory and is limited to
 |---|---|---|---|
 | Browser, managed hosts | Server | TCP 443 | Dashboard and enrollment |
 | Managed hosts | Server | TCP 8443 | Agent channel (mutual TLS, must not go through a TLS proxy) |
-| Server | Internet | TCP 443 | CVE feeds, downloads from GitHub |
+| Server | Internet | TCP 443 | CVE feeds, downloads from GitHub. An [outbound proxy](../operations/proxy.md) works too |
 | Managed hosts | Their package repositories | | Updates |
 
 Port 80 only redirects to HTTPS. Clocks must be synchronised: the server
@@ -168,7 +168,7 @@ and the nginx site is `/etc/nginx/conf.d/invoker-patch.conf`.
 3. On the host:
 
    ```bash
-   V=0.5.0
+   V=0.6.0
    AGENT=invoker-agent-$V-$(uname -m)-linux-musl
    BASE=https://github.com/InvokerFury/invoker-patch/releases/download/v$V
    curl -fLO $BASE/$AGENT -fLO $BASE/invoker-deploy-$V.tar.gz -fLO $BASE/SHA256SUMS

@@ -57,7 +57,7 @@ pub async fn overview(pool: &PgPool, allowed: Option<&[Uuid]>) -> DbResult<Fleet
               WHERE a.status = 'active' AND ($1::uuid[] IS NULL OR a.id = ANY($1))), \
               late AS (SELECT v.agent_id, bool_or(v.risk_level IN ('critical', 'high')) AS severe \
               FROM vulnerability_assessments v \
-              WHERE v.resolved_at IS NULL AND v.sla_due_at < now() GROUP BY v.agent_id) \
+              WHERE v.resolved_at IS NULL AND v.exception_id IS NULL AND v.sla_due_at < now() GROUP BY v.agent_id) \
          SELECT count(*) AS hosts, \
            count(*) FILTER (WHERE updates_state = 'ok' AND update_count = 0) AS up_to_date, \
            count(*) FILTER (WHERE updates_state = 'ok' AND update_count > 0) AS needs_updates, \

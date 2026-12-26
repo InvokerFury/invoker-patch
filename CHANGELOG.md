@@ -4,6 +4,32 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-26
+
+Accepted CVEs, service restarts, health checks after patching, an outbound proxy, the audit
+log in your SIEM and tickets in Jira or ServiceNow. Six database migrations.
+
+### Added
+- Accepted CVEs: request to leave a CVE unpatched, with a reason and an end date. A second
+  person approves. Accepted findings stay visible but leave the counts, targets and alerts,
+  and count again when the exception ends or the CVE becomes known to be exploited.
+- Service restarts: ask to restart services that still run files an update replaced. A second
+  person approves, the agent checks again and restarts only those that need it. New alert
+  `host.services_outdated`. Needs agent 0.6.
+- Health checks after patching: name the services and ports of a host group that must work.
+  A host that fails them after the update counts as failed and stops the rollout. New alert
+  `patch.health_failed`. Needs agent 0.6.
+- Outbound proxy: *Settings > Outbound proxy* for the feeds, notifications, integrations and
+  single sign-on, with a password, exceptions and a test. Agents can reach the server and
+  their package repositories through a proxy (`install-agent.sh --proxy`, `--package-proxy`).
+- Tickets in Jira (Cloud and Data Center) and ServiceNow, as new notification channels. One ticket
+  for each problem or patch job, with later news as comments; alerts link to the ticket.
+- The audit log can be sent to a syslog server or SIEM over TLS, TCP or UDP, as JSON or CEF.
+  Records wait while the receiver is down. New alert `audit.forwarding_failed`.
+
+### Changed
+- A patched host that reboots must be back before the next batch starts, within 30 minutes.
+
 ## [0.5.0] - 2026-12-25
 
 Notifications to chat tools, reports by email, planned patching, access per host group,

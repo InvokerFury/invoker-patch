@@ -49,6 +49,8 @@ pub struct VulnRow {
     pub sla_due_at: Option<OffsetDateTime>,
     pub resolved_at: Option<OffsetDateTime>,
     pub resolution: Option<String>,
+    /// End of the exception that covers the open finding.
+    pub accepted_until: Option<OffsetDateTime>,
 }
 
 const GROUPS: &str = "COALESCE((SELECT string_agg(g.name, '; ' ORDER BY lower(g.name)) \
@@ -69,7 +71,8 @@ pub async fn vulnerabilities(
            AND ($6::timestamptz IS NULL OR v.first_detected_at <= $6) \
            AND ($7::text IS NULL OR c.severity = $7) \
            AND ($8::text IS NULL OR v.cve_id = $8) \
-           AND (CASE COALESCE($9, 'open') WHEN 'open' THEN v.resolved_at IS NULL \
+           AND (CASE COALESCE($9, 'open') WHEN 'open' THEN v.resolved_at IS NULL AND v.exception_id IS NULL \
+                WHEN 'accepted' THEN v.resolved_at IS NULL AND v.exception_id IS NOT NULL \
                 WHEN 'resolved' THEN v.resolved_at IS NOT NULL ELSE TRUE END)"
     );
     let rows = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -78,7 +81,9 @@ pub async fn vulnerabilities(
            COALESCE(c.kev, false) AS kev, v.package, v.installed_version, v.fixed_version, \
            v.fix_available, v.state, v.risk_level, v.risk_score, v.first_detected_at, \
            CASE WHEN v.resolved_at IS NULL THEN GREATEST(v.last_detected_at, CASE WHEN a.assessment_state = 'ok' THEN a.assessed_at END) \
-             ELSE v.last_detected_at END AS last_detected_at, v.sla_due_at, v.resolved_at, v.resolution \
+             ELSE v.last_detected_at END AS last_detected_at, v.sla_due_at, v.resolved_at, v.resolution, \
+           CASE WHEN v.resolved_at IS NULL THEN (SELECT e.expires_at FROM vulnerability_exceptions e WHERE e.id = v.exception_id) END \
+             AS accepted_until \
          {filter} \
          ORDER BY v.risk_score DESC NULLS LAST, lower(a.hostname), v.cve_id, v.package \
          LIMIT $10"
@@ -227,7 +232,7 @@ pub async fn compliance(
            min(v.sla_due_at) FILTER (WHERE v.sla_due_at < now()) AS oldest_overdue_since, \
            a.reboot_required, a.assessed_at \
          FROM {HOSTS} \
-         LEFT JOIN vulnerability_assessments v ON v.agent_id = a.id AND v.resolved_at IS NULL \
+         LEFT JOIN vulnerability_assessments v ON v.agent_id = a.id AND v.resolved_at IS NULL AND v.exception_id IS NULL \
            AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM cves s WHERE s.id = v.cve_id AND s.severity = $5)) \
          LEFT JOIN cves c ON c.id = v.cve_id \
          WHERE {SCOPE} \

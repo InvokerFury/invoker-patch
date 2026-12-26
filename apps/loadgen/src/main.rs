@@ -584,6 +584,8 @@ async fn send_inventory(a: &mut Agent, args: &Args) -> anyhow::Result<()> {
         services: None,
         docker: None,
         scanner: None,
+        restarts_services: false,
+        checks_health: false,
         updates: vec![],
         update_status: None,
     };

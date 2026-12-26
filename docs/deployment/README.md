@@ -19,7 +19,7 @@ docker compose -f deploy/docker/docker-compose.yml exec -T api \
 ```
 
 To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
-and `INVOKER_VERSION=v0.5.0` in `.env` and start with `up -d --no-build`. To upgrade, change
+and `INVOKER_VERSION=v0.6.0` in `.env` and start with `up -d --no-build`. To upgrade, change
 `INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
@@ -44,8 +44,8 @@ a health check on `/health/ready`. Migrations run automatically at start-up.
    ```
 8. Install `deploy/systemd/invoker-worker.service` and `systemctl enable --now invoker-worker`.
    The worker needs outbound HTTPS to the intelligence feeds (or internal mirrors, see
-   [CVE intelligence](../operations/cve-intelligence.md)). Set `HTTPS_PROXY` in
-   `/etc/invoker/invoker.env` if egress goes through a proxy, and optionally
+   [CVE intelligence](../operations/cve-intelligence.md)). Without direct internet access, set a
+   [proxy](../operations/proxy.md), and optionally
    `INVOKER_INTEL__NVD__API_KEY` for a higher NVD rate limit.
 
 ## Live updates behind a proxy
@@ -173,6 +173,26 @@ start-up (set `database.run_migrations = false` to run `invoker-api migrate` man
 
 Upgrade the server and the worker first, then the agents: a newer server
 accepts older agents, while an older server does not know what newer agents report.
+
+### From 0.5.0 to 0.6.0
+
+Upgrade the server and the worker first. Six migrations run at start-up; they add tables
+and columns and take no noticeable time. People stay signed in. The proxy, health checks,
+audit log forwarding and tickets stay off until you configure them.
+
+- **Docker Compose:** take the new `docker-compose.yml` as well as the new image. It passes
+  `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from `.env` to the server as well as the worker.
+  `install-server.sh` replaces the file by itself.
+- **systemd:** no unit changes, neither on the server nor on the hosts.
+- **Agents:** service restarts and health checks after patching need the 0.6.0 agent. Use the
+  signed [agent update](../operations/agent-updates.md) or `install-agent.sh --upgrade`. Older
+  agents keep working without these two.
+- **Agents behind a proxy** need the `install-agent.sh` and the program of 0.6.0, see
+  [Outbound proxy](../operations/proxy.md). Older agents refuse the new settings in `agent.toml`.
+- A new alert of medium severity, `host.services_outdated`, reports services that still run
+  files an update replaced. Alert rules without a list of kinds send it too.
+- A patched host that reboots must report back within 30 minutes before the next batch starts.
+  Before, the rollout went on without waiting.
 
 ### From 0.4.0 to 0.5.0
 

@@ -13,8 +13,10 @@ mod config;
 mod daemon;
 mod enroll;
 mod exec;
+mod health;
 mod jobs;
 mod patch;
+mod restart;
 mod state;
 mod update;
 
@@ -64,6 +66,8 @@ enum Command {
     Collect,
     /// Show enrollment state.
     Status,
+    /// Check the configuration file and exit.
+    CheckConfig,
     /// Simulate updates on this host and print the plan as JSON. Changes no
     /// packages (APT and DNF may refresh their metadata caches).
     Plan {
@@ -183,7 +187,18 @@ fn main() -> anyhow::Result<()> {
         .build()?;
     rt.block_on(async move {
         let cfg = config::AgentConfigFile::load(&cli.config)?;
+        exec::set_package_env(cfg.package_env()?);
         match cli.command {
+            Command::CheckConfig => {
+                cfg.server_proxy()?;
+                for net in cfg.networks_for_packages() {
+                    eprintln!(
+                        "note: dnf and apt may not understand {net} in no_proxy; add the mirror's name or address"
+                    );
+                }
+                println!("configuration OK");
+                Ok(())
+            }
             Command::Collect => {
                 let report = collect::inventory_report(cfg.command_timeout()).await?;
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -193,6 +208,9 @@ fn main() -> anyhow::Result<()> {
                 let st = state::State::load(&cfg.state_dir).context("agent is not enrolled")?;
                 println!("agent id:       {}", st.identity.agent_id);
                 println!("agent endpoint: {}", st.identity.agent_endpoint);
+                if let Some(p) = cfg.server_proxy()?.and_then(|p| p.address()) {
+                    println!("proxy:          {p}");
+                }
                 println!("cert expires:   {}", st.cert_not_after()?);
                 println!(
                     "heartbeat:      {}s",
@@ -259,6 +277,7 @@ fn main() -> anyhow::Result<()> {
                     selection: select.parse()?,
                     expected_plan,
                     allow_removals,
+                    health_checks: vec![],
                 };
                 print_outcome(jobs::execute(&op, cfg.command_timeout()).await)
             }

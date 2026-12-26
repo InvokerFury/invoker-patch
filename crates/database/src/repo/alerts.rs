@@ -54,6 +54,10 @@ pub const KINDS: &[(&str, &str)] = &[
     ),
     ("host.service_failed", "A systemd service on a host failed"),
     (
+        "host.services_outdated",
+        "Services on a host still use files that an update replaced and need a restart",
+    ),
+    (
         "host.container_unhealthy",
         "A Docker container fails its health check or keeps restarting",
     ),
@@ -78,6 +82,30 @@ pub const KINDS: &[(&str, &str)] = &[
     (
         "patch.verification_failed",
         "A host did not match its approved plan after patching",
+    ),
+    (
+        "patch.health_failed",
+        "After patching, a host did not come back or failed a health check",
+    ),
+    (
+        "audit.forwarding_failed",
+        "The audit log does not reach the syslog server",
+    ),
+    (
+        "exception.approval_needed",
+        "Someone asks to accept a CVE and waits for approval",
+    ),
+    (
+        "exception.ended",
+        "An accepted CVE counts again: the exception expired or the CVE is now exploited",
+    ),
+    (
+        "service_restart.approval_needed",
+        "Someone asks to restart services and waits for approval",
+    ),
+    (
+        "service_restart.failed",
+        "A requested restart of services failed on a host",
     ),
     ("report.failed", "A scheduled report could not be sent"),
 ];
@@ -107,6 +135,9 @@ pub struct NewEvent {
     pub summary: String,
     pub details: serde_json::Value,
     pub agent_id: Option<Uuid>,
+    /// Hosts it is about when there is no `agent_id`: only for alert rules
+    /// limited to hosts, groups, environments or criticalities.
+    pub host_ids: Vec<Uuid>,
     pub cve_id: Option<String>,
     pub patch_job_id: Option<Uuid>,
     pub kev: bool,
@@ -157,10 +188,10 @@ pub async fn emit(conn: &mut PgConnection, e: &NewEvent) -> DbResult<Emitted> {
     }
     let row: (i64, bool) = sqlx::query_as(
         "INSERT INTO alert_events (kind, severity, dedup_key, title, summary, details, agent_id, cve_id, \
-           patch_job_id, kev, criticality, state, resolved_at) \
+           patch_job_id, kev, criticality, state, resolved_at, host_ids) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
            COALESCE($11, (SELECT criticality FROM agents WHERE id = $7)), \
-           CASE WHEN $12 THEN 'resolved' ELSE 'open' END, CASE WHEN $12 THEN now() END) \
+           CASE WHEN $12 THEN 'resolved' ELSE 'open' END, CASE WHEN $12 THEN now() END, $13) \
          ON CONFLICT (dedup_key) WHERE state <> 'resolved' AND recovery_of IS NULL \
          DO UPDATE SET occurrences = alert_events.occurrences + 1, last_seen_at = now() \
          RETURNING id, (xmax = 0)",
@@ -177,6 +208,7 @@ pub async fn emit(conn: &mut PgConnection, e: &NewEvent) -> DbResult<Emitted> {
     .bind(e.kev)
     .bind(&e.criticality)
     .bind(e.informational)
+    .bind(&e.host_ids)
     .fetch_one(conn)
     .await
     .map_err(DbError::classify)?;
@@ -262,12 +294,13 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
          JOIN alert_rules r ON r.enabled \
            AND (cardinality(r.event_kinds) = 0 OR e.kind = ANY(r.event_kinds)) \
            AND {} >= {} \
-           AND (cardinality(r.criticalities) = 0 OR e.criticality = ANY(r.criticalities)) \
-           AND (cardinality(r.agent_ids) = 0 OR e.agent_id = ANY(r.agent_ids)) \
+           AND (cardinality(r.criticalities) = 0 OR e.criticality = ANY(r.criticalities) OR EXISTS (SELECT 1 FROM agents ag \
+                WHERE ag.id = ANY(e.host_ids) AND ag.criticality = ANY(r.criticalities))) \
+           AND (cardinality(r.agent_ids) = 0 OR e.agent_id = ANY(r.agent_ids) OR e.host_ids && r.agent_ids) \
            AND (cardinality(r.group_ids) = 0 OR EXISTS (SELECT 1 FROM host_group_members m \
-                WHERE m.agent_id = e.agent_id AND m.group_id = ANY(r.group_ids))) \
+                WHERE (m.agent_id = e.agent_id OR m.agent_id = ANY(e.host_ids)) AND m.group_id = ANY(r.group_ids))) \
            AND (cardinality(r.environments) = 0 OR EXISTS (SELECT 1 FROM agents ag \
-                WHERE ag.id = e.agent_id AND ag.environment = ANY(r.environments))) \
+                WHERE (ag.id = e.agent_id OR ag.id = ANY(e.host_ids)) AND ag.environment = ANY(r.environments))) \
            AND (NOT r.kev_only OR e.kev) \
          JOIN notification_channels c ON c.id = ANY(r.channel_ids) AND c.enabled \
          WHERE e.id = ANY($1) AND e.recovery_of IS NULL \
@@ -351,6 +384,7 @@ pub struct Claimed {
     pub purpose: String,
     pub event_id: i64,
     pub kind: String,
+    pub dedup_key: String,
     pub severity: String,
     pub title: String,
     pub summary: String,
@@ -361,6 +395,8 @@ pub struct Claimed {
     pub kev: bool,
     pub occurrences: i32,
     pub recovery_of: Option<i64>,
+    /// The problem has ended since the event.
+    pub over: bool,
     pub event_created_at: OffsetDateTime,
     pub channel_id: Uuid,
     pub channel_name: String,
@@ -381,8 +417,9 @@ pub async fn claim_due(pool: &PgPool, limit: i64, lock_secs: i64) -> DbResult<Ve
                 OR (status = 'sending' AND locked_until < now()) \
              ORDER BY next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED) \
            RETURNING d.id, d.attempts, d.purpose, d.event_id, d.channel_id) \
-         SELECT c.id, c.attempts, c.purpose, e.id AS event_id, e.kind, e.severity, e.title, e.summary, \
+         SELECT c.id, c.attempts, c.purpose, e.id AS event_id, e.kind, e.dedup_key, e.severity, e.title, e.summary, \
            e.agent_id, a.hostname, e.cve_id, e.patch_job_id, e.kev, e.occurrences, e.recovery_of, \
+           EXISTS (SELECT 1 FROM alert_events r WHERE r.recovery_of = e.id) AS over, \
            e.created_at AS event_created_at, ch.id AS channel_id, ch.name AS channel_name, \
            ch.kind AS channel_kind, ch.settings, ch.secret \
          FROM c JOIN alert_events e ON e.id = c.event_id \
@@ -394,6 +431,90 @@ pub async fn claim_due(pool: &PgPool, limit: i64, lock_secs: i64) -> DbResult<Ve
     .bind(lock_secs as f64)
     .fetch_all(pool)
     .await?)
+}
+
+/// Hold a claimed delivery for `lock_secs` more. False when another worker
+/// has taken it, because this one was too slow.
+pub async fn renew(pool: &PgPool, d: &Claimed, lock_secs: i64) -> DbResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE notification_deliveries SET locked_until = now() + make_interval(secs => $3) \
+         WHERE id = $1 AND status = 'sending' AND attempts = $2",
+    )
+    .bind(d.id)
+    .bind(d.attempts)
+    .bind(lock_secs as f64)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// Wait until no other worker opens or changes the ticket of this subject.
+/// The lock ends with the transaction.
+pub async fn lock_ticket(
+    pool: &PgPool,
+    channel: Uuid,
+    subject: &str,
+) -> DbResult<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("ticket:{channel}:{subject}"))
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+/// The ticket that was used last for this subject on this server.
+pub async fn ticket(
+    pool: &PgPool,
+    channel: Uuid,
+    subject: &str,
+    server: &str,
+) -> DbResult<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT reference FROM notification_tickets \
+         WHERE channel_id = $1 AND subject = $2 AND server = $3",
+    )
+    .bind(channel)
+    .bind(subject)
+    .bind(server)
+    .fetch_optional(pool)
+    .await?)
+}
+
+pub struct UsedTicket<'a> {
+    pub channel: Uuid,
+    pub subject: &'a str,
+    pub server: &'a str,
+    pub reference: &'a str,
+    pub label: &'a str,
+    pub url: Option<&'a str>,
+}
+
+/// Remember the ticket of a subject, and show it on the delivery.
+pub async fn set_ticket(pool: &PgPool, delivery: i64, t: &UsedTicket<'_>) -> DbResult<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO notification_tickets (channel_id, subject, server, reference) \
+         VALUES ($1, $2, $3, $4) ON CONFLICT (channel_id, subject) DO UPDATE \
+         SET server = EXCLUDED.server, reference = EXCLUDED.reference, updated_at = now()",
+    )
+    .bind(t.channel)
+    .bind(t.subject)
+    .bind(t.server)
+    .bind(t.reference)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE notification_deliveries SET ticket_label = $2, ticket_url = $3 WHERE id = $1",
+    )
+    .bind(delivery)
+    .bind(t.label)
+    .bind(t.url)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 pub async fn mark_sent(pool: &PgPool, id: i64, channel: Uuid) -> DbResult<()> {
@@ -505,6 +626,9 @@ pub struct AlertEvent {
     pub escalated_at: Option<OffsetDateTime>,
     pub deliveries_sent: i64,
     pub deliveries_failed: i64,
+    /// Tickets opened for it: `[{"label": "OPS-12", "url": "https://..."}]`.
+    #[schema(value_type = Vec<Object>)]
+    pub tickets: Json<serde_json::Value>,
     /// Whether the requesting user has read it.
     pub read: bool,
 }
@@ -568,6 +692,9 @@ pub async fn list_events(
              AS deliveries_sent, \
            (SELECT count(*) FROM notification_deliveries d WHERE d.event_id = e.id AND d.status = 'dead') \
              AS deliveries_failed, \
+           COALESCE((SELECT jsonb_agg(DISTINCT jsonb_build_object('label', d.ticket_label, 'url', d.ticket_url)) \
+             FROM notification_deliveries d WHERE d.event_id = e.id AND d.ticket_label IS NOT NULL), '[]') \
+             AS tickets, \
            EXISTS (SELECT 1 FROM alert_reads r WHERE r.alert_id = e.id AND r.user_id = $8) AS read \
          FROM alert_events e LEFT JOIN agents a ON a.id = e.agent_id \
          LEFT JOIN users u ON u.id = e.acknowledged_by \

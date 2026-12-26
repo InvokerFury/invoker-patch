@@ -111,13 +111,20 @@ fn summary_tiles(s: &ComplianceSummary) -> impl IntoView + use<> {
     };
     let when = |n: i64, tone: &'static str| if n > 0 { tone } else { "" };
     let hours = s.mean_days_to_remediate_90d;
+    let mut late = format!("{} critical, {} high", s.overdue_critical, s.overdue_high);
+    if s.accepted_findings > 0 {
+        late.push_str(&format!(
+            "; {} accepted, not counted",
+            thousands(s.accepted_findings)
+        ));
+    }
     view! {
         <div class="tiles eight">
             <StatCard icon="shield-check" label="Overall compliance" value=s.compliance_percent.map(|p| format!("{p:.1}%")) tone=tone
                 hint=format!("{} of {} assessed hosts", s.hosts_compliant, s.hosts_assessed)
                 title="Assessed hosts with no open finding past its remediation target"/>
             <StatCard icon="alert" label="Past target" value=Some(thousands(s.overdue)) tone=when(s.overdue, "bad")
-                hint=format!("{} critical, {} high", s.overdue_critical, s.overdue_high)/>
+                hint=late/>
             <StatCard icon="shield-off" label="Not assessed" value=Some(thousands(unassessed)) tone=when(unassessed, "warn")
                 hint="Never counted as compliant"/>
             <StatCard icon="server" label="Unpatched critical hosts" value=Some(thousands(s.unpatched_critical_assets)) tone=when(s.unpatched_critical_assets, "high")
@@ -497,12 +504,13 @@ pub fn ReportsPage() -> impl IntoView {
                 </Show>
                 <Show when=move || kind.get() == "vulnerabilities">
                     <label>"Status"<FilterDropdown label="Status" value=status options=options(&[
-                        ("", "Open"), ("resolved", "Resolved"), ("all", "Open and resolved")])/></label>
+                        ("", "Open"), ("accepted", "Accepted"), ("resolved", "Resolved"), ("all", "Open and resolved")])/></label>
                 </Show>
                 <Show when=move || kind.get() == "patches">
                     <label>"Host result"<FilterDropdown label="Host result" value=status options=options(&[
                         ("", "Any result"), ("verified", "Verified"), ("failed", "Failed"),
-                        ("verification_failed", "Verification failed"), ("timed_out", "Timed out"), ("cancelled", "Cancelled")])/></label>
+                        ("verification_failed", "Verification failed"),
+                        ("health_failed", "Health check failed"), ("timed_out", "Timed out"), ("cancelled", "Cancelled")])/></label>
                 </Show>
                 <ScopeFilters scope=scope labelled=true/>
             </div>

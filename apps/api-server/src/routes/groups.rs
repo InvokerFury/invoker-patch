@@ -4,6 +4,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use invoker_agent_protocol::health::HealthCheck;
 use invoker_audit::AuditEvent;
 use invoker_database::repo::groups::{self, HostGroup};
 use invoker_rbac::Permission;
@@ -27,6 +28,15 @@ pub struct GroupBody {
 pub struct MembersBody {
     /// The group's hosts (replaces the current members).
     pub agent_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HealthChecksBody {
+    /// At most 20: `{"kind": "service", "name": "nginx"}` or
+    /// `{"kind": "port", "port": 443}`.
+    #[schema(value_type = Vec<Object>)]
+    pub checks: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -173,6 +183,51 @@ pub async fn set_members(
     )
     .await?;
     let group = groups::get(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(group))
+}
+
+/// Replace the group's health checks. Patch jobs run them on each host
+/// before and after patching and stop when patching broke one.
+#[utoipa::path(put, path = "/api/v1/host-groups/{id}/health-checks", tag = "hosts",
+    request_body = HealthChecksBody,
+    responses((status = 200, body = HostGroup), (status = 404), (status = 422)))]
+pub async fn set_health_checks(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Json(body): Json<HealthChecksBody>,
+) -> ApiResult<Json<HostGroup>> {
+    principal.require(Permission::HostsWrite)?;
+    let mut checks = body
+        .checks
+        .into_iter()
+        .map(|c| {
+            let asked = c["name"].as_str().map(str::to_owned);
+            serde_json::from_value(c).map_err(|e| {
+                ApiError::Validation(match asked {
+                    Some(name) => format!("{name:?}: {e}"),
+                    None => e.to_string(),
+                })
+            })
+        })
+        .collect::<ApiResult<Vec<HealthCheck>>>()?;
+    checks.sort();
+    checks.dedup();
+    if checks.len() > 20 {
+        return Err(ApiError::validation("at most 20 checks per group"));
+    }
+    let mut tx = state.pool.begin().await?;
+    groups::set_health_checks(&mut tx, id, &checks).await?;
+    let group = groups::get(&mut tx, id).await?;
+    invoker_audit::record(
+        &mut *tx,
+        &principal.actor(),
+        &AuditEvent::new("host_group.health_checks")
+            .target("host_group", id.to_string())
+            .details(serde_json::json!({ "name": group.name, "checks": checks })),
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(group))
 }

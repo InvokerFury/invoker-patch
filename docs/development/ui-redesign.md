@@ -1,8 +1,6 @@
 # Interface design system
 
-The web interface is Leptos compiled to WASM (`apps/web-frontend`). PatchMon's
-dashboard was the visual reference for density and hierarchy only. No code,
-logo or asset from it is used.
+The web interface is Leptos compiled to WASM (`apps/web-frontend`).
 
 ## Rules
 
@@ -38,9 +36,9 @@ figures for metrics.
 | Group | Routes |
 |---|---|
 | Overview | `/` |
-| Assets | `/hosts`, `/hosts/{id}?tab=`, `/host-groups`, `/repositories`, `/packages` |
-| Security | `/vulnerabilities`, `/intel`, `/cves/{id}` |
-| Operations | `/patching`, `/patching/{id}`, `/maintenance-windows`, `/compliance`, `/reports` |
+| Assets | `/hosts`, `/hosts/{id}?tab=`, `/host-groups`, `/containers`, `/repositories`, `/packages` |
+| Security | `/vulnerabilities`, `/exceptions`, `/intel`, `/cves/{id}` |
+| Operations | `/patching`, `/patching/{id}`, `/patch-schedules`, `/service-restarts`, `/maintenance-windows`, `/compliance`, `/benchmarks`, `/reports` |
 | System | `/notifications` (alerts, channels, rules, deliveries), `/enroll`, `/agent-updates`, `/integrations`, `/users`, `/roles`, `/audit`, `/account`, `/settings` |
 
 ## Breakpoints

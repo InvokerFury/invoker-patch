@@ -273,6 +273,13 @@ pub struct InventoryReport {
     /// `inventory_hash` either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scanner: Option<crate::benchmark::ScannerStatus>,
+    /// The agent can restart services that use replaced files (systemd hosts,
+    /// agents since 0.6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restarts_services: bool,
+    /// The agent can run health checks (systemd hosts, agents since 0.6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checks_health: bool,
 }
 
 impl InventoryReport {
@@ -462,6 +469,8 @@ mod tests {
             services: None,
             docker: None,
             scanner: None,
+            restarts_services: false,
+            checks_health: false,
             updates: vec![AvailableUpdate {
                 name: "bash".into(),
                 arch: "x86_64".into(),

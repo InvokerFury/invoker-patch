@@ -11,11 +11,12 @@ How Invoker Patch applies OS updates, and the safeguards at each step.
 | 3. Review | anyone with `patches.read` | Per-host package changes, removals, failures to plan. |
 | 4. Approve | `patches.approve` | Must be a **different user** from the creator (unless `patching.allow_self_approval`). Plans that remove packages need a job created with `allow_removals`. Jobs that may reboot need an approver with `reboot.authorize` who ticks the authorization. The approval records the digest approved for every host. |
 | 5. Start | `patches.execute` | Hosts are ordered by criticality (lowest first) and split into a canary batch and batches. |
-| 6. Roll out | worker | Inside the maintenance window, the worker hands each host a signed **apply** job carrying its approved digest. The canary batch must be verified before the next batch starts; no more than `max_parallel` hosts run at once. |
+| 6. Roll out | worker | Inside the maintenance window, the worker hands each host a signed **apply** job carrying its approved digest. The canary batch must be verified, back from its reboot and healthy before the next batch starts; no more than `max_parallel` hosts run at once. |
 | 7. Apply | agent | The agent re-simulates first and refuses (`plan_changed`) if the transaction differs from the approved digest, would remove packages that were not allowed, or `/` or `/var` has less than 500 MiB free. It records the package database before and after. |
 | 8. Verify | worker | After a fresh inventory, every planned build must be installed (and removals gone). Exit code 0 alone never verifies a host. |
-| 9. Reassess | worker | Verified hosts are queued for a new vulnerability assessment; findings are marked fixed only by that assessment. |
-| 10. Reboot | worker | Only when the job allows reboots, the approver authorised them, the host is verified and reports that it needs one. |
+| 9. Reassess | worker | Patched hosts are queued for a new vulnerability assessment; findings are marked fixed only by that assessment. |
+| 10. Reboot | worker | Only when the job allows reboots, the approver authorised them, the packages are verified and the host reports that it needs one. |
+| 11. Check health | agent, worker | The host must come back from its reboot and pass the [health checks](health-checks.md) of its groups. Only then it is **Verified** and the next batch starts; otherwise it is **Health failed** and counts as a failure. |
 
 Every step is written to the audit log (`patch_job.*`, `patch_target.*`, `agent_job.*`).
 
@@ -53,7 +54,7 @@ Installing a fixed library does not change programs that already run: they keep 
 With every inventory the agent looks for running systemd services whose program or shared libraries were replaced on disk. They are shown as **Restart needed** on the Services tab of the host, counted on its overview, and linked from verified hosts of a patch job. The count is the state now, not at the time of the job.
 
 - Nothing is restarted automatically, and findings are not reopened for it: findings follow the installed package version.
-- Restart the listed services yourself, or reboot the host. For `dbus`, `dbus-broker` and `systemd-logind` a reboot is the safe choice.
+- [Request a restart](service-restarts.md) on that tab, restart the services yourself, or reboot the host. For `dbus`, `dbus-broker` and `systemd-logind` a reboot is the safe choice.
 - After a restart the host reports again within about 5 minutes. A service that becomes outdated outside a patch job shows with the next inventory (hourly by default).
 - Not covered: containers, programs started from a login session or by cron, services in their own root directory, and scripts (for example Python or Java code), because only mapped program files leave a trace.
 - **Not checked** means an older agent, or a host where `systemd-run` could not start the check.

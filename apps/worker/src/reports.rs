@@ -260,6 +260,7 @@ async fn give_up(
             title: format!("Scheduled report {} was not sent", s.name),
             summary: error.to_owned(),
             details: serde_json::json!({ "schedule": s.id }),
+            host_ids: Vec::new(),
             agent_id: None,
             cve_id: None,
             patch_job_id: None,

@@ -59,7 +59,10 @@ pub struct ComplianceSummary {
     pub hosts_compliant: i64,
     /// `hosts_compliant / hosts_assessed * 100`; null with no assessed host.
     pub compliance_percent: Option<f64>,
+    /// Without accepted ones, like every count below.
     pub open_findings: i64,
+    /// Open findings covered by an approved exception.
+    pub accepted_findings: i64,
     pub kev_open: i64,
     /// Open findings per risk level.
     pub open_critical: i64,
@@ -82,7 +85,7 @@ pub struct ComplianceSummary {
     pub unpatched_critical_assets: i64,
     pub reboot_pending: i64,
     /// Findings resolved in the last 30 days, and how many of those were
-    /// resolved by their SLA target.
+    /// resolved by their SLA target or while they were accepted.
     pub remediated_30d: i64,
     pub remediated_within_sla_30d: i64,
     /// Mean days from detection to resolution, findings resolved in the
@@ -104,7 +107,7 @@ pub async fn summary(pool: &PgPool, s: &Scope) -> DbResult<ComplianceSummary> {
                       COALESCE(a.assessment_state = 'ok', false) AS assessed \
                     FROM {HOSTS} WHERE {SCOPE}), \
               o AS (SELECT v.* FROM vulnerability_assessments v JOIN h ON h.id = v.agent_id \
-                    WHERE v.resolved_at IS NULL), \
+                    WHERE v.resolved_at IS NULL AND v.exception_id IS NULL), \
               per_host AS (SELECT h.id, h.assessed, \
                     count(o.id) FILTER (WHERE o.sla_due_at < now()) AS overdue \
                     FROM h LEFT JOIN o ON o.agent_id = h.id GROUP BY h.id, h.assessed), \
@@ -119,6 +122,8 @@ pub async fn summary(pool: &PgPool, s: &Scope) -> DbResult<ComplianceSummary> {
            (SELECT round(100.0 * count(*) FILTER (WHERE overdue = 0) / NULLIF(count(*), 0), 1)::float8 \
               FROM per_host WHERE assessed) AS compliance_percent, \
            (SELECT count(*) FROM o) AS open_findings, \
+           (SELECT count(*) FROM vulnerability_assessments v JOIN h ON h.id = v.agent_id \
+              WHERE v.resolved_at IS NULL AND v.exception_id IS NOT NULL) AS accepted_findings, \
            (SELECT count(*) FROM o JOIN cves c ON c.id = o.cve_id WHERE c.kev) AS kev_open, \
            (SELECT count(*) FROM o WHERE risk_level = 'critical') AS open_critical, \
            (SELECT count(*) FROM o WHERE risk_level = 'high') AS open_high, \
@@ -141,15 +146,15 @@ pub async fn summary(pool: &PgPool, s: &Scope) -> DbResult<ComplianceSummary> {
            (SELECT count(*) FROM h WHERE reboot_required) AS reboot_pending, \
            (SELECT count(*) FROM r WHERE resolved_at > now() - interval '30 days') AS remediated_30d, \
            (SELECT count(*) FROM r WHERE resolved_at > now() - interval '30 days' \
-              AND (sla_due_at IS NULL OR resolved_at <= sla_due_at)) AS remediated_within_sla_30d, \
+              AND (sla_due_at IS NULL OR exception_id IS NOT NULL OR resolved_at <= sla_due_at)) AS remediated_within_sla_30d, \
            (SELECT round((avg(extract(epoch FROM resolved_at - first_detected_at)) / 86400)::numeric, 1)::float8 \
               FROM r) AS mean_days_to_remediate_90d, \
            (SELECT count(*) FROM t) AS patch_targets_30d, \
            (SELECT count(*) FROM t WHERE status = 'verified') AS patch_targets_succeeded_30d, \
-           (SELECT count(*) FROM t WHERE status IN ('failed', 'timed_out', 'verification_failed', 'plan_failed')) \
+           (SELECT count(*) FROM t WHERE status IN ('failed', 'timed_out', 'verification_failed', 'health_failed', 'plan_failed')) \
               AS patch_targets_failed_30d, \
            (SELECT round(100.0 * count(*) FILTER (WHERE status = 'verified') / NULLIF(count(*) FILTER ( \
-              WHERE status IN ('verified', 'failed', 'timed_out', 'verification_failed', 'plan_failed')), 0), 1)::float8 \
+              WHERE status IN ('verified', 'failed', 'timed_out', 'verification_failed', 'health_failed', 'plan_failed')), 0), 1)::float8 \
               FROM t) AS patch_success_percent_30d, \
            (SELECT count(DISTINCT j.id) FROM patch_jobs j JOIN patch_job_targets pt ON pt.job_id = j.id \
               JOIN h ON h.id = pt.agent_id \
@@ -201,7 +206,7 @@ pub async fn hosts(pool: &PgPool, s: &Scope, page: PageRequest) -> DbResult<Page
            min(v.sla_due_at) FILTER (WHERE v.sla_due_at < now()) AS oldest_overdue_since, \
            a.reboot_required \
          FROM {HOSTS} \
-         LEFT JOIN vulnerability_assessments v ON v.agent_id = a.id AND v.resolved_at IS NULL \
+         LEFT JOIN vulnerability_assessments v ON v.agent_id = a.id AND v.resolved_at IS NULL AND v.exception_id IS NULL \
          WHERE {SCOPE} \
          GROUP BY a.id, os.name \
          ORDER BY overdue DESC, risk_critical DESC, risk_high DESC, lower(a.hostname), a.id \
@@ -261,7 +266,7 @@ pub async fn violations(
     let page = page.clamped();
     let from = format!(
         "FROM vulnerability_assessments v JOIN {HOSTS} ON a.id = v.agent_id JOIN cves c ON c.id = v.cve_id \
-         WHERE {SCOPE} AND v.resolved_at IS NULL AND v.sla_due_at < now()"
+         WHERE {SCOPE} AND v.resolved_at IS NULL AND v.exception_id IS NULL AND v.sla_due_at < now()"
     );
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT v.agent_id, a.hostname, v.cve_id, v.package, v.risk_level, v.risk_score, c.kev, \
@@ -351,7 +356,7 @@ pub async fn snapshot(pool: &PgPool) -> DbResult<u64> {
            count(v.id) FILTER (WHERE v.risk_level = 'high'), \
            count(v.id) FILTER (WHERE c.kev), a.reboot_required \
          FROM agents a \
-         LEFT JOIN vulnerability_assessments v ON v.agent_id = a.id AND v.resolved_at IS NULL \
+         LEFT JOIN vulnerability_assessments v ON v.agent_id = a.id AND v.resolved_at IS NULL AND v.exception_id IS NULL \
          LEFT JOIN cves c ON c.id = v.cve_id \
          WHERE a.status = 'active' \
          GROUP BY a.id \

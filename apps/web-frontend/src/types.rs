@@ -207,6 +207,8 @@ pub struct Host {
     #[serde(default)]
     pub vulnerability_count: i32,
     #[serde(default)]
+    pub accepted_count: i32,
+    #[serde(default)]
     pub cve_count: i32,
     #[serde(default)]
     pub assessment_state: Option<String>,
@@ -345,12 +347,35 @@ pub struct HostService {
     pub since: String,
     #[serde(default)]
     pub outdated_files: Option<Vec<String>>,
+    /// Why it cannot be restarted from the dashboard.
+    #[serde(default)]
+    pub protected: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct HostServices {
     pub reported_at: Option<String>,
+    #[serde(default)]
+    pub can_restart: bool,
     pub services: Vec<HostService>,
+}
+
+/// A request to restart services that still use replaced files.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ServiceRestart {
+    pub id: String,
+    pub agent_id: String,
+    pub hostname: String,
+    pub services: Vec<String>,
+    pub note: Option<String>,
+    pub status: String,
+    pub requester_name: String,
+    pub requested_at: String,
+    pub decider_name: Option<String>,
+    pub decided_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub error: Option<String>,
+    pub results: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -520,6 +545,8 @@ pub struct HostVulnerability {
     pub last_detected_at: String,
     pub resolved_at: Option<String>,
     pub resolution: Option<String>,
+    #[serde(default)]
+    pub accepted_until: Option<String>,
     pub description: Option<String>,
     pub cvss_score: Option<f64>,
     pub severity: Option<String>,
@@ -562,7 +589,33 @@ pub struct AffectedHost {
     pub risk_score: Option<i16>,
     pub risk_level: Option<String>,
     pub criticality: String,
+    #[serde(default)]
+    pub accepted: bool,
     pub first_detected_at: String,
+}
+
+/// A CVE that is accepted, or that somebody asks to accept.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Exception {
+    pub id: String,
+    pub cve_id: String,
+    pub package: Option<String>,
+    pub scope_name: String,
+    pub kind: String,
+    pub reason: String,
+    pub status: String,
+    pub expires_at: String,
+    pub requested_by: Option<String>,
+    pub requester_name: String,
+    pub requested_at: String,
+    pub decider_name: Option<String>,
+    pub decided_at: Option<String>,
+    pub decision_comment: Option<String>,
+    pub ended_at: Option<String>,
+    pub end_reason: Option<String>,
+    pub severity: Option<String>,
+    pub kev: bool,
+    pub findings: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -579,6 +632,8 @@ pub struct VulnSummary {
     pub findings: i64,
     pub affected_hosts: i64,
     pub resolved_30d: i64,
+    #[serde(default)]
+    pub accepted: i64,
     pub hosts_assessed: i64,
     pub risk_critical: i64,
     pub risk_high: i64,
@@ -603,6 +658,25 @@ pub struct HostGroup {
     pub name: String,
     pub description: String,
     pub host_count: i64,
+    #[serde(default)]
+    pub health_checks: Vec<HealthCheck>,
+}
+
+/// Something that must still work on a host after patching.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HealthCheck {
+    Service { name: String },
+    Port { port: u16 },
+}
+
+impl HealthCheck {
+    pub fn label(&self) -> String {
+        match self {
+            HealthCheck::Service { name } => name.clone(),
+            HealthCheck::Port { port } => format!("port {port}"),
+        }
+    }
 }
 
 // ---------------------------------------------------------------- patching
@@ -692,7 +766,8 @@ pub fn patch_badge(status: &str) -> &'static str {
         | "rejected"
         | "timed_out"
         | "plan_changed"
-        | "verification_failed" => "badge bad",
+        | "verification_failed"
+        | "health_failed" => "badge bad",
         "completed_with_failures" | "awaiting_approval" | "skipped" => "badge warn",
         _ => "badge",
     }
@@ -794,6 +869,28 @@ pub struct TargetDetail {
     pub output: Option<String>,
     pub verification: Option<VerificationResult>,
     pub transaction: Vec<Transaction>,
+    #[serde(default)]
+    pub health_checks: Vec<HealthCheck>,
+    #[serde(default)]
+    pub health: Option<HealthState>,
+}
+
+/// Results from before and after patching.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HealthState {
+    /// The agent is too old to check.
+    pub skipped: bool,
+    pub before: Vec<HealthResult>,
+    pub after: Vec<HealthResult>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HealthResult {
+    pub check: HealthCheck,
+    pub ok: bool,
+    #[serde(default)]
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -859,6 +956,8 @@ pub struct AlertEvent {
     pub escalated_at: Option<String>,
     pub deliveries_sent: i64,
     pub deliveries_failed: i64,
+    #[serde(default)]
+    pub tickets: Vec<TicketLink>,
     pub read: bool,
 }
 
@@ -937,6 +1036,12 @@ pub struct PatchSchedule {
     pub last_job_status: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TicketLink {
+    pub label: String,
+    pub url: Option<String>,
+}
+
 /// Channel kinds: name in the API, label, icon.
 pub const CHANNEL_KINDS: &[(&str, &str, &str)] = &[
     ("telegram", "Telegram", "send"),
@@ -946,6 +1051,8 @@ pub const CHANNEL_KINDS: &[(&str, &str, &str)] = &[
     ("discord", "Discord", "send"),
     ("ntfy", "ntfy", "bell"),
     ("webhook", "Webhook", "plug"),
+    ("jira", "Jira", "check"),
+    ("servicenow", "ServiceNow", "check"),
 ];
 
 impl Channel {
@@ -967,6 +1074,20 @@ impl Channel {
                 "topic {} on {}",
                 s["topic"].as_str().unwrap_or("?"),
                 s["server"].as_str().unwrap_or("?")
+            ),
+            "jira" => format!(
+                "project {} on {}",
+                s["project"].as_str().unwrap_or("?"),
+                s["url"].as_str().unwrap_or("?")
+            ),
+            "servicenow" => format!(
+                "{} on {}",
+                if s["table"] == "change_request" {
+                    "change requests"
+                } else {
+                    "incidents"
+                },
+                s["url"].as_str().unwrap_or("?")
             ),
             "webhook" => s["url"].as_str().unwrap_or("?").to_owned(),
             _ => {
@@ -1046,6 +1167,8 @@ pub struct Delivery {
     pub status: String,
     pub attempts: i32,
     pub next_attempt_at: String,
+    pub ticket_label: Option<String>,
+    pub ticket_url: Option<String>,
     pub last_error: Option<String>,
     pub sent_at: Option<String>,
     pub created_at: String,
@@ -1070,6 +1193,8 @@ pub struct ComplianceSummary {
     pub hosts_assessed: i64,
     pub hosts_compliant: i64,
     pub compliance_percent: Option<f64>,
+    #[serde(default)]
+    pub accepted_findings: i64,
     pub open_findings: i64,
     pub kev_open: i64,
     pub open_critical: i64,
@@ -1411,6 +1536,57 @@ pub struct RecentChange {
     pub cve_id: String,
     #[serde(flatten)]
     pub change: CveChange,
+}
+
+/// Where the audit log is sent.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct ForwardTo {
+    pub enabled: bool,
+    pub host: String,
+    pub port: i32,
+    pub transport: String,
+    pub format: String,
+    pub framing: String,
+    pub ca_pem: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ForwardStatus {
+    pub last_sent_at: Option<String>,
+    pub failing_since: Option<String>,
+    pub last_error: Option<String>,
+    pub waiting: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Forwarding {
+    pub destination: Option<ForwardTo>,
+    pub status: Option<ForwardStatus>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ForwardTest {
+    pub sent: bool,
+    pub error: Option<String>,
+}
+
+/// The proxy of the server and the worker.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct ProxySetting {
+    pub url: Option<String>,
+    pub username: Option<String>,
+    pub has_password: bool,
+    pub direct: Vec<String>,
+    /// From the environment of the server, used without a setting.
+    pub environment: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ProxyTest {
+    pub ok: bool,
+    pub target: String,
+    pub via: Option<String>,
+    pub detail: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]

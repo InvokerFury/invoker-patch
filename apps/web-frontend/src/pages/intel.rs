@@ -344,6 +344,7 @@ pub fn CveDetailPage() -> impl IntoView {
 
 fn cve_view(c: CveDetail) -> impl IntoView {
     let can_vulns = crate::app::use_session().can("vulnerabilities.read");
+    let can_triage = crate::app::use_session().can("vulnerabilities.triage");
     let can_plan = crate::app::use_session().can("patches.plan");
     let cve_id = c.id.clone();
     let refs = c.references.clone();
@@ -386,6 +387,7 @@ fn cve_view(c: CveDetail) -> impl IntoView {
             {(can_plan && !fixed.is_empty()).then(|| view! {
                 <a class="button primary" href=format!("/patching?new=cves&items={}", c.id)>"Plan a patch job for this CVE"</a>
             })}
+            {can_triage.then(|| view! { " "<a class="button" href=format!("/exceptions?new={}", c.id)>"Accept this CVE"</a> })}
         </section>
         <div class="grid">
             <section class="card">

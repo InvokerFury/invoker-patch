@@ -146,7 +146,8 @@ pub async fn build(
             let kev = rows.iter().filter(|r| r.kev).count();
             let overdue = rows
                 .iter()
-                .filter(|r| r.resolved_at.is_none() && r.sla_due_at.is_some_and(|d| d < now))
+                .filter(|r| r.resolved_at.is_none() && r.accepted_until.is_none())
+                .filter(|r| r.sla_due_at.is_some_and(|d| d < now))
                 .count();
             let hosts: std::collections::BTreeSet<&str> =
                 rows.iter().map(|r| r.hostname.as_str()).collect();
@@ -206,9 +207,10 @@ pub async fn build(
                             }),
                             opt(&r.risk_score),
                             opt(&r.risk_level),
-                            match &r.resolution {
-                                Some(res) => format!("fixed ({})", res.replace('_', " ")),
-                                None => r.state.replace('_', " "),
+                            match (&r.resolution, r.accepted_until) {
+                                (Some(res), _) => format!("fixed ({})", res.replace('_', " ")),
+                                (None, Some(until)) => format!("accepted until {}", until.date()),
+                                (None, None) => r.state.replace('_', " "),
                             },
                             ts(Some(r.first_detected_at)),
                             ts(r.sla_due_at),
@@ -243,6 +245,10 @@ pub async fn build(
                         (s.hosts - s.hosts_assessed).to_string(),
                     ),
                     ("Findings past SLA".into(), s.overdue.to_string()),
+                    (
+                        "Accepted findings (not counted)".into(),
+                        s.accepted_findings.to_string(),
+                    ),
                     (
                         "Critical / high past SLA".into(),
                         format!("{} / {}", s.overdue_critical, s.overdue_high),
@@ -330,7 +336,11 @@ pub async fn build(
                 .filter(|r| {
                     matches!(
                         r.target_status.as_str(),
-                        "failed" | "timed_out" | "verification_failed" | "plan_failed"
+                        "failed"
+                            | "timed_out"
+                            | "verification_failed"
+                            | "health_failed"
+                            | "plan_failed"
                     )
                 })
                 .count();

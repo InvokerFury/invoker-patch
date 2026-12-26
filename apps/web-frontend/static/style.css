@@ -455,12 +455,14 @@ dialog.drawer[open] { display: flex; flex-direction: column; animation: slide 20
 .card-foot { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin-top: auto; padding-top: .85rem; }
 .card-head.section-title { margin: 1.5rem 0 .75rem; }
 .form-grid.wide { max-width: none; }
+ul.plain { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: .5rem; }
 fieldset.one { display: flex; flex-direction: column; } fieldset.one .search { flex: none; }
 fieldset.numbers { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: .75rem; }
 .pick { max-height: 15rem; overflow-y: auto; display: flex; flex-direction: column; gap: .15rem; } .pick .sk.block { min-height: 80px; }
 .pick label { padding: .3rem .25rem; } .pick .grow { flex: 1; }
 .card.review { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
 td.right { text-align: right; } td.ver { font-size: .82rem; overflow-wrap: anywhere; }
+.pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
 pre.log { max-height: 22rem; overflow: auto; background: var(--bg-deep); border: 1px solid var(--border); border-radius: var(--radius); padding: .75rem .9rem; font-size: .78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 a.button.small { min-height: 30px; padding: .2rem .65rem; font-size: .82rem; }
 .grid.three { grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); }

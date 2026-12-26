@@ -7,11 +7,13 @@ use crate::state::AppState;
 pub mod agent_releases;
 pub mod alerts;
 pub mod audit;
+pub mod audit_forwarding;
 pub mod auth;
 pub mod benchmarks;
 pub mod branding;
 pub mod compliance;
 pub mod events;
+pub mod exceptions;
 pub mod fleet;
 pub mod groups;
 pub mod health;
@@ -22,8 +24,10 @@ pub mod notifications;
 pub mod oidc;
 pub mod patch_schedules;
 pub mod patches;
+pub mod proxy;
 pub mod report_schedules;
 pub mod reports;
+pub mod restarts;
 pub mod roles;
 pub mod sessions;
 pub mod tokens;
@@ -71,6 +75,13 @@ pub fn api_v1() -> Router<AppState> {
             axum::routing::delete(sessions::revoke_user),
         )
         .route("/branding", get(branding::get).put(branding::set))
+        .route(
+            "/audit-forwarding",
+            get(audit_forwarding::get).put(audit_forwarding::set),
+        )
+        .route("/audit-forwarding/test", post(audit_forwarding::test))
+        .route("/proxy", get(proxy::get).put(proxy::set))
+        .route("/proxy/test", post(proxy::test))
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}", get(users::get).patch(users::update))
         .route("/users/{id}/roles", put(users::set_roles))
@@ -127,6 +138,10 @@ pub fn api_v1() -> Router<AppState> {
             put(groups::update).delete(groups::delete),
         )
         .route("/host-groups/{id}/members", put(groups::set_members))
+        .route(
+            "/host-groups/{id}/health-checks",
+            put(groups::set_health_checks),
+        )
         .route("/host-environments", get(groups::environments))
         .route("/benchmarks/summary", get(benchmarks::summary))
         .route("/benchmarks/hosts", get(benchmarks::hosts))
@@ -207,6 +222,26 @@ pub fn api_v1() -> Router<AppState> {
             "/maintenance-windows/{id}",
             put(patches::update_window).delete(patches::delete_window),
         )
+        .route(
+            "/vulnerability-exceptions",
+            get(exceptions::list).post(exceptions::create),
+        )
+        .route(
+            "/vulnerability-exceptions/{id}/approve",
+            post(exceptions::approve),
+        )
+        .route(
+            "/vulnerability-exceptions/{id}/reject",
+            post(exceptions::reject),
+        )
+        .route("/vulnerability-exceptions/{id}/end", post(exceptions::end))
+        .route(
+            "/service-restarts",
+            get(restarts::list).post(restarts::create),
+        )
+        .route("/service-restarts/{id}/approve", post(restarts::approve))
+        .route("/service-restarts/{id}/reject", post(restarts::reject))
+        .route("/service-restarts/{id}/cancel", post(restarts::cancel))
         .route("/alert-kinds", get(alerts::kinds))
         .route(
             "/alert-rules",

@@ -16,6 +16,7 @@ name = "invoker_worker"
 path = "src/lib.rs"
 
 [dependencies]
+invoker-agent-protocol.workspace = true
 invoker-audit.workspace = true
 invoker-config.workspace = true
 invoker-cve-intelligence.workspace = true
@@ -46,7 +47,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-invoker-agent-protocol.workspace = true
 flate2.workspace = true
 bzip2.workspace = true
 zip = { workspace = true, features = ["deflate-flate2"] }
