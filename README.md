@@ -190,7 +190,7 @@ agent refuses to apply a transaction that differs from the approved plan.
 | Topic | Guides |
 |---|---|
 | Install | [Tutorial](docs/deployment/install.md) ([Indonesia](docs/deployment/install.id.md)) · [Deployment reference](docs/deployment/README.md) · [Agent](docs/deployment/agent.md) · [Releases and verification](docs/deployment/releases.md) |
-| Vulnerabilities | [CVE intelligence](docs/operations/cve-intelligence.md) · [Assessment](docs/operations/vulnerability-assessment.md) · [Risk score](docs/operations/risk-scoring.md) |
+| Vulnerabilities | [CVE intelligence](docs/operations/cve-intelligence.md) · [Assessment](docs/operations/vulnerability-assessment.md) · [Risk score](docs/operations/risk-scoring.md) · [Accepted CVEs](docs/operations/exceptions.md) |
 | Operate | [CIS benchmarks](docs/operations/benchmarks.md) · [Docker](docs/operations/docker.md) · [Branding](docs/operations/branding.md) · [Patching](docs/operations/patching.md) · [Compliance](docs/operations/compliance.md) · [Notifications](docs/operations/notifications.md) · [Agent updates](docs/operations/agent-updates.md) |
 | Integrate | [Integrations](docs/operations/integrations.md) · [Metrics](docs/operations/metrics.md) · API reference at `/api/v1/openapi.json` |
 | Run at scale | [Capacity](docs/operations/capacity.md) · [Disaster recovery](docs/operations/disaster-recovery.md) · [Retention](docs/operations/retention.md) |

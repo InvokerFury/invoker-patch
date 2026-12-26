@@ -54,6 +54,10 @@ pub const KINDS: &[(&str, &str)] = &[
     ),
     ("host.service_failed", "A systemd service on a host failed"),
     (
+        "host.services_outdated",
+        "Services on a host still use files that an update replaced and need a restart",
+    ),
+    (
         "host.container_unhealthy",
         "A Docker container fails its health check or keeps restarting",
     ),
@@ -86,6 +90,14 @@ pub const KINDS: &[(&str, &str)] = &[
     (
         "exception.ended",
         "An accepted CVE counts again: the exception expired or the CVE is now exploited",
+    ),
+    (
+        "service_restart.approval_needed",
+        "Someone asks to restart services and waits for approval",
+    ),
+    (
+        "service_restart.failed",
+        "A requested restart of services failed on a host",
     ),
     ("report.failed", "A scheduled report could not be sent"),
 ];

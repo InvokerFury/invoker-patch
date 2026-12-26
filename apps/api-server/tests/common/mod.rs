@@ -312,6 +312,7 @@ pub fn report(packages: Vec<Package>, hash: char) -> InventoryReport {
         services: None,
         docker: None,
         scanner: None,
+        restarts_services: false,
         updates: vec![],
         update_status: None,
     }

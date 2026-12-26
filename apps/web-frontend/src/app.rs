@@ -8,7 +8,7 @@ use crate::components::{EmptyState, Shell, ToastHost, Toasts};
 use crate::pages::{
     account, agent_updates, audit, benchmarks, compliance, dashboard, docker, enrollment,
     exceptions, hosts, integrations, intel, inventory, login, notifications, patch_schedules,
-    patching, roles, settings, two_factor, users, vulns,
+    patching, restarts, roles, settings, two_factor, users, vulns,
 };
 use crate::theme;
 use crate::types::{Branding, Me};
@@ -112,6 +112,7 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/exceptions") view=exceptions::ExceptionsPage/>
                     <Route path=path!("/intel") view=intel::IntelPage/>
                     <Route path=path!("/cves/:id") view=intel::CveDetailPage/>
+                    <Route path=path!("/service-restarts") view=restarts::ServiceRestartsPage/>
                     <Route path=path!("/patching") view=patching::PatchJobsPage/>
                     <Route path=path!("/patching/:id") view=patching::PatchJobPage/>
                     <Route path=path!("/patch-schedules") view=patch_schedules::PatchSchedulesPage/>

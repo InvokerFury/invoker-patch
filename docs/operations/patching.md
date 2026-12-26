@@ -53,7 +53,7 @@ Installing a fixed library does not change programs that already run: they keep 
 With every inventory the agent looks for running systemd services whose program or shared libraries were replaced on disk. They are shown as **Restart needed** on the Services tab of the host, counted on its overview, and linked from verified hosts of a patch job. The count is the state now, not at the time of the job.
 
 - Nothing is restarted automatically, and findings are not reopened for it: findings follow the installed package version.
-- Restart the listed services yourself, or reboot the host. For `dbus`, `dbus-broker` and `systemd-logind` a reboot is the safe choice.
+- [Request a restart](service-restarts.md) on that tab, restart the services yourself, or reboot the host. For `dbus`, `dbus-broker` and `systemd-logind` a reboot is the safe choice.
 - After a restart the host reports again within about 5 minutes. A service that becomes outdated outside a patch job shows with the next inventory (hourly by default).
 - Not covered: containers, programs started from a login session or by cron, services in their own root directory, and scripts (for example Python or Java code), because only mapped program files leave a trace.
 - **Not checked** means an older agent, or a host where `systemd-run` could not start the check.

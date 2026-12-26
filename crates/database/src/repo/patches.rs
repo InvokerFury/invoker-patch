@@ -938,19 +938,23 @@ pub async fn take_next(
         .bind(id)
         .execute(&mut *conn)
         .await?;
-        super::benchmarks::started(conn, *id).await?;
+        super::benchmarks::started(&mut *conn, *id).await?;
+        super::restarts::started(conn, *id).await?;
     }
     Ok(row.map(|(id, op, deadline)| (id, op.0, deadline)))
 }
 
 /// Close queued jobs past their deadline; their targets fail with a reason.
-/// A dry-run is not late while its host is busy with a benchmark scan.
+/// A dry-run is not late while its host is busy with a benchmark scan, and a
+/// service restart not while its host is busy with any other job.
 pub async fn expire_queued(conn: &mut PgConnection, agent_id: Option<Uuid>) -> DbResult<u64> {
     let expired: Vec<(Option<i64>, String)> = sqlx::query_as(
         "UPDATE agent_jobs q SET status = 'expired', completed_at = now() \
          WHERE q.status = 'queued' AND q.deadline <= now() AND ($1::uuid IS NULL OR q.agent_id = $1) \
            AND NOT (q.kind = 'dry_run' AND EXISTS (SELECT 1 FROM agent_jobs s \
              WHERE s.agent_id = q.agent_id AND s.kind = 'benchmark_scan' AND s.status = 'delivered')) \
+           AND NOT (q.kind = 'restart_services' AND EXISTS (SELECT 1 FROM agent_jobs s \
+             WHERE s.agent_id = q.agent_id AND s.status = 'delivered' AND s.delivered_at > now() - interval '1 day')) \
          RETURNING q.target_id, q.kind",
     )
     .bind(agent_id)
@@ -1020,8 +1024,20 @@ pub async fn complete(
     let Some((kind, target_id)) = row else {
         return Ok(None);
     };
+    // The agent runs one job at a time, so a restart may have waited for this.
+    sqlx::query(
+        "UPDATE agent_jobs SET deadline = greatest(deadline, now() + $2) \
+         WHERE agent_id = $1 AND kind = 'restart_services' AND status = 'queued'",
+    )
+    .bind(agent_id)
+    .bind(super::restarts::GRACE)
+    .execute(&mut *conn)
+    .await?;
     if kind == "benchmark_scan" {
         super::benchmarks::finish(&mut *conn, r).await?;
+    }
+    if kind == "restart_services" {
+        super::restarts::finish(&mut *conn, r).await?;
     }
     let Some(target_id) = target_id else {
         return Ok(Some(Completed {

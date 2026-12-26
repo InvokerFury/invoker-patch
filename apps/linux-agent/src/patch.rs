@@ -16,6 +16,7 @@ use invoker_agent_protocol::benchmark::ScanReport;
 use invoker_agent_protocol::jobs::{
     ChangeAction, JobOutcome, PackageChange, PackageName, PackageSelection, Plan, output_tail,
 };
+use invoker_agent_protocol::services::ServiceRestart;
 use invoker_package_inventory::diff::{InventoryChange, diff};
 use invoker_package_inventory::{Package, PackageFormat, compare};
 
@@ -64,6 +65,7 @@ pub struct Outcome {
     pub output: String,
     pub error: Option<String>,
     pub scan: Option<ScanReport>,
+    pub restarts: Vec<ServiceRestart>,
 }
 
 impl Outcome {
@@ -657,6 +659,7 @@ pub async fn apply(
         output: output_tail(&log),
         error: err,
         scan: None,
+        restarts: vec![],
     }
 }
 

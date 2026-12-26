@@ -25,6 +25,7 @@ pub mod patch_schedules;
 pub mod patches;
 pub mod report_schedules;
 pub mod reports;
+pub mod restarts;
 pub mod roles;
 pub mod sessions;
 pub mod tokens;
@@ -221,6 +222,13 @@ pub fn api_v1() -> Router<AppState> {
             post(exceptions::reject),
         )
         .route("/vulnerability-exceptions/{id}/end", post(exceptions::end))
+        .route(
+            "/service-restarts",
+            get(restarts::list).post(restarts::create),
+        )
+        .route("/service-restarts/{id}/approve", post(restarts::approve))
+        .route("/service-restarts/{id}/reject", post(restarts::reject))
+        .route("/service-restarts/{id}/cancel", post(restarts::cancel))
         .route("/alert-kinds", get(alerts::kinds))
         .route(
             "/alert-rules",

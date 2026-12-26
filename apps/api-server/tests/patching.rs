@@ -91,6 +91,7 @@ fn upgrade(name: &str, from: &str, to: &str) -> PackageChange {
 fn result(job_id: Uuid, outcome: JobOutcome, plan: Option<Plan>) -> JobResult {
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
     JobResult {
+        restarts: vec![],
         job_id,
         outcome,
         started_at: now,

@@ -154,6 +154,11 @@ pub enum Operation {
     BenchmarkScan {
         profile: crate::benchmark::BenchmarkProfile,
     },
+    /// Restart those of the named services that still use files an update
+    /// replaced. The agent checks that itself and skips the others.
+    RestartServices {
+        services: Vec<crate::services::ServiceName>,
+    },
 }
 
 impl Operation {
@@ -167,6 +172,7 @@ impl Operation {
             Operation::Reboot { .. } => "reboot",
             Operation::UpdateAgent { .. } => "update_agent",
             Operation::BenchmarkScan { .. } => "benchmark_scan",
+            Operation::RestartServices { .. } => "restart_services",
         }
     }
 }
@@ -322,6 +328,9 @@ pub struct JobResult {
     /// What a `BenchmarkScan` found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scan: Option<crate::benchmark::ScanReport>,
+    /// What `RestartServices` did, one entry per named service.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restarts: Vec<crate::services::ServiceRestart>,
 }
 
 impl JobResult {
@@ -341,6 +350,12 @@ impl JobResult {
         }
         if let Some(s) = &self.scan {
             s.validate()?;
+        }
+        if self.restarts.len() > crate::services::MAX_RESTARTS {
+            return Err(invalid("restarts", "too many"));
+        }
+        for r in &self.restarts {
+            r.validate()?;
         }
         if self.finished_at < self.started_at {
             return Err(invalid("finished_at", "before started_at"));
@@ -549,6 +564,7 @@ mod tests {
             output: "line\n\tindented".into(),
             error: None,
             scan: None,
+            restarts: vec![],
         };
         assert_eq!(ok.validate(), Ok(()));
         let mut bad = ok.clone();

@@ -105,6 +105,7 @@ pub fn PatchJobsPage() -> impl IntoView {
     view! {
         <PageHeader title="Patch jobs"
             subtitle="Each job is planned with a dry-run on every host, approved by a second person, rolled out canary first, and verified from a fresh inventory.">
+            <a class="button" href="/service-restarts"><Icon name="server" class="icon sm"/>"Service restarts"</a>
             <a class="button" href="/patch-schedules"><Icon name="refresh" class="icon sm"/>"Schedules"</a>
             <a class="button" href="/maintenance-windows"><Icon name="calendar" class="icon sm"/>"Maintenance windows"</a>
             <Show when=move || session.can("patches.plan")>

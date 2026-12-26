@@ -97,6 +97,8 @@ pub enum Arg {
     PlusMinutes(u32),
     /// `invoker-agent-exec@<job id>.service`.
     ExecUnit(uuid::Uuid),
+    /// `<name>.service`, from a validated service name.
+    Service(invoker_agent_protocol::services::ServiceName),
 }
 
 impl Arg {
@@ -110,6 +112,7 @@ impl Arg {
             ),
             Arg::PlusMinutes(n) => format!("+{n}"),
             Arg::ExecUnit(id) => format!("invoker-agent-exec@{id}.service"),
+            Arg::Service(s) => format!("{}.service", s.as_str()),
         }
     }
 }

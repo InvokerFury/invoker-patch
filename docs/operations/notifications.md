@@ -171,6 +171,7 @@ send_timeout_secs = 30
 | `vulnerability.sla_overdue` | A host has open findings past their remediation target | highest among them | Problem |
 | `host.reboot_required` | A host reports a pending reboot | medium | Problem |
 | `host.end_of_life` | The OS release or an installed module stream is past the end of vendor support; one alert per item | high | Problem |
+| `host.services_outdated` | Running services still use files that an update replaced; one alert per host | medium | Problem |
 | `host.service_failed` | A systemd service is in the `failed` state; one alert per service | high | Problem |
 | `host.container_unhealthy` | A Docker container fails its health check or keeps restarting; one alert per container | high | Problem |
 | `vulnerability.new` | New findings on a host (since the last scan) | highest among them | Fact |
@@ -184,6 +185,8 @@ send_timeout_secs = 30
 | `patch.cancelled` | A job was cancelled | low | Fact |
 | `exception.approval_needed` | Someone asks to [accept a CVE](exceptions.md) | info | Fact |
 | `exception.ended` | An accepted CVE counts again: expired, now exploited (critical), or its host or group is gone | medium, critical | Fact |
+| `service_restart.approval_needed` | Someone asks to [restart services](service-restarts.md) | info | Fact |
+| `service_restart.failed` | A requested restart failed, or the host did not answer | high | Fact |
 | `report.failed` | A scheduled report could not be sent | high | Fact |
 | `patch.verification_failed` | A host's packages do not match its approved plan after patching | high | Problem |
 

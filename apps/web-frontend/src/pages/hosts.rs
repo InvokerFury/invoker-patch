@@ -878,10 +878,27 @@ fn ReposTab(id: String, detail: LocalResource<Result<HostDetail, api::ApiError>>
 #[component]
 fn ServicesTab(id: String) -> impl IntoView {
     let search = RwSignal::new(String::new());
+    let host = StoredValue::new(id.clone());
+    let can_plan = use_session().can("patches.plan");
+    let reload = RwSignal::new(0u32);
+    use_live().on(&[live::HOSTS], 5, move || reload.update(|n| *n += 1));
     let services = LocalResource::new(move || {
+        reload.track();
         let id = id.clone();
         async move { api::get::<HostServices>(&format!("/hosts/{}/services", api::enc(&id))).await }
     });
+    // Changes only with the services, so an open request form stays open when
+    // the page loads its data again.
+    let to_restart = Memo::new(
+        move |was: Option<&Option<(Vec<HostService>, bool)>>| match services.get() {
+            Some(Ok(s)) => {
+                let can = s.can_restart;
+                let outdated = s.services.into_iter().filter(|x| !replaced(x).is_empty());
+                Some((outdated.collect(), can))
+            }
+            _ => was.cloned().flatten(),
+        },
+    );
     let rows = move || {
         let q = search.get().to_lowercase();
         services.get().map(|r| {
@@ -917,6 +934,9 @@ fn ServicesTab(id: String) -> impl IntoView {
             }
             _ => ().into_any(),
         }}
+        {move || to_restart.get().filter(|(s, _)| can_plan && !s.is_empty()).map(|(outdated, can_restart)| view! {
+            <crate::pages::restarts::RequestRestart host=host.get_value() outdated can_restart/>
+        })}
         <Show when=move || !matches!(services.get(), Some(Ok(HostServices { reported_at: None, .. })))>
             <div class="toolbar"><SearchInput value=search offset=RwSignal::new(0) placeholder="Search services"/></div>
             <DataTable label="Services">

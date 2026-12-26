@@ -128,6 +128,13 @@ pub async fn apply_report(
     }
     super::docker::replace(tx, agent_id, report.docker.as_ref()).await?;
     super::benchmarks::set_scanner(tx, agent_id, report.scanner.as_ref()).await?;
+    sqlx::query(
+        "UPDATE agents SET restarts_services = $2 WHERE id = $1 AND restarts_services <> $2",
+    )
+    .bind(agent_id)
+    .bind(report.restarts_services)
+    .execute(&mut **tx)
+    .await?;
 
     if prev_hash.as_deref() == Some(report.inventory_hash.as_str()) {
         return Ok(IngestOutcome {
@@ -684,6 +691,9 @@ pub struct HostService {
     /// Program files the service still runs although an update replaced them:
     /// it needs a restart. Null when not checked.
     pub outdated_files: Option<Vec<String>>,
+    /// Why this service cannot be restarted from here. Null when it can.
+    #[sqlx(skip)]
+    pub protected: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
@@ -693,17 +703,20 @@ pub struct HostServices {
     #[serde(with = "time::serde::rfc3339::option")]
     #[schema(value_type = Option<String>)]
     pub reported_at: Option<OffsetDateTime>,
+    /// The agent can restart services on request.
+    pub can_restart: bool,
     /// Failed services first, then those that need a restart.
     pub services: Vec<HostService>,
 }
 
 pub async fn list_services(pool: &PgPool, agent_id: Uuid) -> DbResult<HostServices> {
-    let reported_at = sqlx::query_scalar("SELECT services_reported_at FROM agents WHERE id = $1")
-        .bind(agent_id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or(DbError::NotFound)?;
-    let services = sqlx::query_as(
+    let (reported_at, can_restart) =
+        sqlx::query_as("SELECT services_reported_at, restarts_services FROM agents WHERE id = $1")
+            .bind(agent_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or(DbError::NotFound)?;
+    let mut services: Vec<HostService> = sqlx::query_as(
         "SELECT name, description, state, since, outdated_files FROM host_services \
          WHERE agent_id = $1 \
          ORDER BY state = 'failed' DESC, COALESCE(cardinality(outdated_files), 0) > 0 DESC, name",
@@ -711,8 +724,12 @@ pub async fn list_services(pool: &PgPool, agent_id: Uuid) -> DbResult<HostServic
     .bind(agent_id)
     .fetch_all(pool)
     .await?;
+    for s in &mut services {
+        s.protected = invoker_agent_protocol::services::protected(&s.name);
+    }
     Ok(HostServices {
         reported_at,
+        can_restart,
         services,
     })
 }

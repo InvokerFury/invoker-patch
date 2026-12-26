@@ -22,6 +22,7 @@ pub mod notify;
 pub mod patch_schedules;
 pub mod patching;
 pub mod reports;
+pub mod restarts;
 pub mod retention;
 pub mod sync;
 
