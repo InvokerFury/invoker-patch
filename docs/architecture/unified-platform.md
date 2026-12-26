@@ -118,7 +118,13 @@ Rules for every slice:
 
 ## Plan and status
 
-Status: **done** (merged with tests), **in review**, **next**, **planned**.
+Status: **done** (merged with tests), **in review**, **next**, **planned**,
+**on hold** (only when the owner asks).
+
+On 2026-12-26 the owner narrowed the scope to what operations needs: monitoring of
+Linux hosts, services, resources, network devices, ports, certificates and domains
+comes first, and of the SOC only the core with Wazuh. Slices 10a and 10b were added,
+10 became smaller, and 11 and 12 wait.
 
 | # | Phase | Slice | Done when | Status |
 |---|---|---|---|---|
@@ -131,10 +137,12 @@ Status: **done** (merged with tests), **in review**, **next**, **planned**.
 | 6 | 1 | AI gateway: providers, limits, cost, failover; tool registry; redaction | Works with none, one or a failing provider; tests with hostile log text ([ADR-0012](adr/0012-ai-gateway.md), [AI](../operations/ai.md)) | done |
 | 7 | 2 | Diagnosis that cites metrics, services, changes and alerts | Every fact links to a record; without evidence it says so ([AI](../operations/ai.md#diagnosis)) | done |
 | 8 | 2 | Runbooks and remediation through signed typed jobs | Approved action runs, is verified and audited; high risk always needs a person; a diagnosis can use the log that a runbook read ([ADR-0013](adr/0013-runbooks.md), [runbooks](../operations/runbooks.md)) | done |
-| 9 | 3 | Event pipeline: ingestion, common schema, deduplication, search, retention; Wazuh, syslog, webhook first | Events of a real Wazuh are found by search ([ADR-0014](adr/0014-security-event-store.md), [security events](../operations/security-events.md)). So far tested with a stand-in for Wazuh only | in review |
-| 10 | 3 | Detection rules, correlation, alerts, incidents with timeline and tasks | An alert becomes an assigned incident | next |
-| 11 | 3 | Indicators: AbuseIPDB, OTX, MISP, VirusTotal, TAXII; AI investigation | Matches show source and age; findings cite events | planned |
-| 12 | 3 | Response: Cloudflare, FortiGate, host; allow-list, expiry, rollback | Tested against a controlled account or device; Cloudflare's own addresses are refused | planned |
+| 9 | 3 | Event pipeline: ingestion, common schema, deduplication, search, retention; Wazuh, syslog, webhook first | Events of a real Wazuh are found by search ([ADR-0014](adr/0014-security-event-store.md), [security events](../operations/security-events.md)). So far tested with a stand-in for Wazuh only | done |
+| 10a | 2 | External checks by the server: websites, ports, certificates, domain registrations | An unreachable website and a certificate that ends soon raise an alert ([ADR-0015](adr/0015-external-checks.md), [external checks](../operations/external-checks.md)). Domains so far tested with a stand-in for the registries only | in review |
+| 10b | 2 | Network devices over SNMP, read only: up or down, state, traffic and errors of ports | A device or port that goes down raises an alert | next |
+| 10 | 3 | Core of the SOC only: important events of Wazuh raise an alert, which can be recorded as a simple incident | An alert becomes an assigned incident | planned |
+| 11 | 3 | Indicators: AbuseIPDB, OTX, MISP, VirusTotal, TAXII; AI investigation | Matches show source and age; findings cite events | on hold |
+| 12 | 3 | Response: Cloudflare, FortiGate, host; allow-list, expiry, rollback | Tested against a controlled account or device; Cloudflare's own addresses are refused | on hold |
 | 13 | 4 | Control catalogues for PCI DSS 4.0.1 and ISO 27001:2022, evidence with hashes, assessments, risk register, reports | Both catalogues can be assessed; expired evidence is flagged | planned |
 | 14 | 5 | Common navigation, global overview, assistant panel, product name | Every page is reachable by permission; phone and desktop | planned |
 | 15 | 6 | Requirement matrices for OWASP Top 10:2025, ASVS 5.0 and API Security; AI and tenant tests; fuzzing | Each line names its test or says what is open | planned |

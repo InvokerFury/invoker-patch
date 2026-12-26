@@ -254,6 +254,11 @@ async fn main() -> anyhow::Result<()> {
                 },
                 stop_rx.clone(),
             ));
+            let external = tokio::spawn(invoker_worker::external::run_loop(
+                pool.clone(),
+                cfg.customers.private_destinations,
+                stop_rx.clone(),
+            ));
             let integrations = tokio::spawn(invoker_worker::integrations::run_loop(
                 pool.clone(),
                 secrets,
@@ -288,6 +293,7 @@ async fn main() -> anyhow::Result<()> {
             let _ = forecasts.await;
             let _ = snapshots.await;
             let _ = gauges.await;
+            let _ = external.await;
             let _ = integrations.await;
             let _ = assistant.await;
             let _ = proxy.await;

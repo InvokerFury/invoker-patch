@@ -12,6 +12,7 @@ pub mod dashboard;
 pub mod docker;
 pub mod enrollment;
 pub mod exceptions;
+pub mod external;
 pub mod hosts;
 pub mod integrations;
 pub mod intel;

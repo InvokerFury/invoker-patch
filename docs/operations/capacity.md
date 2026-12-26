@@ -219,6 +219,24 @@ severity from which sources send, or change the store
 
 Not measured: syslog at this rate, many customers, and searches while events arrive.
 
+## External checks
+
+Action: 2,000 checks that are due at the same moment (1,000 ports, 1,000 websites
+over plain HTTP), all answered at once by the same machine. Limit: every check is made
+within its shortest interval, 60 seconds. Measured on 2026-12-26 with one worker
+(debug build, 4 CPUs, PostgreSQL on the same machine):
+
+| | |
+|---|---|
+| All 2,000 checks made and stored | in about 3 seconds |
+| CPU time of the worker | 8 seconds |
+| Memory of the worker | 42 MB before, 46 MB after |
+
+Slow targets decide in practice. A worker makes 32 checks at the same time and waits
+up to 15 seconds for each, so by calculation about 128 targets a minute that do not
+answer at all fill one worker. Checks are then made late, not lost; more workers
+share them. Certificates and domains over real networks were not measured.
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

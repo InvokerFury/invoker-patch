@@ -17,6 +17,7 @@ pub mod audit_forward;
 pub mod benchmarks;
 pub mod compliance;
 pub mod exceptions;
+pub mod external;
 pub mod fleet_metrics;
 pub mod forecast;
 pub mod health;

@@ -2079,6 +2079,77 @@ pub struct ServiceCheck {
     pub failing: i64,
 }
 
+/// What the server checks itself.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExternalTarget {
+    Website {
+        url: String,
+        status: Option<u16>,
+        #[serde(default)]
+        any_certificate: bool,
+    },
+    Port {
+        host: String,
+        port: u16,
+    },
+    Certificate {
+        host: String,
+        port: u16,
+        days: u16,
+        #[serde(default)]
+        any_certificate: bool,
+    },
+    Domain {
+        domain: String,
+        days: u16,
+    },
+}
+
+impl ExternalTarget {
+    pub fn label(&self) -> String {
+        let at = |h: &str, p: &u16| {
+            if h.contains(':') {
+                format!("[{h}]:{p}")
+            } else {
+                format!("{h}:{p}")
+            }
+        };
+        match self {
+            Self::Website { url, .. } => url.clone(),
+            Self::Port { host, port } => format!("Port {}", at(host, port)),
+            Self::Certificate { host, port, .. } => format!("Certificate of {}", at(host, port)),
+            Self::Domain { domain, .. } => format!("Domain {domain}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ExternalCheck {
+    pub id: String,
+    pub name: String,
+    pub target: ExternalTarget,
+    pub severity: String,
+    pub interval_secs: i64,
+    pub enabled: bool,
+    pub state: Option<String>,
+    pub detail: Option<String>,
+    pub expires_at: Option<String>,
+    pub response_ms: Option<i64>,
+    pub since: Option<String>,
+    pub checked_at: Option<String>,
+    pub uptime_day: Option<f64>,
+    pub uptime_month: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CheckHour {
+    pub start: String,
+    pub uptime: Option<f64>,
+    pub response_ms: Option<f64>,
+    pub response_max_ms: Option<f64>,
+}
+
 /// One check on one host.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct HostCheck {

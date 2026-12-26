@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use invoker_config::RetentionConfig;
 use invoker_database::repo::{
-    ai, alerts, compliance, cves, fleet, forecast, integrations, inventory,
+    ai, alerts, compliance, cves, external_checks, fleet, forecast, integrations, inventory,
     metrics as host_metrics, runbooks, security_events, vulns,
 };
 use sqlx::PgPool;
@@ -36,6 +36,8 @@ pub struct Purged {
     pub metrics_hourly: u64,
     /// Daily figures of filesystems (same period as the hourly metrics).
     pub filesystem_days: u64,
+    /// Hourly figures of external checks (same period).
+    pub external_check_hours: u64,
     /// Questions to the AI.
     pub ai_runs: u64,
     /// Figures of requests to AI providers.
@@ -81,6 +83,9 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
     if cfg.metrics_hourly_days > 0 {
         p.metrics_hourly =
             host_metrics::purge_hourly_older_than(pool, i64::from(cfg.metrics_hourly_days)).await?;
+        p.external_check_hours =
+            external_checks::purge_hours_older_than(pool, i64::from(cfg.metrics_hourly_days))
+                .await?;
         // The forecast needs its days, however short the rest is kept.
         let days = i64::from(cfg.metrics_hourly_days).max(i64::from(HISTORY_DAYS) + 1);
         p.filesystem_days = forecast::purge_older_than(pool, days).await?;
@@ -108,6 +113,7 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
         ("integration_events", p.integration_events),
         ("host_metrics_hourly", p.metrics_hourly),
         ("host_filesystem_daily", p.filesystem_days),
+        ("external_check_hours", p.external_check_hours),
         ("ai_runs", p.ai_runs),
         ("ai_calls", p.ai_calls),
         ("runbook_runs", p.runbook_outputs),

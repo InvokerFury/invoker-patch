@@ -222,6 +222,9 @@ send_timeout_secs = 30
 | `host.check_failed` | A [service check](service-checks.md) failed twice in a row; one alert per check and host | of the check | Problem |
 | `host.disk_full` | A filesystem reaches `disk_alert_percent`; one alert per filesystem | high | Problem |
 | `host.disk_filling` | A filesystem is expected to be full within `disk_full_alert_days`; one alert per filesystem. See [host metrics](host-metrics.md#alerts) | medium | Problem |
+| `external.unavailable` | A website or port under [external checks](external-checks.md) failed twice in a row; one alert per check | of the check | Problem |
+| `external.certificate` | A checked certificate ends soon, has ended, is not trusted or cannot be read | of the check | Problem |
+| `external.domain` | A checked domain registration ends soon, has ended or is not known to the registry | of the check | Problem |
 | `vulnerability.new` | New findings on a host (since the last scan) | highest among them | Fact |
 | `vulnerability.fix_available` | A fix became available for open findings | highest among them | Fact |
 | `vulnerability.remediated` | Findings confirmed fixed by a new assessment | highest among them | Fact |

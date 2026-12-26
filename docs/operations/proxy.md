@@ -4,7 +4,7 @@ Invoker Patch works without direct internet access when an HTTP proxy is availab
 
 | Connection | Set it |
 |---|---|
-| Server and worker to the internet: CVE feeds, chat and webhook notifications, integrations, single sign-on | *Settings > Outbound proxy* |
+| Server and worker to the internet: CVE feeds, chat and webhook notifications, integrations, single sign-on, [external checks](external-checks.md) | *Settings > Outbound proxy* |
 | Agent to the Invoker Patch server (TCP 8443 and HTTPS) | `proxy` in `agent.toml` on the host |
 | Package manager on the host to its repositories | `package_proxy` in `agent.toml`, or `dnf.conf` and apt's own configuration |
 
@@ -25,7 +25,9 @@ Without this setting, `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` in the environm
 
 Not covered: **email (SMTP)**, which connects to your mail server directly; the optional **OpenBao** connection, which is made before the settings can be read and follows only the environment; and `docker pull`, which has its own proxy setting.
 
-Allow these hosts on the proxy, port 443: see the feed addresses in [CVE intelligence](cve-intelligence.md), plus the servers of your notification channels.
+External checks that are not HTTP (ports, certificates, WHOIS) use a `CONNECT` tunnel to the port in question, which many proxies allow only for 443. They need a proxy address with `http://`. For WHOIS and for customers other than the operator the server looks the name up itself and gives the proxy the address, so it needs a DNS that knows public names. Add internal names and networks to *Reached without the proxy*, or the proxy is asked for them.
+
+Allow these hosts on the proxy, port 443: see the feed addresses in [CVE intelligence](cve-intelligence.md), plus the servers of your notification channels. Domain checks need `data.iana.org` and the registry of each domain, such as `rdap.pandi.id` for `.id`.
 
 ## Agents
 

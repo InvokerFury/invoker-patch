@@ -54,7 +54,8 @@ Nothing is restarted. That needs a request and an approval, see
 
 ## Not covered
 
-- Other computers and addresses: the agent only looks at its own host.
+- Other computers and addresses: the agent only looks at its own host. The server
+  checks those, see [external checks](external-checks.md).
 - Mail and database servers that start TLS inside their own protocol (STARTTLS).
 - How long a service was down in the past, and which service needs which other.
 

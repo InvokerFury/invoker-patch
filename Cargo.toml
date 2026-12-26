@@ -14,6 +14,7 @@ members = [
     "crates/cve-intelligence",
     "crates/database",
     "crates/egress",
+    "crates/external-checks",
     "crates/integrations",
     "crates/observability",
     "crates/package-inventory",
@@ -40,6 +41,7 @@ default-members = [
     "crates/cve-intelligence",
     "crates/database",
     "crates/egress",
+    "crates/external-checks",
     "crates/integrations",
     "crates/observability",
     "crates/package-inventory",
@@ -70,6 +72,7 @@ invoker-audit = { path = "crates/audit" }
 invoker-auth = { path = "crates/auth" }
 invoker-config = { path = "crates/config" }
 invoker-reporting = { path = "crates/reporting" }
+invoker-external-checks = { path = "crates/external-checks" }
 invoker-integrations = { path = "crates/integrations" }
 invoker-cve-intelligence = { path = "crates/cve-intelligence" }
 invoker-database = { path = "crates/database" }

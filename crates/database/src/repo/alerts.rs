@@ -79,6 +79,18 @@ pub const KINDS: &[(&str, &str)] = &[
         "At its present growth, a filesystem on a host will soon be full",
     ),
     (
+        "external.unavailable",
+        "A website or port that the server checks did not answer as expected twice in a row",
+    ),
+    (
+        "external.certificate",
+        "The certificate of a checked address ends soon or is not trusted",
+    ),
+    (
+        "external.domain",
+        "The registration of a checked domain ends soon",
+    ),
+    (
         "patch.approval_needed",
         "A patch job is planned and waits for approval",
     ),

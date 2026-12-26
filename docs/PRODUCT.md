@@ -39,8 +39,8 @@ who need evidence.
 
 ## Out of scope
 
-- Monitoring of network devices: SNMP, NOC functions. The network interfaces and
-  connections of managed hosts are in scope.
+- Monitoring of network devices beyond what operations needs. Reading them over
+  SNMP is planned; changing them is not.
 - Browser SSH, remote desktop or any free-form command on a host.
 - Changing containers, scanning inside images, and fixing CIS findings on a host.
 - Windows, FreeBSD and package managers other than dnf, yum and apt.
@@ -54,6 +54,8 @@ who need evidence.
   decisions in [architecture/adr](architecture/adr)
 - AI, its limits and what is sent: [operations/ai.md](operations/ai.md)
 - Service checks: [operations/service-checks.md](operations/service-checks.md)
+- External checks (websites, ports, certificates, domains):
+  [operations/external-checks.md](operations/external-checks.md)
 - Security events: [operations/security-events.md](operations/security-events.md)
 - Runbooks: [operations/runbooks.md](operations/runbooks.md)
 - Approvals and policies: [operations/approvals.md](operations/approvals.md)
