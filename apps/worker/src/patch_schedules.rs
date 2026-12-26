@@ -12,7 +12,8 @@ use invoker_audit::{Actor, AuditEvent, Outcome};
 use invoker_database::repo::alerts::{self, NewEvent};
 use invoker_database::repo::patch_schedules::{self as repo, Schedule};
 use invoker_database::repo::patches::{self, NewJob, NewTarget};
-use invoker_database::repo::users;
+use invoker_database::repo::{tenants, users};
+use invoker_database::scope;
 use invoker_patch_engine::Selection;
 use sqlx::{PgConnection, PgPool};
 use time::Duration;
@@ -47,9 +48,9 @@ pub async fn run_loop(pool: PgPool, dry_run_for: Duration, mut stop: watch::Rece
 /// Run every schedule that is due. Returns how many jobs were created.
 pub async fn tick(pool: &PgPool, dry_run_for: Duration) -> anyhow::Result<usize> {
     let mut created = 0;
-    for id in repo::due(pool).await? {
+    for (id, tenant) in repo::due(pool).await? {
         // One broken schedule must not hold up the others.
-        match run_one(pool, id, dry_run_for).await {
+        match scope::tenant(tenant, run_one(pool, id, tenant, dry_run_for)).await {
             Ok(true) => created += 1,
             Ok(false) => {}
             Err(e) => {
@@ -62,12 +63,17 @@ pub async fn tick(pool: &PgPool, dry_run_for: Duration) -> anyhow::Result<usize>
     Ok(created)
 }
 
-async fn run_one(pool: &PgPool, id: Uuid, dry_run_for: Duration) -> anyhow::Result<bool> {
+async fn run_one(
+    pool: &PgPool,
+    id: Uuid,
+    tenant: Uuid,
+    dry_run_for: Duration,
+) -> anyhow::Result<bool> {
     let mut tx = pool.begin().await?;
     let Some(s) = repo::lock_due(&mut tx, id).await? else {
         return Ok(false);
     };
-    let (status, reason, job) = match create_job(&mut tx, &s, dry_run_for).await? {
+    let (status, reason, job) = match create_job(&mut tx, &s, tenant, dry_run_for).await? {
         Run::Planned(job) => ("planned", None, Some(job)),
         Run::Skipped(why) => ("skipped", Some(why), None),
         Run::Failed(why) => ("failed", Some(why), None),
@@ -111,8 +117,12 @@ async fn run_one(pool: &PgPool, id: Uuid, dry_run_for: Duration) -> anyhow::Resu
 async fn create_job(
     tx: &mut PgConnection,
     s: &Schedule,
+    tenant: Uuid,
     dry_run_for: Duration,
 ) -> anyhow::Result<Run> {
+    if !tenants::is_active(&mut *tx, tenant).await? {
+        return Ok(Run::Skipped("The customer is paused.".to_owned()));
+    }
     // The schedule acts with the rights of the user who saved it.
     let rights = users::permission_codes(&mut *tx, s.owner_id).await?;
     if !["patches.plan", "maintenance.write"]

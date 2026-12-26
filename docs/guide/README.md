@@ -83,9 +83,10 @@ Do this once, in this order.
 |---|---|
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
+| AIOps | Infrastructure |
 | Security | Vulnerabilities (with Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Compliance, CIS Benchmarks, Reports |
-| System | Notifications, Enroll Hosts, Agent Updates, Integrations, Users, Roles, Audit Log, My Account, Settings |
+| System | Notifications, Enroll Hosts, Agent Updates, Integrations, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
 
 - You see only the pages and buttons your role allows.
 - **Ctrl K** searches hosts, packages, CVEs and patch jobs.
@@ -117,6 +118,7 @@ Click a host name to open it.
 |---|---|
 | Overview | System, support end, agent health, services to restart |
 | Updates | Available updates; *Security only* narrows them |
+| Metrics | CPU, memory, disk and network use now and over time |
 | Vulnerabilities | Open findings of this host, and its criticality, environment and groups |
 | Packages, Package history | What is installed, and what changed and when |
 | Repositories | Where its packages come from |
@@ -127,6 +129,16 @@ Click a host name to open it.
 | Monitoring & security | Data from Zabbix and Wazuh, when connected |
 
 **Refresh** reloads the page. **Plan patch job** starts a job for this host.
+
+### Resource use
+
+![Resource use of all hosts](../images/guide/infrastructure.png)
+
+**Infrastructure** in the *AIOps* menu shows the CPU, memory and disk use of all hosts, those with a problem first. A host is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. Click a host for its charts, from one hour to 90 days, and its filesystems, disks and network interfaces.
+
+**Filesystems that will be full** lists what is expected to run out of space within 90 days, with the dates between which that will probably happen. A host needs 8 full days of history first. An alert is raised when CPU or memory stays at 90 % for 15 minutes, when a filesystem reaches 90 %, and when one is expected to be full within 7 days. The administrator can change these limits; see [host metrics](../operations/host-metrics.md).
+
+*Not reporting* means that the host runs an agent older than 0.7. *No recent data* means that the host is off or its agent cannot connect. These states do not send alerts yet. More: [Host metrics](../operations/host-metrics.md).
 
 ### Criticality, environment and groups
 
@@ -426,6 +438,7 @@ Single sign-on with OpenID Connect and mandatory two-factor login are set up on 
 - **Theme**: dark or light, for your browser.
 - **Outbound proxy**: for a server without direct internet access. Enter the address, list internal names under *Reached without the proxy*, save, then **Test the saved setting**. Hosts have a setting of their own: [Outbound proxy](../operations/proxy.md).
 - **Branding**: name and logo of your organization in the menu, on the login page and on PDF reports.
+- **Customers**: serve several customers from one installation, each with its own users and hosts. Only users of the first customer see it. See [Customers](../operations/tenants.md).
 - **Integrations**: connect Zabbix or Wazuh to see their data beside each host. Both are only read. [Integrations](../operations/integrations.md) also covers Grafana and OpenBao.
 
 ## 19. Agent updates

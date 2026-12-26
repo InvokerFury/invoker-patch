@@ -40,7 +40,10 @@ impl Client {
             .await
             .expect("bootstrap admin");
         Self {
-            app: invoker_api::router(AppState::new(pool.clone(), cfg, None).with_secrets(secrets)),
+            app: invoker_api::router(
+                AppState::new(invoker_database::scope::closed_copy(pool), cfg, None)
+                    .with_secrets(secrets),
+            ),
             cookie: None,
             csrf: None,
             bearer: None,
@@ -712,8 +715,10 @@ async fn two_factor_secrets_are_rotated(pool: PgPool) {
         .expect("rotate");
     assert_eq!(n, 1);
     let only_new = SecretBox::new(Some(&new), &[]).expect("box");
-    let app =
-        invoker_api::router(AppState::new(pool.clone(), config(), None).with_secrets(only_new));
+    let app = invoker_api::router(
+        AppState::new(invoker_database::scope::closed_copy(&pool), config(), None)
+            .with_secrets(only_new),
+    );
     let client = Client {
         app,
         ..admin.anon()

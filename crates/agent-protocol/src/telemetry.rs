@@ -1,0 +1,346 @@
+//! Resource metrics of a host: CPU, memory, disks, filesystems and network.
+//!
+//! The agent turns kernel counters into rates itself, so a sample stands on
+//! its own and a counter reset at a reboot never reaches the server. Values
+//! the kernel does not offer are left out, never sent as zero.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{ValidationError, check_text, invalid};
+
+/// Most samples in one report. While the server cannot be reached the agent
+/// keeps this many and drops the oldest.
+pub const MAX_SAMPLES: usize = 120;
+pub const MAX_CORES: usize = 1024;
+pub const MAX_DEVICES: usize = 64;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MetricsReport {
+    pub samples: Vec<MetricSample>,
+}
+
+/// The time between two readings of the kernel counters.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MetricSample {
+    /// Unix time at the end of the period.
+    pub at: i64,
+    pub period_secs: u32,
+    pub cpu: CpuUsage,
+    pub load_average: [f32; 3],
+    pub memory: MemoryUsage,
+    /// Kernels without pressure stall information leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure: Option<Pressure>,
+    pub disks: Vec<DiskRate>,
+    pub filesystems: Vec<FilesystemUsage>,
+    pub interfaces: Vec<InterfaceRate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp: Option<TcpUsage>,
+}
+
+/// Percent of all processor time.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CpuUsage {
+    /// Everything but idle and waiting for disks.
+    pub used: f32,
+    pub user: f32,
+    pub system: f32,
+    pub iowait: f32,
+    /// Taken by the hypervisor for other machines.
+    pub steal: f32,
+    /// `used` of each core.
+    pub cores: Vec<f32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MemoryUsage {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    /// 0 on hosts without swap.
+    pub swap_total_bytes: u64,
+    pub swap_used_bytes: u64,
+    /// Processes killed for lack of memory in this period.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oom_kills: Option<u32>,
+}
+
+/// Share of the last 60 seconds in which work waited for a resource, in
+/// percent. `some`: at least one task waited. `full`: all of them did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pressure {
+    pub cpu_some: f32,
+    pub memory_some: f32,
+    pub memory_full: f32,
+    pub io_some: f32,
+    pub io_full: f32,
+}
+
+/// A whole disk, per second.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DiskRate {
+    pub name: String,
+    pub read_bytes: u64,
+    pub written_bytes: u64,
+    pub reads: f32,
+    pub writes: f32,
+    /// Percent of the period with a request in progress.
+    pub busy: f32,
+    /// Mean time of one request; left out when there was none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<f32>,
+    /// Mean number of requests in progress.
+    pub queue: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FilesystemUsage {
+    pub mount_point: String,
+    pub filesystem: String,
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    /// What an ordinary user can still write.
+    pub available_bytes: u64,
+    /// 0 where the filesystem has no fixed number of inodes.
+    pub inodes_total: u64,
+    pub inodes_used: u64,
+}
+
+impl FilesystemUsage {
+    /// As `df` shows it: blocks reserved for root count as used.
+    pub fn used_percent(&self) -> Option<f64> {
+        let usable = self.used_bytes.saturating_add(self.available_bytes);
+        (usable > 0).then(|| self.used_bytes as f64 * 100.0 / usable as f64)
+    }
+}
+
+/// A network interface, per second. Loopback is left out.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct InterfaceRate {
+    pub name: String,
+    pub up: bool,
+    /// Backed by a device. Bridges, bonds and container interfaces repeat
+    /// the traffic of these.
+    pub physical: bool,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_packets: f32,
+    pub tx_packets: f32,
+    /// Both directions.
+    pub errors: f32,
+    pub drops: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TcpUsage {
+    pub established: u32,
+    /// Percent of the segments sent; left out when none were sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retransmitted: Option<f32>,
+}
+
+fn percent(field: &'static str, values: &[f32]) -> Result<(), ValidationError> {
+    if values.iter().all(|v| (0.0..=100.0).contains(v)) {
+        Ok(())
+    } else {
+        Err(invalid(field, "must be between 0 and 100"))
+    }
+}
+
+fn rate(field: &'static str, values: &[f32]) -> Result<(), ValidationError> {
+    if values.iter().all(|v| v.is_finite() && *v >= 0.0) {
+        Ok(())
+    } else {
+        Err(invalid(field, "must be finite and non-negative"))
+    }
+}
+
+impl MetricSample {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        let c = &self.cpu;
+        percent("cpu", &[c.used, c.user, c.system, c.iowait, c.steal])?;
+        percent("cpu.cores", &c.cores)?;
+        if c.cores.len() > MAX_CORES {
+            return Err(invalid("cpu.cores", "too many entries"));
+        }
+        rate("load_average", &self.load_average)?;
+        let m = &self.memory;
+        if m.available_bytes > m.total_bytes || m.swap_used_bytes > m.swap_total_bytes {
+            return Err(invalid("memory", "more than the total"));
+        }
+        if let Some(p) = &self.pressure {
+            percent(
+                "pressure",
+                &[
+                    p.cpu_some,
+                    p.memory_some,
+                    p.memory_full,
+                    p.io_some,
+                    p.io_full,
+                ],
+            )?;
+        }
+        if self.disks.len() > MAX_DEVICES
+            || self.interfaces.len() > MAX_DEVICES
+            || self.filesystems.len() > crate::MAX_DISKS
+        {
+            return Err(invalid("samples", "too many devices"));
+        }
+        for d in &self.disks {
+            check_text("disks.name", &d.name, 128)?;
+            percent("disks.busy", &[d.busy])?;
+            rate(
+                "disks",
+                &[d.reads, d.writes, d.queue, d.latency_ms.unwrap_or(0.0)],
+            )?;
+        }
+        for f in &self.filesystems {
+            check_text("filesystems.mount_point", &f.mount_point, 4096)?;
+            check_text("filesystems.filesystem", &f.filesystem, 64)?;
+            if f.used_bytes > f.total_bytes || f.inodes_used > f.inodes_total {
+                return Err(invalid("filesystems", "more than the total"));
+            }
+        }
+        for i in &self.interfaces {
+            check_text("interfaces.name", &i.name, 64)?;
+            rate(
+                "interfaces",
+                &[i.rx_packets, i.tx_packets, i.errors, i.drops],
+            )?;
+        }
+        if let Some(t) = &self.tcp {
+            percent("tcp.retransmitted", &[t.retransmitted.unwrap_or(0.0)])?;
+        }
+        Ok(())
+    }
+
+    /// The fullest filesystem and its use in percent.
+    pub fn fullest_filesystem(&self) -> Option<(&FilesystemUsage, f64)> {
+        self.filesystems
+            .iter()
+            .filter_map(|f| Some((f, f.used_percent()?)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// The interfaces that count for the traffic of the host: physical ones,
+    /// or all when there is none, as in a container.
+    pub fn counted_interfaces(&self) -> impl Iterator<Item = &InterfaceRate> {
+        let any = self.interfaces.iter().any(|i| i.physical);
+        self.interfaces.iter().filter(move |i| i.physical || !any)
+    }
+}
+
+impl MetricsReport {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.samples.len() > MAX_SAMPLES {
+            return Err(invalid("samples", "too many"));
+        }
+        self.samples.iter().try_for_each(MetricSample::validate)
+    }
+}
+
+/// How many samples the server took. The rest were already there, or too old
+/// or too far in the future to store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetricsAck {
+    pub stored: usize,
+    pub skipped: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fs(mount: &str, used: u64, available: u64) -> FilesystemUsage {
+        FilesystemUsage {
+            mount_point: mount.into(),
+            filesystem: "xfs".into(),
+            total_bytes: used + available + 5,
+            used_bytes: used,
+            available_bytes: available,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn samples_are_validated() {
+        let ok = MetricSample {
+            at: 1,
+            period_secs: 60,
+            cpu: CpuUsage {
+                used: 12.5,
+                cores: vec![0.0, 100.0],
+                ..Default::default()
+            },
+            filesystems: vec![fs("/", 50, 50)],
+            ..Default::default()
+        };
+        assert_eq!(ok.validate(), Ok(()));
+        for spoil in [
+            (|s: &mut MetricSample| s.cpu.used = f32::NAN) as fn(&mut MetricSample),
+            |s| s.cpu.steal = -1.0,
+            |s| s.cpu.cores = vec![100.1],
+            |s| s.cpu.cores = vec![0.0; MAX_CORES + 1],
+            |s| s.load_average[1] = f32::INFINITY,
+            |s| s.memory.available_bytes = 1,
+            |s| s.memory.swap_used_bytes = 1,
+            |s| {
+                s.pressure = Some(Pressure {
+                    io_full: 101.0,
+                    ..Default::default()
+                })
+            },
+            |s| s.filesystems[0].mount_point = "/a\nb".into(),
+            |s| s.filesystems[0].used_bytes = u64::MAX,
+            |s| s.disks = vec![DiskRate::default(); MAX_DEVICES + 1],
+            |s| {
+                s.disks = vec![DiskRate {
+                    queue: f32::NAN,
+                    ..Default::default()
+                }]
+            },
+            |s| {
+                s.interfaces = vec![InterfaceRate {
+                    name: "e\u{1b}".into(),
+                    ..Default::default()
+                }]
+            },
+        ] {
+            let mut bad = ok.clone();
+            spoil(&mut bad);
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        let many = MetricsReport {
+            samples: vec![ok; MAX_SAMPLES + 1],
+        };
+        assert!(many.validate().is_err());
+    }
+
+    #[test]
+    fn the_fullest_filesystem_counts_reserved_blocks_like_df() {
+        let s = MetricSample {
+            filesystems: vec![fs("/", 50, 50), fs("/var", 90, 10), fs("/empty", 0, 0)],
+            ..Default::default()
+        };
+        let (f, used) = s.fullest_filesystem().expect("one");
+        assert_eq!((f.mount_point.as_str(), used), ("/var", 90.0));
+    }
+
+    #[test]
+    fn virtual_interfaces_count_only_without_physical_ones() {
+        let nic = |name: &str, physical| InterfaceRate {
+            name: name.into(),
+            physical,
+            ..Default::default()
+        };
+        let mut s = MetricSample {
+            interfaces: vec![nic("eth0", true), nic("docker0", false)],
+            ..Default::default()
+        };
+        let names = |s: &MetricSample| -> Vec<String> {
+            s.counted_interfaces().map(|i| i.name.clone()).collect()
+        };
+        assert_eq!(names(&s), ["eth0"]);
+        s.interfaces.remove(0);
+        assert_eq!(names(&s), ["docker0"]);
+    }
+}

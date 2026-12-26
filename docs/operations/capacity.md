@@ -105,6 +105,91 @@ Bottlenecks found and fixed in this run:
    table for every host (470 ms per host at 200 hosts, growing with the fleet).
    It now goes through the primary key (30 ms).
 
+## Host metrics (measured 2026-12-26)
+
+4 vCPU, 15 GiB RAM, PostgreSQL 16, release builds, everything on one machine.
+1,000 simulated agents sent a heartbeat every 15 s for 90 s, first without and
+then with one metric sample after each. That is 66 samples per second, what
+4,000 hosts send at the default of one a minute.
+
+| | Without metrics | With metrics |
+|---|---|---|
+| Heartbeat p50 / p99 | 2.5 / 5.4 ms | 2.4 / 5.6 ms |
+| Metric report p50 / p99 | | 2.3 / 5.0 ms, 0 errors in 5,994 |
+| First inventory p50 / p99 (all 1,000 in the same run) | 50 / 65 ms | 51 / 205 ms |
+| CPU time of the API | 11.9 s | 15.7 s |
+
+Storage, with indexes: 218 bytes for each sample and 247 bytes for each hour of a
+host. With the default retention that is about 4.4 MB of samples and 1.1 MB of
+hourly figures for each host, so 5.5 GB for 1,000 hosts.
+
+Dashboard queries with 1,000 hosts, 1.4 million samples (one day) and 2.2 million
+hourly rows (90 days), over HTTP, typical of five calls:
+
+| Query | Time |
+|---|---|
+| Overview, host list | 5 ms, 8 ms |
+| One host, 24 hours or 90 days | 6 ms |
+| Whole fleet, 24 hours / 7 days | 17 ms / 0.13 s |
+| Whole fleet, 30 days / 90 days | 1.1 s / 6.3 s, after the fix below 0.5 s / 1.0 s |
+
+Bottleneck found and fixed: the fleet chart joined the hours to the hosts and
+counted distinct hosts, which sorted every row. It now reads the hosts first and
+groups by host. The dashboard also reloads only the 24-hour chart by itself.
+
+The simulated agents reused their connections. Not measured: metrics of more than
+1,000 hosts at once, and PostgreSQL on its own machine.
+
+### Alerts and forecast
+
+Same machine, release build, 5,000 hosts with 5 filesystems each, 30 days of
+history (750,000 rows, 104 MB) and samples of 4 hours, all in one pass:
+
+| Work of the worker | How often | Time |
+|---|---|---|
+| Resource alerts | every minute | 0.10 to 0.13 s |
+| Forecast of 25,000 filesystems | every hour | 1.6 to 1.8 s |
+
+## Customers
+
+Keeping customers apart in the database (ADR-0010) costs a statement each time a
+connection is taken, and a check for each row that is read or written. Measured
+before and after on the same machine (4 vCPU, everything on it), release build.
+
+1,000 agents that enroll at once, then heartbeat and metrics every 15 seconds,
+for 60 seconds; two runs each, no errors:
+
+| | Before | After |
+|---|---|---|
+| Heartbeat, typical / 99th percentile | 2.4 / 6 to 11 ms | 3.9 / 34 to 38 ms |
+| Metrics, typical / 99th percentile | 2.2 / 6 to 7 ms | 5.7 / 34 to 37 ms |
+| Inventory, typical / 99th percentile | 50 / 60 to 187 ms | 51 / 448 to 575 ms |
+| CPU of the API | 12.6 s | 14.0 s |
+
+The slowest inventories fall into the first seconds, when all hosts report for
+the first time. They no longer wait for each other there, so more of them compete
+for the four cores. That this also explains the slower heartbeats is likely, not proven.
+
+Dashboard with 1,000 hosts, 300,000 findings and 1.6 million packages, typical
+of several calls:
+
+| Query | Before | After |
+|---|---|---|
+| Overview | 35 ms | 45 ms |
+| Packages | 0.74 s | 1.13 s |
+| Vulnerabilities, summary | 0.19 s, 0.77 s | 0.22 s, 0.79 s |
+| Compliance summary, hosts | 1.1 s, 0.12 s | 0.96 s, 0.14 s |
+| Metrics of the fleet, 30 days | 0.23 s | 0.23 s |
+| Vulnerability report | 0.90 s | 0.87 s |
+
+Two bottlenecks were found and fixed on the way. Every inventory updated the row
+of its operating system, so all hosts with the same system waited for each other
+(3 seconds with the first version of this change). And PostgreSQL overrated the
+cost of the checks and compiled each query first (JIT), which took up to 20 times
+as long as the query; JIT is off for these connections.
+
+All hosts belonged to one customer. Not measured: hundreds of customers.
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

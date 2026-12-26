@@ -11,7 +11,7 @@ async fn host(pool: &PgPool, name: &str) -> Uuid {
     let os: i32 = sqlx::query_scalar(
         "INSERT INTO operating_systems (distro_id, version_id, name, family) \
          VALUES ('rocky', '9.4', 'Rocky Linux', 'rpm') \
-         ON CONFLICT (distro_id, version_id) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+         ON CONFLICT (tenant_id, distro_id, version_id) DO UPDATE SET name = EXCLUDED.name RETURNING id",
     )
     .fetch_one(pool)
     .await

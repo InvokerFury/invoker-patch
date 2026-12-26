@@ -26,7 +26,8 @@ database dump. Run it daily from a timer and copy the files off the host.
 ## Restoring onto a new host
 
 1. Install the same version (or newer) of Invoker Patch. Do not start it yet.
-2. Create an empty database and restore the dump:
+2. Create an empty database and restore the dump (it needs the role `invoker_tenant`, see
+   [customers](tenants.md#the-database-role); the script creates it or says how):
    `DATABASE_URL=postgres://.../invoker deploy/scripts/restore.sh invoker-<time>.dump`
    (refuses a database that already has tables).
 3. Restore the state files:

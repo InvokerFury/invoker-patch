@@ -4,6 +4,35 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
+installation. Three database migrations.
+
+### Added
+- Customers: one installation can serve several, each with its own users, hosts, jobs, reports and
+  audit log, kept apart by PostgreSQL. New page *Customers* for the operator to add, rename and
+  pause them. Existing data belongs to the first customer. Permission `tenants.write`, given to
+  administrators. `create-admin --customer`. Channels and integrations of customers reach public
+  addresses only, unless `customers.private_destinations` is set. See `docs/operations/tenants.md`.
+- Host metrics: agents measure CPU, memory, disk, filesystem and network use every minute and
+  the server keeps the history. New page *Infrastructure* and new tab *Metrics* on a host, with
+  charts from one hour to 90 days. Hosts at 80 % and 90 % use are marked. Needs agent 0.7;
+  older agents keep working without it. `agent.metrics_interval_secs = 0` turns it off.
+- Alerts on resources: `host.cpu_high`, `host.memory_high`, `host.disk_full` and
+  `host.disk_filling`. The limits are settings under `[notifications]`. Alert rules without
+  a choice of event kinds send them too.
+- Forecast of when a filesystem will be full, with an 80 % interval, on *Infrastructure* and on
+  the *Metrics* tab. It says so when the history is too short or too uneven for a date.
+- Permission `metrics.read`, given to the four built-in roles. Custom roles need it added.
+- Assessment and plan for the unified platform: `docs/architecture/unified-platform.md`.
+
+### Changed
+- Existing installations with systemd need one command in PostgreSQL before they can have a second
+  customer (`docs/operations/tenants.md`). Nothing is needed for one customer or Docker Compose.
+- `restore.sh` needs the database role `invoker_tenant` and creates it when it may.
+- What hosts say about advisories is stored apart from the vendors' own data, which counts first.
+- An inventory writes the row of its operating system only when that changed. Reports of
+  many hosts no longer wait for each other.
+
 ## [0.6.0] - 2026-12-26
 
 Accepted CVEs, service restarts, health checks after patching, an outbound proxy, the audit

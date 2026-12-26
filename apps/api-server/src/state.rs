@@ -33,6 +33,9 @@ pub struct AppState {
     pub branding: Arc<tokio::sync::Mutex<Option<(Instant, axum::body::Bytes)>>>,
 }
 
+/// Metric reports written at the same time. One takes a few milliseconds.
+const METRICS_SLOTS: usize = 4;
+
 /// Agent-channel state: CA, replay cache and enrollment rate limiter.
 pub struct AgentRuntime {
     pub ca: AgentCa,
@@ -41,6 +44,9 @@ pub struct AgentRuntime {
     /// Bounds concurrent inventory writes so a reconnect storm cannot take
     /// every database connection (heartbeats and the dashboard keep theirs).
     pub inventory_slots: Arc<tokio::sync::Semaphore>,
+    /// The same for metrics, apart from inventory: a slow inventory write
+    /// does not hold up samples.
+    pub metrics_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl AgentRuntime {
@@ -50,6 +56,7 @@ impl AgentRuntime {
             nonces: NonceCache::new(200_000),
             enroll_limiter: RateLimiter::new(20, Duration::from_secs(600)),
             inventory_slots: Arc::new(tokio::sync::Semaphore::new(8)),
+            metrics_slots: Arc::new(tokio::sync::Semaphore::new(METRICS_SLOTS)),
         }
     }
 }

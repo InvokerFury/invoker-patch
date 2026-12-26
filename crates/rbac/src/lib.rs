@@ -60,6 +60,7 @@ permissions! {
     AgentsEnroll => "agents.enroll", "Create enrollment tokens and revoke agents";
     AgentsUpdate => "agents.update", "Publish signed agent releases and roll out agent updates";
     InventoryRead => "inventory.read", "View package inventory";
+    MetricsRead => "metrics.read", "View resource metrics of hosts";
     CvesRead => "cves.read", "View CVE intelligence and source status";
     CvesSync => "cves.sync", "Trigger CVE source synchronization";
     VulnerabilitiesRead => "vulnerabilities.read", "View vulnerability assessments";
@@ -74,6 +75,7 @@ permissions! {
     NotificationsRead => "notifications.read", "View notifications and delivery history";
     NotificationsWrite => "notifications.write", "Manage channels and alert rules";
     ReportsRead => "reports.read", "View and export reports";
+    TenantsWrite => "tenants.write", "Add, rename and pause the customers of the installation";
     IntegrationsWrite => "integrations.write", "Configure external integrations";
 }
 
@@ -120,6 +122,7 @@ impl BuiltinRole {
             BuiltinRole::SecurityAnalyst => &[
                 HostsRead,
                 InventoryRead,
+                MetricsRead,
                 CvesRead,
                 CvesSync,
                 VulnerabilitiesRead,
@@ -133,6 +136,7 @@ impl BuiltinRole {
             BuiltinRole::PatchOperator => &[
                 HostsRead,
                 InventoryRead,
+                MetricsRead,
                 CvesRead,
                 VulnerabilitiesRead,
                 BenchmarksScan,
@@ -148,6 +152,7 @@ impl BuiltinRole {
                 SettingsRead,
                 HostsRead,
                 InventoryRead,
+                MetricsRead,
                 CvesRead,
                 VulnerabilitiesRead,
                 PatchesRead,

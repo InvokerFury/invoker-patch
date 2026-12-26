@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use invoker_database::repo::integrations as repo;
+use invoker_database::scope;
+use invoker_egress::Reach;
 use invoker_integrations::{IntegrationSettings, http::Client};
 use invoker_secrets::SecretBox;
 use sqlx::PgPool;
@@ -23,13 +25,20 @@ pub fn context(id: Uuid) -> String {
     format!("integration:{id}")
 }
 
-pub async fn run_loop(pool: PgPool, secrets: Arc<SecretBox>, mut stop: watch::Receiver<bool>) {
+pub async fn run_loop(
+    pool: PgPool,
+    secrets: Arc<SecretBox>,
+    private_destinations: bool,
+    mut stop: watch::Receiver<bool>,
+) {
     loop {
         // Work through everything due before sleeping.
         loop {
             match repo::claim_due(&pool, LEASE_SECS).await {
-                Ok(Some(id)) => {
-                    run_one(&pool, &secrets, id).await;
+                Ok(Some((id, tenant))) => {
+                    // It links to the hosts of its customer only.
+                    let reach = scope::reach(tenant, private_destinations);
+                    scope::tenant(tenant, run_one(&pool, &secrets, id, reach)).await;
                 }
                 Ok(None) => break,
                 Err(e) => {
@@ -49,7 +58,7 @@ pub async fn run_loop(pool: PgPool, secrets: Arc<SecretBox>, mut stop: watch::Re
 }
 
 /// Poll one claimed integration and record the outcome.
-pub async fn run_one(pool: &PgPool, secrets: &SecretBox, id: Uuid) {
+pub async fn run_one(pool: &PgPool, secrets: &SecretBox, id: Uuid, reach: Reach) {
     let started = Instant::now();
     let mut interval = 300;
     let result = async {
@@ -66,7 +75,7 @@ pub async fn run_one(pool: &PgPool, secrets: &SecretBox, id: Uuid) {
             None => None,
         };
         let client =
-            Client::new(settings.ca_pem(), HTTP_TIMEOUT).map_err(|e| anyhow::anyhow!(e))?;
+            Client::new(settings.ca_pem(), HTTP_TIMEOUT, reach).map_err(|e| anyhow::anyhow!(e))?;
         let snap =
             invoker_integrations::poll(&client, &settings, secret.as_deref(), &stored.cursor)
                 .await?;

@@ -11,6 +11,7 @@ use axum_extra::extract::CookieJar;
 use invoker_audit::{Actor, ActorType};
 use invoker_auth::token::{self, TokenKind};
 use invoker_database::repo::{api_tokens, sessions, users};
+use invoker_database::scope;
 use invoker_rbac::{Permission, PermissionSet};
 use time::Duration;
 use uuid::Uuid;
@@ -58,6 +59,18 @@ impl Principal {
         self.permissions.require(p)?;
         if self.allowed_hosts.is_some() && p != Permission::CvesRead {
             return Err(ApiError::Denied(WHOLE_FLEET.into()));
+        }
+        Ok(())
+    }
+
+    /// Require `p` for something that all customers of the installation share.
+    /// Only users of the first customer, who run it, may change that.
+    pub fn require_platform(&self, p: Permission) -> Result<(), ApiError> {
+        self.require(p)?;
+        if self.user.tenant_id != scope::DEFAULT_TENANT {
+            return Err(ApiError::Denied(
+                "this setting belongs to the operator of the installation".into(),
+            ));
         }
         Ok(())
     }
@@ -225,11 +238,11 @@ impl FromRequestParts<AppState> for Principal {
             .map(str::trim);
 
         let principal = if let Some(tok) = bearer {
-            authenticate_token(state, tok, ctx).await?
+            scope::platform(authenticate_token(state, tok, ctx)).await?
         } else {
             let jar = CookieJar::from_headers(&parts.headers);
             let cookie = jar.get(SESSION_COOKIE).ok_or(ApiError::Unauthenticated)?;
-            let p = authenticate_session(state, cookie.value(), ctx).await?;
+            let p = scope::platform(authenticate_session(state, cookie.value(), ctx)).await?;
             if !is_safe(&parts.method) {
                 let AuthMethod::Session { csrf_token, .. } = &p.method else {
                     return Err(ApiError::Unauthenticated);
@@ -245,6 +258,9 @@ impl FromRequestParts<AppState> for Principal {
             }
             p
         };
+
+        // From here on the request reaches only the data of its customer.
+        scope::enter(principal.user.tenant_id);
 
         // Inside nested routers `parts.uri` is stripped of its prefix; use the original.
         let path = parts

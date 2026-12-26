@@ -84,9 +84,10 @@ Lakukan sekali, dengan urutan ini.
 |---|---|
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
+| AIOps | Infrastructure |
 | Security | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Compliance, CIS Benchmarks, Reports |
-| System | Notifications, Enroll Hosts, Agent Updates, Integrations, Users, Roles, Audit Log, My Account, Settings |
+| System | Notifications, Enroll Hosts, Agent Updates, Integrations, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
 
 - Anda hanya melihat halaman dan tombol yang diizinkan oleh role Anda.
 - **Ctrl K** mencari host, paket, CVE dan patch job.
@@ -118,6 +119,7 @@ Klik nama host untuk membukanya.
 |---|---|
 | Overview | Sistem, akhir masa dukungan, kondisi agent, service yang perlu di-restart |
 | Updates | Update yang tersedia; *Security only* hanya menampilkan update keamanan |
+| Metrics | Pemakaian CPU, memori, disk dan jaringan saat ini dan dari waktu ke waktu |
 | Vulnerabilities | Temuan terbuka di host ini, serta kepentingan, environment dan grupnya |
 | Packages, Package history | Paket yang terpasang, serta apa yang berubah dan kapan |
 | Repositories | Asal paketnya |
@@ -128,6 +130,16 @@ Klik nama host untuk membukanya.
 | Monitoring & security | Data dari Zabbix dan Wazuh, kalau terhubung |
 
 **Refresh** memuat ulang halaman. **Plan patch job** membuat job untuk host ini.
+
+### Pemakaian resource
+
+![Pemakaian resource semua host](../images/guide/infrastructure.png)
+
+**Infrastructure** di menu *AIOps* menampilkan pemakaian CPU, memori dan disk semua host, yang bermasalah lebih dulu. Host berstatus *Critical* mulai 90 % dan *Warning* mulai 80 %; untuk CPU dipakai rata-rata 15 menit. Klik host untuk melihat grafiknya, dari satu jam sampai 90 hari, serta filesystem, disk dan antarmuka jaringannya.
+
+**Filesystems that will be full** menampilkan filesystem yang diperkirakan penuh dalam 90 hari, beserta rentang tanggal kemungkinannya. Host perlu riwayat 8 hari penuh lebih dulu. Alert muncul saat CPU atau memori bertahan di 90 % selama 15 menit, saat filesystem mencapai 90 %, dan saat filesystem diperkirakan penuh dalam 7 hari. Administrator dapat mengubah batas ini; lihat [host metrics](../operations/host-metrics.md).
+
+*Not reporting* berarti host memakai agent yang lebih lama dari 0.7. *No recent data* berarti host mati atau agent-nya tidak bisa terhubung. Status ini belum mengirim alert. Selengkapnya: [Host metrics](../operations/host-metrics.md).
 
 ### Kepentingan, environment dan grup
 
@@ -427,6 +439,7 @@ Single sign-on dengan OpenID Connect dan kewajiban login dua faktor diatur di se
 - **Theme**: gelap atau terang, untuk browser Anda.
 - **Outbound proxy**: untuk server tanpa akses internet langsung. Isi alamatnya, daftarkan nama internal di *Reached without the proxy*, simpan, lalu klik **Test the saved setting**. Host punya pengaturan sendiri: [Outbound proxy](../operations/proxy.md).
 - **Branding**: nama dan logo organisasi Anda di menu, halaman login dan laporan PDF.
+- **Customers**: layani beberapa pelanggan dari satu instalasi, masing-masing dengan user dan host sendiri. Hanya user dari pelanggan pertama yang melihatnya. Lihat [Customers](../operations/tenants.md).
 - **Integrations**: hubungkan Zabbix atau Wazuh untuk melihat datanya di samping setiap host. Keduanya hanya dibaca. [Integrations](../operations/integrations.md) juga menjelaskan Grafana dan OpenBao.
 
 ## 19. Update agent

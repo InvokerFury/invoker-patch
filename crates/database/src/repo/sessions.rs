@@ -66,6 +66,7 @@ pub async fn touch_valid(
              idle_expires_at = LEAST($2, s.absolute_expires_at) \
          FROM users u \
          WHERE s.token_hash = $1 AND u.id = s.user_id AND u.is_active \
+           AND EXISTS (SELECT 1 FROM tenants x WHERE x.id = u.tenant_id AND x.is_active) \
            AND s.revoked_at IS NULL AND s.idle_expires_at > now() \
            AND s.absolute_expires_at > now() \
          RETURNING s.id, s.user_id, s.csrf_token, s.auth_method, s.idle_expires_at, s.absolute_expires_at",

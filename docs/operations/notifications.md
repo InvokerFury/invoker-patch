@@ -217,6 +217,10 @@ send_timeout_secs = 30
 | `host.services_outdated` | Running services still use files that an update replaced; one alert per host | medium | Problem |
 | `host.service_failed` | A systemd service is in the `failed` state; one alert per service | high | Problem |
 | `host.container_unhealthy` | A Docker container fails its health check or keeps restarting; one alert per container | high | Problem |
+| `host.cpu_high` | The mean processor use of 15 minutes reaches `cpu_alert_percent` | medium | Problem |
+| `host.memory_high` | The mean memory use of 15 minutes reaches `memory_alert_percent` | high | Problem |
+| `host.disk_full` | A filesystem reaches `disk_alert_percent`; one alert per filesystem | high | Problem |
+| `host.disk_filling` | A filesystem is expected to be full within `disk_full_alert_days`; one alert per filesystem. See [host metrics](host-metrics.md#alerts) | medium | Problem |
 | `vulnerability.new` | New findings on a host (since the last scan) | highest among them | Fact |
 | `vulnerability.fix_available` | A fix became available for open findings | highest among them | Fact |
 | `vulnerability.remediated` | Findings confirmed fixed by a new assessment | highest among them | Fact |

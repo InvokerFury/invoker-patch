@@ -2,7 +2,8 @@
 //!
 //! Enrolls N simulated agents with one enrollment token, then drives the real
 //! mTLS agent channel the way `invoker-agent` does: a heartbeat every
-//! `--heartbeat-secs` and a gzip inventory report every `--inventory-secs`,
+//! `--heartbeat-secs`, a sample of made-up resource metrics every
+//! `--metrics-secs`, and a gzip inventory report every `--inventory-secs`,
 //! with a small share of packages changing between reports. It records
 //! latency and errors per operation and prints a summary (and JSON with
 //! `--out`).
@@ -16,6 +17,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use clap::Parser;
+use invoker_agent_protocol::telemetry::{
+    CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MemoryUsage, MetricSample, MetricsReport,
+    TcpUsage,
+};
 use invoker_agent_protocol::{
     AgentHealth, CpuInfo, EnrollRequest, EnrollResponse, Heartbeat, HostFacts, InventoryReport,
     OsInfo, PROTOCOL_VERSION, PackageManager, Repository, headers, paths,
@@ -49,6 +54,10 @@ struct Args {
     /// Inventory interval per agent (the agent default is 3600).
     #[arg(long, default_value_t = 3600)]
     inventory_secs: u64,
+    /// Interval between metric samples per agent (the agent default is 60).
+    /// They are sent after a heartbeat; 0 turns them off.
+    #[arg(long, default_value_t = 60)]
+    metrics_secs: u64,
     /// Installed packages per simulated host.
     #[arg(long, default_value_t = 800)]
     packages: usize,
@@ -89,6 +98,7 @@ struct Stats {
     enroll: Samples,
     heartbeat: Samples,
     inventory: Samples,
+    metrics: Samples,
     /// Inventory reports the server deferred with 429 (backpressure); the
     /// generator retries them like the agent does.
     inventory_deferred: u64,
@@ -113,6 +123,7 @@ struct Summary {
     duration_secs: u64,
     heartbeat_secs: u64,
     inventory_secs: u64,
+    metrics_secs: u64,
     packages: usize,
     heartbeats_per_sec: f64,
     inventories_per_sec: f64,
@@ -125,6 +136,7 @@ struct Summary {
     enroll: OpSummary,
     heartbeat: OpSummary,
     inventory: OpSummary,
+    metrics: OpSummary,
 }
 
 fn summarize(s: &mut Samples) -> OpSummary {
@@ -275,6 +287,7 @@ async fn main() -> anyhow::Result<()> {
             // First report right away, like an agent after enrollment.
             let mut next_inv = Instant::now();
             let mut next_hb = Instant::now();
+            let mut next_metrics = Instant::now();
             while Instant::now() < deadline {
                 let now = Instant::now();
                 if now >= next_inv {
@@ -305,6 +318,12 @@ async fn main() -> anyhow::Result<()> {
                     let started = Instant::now();
                     let r = send_heartbeat(&a).await;
                     record(&stats, |s| &mut s.heartbeat, started, r).await;
+                    if args.metrics_secs > 0 && now >= next_metrics {
+                        next_metrics = started + Duration::from_secs(args.metrics_secs);
+                        let started = Instant::now();
+                        let r = send_metrics(&a, args.metrics_secs).await;
+                        record(&stats, |s| &mut s.metrics, started, r).await;
+                    }
                     next_hb = Instant::now() + Duration::from_secs(args.heartbeat_secs);
                 }
                 let wake = next_hb.min(next_inv).min(deadline);
@@ -323,6 +342,7 @@ async fn main() -> anyhow::Result<()> {
         duration_secs: args.duration_secs,
         heartbeat_secs: args.heartbeat_secs,
         inventory_secs: args.inventory_secs,
+        metrics_secs: args.metrics_secs,
         packages: args.packages,
         heartbeats_per_sec: round1(st.heartbeat.ok_ms.len() as f64 / elapsed),
         inventories_per_sec: round1(st.inventory.ok_ms.len() as f64 / elapsed),
@@ -342,13 +362,14 @@ async fn main() -> anyhow::Result<()> {
         enroll: summarize(&mut st.enroll),
         heartbeat: summarize(&mut st.heartbeat),
         inventory: summarize(&mut st.inventory),
+        metrics: summarize(&mut st.metrics),
     };
     let json = serde_json::to_string_pretty(&summary)?;
     println!("{json}");
     if let Some(p) = &args.out {
         std::fs::write(p, &json).with_context(|| format!("writing {}", p.display()))?;
     }
-    if summary.heartbeat.errors + summary.inventory.errors > 0 {
+    if summary.heartbeat.errors + summary.inventory.errors + summary.metrics.errors > 0 {
         eprintln!("warning: some requests failed; see last_error");
     }
     Ok(())
@@ -503,6 +524,79 @@ async fn send_heartbeat(a: &Agent) -> anyhow::Result<()> {
         running_job: None,
     };
     post(a, paths::HEARTBEAT, serde_json::to_vec(&hb)?, false).await
+}
+
+/// A sample shaped like that of a small server. The load differs from host
+/// to host and moves over the hour.
+async fn send_metrics(a: &Agent, period_secs: u64) -> anyhow::Result<()> {
+    let at = time::OffsetDateTime::now_utc().unix_timestamp();
+    let wave = ((at as f32 / 600.0) + a.index as f32).sin() * 8.0;
+    let used = (10.0 + (a.index * 37 % 90) as f32 + wave).clamp(0.0, 100.0);
+    const GIB: u64 = 1 << 30;
+    let filesystem = |mount: &str, total: u64, percent: u64| FilesystemUsage {
+        mount_point: mount.into(),
+        filesystem: "xfs".into(),
+        total_bytes: total,
+        used_bytes: total / 100 * percent,
+        available_bytes: total - total / 100 * percent,
+        inodes_total: 1 << 20,
+        inodes_used: 1 << 16,
+    };
+    let sample = MetricSample {
+        at,
+        period_secs: period_secs as u32,
+        cpu: CpuUsage {
+            used,
+            user: used * 0.7,
+            system: used * 0.3,
+            iowait: 0.0,
+            steal: 0.0,
+            cores: vec![used; 4],
+        },
+        load_average: [used / 25.0; 3],
+        memory: MemoryUsage {
+            total_bytes: 4 * GIB,
+            available_bytes: 4 * GIB / 100 * (100 - (a.index as u64 * 13) % 70),
+            oom_kills: Some(0),
+            ..Default::default()
+        },
+        pressure: None,
+        disks: vec![DiskRate {
+            name: "vda".into(),
+            read_bytes: 200_000,
+            written_bytes: (used * 30_000.0) as u64,
+            reads: 5.0,
+            writes: 20.0,
+            busy: used / 4.0,
+            latency_ms: Some(1.2),
+            queue: 0.1,
+        }],
+        filesystems: vec![
+            filesystem("/", 40 * GIB, 30 + (a.index as u64 * 7) % 65),
+            filesystem("/boot", GIB, 35),
+        ],
+        interfaces: vec![InterfaceRate {
+            name: "eth0".into(),
+            up: true,
+            physical: true,
+            rx_bytes: (used * 5_000.0) as u64,
+            tx_bytes: (used * 9_000.0) as u64,
+            rx_packets: 100.0,
+            tx_packets: 90.0,
+            errors: 0.0,
+            drops: 0.0,
+        }],
+        tcp: Some(TcpUsage {
+            established: 40,
+            retransmitted: Some(0.1),
+        }),
+    };
+    let json = serde_json::to_vec(&MetricsReport {
+        samples: vec![sample],
+    })?;
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&json)?;
+    post(a, paths::METRICS, enc.finish()?, true).await
 }
 
 async fn send_inventory(a: &mut Agent, args: &Args) -> anyhow::Result<()> {

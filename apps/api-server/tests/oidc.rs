@@ -267,7 +267,7 @@ async fn setup(pool: &PgPool, change: impl FnOnce(&mut AppConfig)) -> (Arc<Idp>,
         .expect("admin");
     let provider = Provider::new(&cfg.oidc, cfg.oidc_redirect_url()).expect("provider");
     let key = SecretBox::generate_key().expect("key");
-    let state = AppState::new(pool.clone(), cfg, None)
+    let state = AppState::new(invoker_database::scope::closed_copy(pool), cfg, None)
         .with_secrets(SecretBox::new(Some(&key), &[]).expect("box"))
         .with_oidc(provider);
     let browser = Browser {

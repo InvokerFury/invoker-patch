@@ -10,6 +10,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, PgPool};
 
 pub mod repo;
+pub mod scope;
 
 pub use sqlx::{PgPool as Pool, Postgres, Transaction};
 
@@ -24,6 +25,11 @@ pub enum DbError {
     Conflict(String),
     #[error("constraint violated: {0}")]
     Constraint(String),
+    #[error(
+        "this installation has several customers, but the database role invoker_tenant is missing \
+         or not granted to the database user"
+    )]
+    TenantRole,
     #[error(transparent)]
     Sqlx(#[from] sqlx::Error),
     #[error(transparent)]
@@ -50,14 +56,25 @@ impl DbError {
 
 pub type DbResult<T> = Result<T, DbError>;
 
-/// Create the connection pool. The URL is never logged.
+/// Create the connection pool of the worker and the tools, which work for the
+/// whole platform. The URL is never logged.
 pub async fn connect(cfg: &DatabaseConfig) -> DbResult<PgPool> {
+    connect_with(cfg, scope::open(PgPoolOptions::new())).await
+}
+
+/// Create the connection pool of the API. It sees a customer's data only
+/// inside the scope of a request, see [`scope`].
+pub async fn connect_scoped(cfg: &DatabaseConfig) -> DbResult<PgPool> {
+    connect_with(cfg, scope::closed(PgPoolOptions::new())).await
+}
+
+async fn connect_with(cfg: &DatabaseConfig, options: PgPoolOptions) -> DbResult<PgPool> {
     let opts: PgConnectOptions = cfg
         .url
         .parse::<PgConnectOptions>()?
         .application_name("invoker-patch")
         .log_slow_statements(tracing::log::LevelFilter::Warn, Duration::from_millis(500));
-    let pool = PgPoolOptions::new()
+    let pool = options
         .max_connections(cfg.max_connections)
         .min_connections(cfg.min_connections)
         .acquire_timeout(Duration::from_secs(cfg.acquire_timeout_secs))
@@ -69,6 +86,27 @@ pub async fn connect(cfg: &DatabaseConfig) -> DbResult<PgPool> {
 
 pub async fn migrate(pool: &PgPool) -> DbResult<()> {
     MIGRATOR.run(pool).await?;
+    let mut conn = pool.acquire().await?;
+    Ok(scope::prepare(&mut conn).await?)
+}
+
+/// Refuse to run with several customers when the database cannot keep them
+/// apart.
+pub async fn check_tenants(pool: &PgPool) -> DbResult<()> {
+    let mut conn = pool.acquire().await?;
+    if scope::is_enforced(&mut conn).await? {
+        return Ok(());
+    }
+    let tenants: i64 = sqlx::query_scalar("SELECT count(*) FROM tenants")
+        .fetch_one(&mut *conn)
+        .await?;
+    if tenants > 1 {
+        return Err(DbError::TenantRole);
+    }
+    tracing::warn!(
+        "the database role invoker_tenant is missing or not granted: customers cannot be kept \
+         apart by the database, so this installation can only have one"
+    );
     Ok(())
 }
 

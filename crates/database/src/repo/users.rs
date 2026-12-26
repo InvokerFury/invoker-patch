@@ -12,10 +12,16 @@ use crate::{DbError, DbResult, Page, PageRequest, like_pattern};
 #[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub struct User {
     pub id: Uuid,
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub tenant_id: Uuid,
     pub username: String,
     pub email: Option<String>,
     pub display_name: Option<String>,
     pub is_active: bool,
+    /// The customer is not paused.
+    #[serde(skip)]
+    pub tenant_active: bool,
     pub must_change_password: bool,
     pub two_factor_enabled: bool,
     /// Limited to the hosts of `host_group_ids` (none: no host).
@@ -31,12 +37,19 @@ pub struct User {
     pub updated_at: OffsetDateTime,
 }
 
-const USER_COLS: &str = "id, username, email, display_name, is_active, must_change_password, \
+const USER_COLS: &str = "id, tenant_id, username, email, display_name, is_active, must_change_password, \
+                         EXISTS (SELECT 1 FROM tenants t WHERE t.id = users.tenant_id AND t.is_active) AS tenant_active, \
                          has_password, restricted_to_groups, \
                          ARRAY(SELECT h.group_id FROM user_host_groups h WHERE h.user_id = users.id \
                                ORDER BY h.group_id) AS host_group_ids, last_login_at, created_at, updated_at, \
                          EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = users.id \
                                  AND t.confirmed_at IS NOT NULL) AS two_factor_enabled";
+
+impl User {
+    pub fn may_sign_in(&self) -> bool {
+        self.is_active && self.tenant_active
+    }
+}
 
 #[derive(Debug)]
 pub struct NewUser<'a> {
@@ -260,6 +273,7 @@ pub async fn role_names(db: impl PgExecutor<'_>, user_id: Uuid) -> DbResult<Vec<
 pub const RESTRICTED_PERMISSIONS: &[&str] = &[
     "hosts.read",
     "inventory.read",
+    "metrics.read",
     "cves.read",
     "vulnerabilities.read",
     "vulnerabilities.triage",

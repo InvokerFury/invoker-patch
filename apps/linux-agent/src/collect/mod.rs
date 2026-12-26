@@ -8,6 +8,7 @@
 
 pub mod deb;
 pub mod docker;
+pub mod metrics;
 pub mod os;
 pub mod repos;
 pub mod rpm;

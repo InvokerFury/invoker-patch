@@ -1,10 +1,11 @@
 use axum::Router;
-use axum::routing::{get, post, put};
+use axum::routing::{get, patch, post, put};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::state::AppState;
 
 pub mod agent_releases;
+pub mod aiops;
 pub mod alerts;
 pub mod audit;
 pub mod audit_forwarding;
@@ -30,23 +31,35 @@ pub mod reports;
 pub mod restarts;
 pub mod roles;
 pub mod sessions;
+pub mod tenants;
 pub mod tokens;
 pub mod two_factor;
 pub mod users;
 pub mod vulns;
 
+/// Marks a route that works without a signed-in user. Every other route has to
+/// ask for a `Principal` before it can see a customer's data.
+macro_rules! before_login {
+    () => {
+        axum::middleware::from_fn(crate::middleware::platform_scope)
+    };
+}
+
 pub fn api_v1() -> Router<AppState> {
     Router::new()
-        .route("/auth/login", post(auth::login))
+        .route("/auth/login", post(auth::login).layer(before_login!()))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
         .route("/auth/password", post(auth::change_password))
         .route("/auth/tokens", get(tokens::list).post(tokens::create))
         .route("/auth/tokens/{id}", axum::routing::delete(tokens::revoke))
-        .route("/auth/methods", get(oidc::methods))
+        .route("/auth/methods", get(oidc::methods).layer(before_login!()))
         .route("/auth/oidc", get(oidc::status))
-        .route("/auth/oidc/login", get(oidc::login))
-        .route("/auth/oidc/callback", get(oidc::callback))
+        .route("/auth/oidc/login", get(oidc::login).layer(before_login!()))
+        .route(
+            "/auth/oidc/callback",
+            get(oidc::callback).layer(before_login!()),
+        )
         .route("/auth/oidc/link", post(oidc::link))
         .route("/auth/oidc/unlink", post(oidc::unlink))
         .route("/auth/two-factor", get(two_factor::status))
@@ -74,7 +87,10 @@ pub fn api_v1() -> Router<AppState> {
             "/users/{id}/sessions",
             axum::routing::delete(sessions::revoke_user),
         )
-        .route("/branding", get(branding::get).put(branding::set))
+        .route(
+            "/branding",
+            get(branding::get).layer(before_login!()).put(branding::set),
+        )
         .route(
             "/audit-forwarding",
             get(audit_forwarding::get).put(audit_forwarding::set),
@@ -82,6 +98,8 @@ pub fn api_v1() -> Router<AppState> {
         .route("/audit-forwarding/test", post(audit_forwarding::test))
         .route("/proxy", get(proxy::get).put(proxy::set))
         .route("/proxy/test", post(proxy::test))
+        .route("/tenants", get(tenants::list).post(tenants::create))
+        .route("/tenants/{id}", patch(tenants::update))
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}", get(users::get).patch(users::update))
         .route("/users/{id}/roles", put(users::set_roles))
@@ -184,6 +202,12 @@ pub fn api_v1() -> Router<AppState> {
         .route("/hosts/{id}/repositories", get(hosts::repositories))
         .route("/hosts/{id}/services", get(hosts::services))
         .route("/hosts/{id}/docker", get(hosts::docker))
+        .route("/hosts/{id}/metrics", get(aiops::host))
+        .route("/hosts/{id}/forecasts", get(aiops::host_forecasts))
+        .route("/aiops/forecasts", get(aiops::forecasts))
+        .route("/aiops/overview", get(aiops::overview))
+        .route("/aiops/hosts", get(aiops::hosts))
+        .route("/aiops/metrics", get(aiops::trend))
         .route("/hosts/{id}/revoke", post(hosts::revoke))
         .route(
             "/enrollment-tokens",
@@ -304,7 +328,10 @@ pub fn api_v1() -> Router<AppState> {
             "/notification-deliveries/{id}/retry",
             post(notifications::retry_delivery),
         )
-        .route("/agents/enroll", post(crate::agent_channel::enroll))
+        .route(
+            "/agents/enroll",
+            post(crate::agent_channel::enroll).layer(before_login!()),
+        )
         .route("/openapi.json", get(crate::openapi::serve))
         // Unknown API paths must return JSON 404, never the SPA index.
         .fallback(health::not_found)

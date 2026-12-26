@@ -3,9 +3,14 @@
 use std::time::Duration;
 
 use invoker_config::RetentionConfig;
-use invoker_database::repo::{alerts, compliance, cves, fleet, integrations, inventory, vulns};
+use invoker_database::repo::{
+    alerts, compliance, cves, fleet, forecast, integrations, inventory, metrics as host_metrics,
+    vulns,
+};
 use sqlx::PgPool;
 use tokio::sync::watch;
+
+use crate::forecast::HISTORY_DAYS;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Purged {
@@ -22,6 +27,12 @@ pub struct Purged {
     pub package_trend: u64,
     /// Resolved integration problems and old Wazuh alerts.
     pub integration_events: u64,
+    /// Days of metric samples, each dropped as one table.
+    pub metric_days: u64,
+    /// Hourly metric figures.
+    pub metrics_hourly: u64,
+    /// Daily figures of filesystems (same period as the hourly metrics).
+    pub filesystem_days: u64,
 }
 
 /// One retention pass. A period of 0 days keeps that data forever.
@@ -53,6 +64,16 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
             integrations::purge_events_older_than(pool, i64::from(cfg.integration_events_days))
                 .await?;
     }
+    if cfg.metrics_days > 0 {
+        p.metric_days = host_metrics::drop_older_than(pool, cfg.metrics_days).await?;
+    }
+    if cfg.metrics_hourly_days > 0 {
+        p.metrics_hourly =
+            host_metrics::purge_hourly_older_than(pool, i64::from(cfg.metrics_hourly_days)).await?;
+        // The forecast needs its days, however short the rest is kept.
+        let days = i64::from(cfg.metrics_hourly_days).max(i64::from(HISTORY_DAYS) + 1);
+        p.filesystem_days = forecast::purge_older_than(pool, days).await?;
+    }
     for (table, n) in [
         ("audit_logs", p.audit),
         ("package_inventory_history", p.inventory_history),
@@ -62,6 +83,8 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
         ("host_compliance_daily", p.compliance),
         ("fleet_package_history", p.package_trend),
         ("integration_events", p.integration_events),
+        ("host_metrics_hourly", p.metrics_hourly),
+        ("host_filesystem_daily", p.filesystem_days),
     ] {
         metrics::counter!("invoker_retention_deleted_rows_total", "table" => table).increment(n);
     }
@@ -80,6 +103,9 @@ pub async fn run_loop(pool: PgPool, cfg: RetentionConfig, mut stop: watch::Recei
                 compliance = p.compliance,
                 package_trend = p.package_trend,
                 integration_events = p.integration_events,
+                metric_days = p.metric_days,
+                metrics_hourly = p.metrics_hourly,
+                filesystem_days = p.filesystem_days,
                 "retention pass complete"
             ),
             Err(e) => tracing::error!(error = %format!("{e:#}"), "retention pass failed"),

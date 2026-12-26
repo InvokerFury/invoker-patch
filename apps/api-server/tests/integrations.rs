@@ -71,7 +71,12 @@ async fn apply(
 #[sqlx::test(migrations = "../../migrations")]
 async fn configure_correlate_and_link(pool: PgPool) {
     let h = Harness::new(&pool).await;
-    let state = AppState::new(pool.clone(), (*h.state.cfg).clone(), None).with_secrets(
+    let state = AppState::new(
+        invoker_database::scope::closed_copy(&pool),
+        (*h.state.cfg).clone(),
+        None,
+    )
+    .with_secrets(
         SecretBox::new(Some(&SecretBox::generate_key().expect("key")), &[]).expect("box"),
     );
     let app = invoker_api::router(state);
@@ -327,7 +332,12 @@ async fn auditor_reads_but_cannot_configure(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn wazuh_alerts_are_point_in_time(pool: PgPool) {
     let h = Harness::new(&pool).await;
-    let state = AppState::new(pool.clone(), (*h.state.cfg).clone(), None).with_secrets(
+    let state = AppState::new(
+        invoker_database::scope::closed_copy(&pool),
+        (*h.state.cfg).clone(),
+        None,
+    )
+    .with_secrets(
         SecretBox::new(Some(&SecretBox::generate_key().expect("key")), &[]).expect("box"),
     );
     let app = invoker_api::router(state);

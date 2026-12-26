@@ -15,6 +15,8 @@ pub const REASONS: &[&str] = &["accepted_risk", "mitigated", "not_affected"];
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
 pub struct Exception {
     pub id: Uuid,
+    #[serde(skip)]
+    pub tenant_id: Uuid,
     pub cve_id: String,
     /// Null: every affected package.
     pub package: Option<String>,
@@ -80,13 +82,14 @@ pub struct ExceptionFilter {
 /// Which findings `v` an exception `e` covers, whatever its status.
 const COVERS: &str = "v.cve_id = e.cve_id AND v.resolved_at IS NULL \
     AND (e.package IS NULL OR e.package = v.package) \
-    AND (e.scope = 'all' OR v.agent_id = e.agent_id \
+    AND ((e.scope = 'all' AND EXISTS (SELECT 1 FROM agents t WHERE t.id = v.agent_id AND t.tenant_id = e.tenant_id)) \
+      OR v.agent_id = e.agent_id \
       OR (EXISTS (SELECT 1 FROM host_group_members m WHERE m.group_id = e.group_id AND m.agent_id = v.agent_id) \
         AND (e.status = 'requested' OR v.agent_id = ANY(e.host_ids))))";
 
 fn select(filter: &str) -> String {
     format!(
-        "SELECT e.id, e.cve_id, e.package, e.scope, e.agent_id, e.group_id, e.scope_name, e.kind, e.reason, \
+        "SELECT e.id, e.tenant_id, e.cve_id, e.package, e.scope, e.agent_id, e.group_id, e.scope_name, e.kind, e.reason, \
            e.status, e.expires_at, e.requested_by, e.requester_name, e.requested_at, e.decider_name, \
            e.decided_at, e.decision_comment, e.ended_at, e.end_reason, c.severity, c.kev, \
            CASE WHEN e.status IN ('requested', 'approved') THEN \

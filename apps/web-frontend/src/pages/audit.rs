@@ -100,7 +100,7 @@ pub fn AuditPage() -> impl IntoView {
     let forwarding = RwSignal::new(false);
     view! {
         <PageHeader title="Audit log" subtitle="Who did what, from where, and whether it was allowed. Records cannot be changed.">
-            {(session.can("settings.write") && session.can("audit.read")).then(|| view! {
+            {(session.can_shared("settings.write") && session.can("audit.read")).then(|| view! {
                 <button type="button" on:click=move |_| forwarding.set(true)><Icon name="send" class="icon sm"/>"Send to a SIEM"</button>
             })}
         </PageHeader>

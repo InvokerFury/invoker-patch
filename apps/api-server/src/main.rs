@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use invoker_config::AppConfig;
+use invoker_database::scope;
 
 #[derive(Parser)]
 #[command(name = "invoker-api", version, about = "Invoker Patch API server")]
@@ -30,6 +31,10 @@ enum Command {
         username: String,
         #[arg(long)]
         email: Option<String>,
+        /// Name of the customer the administrator is for; the operator of the
+        /// installation when omitted.
+        #[arg(long)]
+        customer: Option<String>,
     },
     /// Turn two-factor login off for a user who lost the authenticator app
     /// and the recovery codes. Signs the user out everywhere.
@@ -110,18 +115,28 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!("migrations applied");
             Ok(())
         }
-        Command::CreateAdmin { username, email } => {
+        Command::CreateAdmin {
+            username,
+            email,
+            customer,
+        } => {
             let password = read_password()?;
             let pool = invoker_database::connect(&cfg.database).await?;
             invoker_database::migrate(&pool).await?;
-            let id = invoker_api::bootstrap::create_admin(
-                &pool,
-                &cfg,
-                &username,
-                email.as_deref(),
-                &password,
-            )
-            .await?;
+            invoker_database::check_tenants(&pool).await?;
+            let email = email.as_deref();
+            let id = match customer {
+                Some(c) => {
+                    invoker_api::bootstrap::create_admin_of(
+                        &pool, &cfg, &c, &username, email, &password,
+                    )
+                    .await?
+                }
+                None => {
+                    invoker_api::bootstrap::create_admin(&pool, &cfg, &username, email, &password)
+                        .await?
+                }
+            };
             println!("created administrator {username} ({id})");
             Ok(())
         }
@@ -207,14 +222,20 @@ fn read_password() -> anyhow::Result<String> {
 
 async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
     let metrics = invoker_observability::init_metrics()?;
-    let pool = invoker_database::connect(&cfg.database)
+    let pool = invoker_database::connect_scoped(&cfg.database)
         .await
         .context("connecting to database")?;
-    if cfg.database.run_migrations {
-        invoker_database::migrate(&pool)
+    scope::platform(async {
+        if cfg.database.run_migrations {
+            invoker_database::migrate(&pool)
+                .await
+                .context("running migrations")?;
+        }
+        invoker_database::check_tenants(&pool)
             .await
-            .context("running migrations")?;
-    }
+            .context("checking the separation of customers")
+    })
+    .await?;
     let bind = cfg.server.bind;
     let agent_cfg = cfg.agent.clone();
     let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)

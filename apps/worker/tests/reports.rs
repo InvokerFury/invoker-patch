@@ -371,3 +371,35 @@ async fn a_claim_belongs_to_one_worker(pool: PgPool) {
     let got = repo::get(&pool, id).await.expect("schedule");
     assert_eq!(got.last_status.as_deref(), Some("failed"));
 }
+
+/// A report of one customer has only its hosts, and so has its audit record.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_report_stays_with_its_customer(pool: PgPool) {
+    let mut s = setup(&invoker_database::scope::open_copy(&pool)).await;
+    // The mail server of this test is on this machine.
+    s.mailer = s.mailer.private_destinations(true);
+    let id = add(&pool, &s, &definition("Other list", s.channel)).await;
+    make_due(&pool, id).await;
+    sqlx::raw_sql(
+        "INSERT INTO tenants (id, name) VALUES ('00000000-0000-0000-0000-0000000000b0', 'Other'); \
+         INSERT INTO agents (machine_id, hostname, agent_version) \
+           VALUES (md5('first01'), 'first01', '0.1.0'), (md5('other01'), 'other01', '0.1.0'); \
+         UPDATE agents SET tenant_id = '00000000-0000-0000-0000-0000000000b0' WHERE hostname = 'other01'; \
+         UPDATE users SET tenant_id = '00000000-0000-0000-0000-0000000000b0'; \
+         UPDATE notification_channels SET tenant_id = '00000000-0000-0000-0000-0000000000b0'; \
+         UPDATE report_schedules SET tenant_id = '00000000-0000-0000-0000-0000000000b0'",
+    )
+    .execute(&pool)
+    .await
+    .expect("customer");
+    assert_eq!(s.mailer.tick().await.expect("tick"), 1);
+    let inbox = s.inbox.lock().expect("lock").clone();
+    assert!(inbox[0].1.contains("other01"), "{}", inbox[0].1);
+    assert!(!inbox[0].1.contains("first01"), "{}", inbox[0].1);
+    let audited: Vec<String> =
+        sqlx::query_scalar("SELECT t.name FROM audit_logs l JOIN tenants t ON t.id = l.tenant_id WHERE action = 'report.send'")
+            .fetch_all(&pool)
+            .await
+            .expect("audit");
+    assert_eq!(audited, ["Other"]);
+}

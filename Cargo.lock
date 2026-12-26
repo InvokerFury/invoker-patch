@@ -2154,6 +2154,7 @@ dependencies = [
  "invoker-config",
  "invoker-cve-intelligence",
  "invoker-database",
+ "invoker-egress",
  "invoker-integrations",
  "invoker-notification",
  "invoker-observability",

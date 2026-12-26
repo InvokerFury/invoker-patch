@@ -114,6 +114,16 @@ const NAV: &[(&str, &[NavItem])] = &[
         ],
     ),
     (
+        "AIOPS",
+        &[item(
+            "/aiops",
+            "activity",
+            "Infrastructure",
+            "metrics.read",
+            &[],
+        )],
+    ),
+    (
         "SECURITY",
         &[
             item(
@@ -194,6 +204,7 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "settings.read",
                 &[],
             ),
+            item("/customers", "layers", "Customers", "tenants.write", &[]),
             item("/users", "users", "Users", "users.read", &[]),
             item("/roles", "key", "Roles", "roles.read", &[]),
             item("/audit", "log", "Audit Log", "audit.read", &[]),
@@ -356,7 +367,7 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
             let visible = move || {
                 items
                     .iter()
-                    .filter(|i| i.needs.is_empty() || session.can(i.needs))
+                    .filter(|i| session.shows(i.needs))
                     .collect::<Vec<_>>()
             };
             view! {
@@ -450,7 +461,11 @@ fn Breadcrumbs() -> impl IntoView {
         for (group, items) in NAV {
             if let Some(i) = items.iter().find(|i| is_active(i, &p)) {
                 if i.href != "/" {
-                    out.push((super::ui::capital(&group.to_lowercase()), None));
+                    let name = match *group {
+                        "AIOPS" => "AIOps".to_owned(),
+                        g => super::ui::capital(&g.to_lowercase()),
+                    };
+                    out.push((name, None));
                 }
                 out.push((i.label.to_owned(), Some(i.href.to_owned())));
                 if let Some(t) = child_title(&p) {

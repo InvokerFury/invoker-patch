@@ -116,7 +116,8 @@ impl Harness {
             .await
             .expect("admin");
         let ca = invoker_pki::AgentCa::load_or_create(pki.path()).expect("ca");
-        let state = AppState::new(pool.clone(), cfg, None).with_agents(AgentRuntime::new(ca));
+        let state = AppState::new(invoker_database::scope::closed_copy(pool), cfg, None)
+            .with_agents(AgentRuntime::new(ca));
         let app = invoker_api::router(state.clone());
 
         let req = Request::builder()

@@ -36,6 +36,7 @@ figures for metrics.
 | Group | Routes |
 |---|---|
 | Overview | `/` |
+| AIOps | `/aiops` (Infrastructure) |
 | Assets | `/hosts`, `/hosts/{id}?tab=`, `/host-groups`, `/containers`, `/repositories`, `/packages` |
 | Security | `/vulnerabilities`, `/exceptions`, `/intel`, `/cves/{id}` |
 | Operations | `/patching`, `/patching/{id}`, `/patch-schedules`, `/service-restarts`, `/maintenance-windows`, `/compliance`, `/benchmarks`, `/reports` |

@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use invoker_database::repo::integrations as repo;
+use invoker_egress::Reach;
 use invoker_secrets::SecretBox;
 use invoker_worker::integrations::{context, run_one};
 use serde_json::{Value, json};
@@ -86,13 +87,16 @@ async fn poll_store_resolve_and_survive_failures(pool: PgPool) {
     .expect("create");
     tx.commit().await.expect("commit");
 
-    assert_eq!(repo::claim_due(&pool, 900).await.expect("claim"), Some(id));
+    assert_eq!(
+        repo::claim_due(&pool, 900).await.expect("claim"),
+        Some((id, invoker_database::scope::DEFAULT_TENANT))
+    );
     assert_eq!(
         repo::claim_due(&pool, 900).await.expect("claim"),
         None,
         "leased"
     );
-    run_one(&pool, &secrets, id).await;
+    run_one(&pool, &secrets, id, Reach::Anywhere).await;
     let i = repo::get(&pool, id).await.expect("get");
     assert_eq!(i.status, "ok", "{:?}", i.last_error);
     assert_eq!((i.hosts, i.linked_hosts, i.open_events), (2, 1, 1));
@@ -103,13 +107,13 @@ async fn poll_store_resolve_and_survive_failures(pool: PgPool) {
 
     // The problem clears in Zabbix: resolved here on the next poll.
     mode.store(1, Ordering::SeqCst);
-    run_one(&pool, &secrets, id).await;
+    run_one(&pool, &secrets, id, Reach::Anywhere).await;
     let (_, events) = repo::host_context(&pool, agent, 10).await.expect("ctx");
     assert!(events[0].resolved_at.is_some());
 
     // Zabbix fails: status failed, data kept, retry backs off.
     mode.store(2, Ordering::SeqCst);
-    run_one(&pool, &secrets, id).await;
+    run_one(&pool, &secrets, id, Reach::Anywhere).await;
     let i = repo::get(&pool, id).await.expect("get");
     assert_eq!(i.status, "failed");
     assert_eq!(i.consecutive_failures, 1);
@@ -130,7 +134,7 @@ async fn poll_store_resolve_and_survive_failures(pool: PgPool) {
         .await
         .expect("swap");
     mode.store(0, Ordering::SeqCst);
-    run_one(&pool, &secrets, id).await;
+    run_one(&pool, &secrets, id, Reach::Anywhere).await;
     let i = repo::get(&pool, id).await.expect("get");
     assert_eq!(i.status, "failed");
     assert!(

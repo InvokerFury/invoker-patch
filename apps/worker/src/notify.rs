@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use invoker_config::NotificationConfig;
 use invoker_database::repo::alerts::{self, Claimed};
+use invoker_database::scope;
 use invoker_notification::{ChannelSettings, Message, Purpose, Sender, Subject, backoff};
 use invoker_secrets::SecretBox;
 use sqlx::PgPool;
@@ -30,6 +31,7 @@ pub struct Notifier {
     pub cfg: NotificationConfig,
     pub secrets: Arc<SecretBox>,
     pub sender: Sender,
+    private_destinations: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +59,14 @@ impl Notifier {
             cfg,
             secrets,
             sender,
+            private_destinations: false,
         })
+    }
+
+    /// Let customers name addresses of private networks.
+    pub fn private_destinations(mut self, allowed: bool) -> Self {
+        self.private_destinations = allowed;
+        self
     }
 
     /// One pass: route, escalate, then send what is due.
@@ -144,9 +153,12 @@ impl Notifier {
             ),
             None => None,
         };
+        let sender = self
+            .sender
+            .reaching(scope::reach(d.tenant_id, self.private_destinations));
         let msg = message_for(d, &self.cfg.public_url);
         let Some(server) = settings.ticket_server() else {
-            return self.sender.send(&settings, secret.as_deref(), &msg).await;
+            return sender.send(&settings, secret.as_deref(), &msg).await;
         };
         let key = ticket_subject(d);
         let stored = |e| SendError::retry(format!("the ticket could not be looked up: {e}"));
@@ -159,8 +171,7 @@ impl Notifier {
             known: known.as_deref(),
             over: d.over,
         };
-        let ticket = self
-            .sender
+        let ticket = sender
             .send_ticket(&settings, secret.as_deref(), &msg, Some(subject))
             .await?;
         if let Some(t) = ticket {

@@ -54,6 +54,7 @@ pub fn apply(router: Router, state: &AppState) -> Router {
         ))
         .layer(header_layer(header::STRICT_TRANSPORT_SECURITY, "max-age=31536000; includeSubDomains"));
     router
+        .layer(middleware::from_fn(tenant_scope))
         .layer(middleware::from_fn(no_store_api))
         .layer(layers)
 }
@@ -111,6 +112,16 @@ pub async fn record_metrics(req: Request, next: Next) -> Response {
     metrics::histogram!(names::HTTP_REQUEST_DURATION, "method" => method, "route" => route)
         .record(start.elapsed().as_secs_f64());
     resp
+}
+
+/// Until the caller is known, a request reaches no customer's data.
+pub async fn tenant_scope(req: Request, next: Next) -> Response {
+    invoker_database::scope::request(next.run(req)).await
+}
+
+/// For routes that run before the caller is known, or without one.
+pub async fn platform_scope(req: Request, next: Next) -> Response {
+    invoker_database::scope::platform(next.run(req)).await
 }
 
 /// API responses can contain sensitive data; forbid caching.

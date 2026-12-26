@@ -14,6 +14,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use invoker_audit::AuditEvent;
 use invoker_database::repo::{alerts, channels};
+use invoker_database::scope;
 use invoker_database::{Page, PageRequest};
 use invoker_notification::{ChannelSettings, Message, Purpose, Sender};
 use invoker_rbac::Permission;
@@ -310,7 +311,11 @@ pub async fn test_channel(
         let sender = Sender::new(
             &n.telegram_api_url,
             Duration::from_secs(n.send_timeout_secs),
-        )?;
+        )?
+        .reaching(scope::reach(
+            principal.user.tenant_id,
+            state.cfg.customers.private_destinations,
+        ));
         let msg = Message {
             event_id: None,
             purpose: Purpose::Notify,

@@ -7,7 +7,7 @@ use crate::api::ApiError;
 
 // ------------------------------------------------------------------- time
 
-fn now_ms() -> f64 {
+pub fn now_ms() -> f64 {
     js_sys::Date::now()
 }
 

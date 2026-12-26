@@ -5,9 +5,25 @@ use anyhow::{Context, bail};
 use invoker_audit::{Actor, AuditEvent};
 use invoker_auth::PasswordPolicy;
 use invoker_config::AppConfig;
-use invoker_database::repo::{roles, users};
+use invoker_database::repo::{roles, tenants, users};
+use invoker_database::scope;
 use sqlx::PgPool;
 use uuid::Uuid;
+
+/// Another administrator for a customer that has none who can sign in.
+pub async fn create_admin_of(
+    pool: &PgPool,
+    cfg: &AppConfig,
+    customer: &str,
+    username: &str,
+    email: Option<&str>,
+    password: &str,
+) -> anyhow::Result<Uuid> {
+    let id = tenants::find_by_name(pool, customer)
+        .await
+        .with_context(|| format!("no customer named {customer}"))?;
+    scope::tenant(id, create_admin(pool, cfg, username, email, password)).await
+}
 
 pub async fn create_admin(
     pool: &PgPool,

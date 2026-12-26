@@ -4,11 +4,15 @@
 //! each request, so a change applies without a restart. Without a setting,
 //! `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` count, as before.
 
+mod reach;
+
 use std::net::IpAddr;
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use ipnet::IpNet;
 use reqwest::Url;
+
+pub use reach::{PublicDns, Reach, check, is_public, resolve};
 
 /// Most destinations that can be reached directly.
 pub const MAX_DIRECT: usize = 100;
@@ -217,6 +221,19 @@ fn pick(url: &Url) -> Option<Url> {
 /// Host and port of the proxy that a request to `url` goes through.
 pub fn route(url: &Url) -> Option<String> {
     pick(url).as_ref().map(address)
+}
+
+/// Whether `host` is that of the proxy in use.
+fn is_proxy_host(host: &str) -> bool {
+    let chosen = CHOSEN
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let proxy = chosen.as_deref().unwrap_or(&ENVIRONMENT);
+    [&proxy.http, &proxy.https]
+        .into_iter()
+        .flatten()
+        .any(|u| u.host_str().is_some_and(|h| h.eq_ignore_ascii_case(host)))
 }
 
 /// The proxy that the environment names.

@@ -1,8 +1,10 @@
 pub mod account;
 pub mod agent_updates;
+pub mod aiops;
 pub mod audit;
 pub mod benchmarks;
 pub mod compliance;
+pub mod customers;
 pub mod dashboard;
 pub mod docker;
 pub mod enrollment;

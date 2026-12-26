@@ -1,0 +1,462 @@
+//! Alerts on the resources of hosts: processor and memory over their limit
+//! for 15 minutes, a filesystem that is almost full, and one that will be.
+//!
+//! Each is one open problem per host (and filesystem). It ends when the
+//! figure is clearly below the limit again, so a value that moves around the
+//! limit does not alert over and over. Until then its figures are kept up to
+//! date without a new message. A host that is silent, or has not
+//! measured for long enough, gives no news: its open problems stay.
+
+use std::collections::{HashMap, HashSet};
+
+use invoker_config::AppConfig;
+use invoker_database::repo::alerts::{self, Emitted, NewEvent};
+use invoker_database::repo::forecast::{self, Expected, FilesystemUse, HostUse};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use tokio::sync::watch;
+use uuid::Uuid;
+
+use crate::alerting::{ScanStats, TICK};
+
+/// Percent points below the limit at which a problem ends.
+const RELEASE: f64 = 5.0;
+/// A forecast ends its problem when the date is this much further away than
+/// the days that raise one.
+const RELEASE_DAYS: f64 = 1.5;
+/// Open alerts of one kind for a host. The agent chooses the mount points,
+/// so without a limit a hostile one could fill every channel.
+const MAX_PER_HOST: usize = 10;
+/// A filesystem that is missing from the samples ends its problem only after
+/// this time, for the same reason.
+const MISSING_SECS: i64 = 1800;
+
+const CPU: &str = "host.cpu_high";
+const MEMORY: &str = "host.memory_high";
+const FULL: &str = "host.disk_full";
+const FILLING: &str = "host.disk_filling";
+
+/// Limits; `None` turns an alert off and ends its open problems.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub cpu: Option<f64>,
+    pub memory: Option<f64>,
+    pub disk: Option<f64>,
+    /// Alert when a filesystem is expected to be full within these days.
+    pub disk_full_days: Option<f64>,
+    pub stale_secs: i64,
+}
+
+impl Limits {
+    pub fn new(cfg: &AppConfig) -> Self {
+        let n = &cfg.notifications;
+        let measured = cfg.agent.metrics_interval_secs > 0;
+        let on = |v: u32| (measured && v > 0).then_some(f64::from(v));
+        Self {
+            cpu: on(n.cpu_alert_percent),
+            memory: on(n.memory_alert_percent),
+            disk: on(n.disk_alert_percent),
+            disk_full_days: on(n.disk_full_alert_days),
+            stale_secs: cfg.agent.metrics_stale_secs(),
+        }
+    }
+}
+
+/// What the scan found for one possible problem.
+enum Found {
+    /// At the limit.
+    Over(NewEvent),
+    /// Not clearly below it: an open problem goes on, with these figures.
+    Near(NewEvent),
+    /// Nothing can be said: an open problem stays as it is.
+    Unclear,
+}
+
+/// Everything found for one kind of alert.
+#[derive(Default)]
+struct Findings {
+    found: HashMap<String, Found>,
+    /// Keys that were measured. A filesystem that is not among them is no
+    /// longer in the samples.
+    measured: HashSet<String>,
+    /// Hosts without news.
+    unknown: HashSet<Uuid>,
+    /// Hosts that are watched; the problems of others end.
+    watched: HashSet<Uuid>,
+}
+
+/// Compare the open problems of a kind with what was found.
+async fn reconcile(
+    pool: &PgPool,
+    kind: &str,
+    mut f: Findings,
+    stats: &mut ScanStats,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
+        .bind(kind)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !locked {
+        return Ok(());
+    }
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let mut open: HashMap<Uuid, usize> = HashMap::new();
+    for ev in alerts::open_problems(&mut tx, kind).await? {
+        let host = ev.details.0["hostname"].as_str().unwrap_or("host");
+        let mount = ev.details.0["mount_point"].as_str();
+        let agent = ev.agent_id.filter(|id| f.watched.contains(id));
+        let ended = match agent {
+            None => Some((
+                format!("{host}: no longer watched"),
+                "The host was revoked, or the alert was turned off.",
+            )),
+            Some(id) => match f.found.remove(&ev.dedup_key) {
+                Some(Found::Over(e) | Found::Near(e)) => {
+                    // Keep the figures up to date, without a new message.
+                    if alerts::stored_title(&e.title) != ev.title
+                        || !ev.details.0["missing_since"].is_null()
+                    {
+                        alerts::refresh(
+                            &mut tx,
+                            ev.id,
+                            &e.severity,
+                            &e.title,
+                            &e.summary,
+                            &e.details,
+                        )
+                        .await?;
+                        stats.updated += 1;
+                    }
+                    None
+                }
+                Some(Found::Unclear) => None,
+                None if f.unknown.contains(&id) => None,
+                None if mount.is_some() && !f.measured.contains(&ev.dedup_key) => {
+                    match ev.details.0["missing_since"].as_i64() {
+                        Some(since) if now - since >= MISSING_SECS => Some((
+                            format!(
+                                "{host}: {} is no longer reported",
+                                short(mount.unwrap_or_default())
+                            ),
+                            "It was unmounted, or it is read-only, which can follow a disk error. \
+                             Check it if that was not planned.",
+                        )),
+                        Some(_) => None,
+                        None => {
+                            let mut details = ev.details.0.clone();
+                            details["missing_since"] = now.into();
+                            alerts::refresh(
+                                &mut tx,
+                                ev.id,
+                                &ev.severity,
+                                &ev.title,
+                                &ev.summary,
+                                &details,
+                            )
+                            .await?;
+                            None
+                        }
+                    }
+                }
+                None => Some(match (kind, mount) {
+                    (FULL, Some(m)) => (
+                        format!("{host}: {} has room again", short(m)),
+                        "The filesystem is clearly below the limit.",
+                    ),
+                    (_, Some(m)) => (
+                        format!("{host}: {} is no longer about to be full", short(m)),
+                        "It was cleaned or enlarged, or it grows more slowly.",
+                    ),
+                    (MEMORY, None) => (
+                        format!("{host}: memory use is back to normal"),
+                        "The mean is clearly below the limit.",
+                    ),
+                    (_, None) => (
+                        format!("{host}: processor use is back to normal"),
+                        "The mean is clearly below the limit.",
+                    ),
+                }),
+            },
+        };
+        let Some((title, summary)) = ended else {
+            *open.entry(agent.unwrap_or_default()).or_default() += 1;
+            continue;
+        };
+        alerts::resolve(
+            &mut tx,
+            &ev.dedup_key,
+            &NewEvent {
+                kind: kind.into(),
+                title,
+                summary: summary.into(),
+                details: serde_json::json!({ "hostname": host, "mount_point": mount }),
+                ..NewEvent::default()
+            },
+        )
+        .await?;
+        stats.resolved += 1;
+    }
+    for (key, found) in f.found {
+        let Found::Over(event) = found else { continue };
+        let n = open.entry(event.agent_id.unwrap_or_default()).or_default();
+        if *n >= MAX_PER_HOST {
+            continue;
+        }
+        *n += 1;
+        let event = NewEvent {
+            kind: kind.into(),
+            dedup_key: key,
+            ..event
+        };
+        if let Emitted::New(_) = alerts::emit(&mut tx, &event).await? {
+            stats.raised += 1;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Mount points can be longer than a key may be.
+fn mount_key(kind: &str, agent: Uuid, mount: &str) -> String {
+    if mount.len() <= 128 {
+        format!("{kind}:{agent}:{mount}")
+    } else {
+        let hash = hex::encode(Sha256::digest(mount.as_bytes()));
+        format!("{kind}:{agent}:#{}", &hash[..32])
+    }
+}
+
+/// A mount point for a title: the figure after it must stay readable.
+fn short(mount: &str) -> String {
+    if mount.chars().count() <= 80 {
+        return mount.to_owned();
+    }
+    let start: String = mount.chars().take(79).collect();
+    format!("{start}…")
+}
+
+fn size(bytes: f64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let (mut v, mut unit) = (bytes, 0);
+    while v >= 1024.0 && unit < UNITS.len() - 1 {
+        v /= 1024.0;
+        unit += 1;
+    }
+    let digits = usize::from(unit > 0);
+    format!("{v:.digits$} {}", UNITS[unit])
+}
+
+fn day(t: Option<OffsetDateTime>) -> String {
+    t.map_or("more than a year from now".into(), |t| t.date().to_string())
+}
+
+/// One scan of the newest samples and forecasts.
+pub async fn scan(pool: &PgPool, limits: &Limits) -> anyhow::Result<ScanStats> {
+    let mut stats = ScanStats::default();
+    let days = limits.disk_full_days.unwrap_or(0.0) * RELEASE_DAYS;
+    let s = forecast::snapshot(pool, limits.stale_secs, days, FILLING).await?;
+    let names: HashMap<Uuid, &str> = s
+        .hosts
+        .iter()
+        .map(|h| (h.agent_id, h.hostname.as_str()))
+        .collect();
+    // An alert that is turned off watches no host.
+    let all = |limit: Option<f64>| match limit {
+        None => Findings::default(),
+        Some(_) => Findings {
+            unknown: s.silent.iter().copied().collect(),
+            watched: names.keys().chain(&s.silent).copied().collect(),
+            ..Findings::default()
+        },
+    };
+
+    let mut cpu = all(limits.cpu);
+    let mut memory = all(limits.memory);
+    for h in &s.hosts {
+        if let Some(limit) = limits.cpu {
+            load(&mut cpu, h, CPU, h.cpu, limit);
+        }
+        if let Some(limit) = limits.memory {
+            load(&mut memory, h, MEMORY, h.memory, limit);
+        }
+    }
+    reconcile(pool, CPU, cpu, &mut stats).await?;
+    reconcile(pool, MEMORY, memory, &mut stats).await?;
+
+    let mut full = all(limits.disk);
+    let mut filling = all(limits.disk_full_days);
+    for f in &s.filesystems {
+        let Some(host) = names.get(&f.agent_id) else {
+            continue;
+        };
+        filling
+            .measured
+            .insert(mount_key(FILLING, f.agent_id, &f.mount_point));
+        let key = mount_key(FULL, f.agent_id, &f.mount_point);
+        if let Some(limit) = limits.disk
+            && let Some(found) = fullness(host, f, limit)
+        {
+            full.found.insert(key.clone(), found);
+        }
+        full.measured.insert(key);
+    }
+    reconcile(pool, FULL, full, &mut stats).await?;
+
+    if let Some(days) = limits.disk_full_days {
+        for x in &s.expected {
+            let Some(host) = names.get(&x.agent_id) else {
+                continue;
+            };
+            if !x.current {
+                filling.unknown.insert(x.agent_id);
+            } else if let Some(found) = outlook(host, x, days, limits.disk) {
+                let key = mount_key(FILLING, x.agent_id, &x.forecast.mount_point);
+                filling.found.insert(key, found);
+            }
+        }
+    }
+    reconcile(pool, FILLING, filling, &mut stats).await?;
+    Ok(stats)
+}
+
+fn load(out: &mut Findings, h: &HostUse, kind: &str, value: Option<f64>, limit: f64) {
+    let Some(v) = value else {
+        out.unknown.insert(h.agent_id);
+        return;
+    };
+    if v < limit - RELEASE {
+        return;
+    }
+    let (what, severity, hint) = if kind == MEMORY {
+        (
+            "memory",
+            "high",
+            "When it runs out, the kernel ends processes. The page cache is not counted as used.",
+        )
+    } else {
+        (
+            "processor time",
+            "medium",
+            "The charts on the Metrics tab show since when.",
+        )
+    };
+    let event = NewEvent {
+        severity: severity.into(),
+        title: format!("{}: {:.0}% of the {what} in use", h.hostname, v.floor()),
+        summary: format!(
+            "Mean of the last {} minutes; the limit is {limit:.0}%. {hint}",
+            h.minutes
+        ),
+        details: serde_json::json!({ "hostname": h.hostname, "percent": v, "limit": limit }),
+        agent_id: Some(h.agent_id),
+        ..NewEvent::default()
+    };
+    let found = if v >= limit {
+        Found::Over(event)
+    } else {
+        Found::Near(event)
+    };
+    out.found.insert(format!("{kind}:{}", h.agent_id), found);
+}
+
+fn fullness(host: &str, f: &FilesystemUse, limit: f64) -> Option<Found> {
+    let percent = f.percent();
+    if percent < limit - RELEASE {
+        return None;
+    }
+    let event = NewEvent {
+        severity: "high".into(),
+        title: format!(
+            "{host}: {} is {:.0}% full",
+            short(&f.mount_point),
+            percent.floor()
+        ),
+        summary: format!(
+            "{} left. The limit is {limit:.0}%.",
+            size(f.available_bytes as f64)
+        ),
+        details: serde_json::json!({
+            "hostname": host, "mount_point": f.mount_point, "percent": percent,
+            "available_bytes": f.available_bytes, "limit": limit,
+        }),
+        agent_id: Some(f.agent_id),
+        ..NewEvent::default()
+    };
+    Some(if percent >= limit {
+        Found::Over(event)
+    } else {
+        Found::Near(event)
+    })
+}
+
+/// `disk`: the limit of `host.disk_full`, if that alert is on.
+fn outlook(host: &str, x: &Expected, days: f64, disk: Option<f64>) -> Option<Found> {
+    let f = &x.forecast;
+    let Some(at) = f.full_at else {
+        // A date that became uncertain is no recovery, unless there is
+        // plenty of room by now.
+        let growth = f.growth_per_day.unwrap_or(0.0);
+        let near = growth > 0.0 && x.available_bytes as f64 / growth <= days * RELEASE_DAYS;
+        let open = match f.status.as_str() {
+            "full" | "short_history" => true,
+            "unclear" => near,
+            _ => false,
+        };
+        return open.then_some(Found::Unclear);
+    };
+    let left = (at - OffsetDateTime::now_utc()).as_seconds_f64() / 86_400.0;
+    if left > days * RELEASE_DAYS {
+        return None;
+    }
+    let used = x.used_bytes as f64;
+    let percent = used * 100.0 / (used + x.available_bytes as f64);
+    let when = match left.round() as i64 {
+        ..=0 => "within a day".to_owned(),
+        1 => "in about 1 day".to_owned(),
+        n => format!("in about {n} days"),
+    };
+    let event = NewEvent {
+        severity: "medium".into(),
+        title: format!("{host}: {} will be full {when}", short(&f.mount_point)),
+        summary: format!(
+            "{} left, and {} more used each day over the last {:.0} days. Expected on {}, \
+             with 80% certainty between {} and {}.",
+            size(x.available_bytes as f64),
+            size(f.growth_per_day.unwrap_or(0.0)),
+            f.history_days,
+            at.date(),
+            day(f.full_earliest),
+            day(f.full_latest),
+        ),
+        details: serde_json::json!({
+            "hostname": host, "mount_point": f.mount_point, "percent": percent,
+            "available_bytes": x.available_bytes, "growth_per_day": f.growth_per_day,
+            "full_at": at.unix_timestamp(),
+        }),
+        agent_id: Some(x.agent_id),
+        ..NewEvent::default()
+    };
+    // A filesystem over its limit has its own alert already.
+    let full = disk.is_some_and(|limit| percent >= limit);
+    Some(if left <= days && !full {
+        Found::Over(event)
+    } else {
+        Found::Near(event)
+    })
+}
+
+pub async fn run_loop(pool: PgPool, limits: Limits, mut stop: watch::Receiver<bool>) {
+    loop {
+        match scan(&pool, &limits).await {
+            Ok(s) if s != ScanStats::default() => tracing::info!(?s, "resource alert scan"),
+            Ok(_) => {}
+            Err(e) => tracing::error!(error = %format!("{e:#}"), "resource alert scan failed"),
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(TICK) => {}
+            _ = stop.changed() => break,
+        }
+    }
+}

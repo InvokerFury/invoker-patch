@@ -16,6 +16,7 @@ use invoker_database::repo::channels;
 use invoker_database::repo::compliance::Scope;
 use invoker_database::repo::report_schedules::{self as repo, Schedule};
 use invoker_database::repo::reports::ReportFilter;
+use invoker_database::scope;
 use invoker_notification::{Attachment, ChannelSettings, Mail, SendError, Sender, backoff};
 use invoker_reporting::build;
 use invoker_secrets::SecretBox;
@@ -40,6 +41,7 @@ pub struct Mailer {
     max_attempts: u32,
     base_backoff: Duration,
     max_backoff: Duration,
+    private_destinations: bool,
 }
 
 impl Mailer {
@@ -62,60 +64,75 @@ impl Mailer {
             max_attempts: cfg.max_attempts,
             base_backoff: Duration::from_secs(cfg.base_backoff_secs),
             max_backoff: Duration::from_secs(cfg.max_backoff_secs),
+            private_destinations: false,
         })
+    }
+
+    /// Let customers name addresses of private networks.
+    pub fn private_destinations(mut self, allowed: bool) -> Self {
+        self.private_destinations = allowed;
+        self
     }
 
     /// Send every report that is due. Returns how many were sent.
     pub async fn tick(&self) -> anyhow::Result<usize> {
         let mut sent = 0;
         while let Some(s) = repo::claim_due(&self.pool, LOCK_SECS).await? {
-            let attempts = u32::try_from(s.attempts).unwrap_or(u32::MAX);
-            let result = if attempts > self.max_attempts {
-                // The worker died each time before it could record a result.
-                Err(SendError::permanent(
-                    "the report could not be built or sent; see the worker log",
-                ))
-            } else {
-                self.send(&s).await
-            };
-            let mut tx = self.pool.begin().await?;
-            match result {
-                Ok((recipients, rows)) => {
-                    repo::finish(&mut tx, s.id, None, None).await?;
-                    invoker_audit::record(
-                        &mut *tx,
-                        &Actor::system(),
-                        &AuditEvent::new("report.send")
-                            .target("report_schedule", s.id.to_string())
-                            .details(serde_json::json!({ "name": s.name, "kind": s.kind,
-                                "format": s.format, "recipients": recipients, "rows": rows })),
-                    )
-                    .await?;
-                    tx.commit().await?;
-                    metrics::counter!("invoker_scheduled_reports_total", "status" => "sent")
-                        .increment(1);
-                    tracing::info!(schedule = %s.name, "scheduled report sent");
-                    sent += 1;
-                }
-                Err(e) => {
-                    let retry = e.retryable && attempts < self.max_attempts;
-                    let retry_at = retry.then(|| {
-                        let wait = backoff(attempts, self.base_backoff, self.max_backoff, 0.5);
-                        OffsetDateTime::now_utc() + wait
-                    });
-                    repo::finish(&mut tx, s.id, Some(&e.message), retry_at).await?;
-                    if !retry {
-                        give_up(&mut tx, &s, &e.message).await?;
-                    }
-                    tx.commit().await?;
-                    let status = if retry { "retrying" } else { "failed" };
-                    metrics::counter!("invoker_scheduled_reports_total", "status" => status)
-                        .increment(1);
-                    tracing::warn!(schedule = %s.name, attempts, retry, error = %e.message, "scheduled report not sent");
-                }
+            // The report holds the hosts of its customer only.
+            if scope::tenant(s.tenant_id, self.run_one(&s)).await? {
+                sent += 1;
             }
         }
         Ok(sent)
+    }
+
+    async fn run_one(&self, s: &Schedule) -> anyhow::Result<bool> {
+        let attempts = u32::try_from(s.attempts).unwrap_or(u32::MAX);
+        let result = if attempts > self.max_attempts {
+            // The worker died each time before it could record a result.
+            Err(SendError::permanent(
+                "the report could not be built or sent; see the worker log",
+            ))
+        } else {
+            self.send(s).await
+        };
+        let mut tx = self.pool.begin().await?;
+        match result {
+            Ok((recipients, rows)) => {
+                repo::finish(&mut tx, s.id, None, None).await?;
+                invoker_audit::record(
+                    &mut *tx,
+                    &Actor::system(),
+                    &AuditEvent::new("report.send")
+                        .target("report_schedule", s.id.to_string())
+                        .details(serde_json::json!({ "name": s.name, "kind": s.kind,
+                                "format": s.format, "recipients": recipients, "rows": rows })),
+                )
+                .await?;
+                tx.commit().await?;
+                metrics::counter!("invoker_scheduled_reports_total", "status" => "sent")
+                    .increment(1);
+                tracing::info!(schedule = %s.name, "scheduled report sent");
+                Ok(true)
+            }
+            Err(e) => {
+                let retry = e.retryable && attempts < self.max_attempts;
+                let retry_at = retry.then(|| {
+                    let wait = backoff(attempts, self.base_backoff, self.max_backoff, 0.5);
+                    OffsetDateTime::now_utc() + wait
+                });
+                repo::finish(&mut tx, s.id, Some(&e.message), retry_at).await?;
+                if !retry {
+                    give_up(&mut tx, s, &e.message).await?;
+                }
+                tx.commit().await?;
+                let status = if retry { "retrying" } else { "failed" };
+                metrics::counter!("invoker_scheduled_reports_total", "status" => status)
+                    .increment(1);
+                tracing::warn!(schedule = %s.name, attempts, retry, error = %e.message, "scheduled report not sent");
+                Ok(false)
+            }
+        }
     }
 
     async fn send(&self, s: &Schedule) -> Result<(Vec<String>, usize), SendError> {
@@ -231,6 +248,7 @@ impl Mailer {
             },
         };
         self.sender
+            .reaching(scope::reach(s.tenant_id, self.private_destinations))
             .send_mail(&email, secret.as_deref(), &to, mail)
             .await?;
         Ok((to, rows))
@@ -260,13 +278,8 @@ async fn give_up(
             title: format!("Scheduled report {} was not sent", s.name),
             summary: error.to_owned(),
             details: serde_json::json!({ "schedule": s.id }),
-            host_ids: Vec::new(),
-            agent_id: None,
-            cve_id: None,
-            patch_job_id: None,
-            kev: false,
-            criticality: None,
             informational: true,
+            ..NewEvent::default()
         },
     )
     .await?;

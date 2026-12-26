@@ -20,6 +20,7 @@ pub mod jobs;
 pub mod release;
 pub mod replay;
 pub mod services;
+pub mod telemetry;
 
 pub use enroll::*;
 pub use facts::*;
@@ -39,6 +40,9 @@ pub mod headers {
 pub mod paths {
     pub const HEARTBEAT: &str = "/agent/v1/heartbeat";
     pub const INVENTORY: &str = "/agent/v1/inventory";
+    /// POST a [`crate::telemetry::MetricsReport`]. Only when the server set
+    /// [`crate::AgentConfig::metrics_interval_secs`].
+    pub const METRICS: &str = "/agent/v1/metrics";
     pub const RENEW: &str = "/agent/v1/certificate/renew";
     /// POST, empty body: returns the next signed job or `null`.
     pub const JOBS_NEXT: &str = "/agent/v1/jobs/next";

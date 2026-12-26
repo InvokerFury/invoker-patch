@@ -23,6 +23,15 @@ the ability to change packages on every managed server.
 | Hostile file uploaded as logo | PNG only, decoded with limits on file size, pixels and memory; the stored file is written again from the pixels, at most 512 KB, and the public answer is cached; SVG refused; changes need `settings.write` and are audited | `branding`, `reporting::logo` unit tests |
 | Privilege escalation via role/user admin | Grantor must hold every granted permission; built-in roles immutable; password reset requires superset | `privilege_escalation_is_blocked` |
 | User seeing or patching hosts of another team | Users limited to host groups; handlers refuse limited users unless they apply the limit | `limited_users_see_only_their_hosts` and `limited_users_change_only_their_hosts` walk every route |
+| Customer seeing or changing data of another customer | The database limits the connection of every request to one customer (row level security with the role `invoker_tenant`); before sign-in it sees none; permissions are checked as before | `customers_never_reach_each_other` asks every route for every id of another customer; `every_table_is_protected_or_shared` fails for a new table without a policy |
+| Naming a row of another customer in a valid request (role, channel, group, host) | A policy checks every reference between protected rows when they are written | `customers_cannot_use_each_others_rows` |
+| A host of one customer changing what others see, such as the severity of an advisory or the name of a system | What hosts report is stored per customer; the role of requests cannot write the tables that feeds fill | `reports_of_a_host_stay_with_its_customer` |
+| Customer changing what all customers share | Branding, proxy, audit forwarding, agent releases, feeds, benchmark schedule and customers themselves need a user of the operator besides the permission | `customers_cannot_use_each_others_rows` |
+| Taking over a host by enrolling its machine id at another customer | A host is identified by customer and machine id: the result is a new host there | `customers_cannot_use_each_others_rows` |
+| Worker sending one customer's alert, report or ticket to another | Rules, channels, exceptions, schedules and integrations are matched within the customer | `apps/worker/tests/tenants.rs`, `a_report_stays_with_its_customer` |
+| Customer using a webhook, mail server or integration to reach the operator's network or a cloud metadata service | Only public addresses for customers other than the operator, checked before each request and again when connecting; redirects are not followed | `customers_cannot_reach_the_operators_network`, `every_spelling_of_an_internal_address_is_refused`, `the_client_does_not_connect_to_an_internal_name`, `a_customer_cannot_name_a_server_of_the_internal_network` |
+| Several customers on a database that cannot keep them apart | A second customer is refused without the role, and the API does not start when there are several | manual check, see `docs/operations/tenants.md` |
+| Access after a customer is paused | Sessions, tokens and login check the customer each time; hosts get no new jobs | `a_paused_customer_is_locked_out_and_gets_no_jobs`, `a_paused_customer_gets_no_jobs_or_messages` |
 | Taking over a limited administrator through a password or 2FA reset | These need every permission of the account's roles, also those its limit switches off | `a_limited_administrator_is_protected_like_one` |
 | Stored channel credential sent to an attacker's server | It must be entered again when the server, URL or kind of authentication changes | `webhook_channels` |
 | Lock-out of all admins | Last active administrator cannot be demoted or deactivated | `last_administrator_is_protected` |
@@ -35,6 +44,9 @@ the ability to change packages on every managed server.
 | Compromised or decommissioned agent | Revocation checked in DB on every request | `enrollment_heartbeat_inventory_and_revocation` |
 | Replay of agent requests | ±300 s timestamp + per-agent nonce cache | same test (replayed nonce → 403) |
 | Malicious inventory payload | Size limits, control-char rejection, decompressed body limit (32 MiB), typed parsing | `agent-protocol` unit tests |
+| Made-up or oversized metrics from a compromised host | A host writes only its own rows; values, lengths and counts are checked; one sample per 10 s and none older than a day or ahead of the clock; writes have their own limit on database connections | `samples_are_validated`, `bad_reports_and_questions_are_refused`, `samples_of_an_agent_reach_the_dashboard` |
+| Metrics showing hosts of another team | `metrics.read` with the limit to host groups on every route | `limited_users_see_only_their_hosts` |
+| A compromised agent inventing full filesystems to flood the notification channels | At most 10 open alerts of a kind per host; a filesystem that disappears ends its alert only after 30 minutes | `one_host_cannot_flood_the_channels` |
 | Poisoned or hostile intelligence feed | HTTPS only with certificate verification; CVE id/date/score validation; control chars stripped and length caps; feed text stored as data only, never executed or templated | `invalid_ids_are_rejected_and_text_is_cleaned`, `kev_sync_tracks_inclusion_removal_and_changes` |
 | Feed outage or truncated feed wiping intelligence | Transactional apply; integrity checks (declared count, invalid-row ratio); shrink guard (>10 % drop refused); older EPSS refused; failures keep last-known-good data | `failures_keep_last_known_good_data`, `epss_sync_records_material_moves` |
 | Oversized or compressed-bomb feed | Streaming download cap and decompressed-size cap (`intel.max_download_bytes`) | `gzip_is_detected_and_bounded` |
@@ -64,6 +76,14 @@ the ability to change packages on every managed server.
 | Malicious agent update | Release signed offline; each agent checks its own trusted keys; downgrade refused; automatic rollback | agent update tests |
 
 ## Known gaps (tracked)
+- Row level security stops a query that forgets the customer. It does not stop somebody who can run SQL of their own
+  on the API's connection, who could switch the role back.
+- The worker and the command line tools are not limited to a customer by the database, except for work started for one.
+- Customers can learn that a user name or email address is in use in the installation, because both are unique.
+- With an outbound proxy, a customer's webhook name is looked up by the server and again by the proxy. The proxy has to
+  refuse internal destinations itself.
+- Live updates tell every signed-in dashboard that something of a kind changed, also when it was another customer's.
+  They carry no data.
 - Single sign-on does not end sessions here when the provider signs a user out or blocks them. They end at the idle
   or absolute limit; an administrator can disable the account at once.
 - Rate limiter state is per process; multiple replicas multiply the limit.

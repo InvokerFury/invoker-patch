@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use invoker_agent_protocol::jobs::{JobResult, Operation, SignedJob};
+use invoker_agent_protocol::telemetry::{MetricsAck, MetricsReport};
 use invoker_agent_protocol::{
     AgentHealth, Heartbeat, HeartbeatResponse, InventoryReport, RenewRequest, RenewResponse, paths,
 };
@@ -76,6 +77,9 @@ struct Agent {
     next_heartbeat: Instant,
     next_inventory: Instant,
     next_renew_check: Instant,
+    /// `None` while the server does not want metrics.
+    next_sample: Option<Instant>,
+    metrics: collect::metrics::Recorder,
     executed: jobs::Executed,
     runner: jobs::Runner,
     /// The job being executed, at most one at a time.
@@ -158,7 +162,10 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         next_heartbeat: now,
         next_inventory: now,
         next_renew_check: now,
+        next_sample: None,
+        metrics: collect::metrics::Recorder::default(),
     };
+    agent.schedule_metrics();
 
     agent.check_probation().await;
 
@@ -168,6 +175,7 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
             .next_heartbeat
             .min(agent.next_inventory)
             .min(agent.next_renew_check);
+        let wake = agent.next_sample.map_or(wake, |t| wake.min(t));
         let finished = tokio::select! {
             _ = sleep_until(wake) => None,
             r = async {
@@ -183,6 +191,10 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
             agent.job_finished(r).await;
         }
         let now = Instant::now();
+        // First, so that the slower work below does not shift the samples.
+        if agent.next_sample.is_some_and(|t| now >= t) {
+            agent.sample_metrics();
+        }
         if now >= agent.next_renew_check {
             agent.renew_if_due().await;
         }
@@ -209,6 +221,73 @@ impl Agent {
 
     fn inv_interval(&self) -> Duration {
         Duration::from_secs(self.state.identity.config.inventory_interval_secs.into())
+    }
+
+    fn metrics_interval(&self) -> Option<Duration> {
+        match self.state.identity.config.metrics_interval_secs {
+            0 => None,
+            secs => Some(Duration::from_secs(secs.into())),
+        }
+    }
+
+    /// Start, stop or re-time the samples after the settings changed.
+    fn schedule_metrics(&mut self) {
+        match self.metrics_interval() {
+            None => {
+                self.next_sample = None;
+                self.metrics = collect::metrics::Recorder::default();
+            }
+            Some(every) => {
+                let soon = Instant::now() + every;
+                if self.next_sample.is_none() {
+                    self.metrics.record(client::now_unix());
+                }
+                self.next_sample = Some(self.next_sample.map_or(soon, |t| t.min(soon)));
+            }
+        }
+    }
+
+    fn sample_metrics(&mut self) {
+        self.metrics.record(client::now_unix());
+        self.next_sample = self.metrics_interval().map(|every| Instant::now() + every);
+    }
+
+    /// Send the waiting samples. Runs after a heartbeat, on its connection:
+    /// a TLS handshake costs more than the samples.
+    async fn deliver_metrics(&mut self) {
+        let samples = self.metrics.waiting();
+        if samples.is_empty() {
+            return;
+        }
+        let sent = samples.len();
+        let body = match serde_json::to_vec(&MetricsReport { samples })
+            .map_err(anyhow::Error::from)
+            .and_then(|json| client::gzip(&json))
+        {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::error!(error = %e, "encoding metrics failed");
+                return;
+            }
+        };
+        match self
+            .client
+            .post_gzip_json::<MetricsAck>(paths::METRICS, body)
+            .await
+        {
+            Ok(ack) => {
+                if ack.skipped > 0 {
+                    tracing::warn!(skipped = ack.skipped, "server skipped metric samples");
+                }
+                self.metrics.delivered(sent);
+            }
+            Err(SendError::Refused { status, message }) => {
+                tracing::warn!(status, %message, "metrics refused; dropping them");
+                self.metrics.delivered(sent);
+            }
+            // Kept for the next heartbeat.
+            Err(e) => tracing::warn!(error = %e, waiting = sent, "sending metrics failed"),
+        }
     }
 
     fn note_error(&mut self, what: &str, err: &str) {
@@ -267,7 +346,9 @@ impl Agent {
                     if let Err(e) = self.state.save_identity() {
                         tracing::warn!(error = %e, "could not persist new configuration");
                     }
+                    self.schedule_metrics();
                 }
+                self.deliver_metrics().await;
                 if resp.inventory_requested {
                     self.next_inventory = Instant::now();
                 }

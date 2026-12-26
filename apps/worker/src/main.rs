@@ -8,8 +8,8 @@ use invoker_cve_intelligence::Provider;
 use invoker_cve_intelligence::fetch::Fetcher;
 use invoker_worker::sync::{NvdOptions, OsvOptions};
 use invoker_worker::{
-    Feed, Syncer, alerting, assess, benchmarks, compliance, health, notify, patch_schedules,
-    patching, reports, retention, sync,
+    Feed, Syncer, alerting, assess, benchmarks, compliance, forecast, health, notify,
+    patch_schedules, patching, reports, resources, retention, sync,
 };
 
 #[derive(Parser)]
@@ -70,6 +70,9 @@ async fn main() -> anyhow::Result<()> {
     } else if invoker_database::pending_migrations(&pool).await? > 0 {
         bail!("the database is not up to date; start the API server or run `invoker-api migrate`");
     }
+    invoker_database::check_tenants(&pool)
+        .await
+        .context("checking the separation of customers")?;
     // Notification, integration and proxy credentials are sealed with the
     // master key. A command that runs once needs it only for the proxy.
     let secrets =
@@ -191,7 +194,8 @@ async fn main() -> anyhow::Result<()> {
                     pool.clone(),
                     cfg.notifications.clone(),
                     secrets.clone(),
-                )?;
+                )?
+                .private_destinations(cfg.customers.private_destinations);
                 Some(tokio::spawn(notify::run_loop(n, stop_rx.clone())))
             } else {
                 None
@@ -202,7 +206,8 @@ async fn main() -> anyhow::Result<()> {
                     &cfg.notifications,
                     cfg.intel.stale_after_intervals,
                     secrets.clone(),
-                )?;
+                )?
+                .private_destinations(cfg.customers.private_destinations);
                 Some(tokio::spawn(reports::run_loop(m, stop_rx.clone())))
             } else {
                 None
@@ -211,6 +216,16 @@ async fn main() -> anyhow::Result<()> {
                 pool.clone(),
                 cfg.notifications.epss_alert_threshold,
                 cfg.notifications.ignored_services.clone(),
+                stop_rx.clone(),
+            ));
+            let resources = tokio::spawn(resources::run_loop(
+                pool.clone(),
+                resources::Limits::new(&cfg),
+                stop_rx.clone(),
+            ));
+            let forecasts = tokio::spawn(forecast::run_loop(
+                pool.clone(),
+                cfg.agent.metrics_stale_secs(),
                 stop_rx.clone(),
             ));
             let snapshots = tokio::spawn(compliance::run_loop(pool.clone(), stop_rx.clone()));
@@ -226,6 +241,7 @@ async fn main() -> anyhow::Result<()> {
             let integrations = tokio::spawn(invoker_worker::integrations::run_loop(
                 pool.clone(),
                 secrets,
+                cfg.customers.private_destinations,
                 stop_rx.clone(),
             ));
             let gauges = tokio::spawn(invoker_worker::fleet_metrics::run_loop(
@@ -251,6 +267,8 @@ async fn main() -> anyhow::Result<()> {
             let _ = planner.await;
             let _ = scans.await;
             let _ = scanner.await;
+            let _ = resources.await;
+            let _ = forecasts.await;
             let _ = snapshots.await;
             let _ = gauges.await;
             let _ = integrations.await;

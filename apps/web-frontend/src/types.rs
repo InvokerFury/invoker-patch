@@ -24,6 +24,8 @@ pub struct Me {
     pub roles: Vec<String>,
     pub permissions: Vec<String>,
     pub csrf_token: Option<String>,
+    /// Belongs to the operator of the installation.
+    pub operator: bool,
     pub two_factor_setup_required: bool,
 }
 
@@ -31,6 +33,18 @@ impl Me {
     pub fn can(&self, permission: &str) -> bool {
         self.permissions.iter().any(|p| p == permission)
     }
+}
+
+/// A customer of the installation.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Tenant {
+    pub id: String,
+    pub name: String,
+    pub is_active: bool,
+    pub is_operator: bool,
+    pub users: i64,
+    pub hosts: i64,
+    pub created_at: String,
 }
 
 /// How people can sign in here.
@@ -1712,4 +1726,170 @@ pub struct ScansRequested {
     pub busy: u64,
     pub not_ready: u64,
     pub not_found: u64,
+}
+
+// ------------------------------------------------------ resource metrics
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MetricsOverview {
+    pub hosts: i64,
+    pub ok: i64,
+    pub warning: i64,
+    pub critical: i64,
+    pub stale: i64,
+    pub none: i64,
+    pub critical_cpu: i64,
+    pub critical_memory: i64,
+    pub critical_disk: i64,
+    pub cpu: Option<f64>,
+    pub memory: Option<f64>,
+    pub failed_services: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostLoad {
+    pub id: String,
+    pub hostname: String,
+    pub os_name: Option<String>,
+    pub environment: Option<String>,
+    pub criticality: String,
+    pub level: String,
+    pub sampled_at: Option<String>,
+    pub cpu: Option<f64>,
+    pub load1: Option<f64>,
+    pub cores: Option<i32>,
+    pub memory: Option<f64>,
+    pub memory_total_bytes: Option<i64>,
+    pub disk: Option<f64>,
+    pub disk_mount: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FleetPoint {
+    pub at: String,
+    pub hosts: i64,
+    pub cpu: f64,
+    pub memory: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostPoint {
+    pub at: String,
+    pub cpu: f64,
+    pub cpu_max: f64,
+    pub iowait: f64,
+    pub memory: f64,
+    pub swap: Option<f64>,
+    pub disk_read: f64,
+    pub disk_write: f64,
+    pub net_rx: f64,
+    pub net_tx: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostMetrics {
+    pub sampled_at: Option<String>,
+    pub level: String,
+    pub sample: Option<MetricSample>,
+    pub bucket_secs: i64,
+    pub points: Vec<HostPoint>,
+}
+
+/// When a filesystem is expected to be full.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FilesystemForecast {
+    pub mount_point: String,
+    pub status: String,
+    pub history_days: f64,
+    pub growth_per_day: Option<f64>,
+    pub full_earliest: Option<String>,
+    pub full_at: Option<String>,
+    pub full_latest: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FillingFilesystem {
+    pub agent_id: String,
+    pub hostname: String,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+    #[serde(flatten)]
+    pub forecast: FilesystemForecast,
+}
+
+/// The newest sample as the agent sent it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MetricSample {
+    pub period_secs: u32,
+    pub cpu: CpuUsage,
+    pub load_average: [f64; 3],
+    pub memory: MemoryUsage,
+    pub pressure: Option<Pressure>,
+    pub disks: Vec<DiskRate>,
+    pub filesystems: Vec<FilesystemUsage>,
+    pub interfaces: Vec<InterfaceRate>,
+    pub tcp: Option<TcpUsage>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CpuUsage {
+    pub used: f64,
+    pub user: f64,
+    pub system: f64,
+    pub iowait: f64,
+    pub steal: f64,
+    pub cores: Vec<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MemoryUsage {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub swap_total_bytes: u64,
+    pub swap_used_bytes: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Pressure {
+    pub cpu_some: f64,
+    pub memory_some: f64,
+    pub io_some: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DiskRate {
+    pub name: String,
+    pub read_bytes: u64,
+    pub written_bytes: u64,
+    pub reads: f64,
+    pub writes: f64,
+    pub busy: f64,
+    pub latency_ms: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FilesystemUsage {
+    pub mount_point: String,
+    pub filesystem: String,
+    pub total_bytes: u64,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+    pub inodes_total: u64,
+    pub inodes_used: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct InterfaceRate {
+    pub name: String,
+    pub up: bool,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub errors: f64,
+    pub drops: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TcpUsage {
+    pub established: u32,
+    pub retransmitted: Option<f64>,
 }

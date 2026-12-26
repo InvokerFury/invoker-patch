@@ -7,6 +7,7 @@ use invoker_audit::{AuditEvent, Outcome};
 use invoker_auth::token::{self, TokenKind};
 use invoker_auth::{PasswordPolicy, password};
 use invoker_database::repo::{sessions, users};
+use invoker_database::scope;
 use invoker_observability::names;
 use invoker_rbac::{Permission, PermissionSet};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,9 @@ pub struct MeResponse {
     pub permissions: Vec<Permission>,
     /// Present for cookie sessions. Send it as `X-CSRF-Token` on POST/PUT/PATCH/DELETE.
     pub csrf_token: Option<String>,
+    /// Belongs to the operator of the installation, who alone can change what
+    /// all customers share.
+    pub operator: bool,
     /// The server requires two-factor login and this account has none yet;
     /// until it is set up, only the setup is available.
     pub two_factor_setup_required: bool,
@@ -57,6 +61,7 @@ async fn me_response(
 ) -> ApiResult<MeResponse> {
     let roles = users::role_names(&state.pool, user.id).await?;
     Ok(MeResponse {
+        operator: user.tenant_id == scope::DEFAULT_TENANT,
         user,
         roles,
         permissions: perms.iter().collect(),
@@ -94,9 +99,13 @@ pub async fn login(
     }
 
     let found = users::find_for_login(&state.pool, &username).await?;
+    if let Some((user, _)) = &found {
+        // Everything else, the audit record included, is about this customer.
+        scope::enter(user.tenant_id);
+    }
     let pw = req.password.clone();
     let verified = match &found {
-        Some((user, hash)) if user.is_active => {
+        Some((user, hash)) if user.may_sign_in() => {
             let hash = hash.clone();
             tokio::task::spawn_blocking(move || password::verify(&pw, &hash))
                 .await
@@ -176,6 +185,7 @@ pub async fn start_session(
     user: users::User,
     method: LoginMethod,
 ) -> ApiResult<(CookieJar, MeResponse)> {
+    scope::enter(user.tenant_id);
     let sso = method == LoginMethod::Sso;
     let details = match method {
         LoginMethod::Password { second_factor } => {

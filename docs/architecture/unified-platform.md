@@ -1,0 +1,152 @@
+# Invoker Unified Platform: assessment and plan
+
+Invoker Patch grows into one platform with three modules: **Invoker Patch**
+(vulnerabilities, patching, compliance), **Invoker AIOps** (monitoring,
+diagnosis, prediction, remediation) and **Invoker SOC AI** (events, detection,
+investigation, response). This document says what the repository had when the
+work started, what is missing, and in which order it is built. It is the place
+to continue from: update the [status](#plan-and-status) in the pull request that
+changes it.
+
+Why it is built this way: [ADR-0009](adr/0009-unified-platform.md).
+
+## Starting point
+
+Assessed on 2026-12-26 at `develop` 9a5c7cf (version 0.6.0), before any change.
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`, `cargo clippy -D warnings` (workspace and dashboard) | clean |
+| `cargo test --workspace` with PostgreSQL 16 | 428 passed, 0 failed, 2 ignored |
+| Size | 22 workspace crates and programs, 37 migrations, 66 tables, 173 documented API operations, 26 dashboard page modules, 27 permissions, 4 built-in roles |
+
+### What exists and is reused
+
+| Needed by the platform | Already there |
+|---|---|
+| Agent channel | mTLS with an internal CA, certificate renewal and revocation, replay protection (ADR-0007) |
+| Actions on hosts | Closed set of typed jobs, signed with Ed25519, addressed to one agent, with expiry (ADR-0004); signed agent updates with rollback |
+| Access control | Permissions checked by every handler, custom roles, limit to host groups, API tokens; a test walks every route |
+| Audit trail | Written in the transaction of the action, `UPDATE` blocked, forwarding to a SIEM |
+| Approval by a second person | Three times, each with its own table: patch jobs, service restarts, accepted CVEs |
+| Alerts and notifications | Rules, deduplication, delivery queue with retry, nine channel kinds including Jira and ServiceNow |
+| Secrets | Sealed with a master key from the environment, OpenBao or a key file; never returned by the API |
+| Background work | PostgreSQL as queue with `SKIP LOCKED` (ADR-0002), worker loops, live updates to the dashboard |
+| Login | Argon2id, two-factor login, single sign-on with OIDC, session control |
+| Compliance | Remediation targets, daily history, CIS scans with OpenSCAP, PDF and CSV reports |
+| Outside systems | Zabbix and Wazuh, read-only, with connection test and state; one outbound proxy setting |
+| Operations | Health endpoints, Prometheus metrics, backup and restore scripts, load generator, install tests on real systemd hosts |
+
+### What is missing
+
+| Area | Finding |
+|---|---|
+| **Tenants** (added since, [ADR-0010](adr/0010-tenants.md)) | None. Every table and query covers one organization. The limit to host groups separates teams, not customers. |
+| Metrics | Load, memory and disk size were reported but only the last value was kept. No history. |
+| AI | Nothing: no provider, no tool registry, no safety controls. |
+| Policy and approval | No shared engine. Three separate approvals with the same rule. |
+| Security events | Wazuh alerts are polled into `integration_events`. No ingestion, normalisation, correlation, search or incidents. |
+| Threat intelligence | CISA KEV and EPSS for CVEs. No indicators (addresses, domains, hashes). |
+| Response | No firewall or Cloudflare connection, no action besides patching, restart and reboot. |
+| Compliance frameworks | No control catalogue, evidence store, risk register or assessments. |
+| Scale-out | One API process is assumed for rate limits and the replay cache; both live in memory. |
+
+### Risks
+
+1. **Tenant isolation added late is the largest one.** Every query is
+   concerned. It gets its own slice with a test that walks every route, before
+   any second tenant can be created.
+2. **Volume.** Metrics and security events grow with the fleet and must not slow
+   down patching. They get their own tables, limits and retention, and each has
+   one module that owns its queries, so that the store can be changed
+   ([ADR-0008](adr/0008-host-metrics.md)).
+3. **AI reads text that attackers write** (logs, host names, event text). A
+   model only ever proposes. Permissions, policy and approval are decided by
+   code that the model cannot reach.
+4. **Automation can break production.** The default is approval by a person.
+   Acting without one needs a policy that a person approved for that action and
+   those hosts.
+5. **Compliance claims.** The product collects evidence. It never says that an
+   organization is certified or compliant with PCI DSS or ISO 27001.
+6. **Licences.** The text of ISO/IEC 27001 and PCI DSS is protected. Catalogues
+   hold control numbers and descriptions in our own words, not the standard's text.
+
+## Target
+
+```mermaid
+flowchart LR
+  subgraph Hosts
+    A[invoker-agent]
+  end
+  S[Security sources<br/>Wazuh, syslog, firewalls]
+  subgraph API[invoker-api]
+    C[Agent channel<br/>mTLS]
+    R[REST API<br/>permissions, limits]
+  end
+  subgraph W[invoker-worker]
+    P[Patch and assessment]
+    O[Alerts, forecasts,<br/>detection]
+    G[AI gateway<br/>optional]
+    E[Policy and approval]
+  end
+  DB[(PostgreSQL)]
+  M[AI providers]
+  A -- inventory, metrics --> C
+  E -. signed typed jobs .-> A
+  S --> R
+  C --> DB
+  R --> DB
+  P --> DB
+  O --> DB
+  G --> DB
+  E --> DB
+  G -. redacted evidence .-> M
+  G -- proposals only --> E
+```
+
+Rules for every slice:
+
+- One agent, one identity system, one audit trail, one permission model.
+- Monitoring, ingestion and patching work with every AI provider down or none
+  configured.
+- Forecasts and scores are computed by code. A model explains, it does not
+  calculate or decide.
+- No value is invented. What was not measured is shown as not measured, and an
+  integration that is not configured says so.
+- A slice goes from the source of the data to the dashboard, with tests and
+  documents, and is usable when it is merged.
+
+## Plan and status
+
+Status: **done** (merged with tests), **in review**, **next**, **planned**.
+
+| # | Phase | Slice | Done when | Status |
+|---|---|---|---|---|
+| 0 | 0 | This assessment | Written down with baseline results | in review |
+| 1 | 1, 2 | Host metrics: CPU, memory, disks, network; history; Infrastructure page | An enrolled agent's samples show on the dashboard and can be queried back | in review |
+| 2 | 2 | Alerts on resource limits; deterministic forecast of full filesystems, with its uncertainty | A host over its limit raises one alert, which ends by itself; a forecast needs enough history or says so | in review |
+| 3 | 1 | Tenants: a default tenant for existing data, tenant on users, hosts, tokens, integrations and audit; row level security as second line | A test walks every route as another tenant and finds nothing | in review |
+| 4 | 1 | Policy and approval engine; the three existing approvals move onto it | Old API answers unchanged; no action runs without a decision on record | next |
+| 5 | 2 | Service checks: port, HTTP, certificate expiry, process; processes with the highest use | A stopped service raises an alert | planned |
+| 6 | 1 | AI gateway: providers, limits, cost, failover; tool registry; redaction | Works with none, one or a failing provider; tests with hostile log text | planned |
+| 7 | 2 | Diagnosis that cites metrics, services, changes and alerts | Every statement links to a record; without evidence it says so | planned |
+| 8 | 2 | Runbooks and remediation through signed typed jobs | Approved action runs, is verified and audited; high risk always needs a person | planned |
+| 9 | 3 | Event pipeline: ingestion, common schema, deduplication, search, retention; Wazuh, syslog, webhook first | Events of a real Wazuh are found by search | planned |
+| 10 | 3 | Detection rules, correlation, alerts, incidents with timeline and tasks | An alert becomes an assigned incident | planned |
+| 11 | 3 | Indicators: AbuseIPDB, OTX, MISP, VirusTotal, TAXII; AI investigation | Matches show source and age; findings cite events | planned |
+| 12 | 3 | Response: Cloudflare, FortiGate, host; allow-list, expiry, rollback | Tested against a controlled account or device; Cloudflare's own addresses are refused | planned |
+| 13 | 4 | Control catalogues for PCI DSS 4.0.1 and ISO 27001:2022, evidence with hashes, assessments, risk register, reports | Both catalogues can be assessed; expired evidence is flagged | planned |
+| 14 | 5 | Common navigation, global overview, assistant panel, product name | Every page is reachable by permission; phone and desktop | planned |
+| 15 | 6 | Requirement matrices for OWASP Top 10:2025, ASVS 5.0 and API Security; AI and tenant tests; fuzzing | Each line names its test or says what is open | planned |
+| 16 | 7 | Several API replicas, load, failure and restore tests, guides | Measured and written down | planned |
+
+The dashboard part of phase 5 is not left to the end: each slice brings its own
+pages, and slice 14 brings them together.
+
+### Needs from the owner
+
+- Live tests of providers and devices (AI, Cloudflare, FortiGate, threat
+  intelligence, Wazuh) need accounts or test devices. Until then they are tested
+  against stand-ins, and the documents say so.
+- Decided on 2026-12-26: customers share one installation, so tenants come
+  before AI and SOC.

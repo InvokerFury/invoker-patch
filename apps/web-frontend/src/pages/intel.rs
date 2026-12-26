@@ -152,7 +152,7 @@ fn SourceCards(sources: Sources, on_change: Callback<()>) -> impl IntoView {
         .into_any(),
         Some(Ok(r)) => view! {
             <div class="link-cards">
-                {r.sources.into_iter().map(|s| source_card(s, session.can("cves.sync").then_some(sync))).collect_view()}
+                {r.sources.into_iter().map(|s| source_card(s, session.can_shared("cves.sync").then_some(sync))).collect_view()}
             </div>
         }
         .into_any(),

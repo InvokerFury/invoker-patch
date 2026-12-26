@@ -6,9 +6,9 @@ use leptos_router::path;
 use crate::api;
 use crate::components::{EmptyState, Shell, ToastHost, Toasts};
 use crate::pages::{
-    account, agent_updates, audit, benchmarks, compliance, dashboard, docker, enrollment,
-    exceptions, hosts, integrations, intel, inventory, login, notifications, patch_schedules,
-    patching, restarts, roles, settings, two_factor, users, vulns,
+    account, agent_updates, aiops, audit, benchmarks, compliance, customers, dashboard, docker,
+    enrollment, exceptions, hosts, integrations, intel, inventory, login, notifications,
+    patch_schedules, patching, restarts, roles, settings, two_factor, users, vulns,
 };
 use crate::theme;
 use crate::types::{Branding, Me};
@@ -29,6 +29,23 @@ impl Session {
     pub fn can(&self, permission: &str) -> bool {
         self.0
             .with_untracked(|m| m.as_ref().is_some_and(|m| m.can(permission)))
+    }
+
+    /// May change something that all customers of the installation share.
+    pub fn can_shared(&self, permission: &str) -> bool {
+        self.can(permission)
+            && self
+                .0
+                .with_untracked(|m| m.as_ref().is_some_and(|m| m.operator))
+    }
+
+    /// Whether a page that needs `permission` is offered; empty for everyone.
+    pub fn shows(&self, permission: &str) -> bool {
+        match permission {
+            "" => true,
+            "tenants.write" => self.can_shared(permission),
+            p => self.can(p),
+        }
     }
 
     /// Limited to the hosts of some groups: views of the whole fleet are
@@ -104,6 +121,7 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/host-groups") view=hosts::HostGroupsPage/>
                     <Route path=path!("/repositories") view=inventory::RepositoriesPage/>
                     <Route path=path!("/containers") view=docker::ContainersPage/>
+                    <Route path=path!("/aiops") view=aiops::AiopsPage/>
                     <Route path=path!("/packages") view=inventory::PackagesPage/>
                     <Route path=path!("/benchmarks") view=benchmarks::BenchmarksPage/>
                     <Route path=path!("/compliance") view=compliance::CompliancePage/>
@@ -122,6 +140,7 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/notifications/rules") view=notifications::RulesPage/>
                     <Route path=path!("/notifications/deliveries") view=notifications::DeliveriesPage/>
                     <Route path=path!("/enroll") view=enrollment::EnrollmentPage/>
+                    <Route path=path!("/customers") view=customers::CustomersPage/>
                     <Route path=path!("/agent-updates") view=agent_updates::AgentUpdatesPage/>
                     <Route path=path!("/integrations") view=integrations::IntegrationsPage/>
                     <Route path=path!("/users") view=users::UsersPage/>

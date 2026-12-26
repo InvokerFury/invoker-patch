@@ -66,11 +66,12 @@ pub async fn revoke(db: impl PgExecutor<'_>, id: Uuid) -> DbResult<()> {
 }
 
 /// Atomically consume one use of a valid token. Returns the token id.
-pub async fn consume(db: impl PgExecutor<'_>, token_hash: &str) -> DbResult<Option<Uuid>> {
-    Ok(sqlx::query_scalar(
+/// The token and its customer.
+pub async fn consume(db: impl PgExecutor<'_>, token_hash: &str) -> DbResult<Option<(Uuid, Uuid)>> {
+    Ok(sqlx::query_as(
         "UPDATE enrollment_tokens SET uses = uses + 1 \
          WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now() AND uses < max_uses \
-         RETURNING id",
+         RETURNING id, tenant_id",
     )
     .bind(token_hash)
     .fetch_optional(db)

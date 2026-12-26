@@ -939,6 +939,8 @@ pub async fn take_next(
     let row: Option<(Uuid, Json<Operation>, OffsetDateTime)> = sqlx::query_as(
         "UPDATE agent_jobs SET status = 'delivered', delivered_at = now() \
          WHERE id = (SELECT id FROM agent_jobs WHERE agent_id = $1 AND status = 'queued' \
+                       AND EXISTS (SELECT 1 FROM agents a JOIN tenants x ON x.id = a.tenant_id \
+                                   WHERE a.id = $1 AND x.is_active) \
                      ORDER BY kind = 'benchmark_scan', created_at LIMIT 1 FOR UPDATE SKIP LOCKED) \
          RETURNING id, operation, deadline",
     )

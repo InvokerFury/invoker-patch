@@ -23,10 +23,14 @@ use invoker_agent_protocol::{
     AgentConfig, EnrollRequest, EnrollResponse, Heartbeat, HeartbeatResponse, InventoryReport,
     PROTOCOL_VERSION, RenewRequest, RenewResponse, headers,
     jobs::{self as agent_jobs, Job, JobResult, SignedJob},
+    telemetry::{MetricsAck, MetricsReport},
 };
 use invoker_audit::{Actor, ActorType, AuditEvent, Outcome};
 use invoker_auth::token::{self, TokenKind};
-use invoker_database::repo::{agents, enrollment_tokens, inventory, patches};
+use invoker_database::repo::{
+    agents, enrollment_tokens, inventory, metrics as host_metrics, patches,
+};
+use invoker_database::scope;
 use invoker_pki::ClientIdentity;
 use rustls::RootCertStore;
 use rustls::server::WebPkiClientVerifier;
@@ -54,6 +58,7 @@ fn agent_config(state: &AppState, rt: &AgentRuntime) -> AgentConfig {
     AgentConfig {
         heartbeat_interval_secs: state.cfg.agent.heartbeat_interval_secs,
         inventory_interval_secs: state.cfg.agent.inventory_interval_secs,
+        metrics_interval_secs: state.cfg.agent.metrics_interval_secs,
         job_signing_key: Some(rt.ca.job_verifying_key_b64()),
     }
     .sanitized()
@@ -97,7 +102,7 @@ pub async fn enroll(
     }
 
     let mut tx = state.pool.begin().await?;
-    let Some(token_id) =
+    let Some((token_id, tenant)) =
         enrollment_tokens::consume(&mut *tx, &token::hash_token(&req.token)).await?
     else {
         drop(tx);
@@ -110,6 +115,8 @@ pub async fn enroll(
         .await;
         return Err(ApiError::InvalidCredentials);
     };
+    // The host belongs to the customer that issued the token.
+    scope::within(&mut tx, tenant).await?;
     let (agent_id, reenrolled) = agents::upsert_enrolled(
         &mut tx,
         &req.machine_id.to_lowercase(),
@@ -198,10 +205,18 @@ impl FromRequestParts<AppState> for AgentPrincipal {
         let replay_err = |e: ReplayError| ApiError::Denied(format!("replay protection: {e}"));
         replay::check_timestamp(header(headers::TIMESTAMP), now).map_err(replay_err)?;
         let nonce = replay::check_nonce_format(header(headers::NONCE)).map_err(replay_err)?;
-        if !agents::certificate_is_valid(&state.pool, ident.agent_id, &ident.serial_hex).await? {
+        let tenant = scope::platform(agents::authenticate_certificate(
+            &state.pool,
+            ident.agent_id,
+            &ident.serial_hex,
+        ))
+        .await?;
+        let Some(tenant) = tenant else {
             tracing::warn!(agent = %ident.agent_id, serial = %ident.serial_hex, "rejected revoked or unknown agent certificate");
             return Err(ApiError::Unauthenticated);
-        }
+        };
+        // An agent reaches only the data of its customer.
+        scope::enter(tenant);
         rt.nonces
             .check_and_insert(&ident.agent_id.to_string(), nonce, now)
             .map_err(replay_err)?;
@@ -296,6 +311,40 @@ async fn inventory_report(
         changes: out.changes,
         packages: out.packages,
     }))
+}
+
+/// Store resource metrics. No audit record: they are measurements, and a
+/// host sends them every minute.
+async fn metrics_report(
+    State(state): State<AppState>,
+    agent: AgentPrincipal,
+    Json(report): Json<MetricsReport>,
+) -> ApiResult<Json<MetricsAck>> {
+    let rt = runtime(&state)?;
+    report
+        .validate()
+        .map_err(|e| ApiError::validation(e.to_string()))?;
+    // Turned off since the agent last heard from the server.
+    if state.cfg.agent.metrics_interval_secs == 0 {
+        return Ok(Json(MetricsAck {
+            stored: 0,
+            skipped: report.samples.len(),
+        }));
+    }
+    let Ok(Ok(_slot)) =
+        tokio::time::timeout(StdDuration::from_secs(5), rt.metrics_slots.acquire()).await
+    else {
+        metrics::counter!("invoker_metrics_backpressure_total").increment(1);
+        return Err(ApiError::RateLimited(30));
+    };
+    let mut tx = state.pool.begin().await?;
+    let ack = host_metrics::store(&mut tx, agent.agent_id, &report.samples).await?;
+    tx.commit().await?;
+    metrics::counter!("invoker_metric_samples_total", "result" => "stored")
+        .increment(ack.stored as u64);
+    metrics::counter!("invoker_metric_samples_total", "result" => "skipped")
+        .increment(ack.skipped as u64);
+    Ok(Json(ack))
 }
 
 async fn renew(
@@ -457,6 +506,7 @@ pub fn agent_router(state: AppState) -> Router {
             invoker_agent_protocol::paths::INVENTORY,
             post(inventory_report),
         )
+        .route(invoker_agent_protocol::paths::METRICS, post(metrics_report))
         .route(invoker_agent_protocol::paths::RENEW, post(renew))
         .route(invoker_agent_protocol::paths::JOBS_NEXT, post(next_job))
         .route(invoker_agent_protocol::paths::JOB_RESULT, post(job_result))
@@ -472,6 +522,7 @@ pub fn agent_router(state: AppState) -> Router {
                 .layer(RequestDecompressionLayer::new())
                 .layer(RequestBodyLimitLayer::new(max_body)),
         )
+        .layer(axum::middleware::from_fn(crate::middleware::tenant_scope))
 }
 
 /// Build the rustls server config: our server cert, client certs required
