@@ -13,6 +13,7 @@ invoker-config.workspace = true
 invoker-integrations.workspace = true
 invoker-agent-protocol.workspace = true
 invoker-patch-engine.workspace = true
+invoker-policy.workspace = true
 invoker-package-inventory.workspace = true
 invoker-vulnerability-engine.workspace = true
 serde_json.workspace = true

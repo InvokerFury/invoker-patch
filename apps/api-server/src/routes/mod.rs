@@ -25,6 +25,7 @@ pub mod notifications;
 pub mod oidc;
 pub mod patch_schedules;
 pub mod patches;
+pub mod policies;
 pub mod proxy;
 pub mod report_schedules;
 pub mod reports;
@@ -266,6 +267,15 @@ pub fn api_v1() -> Router<AppState> {
         .route("/service-restarts/{id}/approve", post(restarts::approve))
         .route("/service-restarts/{id}/reject", post(restarts::reject))
         .route("/service-restarts/{id}/cancel", post(restarts::cancel))
+        .route("/approvals", get(policies::waiting))
+        .route("/decisions", get(policies::list_decisions))
+        .route("/policies", get(policies::list).post(policies::create))
+        .route(
+            "/policies/{id}",
+            put(policies::update).delete(policies::delete),
+        )
+        .route("/policies/{id}/approve", post(policies::approve))
+        .route("/policies/{id}/reject", post(policies::reject))
         .route("/alert-kinds", get(alerts::kinds))
         .route(
             "/alert-rules",

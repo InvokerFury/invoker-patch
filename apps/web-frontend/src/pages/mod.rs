@@ -1,6 +1,7 @@
 pub mod account;
 pub mod agent_updates;
 pub mod aiops;
+pub mod approvals;
 pub mod audit;
 pub mod benchmarks;
 pub mod compliance;

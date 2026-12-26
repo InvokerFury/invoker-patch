@@ -152,6 +152,7 @@ fn conflict_message(constraint: &str) -> String {
         "roles_name_uq" => "role name already exists".into(),
         "notification_channels_name_key" => "a channel with this name already exists".into(),
         "alert_rules_name_key" => "an alert rule with this name already exists".into(),
+        "action_policies_name_key" => "a policy with this name already exists".into(),
         "host_groups_name_key" => "a host group with this name already exists".into(),
         // Repository code may raise a conflict with a full sentence.
         c if c.contains(' ') => c.to_owned(),

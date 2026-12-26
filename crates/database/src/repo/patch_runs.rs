@@ -11,7 +11,8 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::DbResult;
-use crate::repo::patches::{enqueue, refresh_planning};
+use crate::repo::decisions;
+use crate::repo::patches::{enqueue, enqueue_approved, refresh_planning};
 
 /// Failed target states, as counted against `max_failures`.
 const FAILED: &str =
@@ -121,12 +122,16 @@ pub async fn dispatch(
     .bind(i64::from(count))
     .fetch_all(&mut *conn)
     .await?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let decision = decisions::approval(&mut *conn, "patch.apply", job.id).await?;
     for t in &rows {
         let mut checks = t.checks.0.clone();
         checks.truncate(MAX_CHECKS);
         // An older agent would refuse the job, so it is patched without them.
         let skipped = !t.checks_health && !checks.is_empty();
-        enqueue(
+        enqueue_approved(
             &mut *conn,
             t.agent_id,
             Some(t.id),
@@ -137,6 +142,7 @@ pub async fn dispatch(
                 health_checks: if skipped { vec![] } else { checks.clone() },
             },
             collect_by,
+            decision,
         )
         .await?;
         sqlx::query(
@@ -423,12 +429,18 @@ pub async fn schedule_reboot(
     target_id: i64,
     delay_secs: u32,
 ) -> DbResult<Uuid> {
-    let id = enqueue(
+    let job: Uuid = sqlx::query_scalar("SELECT job_id FROM patch_job_targets WHERE id = $1")
+        .bind(target_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    let decision = decisions::approval(&mut *conn, "patch.apply", job).await?;
+    let id = enqueue_approved(
         &mut *conn,
         agent_id,
         Some(target_id),
         &Operation::Reboot { delay_secs },
         Duration::minutes(75),
+        decision,
     )
     .await?;
     sqlx::query(

@@ -92,6 +92,20 @@ impl Principal {
         }
     }
 
+    /// Whoever asked for something does not decide it, unless the
+    /// configuration allows that.
+    pub fn require_second_person(
+        &self,
+        state: &AppState,
+        requested_by: Option<Uuid>,
+        refusal: &str,
+    ) -> Result<(), ApiError> {
+        if requested_by == Some(self.user.id) && !state.cfg.patching.allow_self_approval {
+            return Err(ApiError::Denied(refusal.into()));
+        }
+        Ok(())
+    }
+
     /// Whether a group is visible to this user.
     pub fn sees_group(&self, group: Uuid) -> bool {
         self.allowed_hosts.is_none() || self.user.host_group_ids.contains(&group)

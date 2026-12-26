@@ -26,7 +26,8 @@ who need evidence.
 2. **The distribution decides.** Findings compare the vendor's own advisories
    and version rules, so backported fixes count.
 3. **Nobody patches alone.** Dry-run, approval by a second person, then exactly
-   the approved plan. A host refuses anything else.
+   the approved plan. A host refuses anything else. A policy that two people
+   agreed on can approve restarts of services outside production.
 4. **No remote shell.** Agents run a closed set of typed, signed operations.
 5. **Every important action leaves an audit record** that cannot be edited.
 6. **Integrations are optional.** The product works without Grafana, Zabbix,
@@ -51,5 +52,6 @@ who need evidence.
 - Threats, controls and known gaps: [security/threat-model.md](security/threat-model.md)
 - Architecture: [architecture/overview.md](architecture/overview.md) and the
   decisions in [architecture/adr](architecture/adr)
+- Approvals and policies: [operations/approvals.md](operations/approvals.md)
 - Several customers in one installation: [operations/tenants.md](operations/tenants.md)
 - Measured speed and limits: [operations/capacity.md](operations/capacity.md)

@@ -1066,6 +1066,9 @@ async fn rest_of_a_customer(h: &Harness, pool: &PgPool) {
         "INSERT INTO patch_approvals (job_id, user_id, decision, plan_digests) SELECT j.id, u.id, 'approve', '{}' FROM patch_jobs j, users u",
         "INSERT INTO vulnerability_evidence (assessment_id, advisory_id, source, advisory_package, verdict) SELECT id, 'zzhidden', 'zzhidden', 'zzhidden', 'no_fix_yet' FROM vulnerability_assessments",
         "INSERT INTO operating_systems (distro_id, version_id, name, family) VALUES ('rocky', '9', 'zzhidden', 'rpm')",
+        "INSERT INTO action_policies (name, action, mode, status, updater_name) VALUES ('zzhidden', 'patch.apply', 'approval', 'active', 'zzhidden')",
+        "INSERT INTO decisions (action, subject_id, title, risk, outcome, basis, requester_name, decider_name) \
+         SELECT 'patch.apply', id, 'zzhidden', 'high', 'approved', 'person', 'zzhidden', 'zzhidden' FROM patch_jobs",
         "UPDATE agents SET operating_system_id = (SELECT id FROM operating_systems)",
         "INSERT INTO reported_advisories (id, kind, severity) VALUES ('RLSA-HIDDEN', 'security', 'low')",
         "INSERT INTO fleet_package_history (captured_hour, hosts, hosts_reporting, total_packages, outdated_packages, security_updates) \

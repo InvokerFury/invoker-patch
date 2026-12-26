@@ -86,7 +86,7 @@ Lakukan sekali, dengan urutan ini.
 | Assets | Hosts, Repositories, Packages, Containers |
 | AIOps | Infrastructure |
 | Security | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence |
-| Operations | Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Compliance, CIS Benchmarks, Reports |
+| Operations | Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
 | System | Notifications, Enroll Hosts, Agent Updates, Integrations, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
 
 - Anda hanya melihat halaman dan tombol yang diizinkan oleh role Anda.
@@ -263,6 +263,8 @@ Orang kedua yang berhak menyetujui membuka job itu:
 3. Kalau job boleh reboot, centang izinnya.
 4. Klik **Approve plans** atau **Reject**.
 
+Menu **Approvals** menampilkan semua yang menunggu keputusan dan keputusan sebelumnya. Di **Approvals > Policies**, administrator bisa menghentikan patching untuk sementara (*Nothing is carried out*). Lihat [Approvals dan policies](../operations/approvals.md).
+
 Host hanya memasang yang sudah disetujui. Kalau update-nya berubah setelah itu, host menolak; klik **Plan again** dan minta persetujuan untuk rencana barunya.
 
 ### Menjalankan dan memantau
@@ -302,7 +304,7 @@ Setiap patch job memeriksa host di grup itu sebelum dan sesudah update. Pemeriks
 Setelah update, service yang sedang berjalan bisa masih memakai file lama. Tab *Services* di host itu menampilkan **Restart needed**.
 
 1. Buka host > **Services > Request restart**, lalu pilih service-nya.
-2. Orang kedua membuka **Patch Jobs > Service restarts > Review** dan menyetujui.
+2. Orang kedua membuka **Patch Jobs > Service restarts > Review** dan menyetujui. Di luar production, sebuah [policy](../operations/approvals.md) bisa menggantikannya.
 3. Host me-restart service itu, biasanya dalam satu menit, dan halaman menampilkan hasil setiap service.
 
 Hanya service yang masih memakai file lama yang bisa di-restart. Layanan inti seperti D-Bus, jaringan dan Docker tidak pernah di-restart dari sini: reboot host-nya. Tidak ada start atau stop. Host butuh agent 0.6 atau lebih baru. Rincian: [Service restarts](../operations/service-restarts.md).

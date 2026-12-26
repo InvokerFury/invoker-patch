@@ -44,7 +44,7 @@ Assessed on 2026-12-26 at `develop` 9a5c7cf (version 0.6.0), before any change.
 | **Tenants** (added since, [ADR-0010](adr/0010-tenants.md)) | None. Every table and query covers one organization. The limit to host groups separates teams, not customers. |
 | Metrics | Load, memory and disk size were reported but only the last value was kept. No history. |
 | AI | Nothing: no provider, no tool registry, no safety controls. |
-| Policy and approval | No shared engine. Three separate approvals with the same rule. |
+| Policy and approval (added since, [ADR-0011](adr/0011-decisions.md)) | No shared engine. Three separate approvals with the same rule. |
 | Security events | Wazuh alerts are polled into `integration_events`. No ingestion, normalisation, correlation, search or incidents. |
 | Threat intelligence | CISA KEV and EPSS for CVEs. No indicators (addresses, domains, hashes). |
 | Response | No firewall or Cloudflare connection, no action besides patching, restart and reboot. |
@@ -122,12 +122,12 @@ Status: **done** (merged with tests), **in review**, **next**, **planned**.
 
 | # | Phase | Slice | Done when | Status |
 |---|---|---|---|---|
-| 0 | 0 | This assessment | Written down with baseline results | in review |
-| 1 | 1, 2 | Host metrics: CPU, memory, disks, network; history; Infrastructure page | An enrolled agent's samples show on the dashboard and can be queried back | in review |
-| 2 | 2 | Alerts on resource limits; deterministic forecast of full filesystems, with its uncertainty | A host over its limit raises one alert, which ends by itself; a forecast needs enough history or says so | in review |
-| 3 | 1 | Tenants: a default tenant for existing data, tenant on users, hosts, tokens, integrations and audit; row level security as second line | A test walks every route as another tenant and finds nothing | in review |
-| 4 | 1 | Policy and approval engine; the three existing approvals move onto it | Old API answers unchanged; no action runs without a decision on record | next |
-| 5 | 2 | Service checks: port, HTTP, certificate expiry, process; processes with the highest use | A stopped service raises an alert | planned |
+| 0 | 0 | This assessment | Written down with baseline results | done |
+| 1 | 1, 2 | Host metrics: CPU, memory, disks, network; history; Infrastructure page | An enrolled agent's samples show on the dashboard and can be queried back | done |
+| 2 | 2 | Alerts on resource limits; deterministic forecast of full filesystems, with its uncertainty | A host over its limit raises one alert, which ends by itself; a forecast needs enough history or says so | done |
+| 3 | 1 | Tenants: a default tenant for existing data, tenant on users, hosts, tokens, integrations and audit; row level security as second line | A test walks every route as another tenant and finds nothing | done |
+| 4 | 1 | Policy and approval engine; the three existing approvals move onto it | Old API answers unchanged; no action runs without a decision on record ([ADR-0011](adr/0011-decisions.md)) | in review |
+| 5 | 2 | Service checks: port, HTTP, certificate expiry, process; processes with the highest use | A stopped service raises an alert | next |
 | 6 | 1 | AI gateway: providers, limits, cost, failover; tool registry; redaction | Works with none, one or a failing provider; tests with hostile log text | planned |
 | 7 | 2 | Diagnosis that cites metrics, services, changes and alerts | Every statement links to a record; without evidence it says so | planned |
 | 8 | 2 | Runbooks and remediation through signed typed jobs | Approved action runs, is verified and audited; high risk always needs a person | planned |

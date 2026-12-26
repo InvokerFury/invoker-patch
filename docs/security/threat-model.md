@@ -66,6 +66,8 @@ the ability to change packages on every managed server.
 | One person pushing a harmful patch | Second-person approval, separate `patches.*` and `reboot.authorize` permissions, audit trail | `plan_approve_start_cancel` |
 | Transaction differs from what was approved | Digest of the exact plan approved per host; the agent simulates again and refuses a difference | CI dry-run and apply step |
 | Risk hidden by accepting a CVE | A second person approves, at most 365 days, ends by itself when the CVE becomes known to be exploited; findings stay visible and are counted separately; audited | `a_second_person_accepts`, `exceptions_apply_and_end` |
+| Code, a program or a model goes around the approval | PostgreSQL refuses a job that changes a host without a decision for exactly that host and change; decisions cannot be changed or deleted | `the_database_refuses_jobs_without_a_decision` |
+| Policy used to act without control | Only service restarts outside production with low or medium criticality; a limit per 24 hours; a second person approves the policy and every change of it; not with an API token; the strictest policy wins; approval counts only for the version that was reviewed; the times of its window are fixed | `a_policy_approves_only_within_its_limits`, `a_policy_does_not_act_outside_its_window`, `unsafe_policies_are_refused`, `high_risk_is_never_approved_by_a_policy` |
 | Service restarts used to stop a host's work | No start or stop operation; the agent restarts only services that its own check finds outdated, refuses those the system depends on, and takes only plain service names; second person approves | `only_outdated_unprotected_services_restart`, `only_plain_service_names`, `a_second_person_restarts_outdated_services` |
 | Health checks used to run code or probe the network | Only a service name or a port number, checked by the agent on its own addresses; no command, script or other host; at most 20 per group; inside signed jobs | `checks_are_typed`, the health checks part of `groups_environments_and_filters` in `apps/api-server/tests/groups.rs` |
 | Audit forwarding turned off, redirected or flooded to hide an action | `settings.write` and `audit.read` only; turning it off or changing the destination is recorded and sent to the receiver in use before; records are queued in the transaction of the action and leave the queue only after sending; TLS certificates are always checked; names with line breaks cannot forge a message | `audit_forwarding_setting`, `the_old_receiver_hears_that_it_was_replaced`, `records_are_delayed_but_not_lost`, `tls_needs_a_trusted_certificate_for_the_host`, `a_name_cannot_forge_a_second_message` |
@@ -86,6 +88,11 @@ the ability to change packages on every managed server.
   They carry no data.
 - Single sign-on does not end sessions here when the provider signs a user out or blocks them. They end at the idle
   or absolute limit; an administrator can disable the account at once.
+- Whoever has `hosts.write` can move a host to an environment or group that an automatic policy covers.
+  Services with unknown names, such as an own database, count as medium risk outside production. It is audited, and the
+  policy still approves only restarts of services that the host reports as outdated.
+- Deleting or turning off a strict policy takes one person. An automatic policy that a second person approved before may
+  then act.
 - Rate limiter state is per process; multiple replicas multiply the limit.
 - Two-factor login is optional unless `auth.require_two_factor` is set.
 - `/metrics` is open unless `server.metrics_token` is set; restrict it at the proxy otherwise.

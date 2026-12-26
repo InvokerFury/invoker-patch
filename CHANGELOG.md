@@ -5,9 +5,14 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
-installation. Three database migrations.
+installation. One record of approvals, with policies. Four database migrations.
 
 ### Added
+- Approvals: one page for everything that waits for a person, a record of every decision that
+  cannot be changed, and policies. A policy can forbid restarts or patch jobs (a freeze) or
+  approve service restarts outside production, within a daily limit and after a second person
+  approved it. Permissions `policies.read` for the built-in roles and `policies.write` for
+  administrators. See `docs/operations/approvals.md`.
 - Customers: one installation can serve several, each with its own users, hosts, jobs, reports and
   audit log, kept apart by PostgreSQL. New page *Customers* for the operator to add, rename and
   pause them. Existing data belongs to the first customer. Permission `tenants.write`, given to
@@ -26,6 +31,8 @@ installation. Three database migrations.
 - Assessment and plan for the unified platform: `docs/architecture/unified-platform.md`.
 
 ### Changed
+- The database refuses a job that changes a host without a decision on record. Upgrade the API and
+  the worker together: an older worker cannot start patch jobs any more.
 - Existing installations with systemd need one command in PostgreSQL before they can have a second
   customer (`docs/operations/tenants.md`). Nothing is needed for one customer or Docker Compose.
 - `restore.sh` needs the database role `invoker_tenant` and creates it when it may.

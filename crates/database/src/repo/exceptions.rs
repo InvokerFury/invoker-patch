@@ -7,6 +7,7 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::decisions::{self, By, NewDecision};
 use crate::{DbError, DbResult, Page, PageRequest};
 
 pub const STATUSES: &[&str] = &["requested", "approved", "rejected", "withdrawn", "ended"];
@@ -218,9 +219,30 @@ pub async fn decide(
     .bind(user_id)
     .bind(user_name)
     .bind(comment)
-    .execute(conn)
+    .execute(&mut *conn)
     .await
     .map_err(DbError::classify)?;
+    if status == "withdrawn" {
+        return Ok(());
+    }
+    let e = get(&mut *conn, id, false).await?;
+    decisions::record(
+        conn,
+        &NewDecision {
+            action: "exception.accept",
+            subject: id,
+            title: &format!("{} on {}", e.cve_id, e.scope_name),
+            high_risk: false,
+            approved: status == "approved",
+            by: By::Person(user_id, user_name),
+            requested_by: e.requested_by,
+            requester_name: &e.requester_name,
+            comment,
+            scope: serde_json::json!({}),
+            reboot: false,
+        },
+    )
+    .await?;
     Ok(())
 }
 
