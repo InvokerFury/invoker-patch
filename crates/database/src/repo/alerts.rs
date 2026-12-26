@@ -62,6 +62,19 @@ pub const KINDS: &[(&str, &str)] = &[
         "A Docker container fails its health check or keeps restarting",
     ),
     (
+        "host.cpu_high",
+        "The processors of a host were almost fully used for 15 minutes",
+    ),
+    (
+        "host.memory_high",
+        "The memory of a host was almost fully used for 15 minutes",
+    ),
+    ("host.disk_full", "A filesystem on a host is almost full"),
+    (
+        "host.disk_filling",
+        "At its present growth, a filesystem on a host will soon be full",
+    ),
+    (
         "patch.approval_needed",
         "A patch job is planned and waits for approval",
     ),
@@ -158,6 +171,11 @@ fn clip(s: &str, max: usize) -> String {
         end -= 1;
     }
     format!("{}…", &s[..end])
+}
+
+/// A title as it is stored, to compare it with that of an open event.
+pub fn stored_title(title: &str) -> String {
+    clip(title, 300)
 }
 
 /// What [`emit`] did.
@@ -818,13 +836,16 @@ pub struct OpenProblem {
     pub id: i64,
     pub agent_id: Option<Uuid>,
     pub dedup_key: String,
+    pub severity: String,
+    pub title: String,
+    pub summary: String,
     pub details: Json<serde_json::Value>,
 }
 
 /// Unresolved problem events of one kind.
 pub async fn open_problems(conn: &mut PgConnection, kind: &str) -> DbResult<Vec<OpenProblem>> {
     Ok(sqlx::query_as(
-        "SELECT id, agent_id, dedup_key, details FROM alert_events \
+        "SELECT id, agent_id, dedup_key, severity, title, summary, details FROM alert_events \
          WHERE kind = $1 AND state <> 'resolved' AND recovery_of IS NULL ORDER BY id",
     )
     .bind(kind)

@@ -3,7 +3,7 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use invoker_database::repo::compliance::Scope;
-use invoker_database::repo::metrics;
+use invoker_database::repo::{forecast, metrics};
 use invoker_database::{Page, PageRequest};
 use invoker_rbac::Permission;
 use serde::Deserialize;
@@ -13,12 +13,8 @@ use crate::error::{ApiError, ApiResult};
 use crate::principal::Principal;
 use crate::state::AppState;
 
-/// A newest sample older than this says nothing about the host now.
 fn stale_secs(state: &AppState) -> i64 {
-    let a = &state.cfg.agent;
-    // Samples travel with heartbeats.
-    a.offline_after_secs
-        .max(3 * i64::from(a.metrics_interval_secs.max(a.heartbeat_interval_secs)))
+    state.cfg.agent.metrics_stale_secs()
 }
 
 /// The hosts asked for, within the limit of the user.
@@ -56,6 +52,35 @@ pub async fn host(
         .await?
         .map(Json)
         .ok_or(ApiError::NotFound)
+}
+
+/// When the filesystems of a host are expected to be full. A filesystem that
+/// was mounted within the last hour may be missing.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/forecasts", tag = "aiops",
+    responses((status = 200, body = Vec<forecast::FilesystemForecast>)))]
+pub async fn host_forecasts(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<forecast::FilesystemForecast>>> {
+    principal.require_host(Permission::MetricsRead, id)?;
+    Ok(Json(forecast::of_host(&state.pool, id).await?))
+}
+
+/// Filesystems that are expected to be full within 90 days, the first ones
+/// first.
+#[utoipa::path(get, path = "/api/v1/aiops/forecasts", tag = "aiops", params(Scope, PageRequest),
+    responses((status = 200, body = Page<forecast::FillingFilesystem>)))]
+pub async fn forecasts(
+    State(state): State<AppState>,
+    principal: Principal,
+    Query(s): Query<Scope>,
+    Query(page): Query<PageRequest>,
+) -> ApiResult<Json<Page<forecast::FillingFilesystem>>> {
+    let s = scope(&principal, s)?;
+    Ok(Json(
+        forecast::filling(&state.pool, &s, page, stale_secs(&state)).await?,
+    ))
 }
 
 /// Active hosts by the state of their resources.

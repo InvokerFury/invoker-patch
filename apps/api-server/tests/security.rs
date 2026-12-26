@@ -644,6 +644,7 @@ async fn split_fleet(h: &Harness, pool: &PgPool) -> (String, Hidden) {
             "INSERT INTO host_compliance_daily (day, agent_id, compliant, assessed, open_findings, overdue_findings, risk_critical, risk_high, kev_findings, reboot_required) VALUES ((now() AT TIME ZONE 'UTC')::date, $1, $2 <> '', true, 1, 0, 0, 1, 0, true)",
             "INSERT INTO host_metrics_latest (agent_id, sampled_at, sample, cpu, memory, disk, disk_mount) VALUES ($1, now(), '{\"at\": 0, \"period_secs\": 60, \"cpu\": {\"used\": 1, \"user\": 1, \"system\": 0, \"iowait\": 0, \"steal\": 0, \"cores\": [1]}, \"load_average\": [0, 0, 0], \"memory\": {\"total_bytes\": 1, \"available_bytes\": 1, \"swap_total_bytes\": 0, \"swap_used_bytes\": 0}, \"disks\": [], \"filesystems\": [], \"interfaces\": []}', 1, 1, 1, '/' || $2)",
             "INSERT INTO host_metrics_hourly (agent_id, hour, samples, cpu_sum, cpu_max, iowait_sum, steal_sum, load1_sum, memory_sum, memory_max, disk_read_sum, disk_write_sum, net_rx_sum, net_tx_sum) SELECT $1, date_trunc('hour', now()), 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0 WHERE $2 <> ''",
+            "INSERT INTO host_filesystem_forecast (agent_id, mount_point, status, used_bytes, available_bytes, history_days, full_earliest, full_at) VALUES ($1, '/' || $2, 'filling', 1, 1, 9, now(), now())",
             "INSERT INTO alert_events (agent_id, kind, severity, dedup_key, title, summary) VALUES ($1, 'host.reboot_required', 'low', $2, $2, $2)",
             "INSERT INTO audit_logs (actor_type, action, outcome, target_type, target_id) SELECT 'system', 'x.y', 'success', 'agent', $2 WHERE $1::uuid IS NOT NULL",
         ] {
@@ -842,6 +843,7 @@ async fn limited_users_see_only_their_hosts(pool: PgPool) {
         ("/api/v1/aiops/overview", "hosts"),
         ("/api/v1/aiops/overview", "ok"),
         ("/api/v1/aiops/hosts", "total"),
+        ("/api/v1/aiops/forecasts", "total"),
         ("/api/v1/patch-jobs", "total"),
         ("/api/v1/patch-jobs/summary", "total"),
     ] {

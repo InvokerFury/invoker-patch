@@ -124,8 +124,8 @@ Status: **done** (merged with tests), **in review**, **next**, **planned**.
 |---|---|---|---|---|
 | 0 | 0 | This assessment | Written down with baseline results | in review |
 | 1 | 1, 2 | Host metrics: CPU, memory, disks, network; history; Infrastructure page | An enrolled agent's samples show on the dashboard and can be queried back | in review |
-| 2 | 2 | Alerts on resource limits; deterministic forecast of full filesystems, with its uncertainty | A host over its limit raises one alert, which ends by itself; a forecast needs enough history or says so | next |
-| 3 | 1 | Tenants: a default tenant for existing data, tenant on users, hosts, tokens, integrations and audit; row level security as second line | A test walks every route as another tenant and finds nothing | planned |
+| 2 | 2 | Alerts on resource limits; deterministic forecast of full filesystems, with its uncertainty | A host over its limit raises one alert, which ends by itself; a forecast needs enough history or says so | in review |
+| 3 | 1 | Tenants: a default tenant for existing data, tenant on users, hosts, tokens, integrations and audit; row level security as second line | A test walks every route as another tenant and finds nothing | next |
 | 4 | 1 | Policy and approval engine; the three existing approvals move onto it | Old API answers unchanged; no action runs without a decision on record | planned |
 | 5 | 2 | Service checks: port, HTTP, certificate expiry, process; processes with the highest use | A stopped service raises an alert | planned |
 | 6 | 1 | AI gateway: providers, limits, cost, failover; tool registry; redaction | Works with none, one or a failing provider; tests with hostile log text | planned |

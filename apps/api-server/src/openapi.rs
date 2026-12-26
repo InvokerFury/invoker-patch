@@ -35,6 +35,7 @@ use crate::routes;
         routes::fleet::overview, routes::fleet::package_trend, routes::fleet::packages,
         routes::fleet::package_hosts, routes::fleet::repositories, routes::fleet::containers,
         routes::aiops::overview, routes::aiops::hosts, routes::aiops::trend, routes::aiops::host,
+        routes::aiops::host_forecasts, routes::aiops::forecasts,
         routes::vulns::summary, routes::vulns::list, routes::vulns::host_findings, routes::vulns::export_host_findings,
         routes::vulns::request_assessment,
         routes::vulns::affected_hosts, routes::vulns::set_context,

@@ -395,12 +395,19 @@ async fn retention_purges_only_expired_history(pool: PgPool) {
     .execute(&pool)
     .await
     .expect("hours");
+    sqlx::query(
+        "INSERT INTO host_filesystem_daily (agent_id, mount_point, day, sampled_at, used_bytes, available_bytes) \
+         SELECT id, '/', (now() AT TIME ZONE 'UTC')::date - d, now(), 1, 1 FROM agents, unnest(ARRAY[179, 181]) d",
+    )
+    .execute(&pool)
+    .await
+    .expect("days");
     let cfg = invoker_config::RetentionConfig::default();
     let p = invoker_worker::retention::run_once(&pool, &cfg)
         .await
         .expect("retention");
     assert_eq!(p.cve_history, 1);
-    assert_eq!(p.metrics_hourly, 1);
+    assert_eq!((p.metrics_hourly, p.filesystem_days), (1, 1));
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM cve_history")
         .fetch_one(&pool)
         .await

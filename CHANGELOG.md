@@ -4,13 +4,18 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
-The first part of Invoker AIOps: resource metrics of hosts. One database migration.
+The first part of Invoker AIOps: resource metrics of hosts. Two database migrations.
 
 ### Added
 - Host metrics: agents measure CPU, memory, disk, filesystem and network use every minute and
   the server keeps the history. New page *Infrastructure* and new tab *Metrics* on a host, with
   charts from one hour to 90 days. Hosts at 80 % and 90 % use are marked. Needs agent 0.7;
   older agents keep working without it. `agent.metrics_interval_secs = 0` turns it off.
+- Alerts on resources: `host.cpu_high`, `host.memory_high`, `host.disk_full` and
+  `host.disk_filling`. The limits are settings under `[notifications]`. Alert rules without
+  a choice of event kinds send them too.
+- Forecast of when a filesystem will be full, with an 80 % interval, on *Infrastructure* and on
+  the *Metrics* tab. It says so when the history is too short or too uneven for a date.
 - Permission `metrics.read`, given to the four built-in roles. Custom roles need it added.
 - Assessment and plan for the unified platform: `docs/architecture/unified-platform.md`.
 

@@ -165,6 +165,13 @@ epss_alert_threshold = 0.5
 # Services that never raise an alert when they fail (unit names without
 # .service; a trailing * matches any ending). They stay visible on the host.
 ignored_services = ["getty@*", "run-*"]
+# Alert when the mean use of 15 minutes, or a filesystem, reaches this
+# percentage (50 to 100, 0 = off).
+cpu_alert_percent = 90
+memory_alert_percent = 90
+disk_alert_percent = 90
+# Alert when a filesystem is expected to be full within this many days (0 = off).
+disk_full_alert_days = 7
 
 # Channel credentials (Telegram bot tokens, SMTP passwords) are encrypted in
 # the database with a master key. It is taken from the first source set:

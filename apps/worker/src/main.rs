@@ -8,8 +8,8 @@ use invoker_cve_intelligence::Provider;
 use invoker_cve_intelligence::fetch::Fetcher;
 use invoker_worker::sync::{NvdOptions, OsvOptions};
 use invoker_worker::{
-    Feed, Syncer, alerting, assess, benchmarks, compliance, health, notify, patch_schedules,
-    patching, reports, retention, sync,
+    Feed, Syncer, alerting, assess, benchmarks, compliance, forecast, health, notify,
+    patch_schedules, patching, reports, resources, retention, sync,
 };
 
 #[derive(Parser)]
@@ -213,6 +213,16 @@ async fn main() -> anyhow::Result<()> {
                 cfg.notifications.ignored_services.clone(),
                 stop_rx.clone(),
             ));
+            let resources = tokio::spawn(resources::run_loop(
+                pool.clone(),
+                resources::Limits::new(&cfg),
+                stop_rx.clone(),
+            ));
+            let forecasts = tokio::spawn(forecast::run_loop(
+                pool.clone(),
+                cfg.agent.metrics_stale_secs(),
+                stop_rx.clone(),
+            ));
             let snapshots = tokio::spawn(compliance::run_loop(pool.clone(), stop_rx.clone()));
             let forwarder = tokio::spawn(invoker_worker::audit_forward::run_loop(
                 pool.clone(),
@@ -251,6 +261,8 @@ async fn main() -> anyhow::Result<()> {
             let _ = planner.await;
             let _ = scans.await;
             let _ = scanner.await;
+            let _ = resources.await;
+            let _ = forecasts.await;
             let _ = snapshots.await;
             let _ = gauges.await;
             let _ = integrations.await;

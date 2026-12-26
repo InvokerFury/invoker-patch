@@ -136,6 +136,8 @@ Click a host name to open it.
 
 **Infrastructure** in the *AIOps* menu shows the CPU, memory and disk use of all hosts, those with a problem first. A host is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. Click a host for its charts, from one hour to 90 days, and its filesystems, disks and network interfaces.
 
+**Filesystems that will be full** lists what is expected to run out of space within 90 days, with the dates between which that will probably happen. A host needs 8 full days of history first. An alert is raised when CPU or memory stays at 90 % for 15 minutes, when a filesystem reaches 90 %, and when one is expected to be full within 7 days. The administrator can change these limits; see [host metrics](../operations/host-metrics.md).
+
 *Not reporting* means that the host runs an agent older than 0.7. *No recent data* means that the host is off or its agent cannot connect. These states do not send alerts yet. More: [Host metrics](../operations/host-metrics.md).
 
 ### Criticality, environment and groups

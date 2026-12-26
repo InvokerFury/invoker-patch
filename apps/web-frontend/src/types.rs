@@ -1781,6 +1781,28 @@ pub struct HostMetrics {
     pub points: Vec<HostPoint>,
 }
 
+/// When a filesystem is expected to be full.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FilesystemForecast {
+    pub mount_point: String,
+    pub status: String,
+    pub history_days: f64,
+    pub growth_per_day: Option<f64>,
+    pub full_earliest: Option<String>,
+    pub full_at: Option<String>,
+    pub full_latest: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FillingFilesystem {
+    pub agent_id: String,
+    pub hostname: String,
+    pub used_bytes: u64,
+    pub available_bytes: u64,
+    #[serde(flatten)]
+    pub forecast: FilesystemForecast,
+}
+
 /// The newest sample as the agent sent it.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct MetricSample {

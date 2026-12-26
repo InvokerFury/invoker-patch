@@ -137,6 +137,8 @@ Klik nama host untuk membukanya.
 
 **Infrastructure** di menu *AIOps* menampilkan pemakaian CPU, memori dan disk semua host, yang bermasalah lebih dulu. Host berstatus *Critical* mulai 90 % dan *Warning* mulai 80 %; untuk CPU dipakai rata-rata 15 menit. Klik host untuk melihat grafiknya, dari satu jam sampai 90 hari, serta filesystem, disk dan antarmuka jaringannya.
 
+**Filesystems that will be full** menampilkan filesystem yang diperkirakan penuh dalam 90 hari, beserta rentang tanggal kemungkinannya. Host perlu riwayat 8 hari penuh lebih dulu. Alert muncul saat CPU atau memori bertahan di 90 % selama 15 menit, saat filesystem mencapai 90 %, dan saat filesystem diperkirakan penuh dalam 7 hari. Administrator dapat mengubah batas ini; lihat [host metrics](../operations/host-metrics.md).
+
 *Not reporting* berarti host memakai agent yang lebih lama dari 0.7. *No recent data* berarti host mati atau agent-nya tidak bisa terhubung. Status ini belum mengirim alert. Selengkapnya: [Host metrics](../operations/host-metrics.md).
 
 ### Kepentingan, environment dan grup

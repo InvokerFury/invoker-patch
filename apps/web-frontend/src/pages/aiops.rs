@@ -14,8 +14,8 @@ use crate::pages::compliance::{Scope, ScopeFilters};
 use crate::pages::hosts::bytes;
 use crate::pages::short_time;
 use crate::types::{
-    FilesystemUsage, FleetPoint, HostLoad, HostMetrics, HostPoint, MetricSample, MetricsOverview,
-    Page,
+    FilesystemForecast, FilesystemUsage, FillingFilesystem, FleetPoint, HostLoad, HostMetrics,
+    HostPoint, MetricSample, MetricsOverview, Page,
 };
 
 const PAGE: i64 = 25;
@@ -264,7 +264,80 @@ pub fn AiopsPage() -> impl IntoView {
                 Some(Ok((r, p))) => fleet_chart(p, &r).into_any(),
             }}
         </section>
+        <FillingTable scope=scope reload=reload/>
         <HostTable scope=scope reload=reload/>
+    }
+}
+
+/// When a filesystem is full, with the days it lies between.
+fn full_when(f: Option<&FilesystemForecast>) -> AnyView {
+    let plain = |t: &'static str| view! { <span class="muted">{t}</span> }.into_any();
+    let Some(f) = f else {
+        return plain("Not calculated yet");
+    };
+    match (f.status.as_str(), &f.full_at) {
+        ("filling", Some(at)) => {
+            let day =
+                |t: &Option<String>| t.as_deref().and_then(|t| t.get(..10)).map(str::to_owned);
+            let from = day(&f.full_earliest).unwrap_or_default();
+            let between = match day(&f.full_latest) {
+                Some(to) if to == from => from,
+                Some(to) => format!("{from} to {to}"),
+                None => format!("{from} or later"),
+            };
+            view! { {ago(Some(at))}<div class="muted small nowrap">{between}</div> }.into_any()
+        }
+        ("full", _) => plain("Full now"),
+        ("not_soon", _) => plain("Not within 90 days"),
+        ("unclear", _) => plain("Use varies too much to say"),
+        _ => plain("Needs 8 full days of history"),
+    }
+}
+
+fn growth(f: &FilesystemForecast) -> String {
+    let per_day = f.growth_per_day.unwrap_or(0.0).max(0.0);
+    format!("{} a day", bytes(per_day as u64))
+}
+
+/// Filesystems that are expected to be full, the first ones first.
+#[component]
+fn FillingTable(scope: Scope, reload: RwSignal<u32>) -> impl IntoView {
+    const ROWS: i64 = 10;
+    let offset = RwSignal::new(0i64);
+    Effect::new(move || {
+        scope.query();
+        offset.set(0);
+    });
+    let list = LocalResource::new(move || {
+        reload.track();
+        let url = format!(
+            "/aiops/forecasts?limit={ROWS}&offset={}{}",
+            offset.get(),
+            scope.query()
+        );
+        async move { api::get::<Page<FillingFilesystem>>(&url).await }
+    });
+    let total = Signal::derive(move || list.get().and_then(Result::ok).map_or(0, |p| p.total));
+    view! {
+        <h2 class="section-title">"Filesystems that will be full"</h2>
+        <p class="muted small">"Expected within 90 days from the growth of the last 30 days at most. The dates below are the 80% interval."</p>
+        <DataTable label="Filesystems that will be full" footer=view! { <Pager total=total offset=offset limit=ROWS/> }.into_any()>
+            <thead><tr><th scope="col">"Host"</th><th scope="col">"Filesystem"</th><th scope="col">"Full"</th>
+                <th scope="col">"Used"</th><th scope="col" class="num hide-sm">"Growth"</th></tr></thead>
+            <tbody>{move || table_rows(list.get().map(|r| r.map(|p| p.items)), 5,
+                "No filesystem is expected to be full. Hosts need 8 full days of history first.", |f| {
+                let (used, left) = (f.used_bytes as f64, f.available_bytes as f64);
+                view! {
+                    <tr>
+                        <td><a href=format!("/hosts/{}?tab=metrics", f.agent_id)>{f.hostname.clone()}</a></td>
+                        <td><code>{f.forecast.mount_point.clone()}</code></td>
+                        <td>{full_when(Some(&f.forecast))}</td>
+                        <td>{meter(Some(used * 100.0 / (used + left).max(1.0)), Some(format!("{} left", bytes(f.available_bytes))))}</td>
+                        <td class="num hide-sm">{growth(&f.forecast)}</td>
+                    </tr>
+                }
+            })}</tbody>
+        </DataTable>
     }
 }
 
@@ -454,7 +527,7 @@ fn now_tiles(s: &MetricSample) -> impl IntoView + use<> {
     }
 }
 
-fn now_details(s: MetricSample) -> impl IntoView {
+fn now_details(s: MetricSample, forecasts: Option<Vec<FilesystemForecast>>) -> impl IntoView {
     let cores = s
         .cpu
         .cores
@@ -473,12 +546,16 @@ fn now_details(s: MetricSample) -> impl IntoView {
         <h2 class="section-title">"Filesystems"</h2>
         <DataTable label="Filesystems">
             <thead><tr><th scope="col">"Mounted on"</th><th scope="col">"Used"</th><th scope="col" class="num">"Available"</th>
-                <th scope="col" class="num hide-sm">"Size"</th><th scope="col" class="num hide-sm">"Inodes used"</th></tr></thead>
-            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.filesystems)), 5, "No filesystem reported.", |f| view! {
+                <th scope="col">"Expected full"</th><th scope="col" class="num hide-sm">"Size"</th><th scope="col" class="num hide-sm">"Inodes used"</th></tr></thead>
+            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.filesystems)), 6, "No filesystem reported.", |f| view! {
                 <tr>
                     <td><code>{f.mount_point.clone()}</code><div class="muted small">{f.filesystem.clone()}</div></td>
                     <td>{meter(used_percent(&f), None)}</td>
                     <td class="num">{bytes(f.available_bytes)}</td>
+                    <td>{match &forecasts {
+                        None => view! { <span class="muted">"Not available"</span> }.into_any(),
+                        Some(all) => full_when(all.iter().find(|x| x.mount_point == f.mount_point)),
+                    }}</td>
                     <td class="num hide-sm">{bytes(f.total_bytes)}</td>
                     <td class="num hide-sm">{if f.inodes_total == 0 { "n/a".to_owned() }
                         else { format!("{:.0}%", f.inodes_used as f64 * 100.0 / f.inodes_total as f64) }}</td>
@@ -556,13 +633,19 @@ pub fn MetricsTab(id: String) -> impl IntoView {
         reload.track();
         let r = range.get();
         let url = format!("/hosts/{}/metrics?range={r}", api::enc(&id));
-        async move { api::get::<HostMetrics>(&url).await.map(|m| (r, m)) }
+        let more = format!("/hosts/{}/forecasts", api::enc(&id));
+        async move {
+            let m = api::get::<HostMetrics>(&url).await?;
+            // Without it the rest is still worth showing.
+            let f = api::get::<Vec<FilesystemForecast>>(&more).await.ok();
+            Ok::<_, api::ApiError>((r, m, f))
+        }
     });
     view! {
         {move || match data.get() {
             None => loading_block(),
             Some(Err(e)) => error_box(&e),
-            Some(Ok((r, m))) => match m.sample.clone() {
+            Some(Ok((r, m, forecasts))) => match m.sample.clone() {
                 None => view! {
                     <section class="card"><EmptyState icon="activity" title="No metrics from this host yet"
                         text="Agents of version 0.7 and later send them, two minutes after they start at the latest. They stay off while the server has them turned off."/></section>
@@ -582,7 +665,7 @@ pub fn MetricsTab(id: String) -> impl IntoView {
                     } else {
                         view! { <div class="grid charts">{host_charts(&m, &r)}</div> }.into_any()
                     }}
-                    {now_details(s)}
+                    {now_details(s, forecasts)}
                 }.into_any(),
             },
         }}

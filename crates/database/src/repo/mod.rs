@@ -11,6 +11,7 @@ pub mod docker;
 pub mod enrollment_tokens;
 pub mod exceptions;
 pub mod fleet;
+pub mod forecast;
 pub mod groups;
 pub mod identities;
 pub mod integrations;

@@ -140,6 +140,16 @@ groups by host. The dashboard also reloads only the 24-hour chart by itself.
 The simulated agents reused their connections. Not measured: metrics of more than
 1,000 hosts at once, and PostgreSQL on its own machine.
 
+### Alerts and forecast
+
+Same machine, release build, 5,000 hosts with 5 filesystems each, 30 days of
+history (750,000 rows, 104 MB) and samples of 4 hours, all in one pass:
+
+| Work of the worker | How often | Time |
+|---|---|---|
+| Resource alerts | every minute | 0.10 to 0.13 s |
+| Forecast of 25,000 filesystems | every hour | 1.6 to 1.8 s |
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

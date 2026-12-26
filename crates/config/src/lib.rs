@@ -290,6 +290,15 @@ pub struct AgentChannelConfig {
     pub release_keys: Vec<String>,
 }
 
+impl AgentChannelConfig {
+    /// A newest sample older than this says nothing about a host now.
+    /// Samples travel with heartbeats.
+    pub fn metrics_stale_secs(&self) -> i64 {
+        let interval = self.metrics_interval_secs.max(self.heartbeat_interval_secs);
+        self.offline_after_secs.max(3 * i64::from(interval))
+    }
+}
+
 impl Default for AgentChannelConfig {
     fn default() -> Self {
         Self {
@@ -731,6 +740,15 @@ pub struct NotificationConfig {
     /// Services that never raise `host.service_failed`, by unit name without
     /// `.service`. A trailing `*` matches any ending.
     pub ignored_services: Vec<String>,
+    /// Raise `host.cpu_high` and `host.memory_high` when the mean of 15
+    /// minutes reaches this percentage, and `host.disk_full` when a
+    /// filesystem does. 0 turns an alert off.
+    pub cpu_alert_percent: u32,
+    pub memory_alert_percent: u32,
+    pub disk_alert_percent: u32,
+    /// Raise `host.disk_filling` when a filesystem is expected to be full
+    /// within this many days. 0 turns it off.
+    pub disk_full_alert_days: u32,
 }
 
 impl Default for NotificationConfig {
@@ -745,6 +763,10 @@ impl Default for NotificationConfig {
             send_timeout_secs: 30,
             epss_alert_threshold: 0.5,
             ignored_services: vec!["getty@*".into(), "run-*".into()],
+            cpu_alert_percent: 90,
+            memory_alert_percent: 90,
+            disk_alert_percent: 90,
+            disk_full_alert_days: 7,
         }
     }
 }
@@ -922,6 +944,20 @@ impl AppConfig {
         }
         if !(n.epss_alert_threshold > 0.0 && n.epss_alert_threshold <= 1.0) {
             return invalid("notifications.epss_alert_threshold must be in (0, 1]");
+        }
+        for percent in [
+            n.cpu_alert_percent,
+            n.memory_alert_percent,
+            n.disk_alert_percent,
+        ] {
+            if !matches!(percent, 0 | 50..=100) {
+                return invalid(
+                    "notifications.cpu_alert_percent, memory_alert_percent and disk_alert_percent must be 0 or between 50 and 100",
+                );
+            }
+        }
+        if n.disk_full_alert_days > 60 {
+            return invalid("notifications.disk_full_alert_days must be at most 60");
         }
         if n.ignored_services.iter().any(|s| {
             let name = s.strip_suffix('*').unwrap_or(s);
