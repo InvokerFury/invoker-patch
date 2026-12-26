@@ -716,6 +716,15 @@ impl fmt::Debug for OpenBaoConfig {
     }
 }
 
+/// Customers other than the operator of the installation.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CustomerConfig {
+    /// Let their channels and integrations connect to private addresses. Only
+    /// for customers that may reach the network of this server.
+    pub private_destinations: bool,
+}
+
 /// Notification delivery.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -786,6 +795,7 @@ pub struct AppConfig {
     pub patching: PatchingConfig,
     pub secrets: SecretsConfig,
     pub notifications: NotificationConfig,
+    pub customers: CustomerConfig,
 }
 
 impl AppConfig {

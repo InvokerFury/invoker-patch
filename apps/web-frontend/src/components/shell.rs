@@ -204,6 +204,7 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "settings.read",
                 &[],
             ),
+            item("/customers", "layers", "Customers", "tenants.write", &[]),
             item("/users", "users", "Users", "users.read", &[]),
             item("/roles", "key", "Roles", "roles.read", &[]),
             item("/audit", "log", "Audit Log", "audit.read", &[]),
@@ -366,7 +367,7 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
             let visible = move || {
                 items
                     .iter()
-                    .filter(|i| i.needs.is_empty() || session.can(i.needs))
+                    .filter(|i| session.shows(i.needs))
                     .collect::<Vec<_>>()
             };
             view! {

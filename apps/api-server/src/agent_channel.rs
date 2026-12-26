@@ -30,6 +30,7 @@ use invoker_auth::token::{self, TokenKind};
 use invoker_database::repo::{
     agents, enrollment_tokens, inventory, metrics as host_metrics, patches,
 };
+use invoker_database::scope;
 use invoker_pki::ClientIdentity;
 use rustls::RootCertStore;
 use rustls::server::WebPkiClientVerifier;
@@ -101,7 +102,7 @@ pub async fn enroll(
     }
 
     let mut tx = state.pool.begin().await?;
-    let Some(token_id) =
+    let Some((token_id, tenant)) =
         enrollment_tokens::consume(&mut *tx, &token::hash_token(&req.token)).await?
     else {
         drop(tx);
@@ -114,6 +115,8 @@ pub async fn enroll(
         .await;
         return Err(ApiError::InvalidCredentials);
     };
+    // The host belongs to the customer that issued the token.
+    scope::within(&mut tx, tenant).await?;
     let (agent_id, reenrolled) = agents::upsert_enrolled(
         &mut tx,
         &req.machine_id.to_lowercase(),
@@ -202,10 +205,18 @@ impl FromRequestParts<AppState> for AgentPrincipal {
         let replay_err = |e: ReplayError| ApiError::Denied(format!("replay protection: {e}"));
         replay::check_timestamp(header(headers::TIMESTAMP), now).map_err(replay_err)?;
         let nonce = replay::check_nonce_format(header(headers::NONCE)).map_err(replay_err)?;
-        if !agents::certificate_is_valid(&state.pool, ident.agent_id, &ident.serial_hex).await? {
+        let tenant = scope::platform(agents::authenticate_certificate(
+            &state.pool,
+            ident.agent_id,
+            &ident.serial_hex,
+        ))
+        .await?;
+        let Some(tenant) = tenant else {
             tracing::warn!(agent = %ident.agent_id, serial = %ident.serial_hex, "rejected revoked or unknown agent certificate");
             return Err(ApiError::Unauthenticated);
-        }
+        };
+        // An agent reaches only the data of its customer.
+        scope::enter(tenant);
         rt.nonces
             .check_and_insert(&ident.agent_id.to_string(), nonce, now)
             .map_err(replay_err)?;
@@ -511,6 +522,7 @@ pub fn agent_router(state: AppState) -> Router {
                 .layer(RequestDecompressionLayer::new())
                 .layer(RequestBodyLimitLayer::new(max_body)),
         )
+        .layer(axum::middleware::from_fn(crate::middleware::tenant_scope))
 }
 
 /// Build the rustls server config: our server cert, client certs required

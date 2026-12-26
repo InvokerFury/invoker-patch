@@ -1,6 +1,7 @@
 //! A mock Wazuh server API and indexer: JWT login with basic auth, paged
 //! agents, paged alert search from the cursor, and auth failures.
 
+use invoker_egress::Reach;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -131,7 +132,7 @@ fn settings(api: &str, idx: &str) -> IntegrationSettings {
 async fn agents_and_alerts() {
     let (api, idx, seen) = server().await;
     let s = settings(&api, &idx);
-    let client = Client::new(None, Duration::from_secs(10)).expect("client");
+    let client = Client::new(None, Duration::from_secs(10), Reach::Anywhere).expect("client");
     let secret = r#"{"api_password": "api-pass", "indexer_password": "idx-pass"}"#;
     let snap = poll(&client, &s, Some(secret), &json!({}))
         .await

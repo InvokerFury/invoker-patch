@@ -135,8 +135,10 @@ pub fn AgentUpdatesPage() -> impl IntoView {
                                 <div class="row-actions">
                                     <button type="button" class="small" disabled=older == 0
                                         on:click=move |_| { chosen.set(Some(sv.get_value())); rolling.set(true); }>"Roll out"</button>
-                                    <button type="button" class="ghost small"
-                                        on:click=move |_| { chosen.set(Some(sv.get_value())); withdrawing.set(true); }>"Withdraw"</button>
+                                    {session.can_shared("agents.update").then(|| view! {
+                                        <button type="button" class="ghost small"
+                                            on:click=move |_| { chosen.set(Some(sv.get_value())); withdrawing.set(true); }>"Withdraw"</button>
+                                    })}
                                 </div>
                             </Show></td>
                         </tr>

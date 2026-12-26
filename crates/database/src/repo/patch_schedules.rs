@@ -181,9 +181,9 @@ pub async fn run_now(conn: &mut PgConnection, id: Uuid) -> DbResult<bool> {
     Ok(n == 1)
 }
 
-pub async fn due(pool: &PgPool) -> DbResult<Vec<Uuid>> {
-    Ok(sqlx::query_scalar(
-        "SELECT id FROM patch_schedules WHERE enabled AND next_run_at <= now() ORDER BY next_run_at",
+pub async fn due(pool: &PgPool) -> DbResult<Vec<(Uuid, Uuid)>> {
+    Ok(sqlx::query_as(
+        "SELECT id, tenant_id FROM patch_schedules WHERE enabled AND next_run_at <= now() ORDER BY next_run_at",
     )
     .fetch_all(pool)
     .await?)

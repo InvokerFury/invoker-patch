@@ -24,6 +24,8 @@ pub struct Me {
     pub roles: Vec<String>,
     pub permissions: Vec<String>,
     pub csrf_token: Option<String>,
+    /// Belongs to the operator of the installation.
+    pub operator: bool,
     pub two_factor_setup_required: bool,
 }
 
@@ -31,6 +33,18 @@ impl Me {
     pub fn can(&self, permission: &str) -> bool {
         self.permissions.iter().any(|p| p == permission)
     }
+}
+
+/// A customer of the installation.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Tenant {
+    pub id: String,
+    pub name: String,
+    pub is_active: bool,
+    pub is_operator: bool,
+    pub users: i64,
+    pub hosts: i64,
+    pub created_at: String,
 }
 
 /// How people can sign in here.

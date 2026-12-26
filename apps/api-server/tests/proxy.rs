@@ -14,8 +14,12 @@ use sqlx::PgPool;
 async fn proxy_setting(pool: PgPool) {
     let h = Harness::new(&pool).await;
     let key = SecretBox::generate_key().expect("key");
-    let state = AppState::new(pool.clone(), (*h.state.cfg).clone(), None)
-        .with_secrets(SecretBox::new(Some(&key), &[]).expect("box"));
+    let state = AppState::new(
+        invoker_database::scope::closed_copy(&pool),
+        (*h.state.cfg).clone(),
+        None,
+    )
+    .with_secrets(SecretBox::new(Some(&key), &[]).expect("box"));
     let app = invoker_api::router(state);
     let call =
         async |m: &str, uri: &str, b| json_req(&app, m, uri, b, Some((&h.cookie, &h.csrf))).await;

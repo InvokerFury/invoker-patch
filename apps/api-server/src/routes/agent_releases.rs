@@ -14,6 +14,7 @@ use base64::Engine;
 use invoker_agent_protocol::release::{self, SignedRelease};
 use invoker_audit::AuditEvent;
 use invoker_database::repo::agent_releases::{self, Release, Rollout};
+use invoker_database::scope;
 use invoker_rbac::Permission;
 use serde::{Deserialize, Serialize};
 use time::Duration;
@@ -100,7 +101,7 @@ pub async fn upload(
     principal: Principal,
     Json(body): Json<UploadBody>,
 ) -> ApiResult<(StatusCode, Json<Release>)> {
-    principal.require(Permission::AgentsUpdate)?;
+    principal.require_platform(Permission::AgentsUpdate)?;
     let keys = trusted_keys(&state)?;
     if keys.is_empty() {
         return Err(ApiError::validation(
@@ -154,8 +155,9 @@ pub async fn withdraw(
     principal: Principal,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Withdrawn>> {
-    principal.require(Permission::AgentsUpdate)?;
-    let mut tx = state.pool.begin().await?;
+    principal.require_platform(Permission::AgentsUpdate)?;
+    // Queued updates of all customers are cancelled.
+    let mut tx = scope::platform(state.pool.begin()).await?;
     let cancelled = agent_releases::withdraw(&mut tx, id)
         .await?
         .ok_or(ApiError::NotFound)?;

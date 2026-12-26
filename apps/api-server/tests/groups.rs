@@ -35,9 +35,12 @@ impl T {
 
 async fn setup(pool: &PgPool) -> T {
     let h = Harness::new(pool).await;
-    let state = AppState::new(pool.clone(), (*h.state.cfg).clone(), None).with_secrets(
-        SecretBox::new(Some(&SecretBox::generate_key().expect("ok")), &[]).expect("ok"),
-    );
+    let state = AppState::new(
+        invoker_database::scope::closed_copy(pool),
+        (*h.state.cfg).clone(),
+        None,
+    )
+    .with_secrets(SecretBox::new(Some(&SecretBox::generate_key().expect("ok")), &[]).expect("ok"));
     let app = invoker_api::router(state);
     T { h, app }
 }

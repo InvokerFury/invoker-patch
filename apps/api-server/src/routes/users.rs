@@ -88,7 +88,7 @@ pub struct CreateUserRequest {
     pub role_ids: Vec<Uuid>,
 }
 
-fn validate_email(email: Option<&str>) -> ApiResult<()> {
+pub(super) fn validate_email(email: Option<&str>) -> ApiResult<()> {
     if let Some(e) = email {
         let ok = e.len() <= 254
             && e.split_once('@')

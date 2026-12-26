@@ -11,7 +11,10 @@
 //!   retrying ([`SendError::retryable`]).
 //! - [`backoff`] is the retry schedule.
 
+use std::sync::Arc;
 use std::time::Duration;
+
+use invoker_egress::{PublicDns, Reach};
 
 use serde::{Deserialize, Serialize};
 
@@ -341,6 +344,9 @@ impl SendError {
 #[derive(Clone)]
 pub struct Sender {
     http: reqwest::Client,
+    /// For addresses that a customer entered.
+    http_public: reqwest::Client,
+    reach: Reach,
     telegram_api: String,
     timeout: Duration,
 }
@@ -351,23 +357,51 @@ impl Sender {
         // installed (no-op when the process already did it).
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let http = reqwest::Client::builder()
-            .user_agent(concat!("invoker-patch/", env!("CARGO_PKG_VERSION")))
-            .timeout(timeout)
-            .connect_timeout(Duration::from_secs(15))
-            // A redirect would take the credential to another address.
-            .redirect(reqwest::redirect::Policy::none())
-            .proxy(invoker_egress::proxy())
-            // An open connection keeps its way out: a new one each time.
-            .pool_max_idle_per_host(0)
-            .tls_backend_rustls()
+        let builder = || {
+            reqwest::Client::builder()
+                .user_agent(concat!("invoker-patch/", env!("CARGO_PKG_VERSION")))
+                .timeout(timeout)
+                .connect_timeout(Duration::from_secs(15))
+                // A redirect would take the credential to another address.
+                .redirect(reqwest::redirect::Policy::none())
+                .proxy(invoker_egress::proxy())
+                // An open connection keeps its way out: a new one each time.
+                .pool_max_idle_per_host(0)
+                .tls_backend_rustls()
+        };
+        let http = builder().build().map_err(|e| e.to_string())?;
+        let http_public = builder()
+            .dns_resolver(Arc::new(PublicDns))
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Self {
             http,
+            http_public,
+            reach: Reach::Anywhere,
             telegram_api: telegram_api.trim_end_matches('/').to_owned(),
             timeout,
         })
+    }
+
+    /// The same sender, limited in where it may connect to.
+    pub fn reaching(&self, reach: Reach) -> Self {
+        Self {
+            reach,
+            ..self.clone()
+        }
+    }
+
+    /// The client for `url`, once it is clear that it may go there.
+    async fn client_for(&self, url: &str) -> Result<&reqwest::Client, SendError> {
+        if self.reach == Reach::Anywhere {
+            return Ok(&self.http);
+        }
+        let url = reqwest::Url::parse(url.trim())
+            .map_err(|_| SendError::permanent("the address is not valid"))?;
+        invoker_egress::check(self.reach, &url)
+            .await
+            .map_err(SendError::permanent)?;
+        Ok(&self.http_public)
     }
 
     /// Send an email with an attachment to `to`, through the server of `s`.
@@ -378,7 +412,7 @@ impl Sender {
         to: &[String],
         mail: Mail,
     ) -> Result<(), SendError> {
-        email::send_mail(s, secret, to, mail, self.timeout).await
+        email::send_mail(s, secret, to, mail, self.timeout, self.reach).await
     }
 
     /// Open a ticket for `msg` or add to the open one of the same `subject`.
@@ -390,13 +424,13 @@ impl Sender {
         msg: &Message,
         subject: Option<Subject<'_>>,
     ) -> Result<Option<Ticket>, SendError> {
-        let system = match settings {
-            ChannelSettings::Jira(j) => ticket::System::Jira(j),
-            ChannelSettings::ServiceNow(s) => ticket::System::ServiceNow(s),
+        let (system, server) = match settings {
+            ChannelSettings::Jira(j) => (ticket::System::Jira(j), &j.url),
+            ChannelSettings::ServiceNow(s) => (ticket::System::ServiceNow(s), &s.url),
             _ => return Err(SendError::permanent("this channel has no tickets")),
         };
         ticket::Client {
-            http: &self.http,
+            http: self.client_for(server).await?,
             system,
             secret: secret.ok_or_else(|| SendError::permanent("the credential is not set"))?,
         }
@@ -417,9 +451,15 @@ impl Sender {
                     secret.ok_or_else(|| SendError::permanent("the bot token is not set"))?;
                 telegram::send(&self.http, &self.telegram_api, token, t, msg).await
             }
-            ChannelSettings::Email(e) => email::send(e, secret, msg, self.timeout).await,
-            ChannelSettings::Ntfy(n) => chat::send_ntfy(&self.http, n, secret, msg).await,
-            ChannelSettings::Webhook(w) => chat::send_webhook(&self.http, w, secret, msg).await,
+            ChannelSettings::Email(e) => {
+                email::send(e, secret, msg, self.timeout, self.reach).await
+            }
+            ChannelSettings::Ntfy(n) => {
+                chat::send_ntfy(self.client_for(&n.server).await?, n, secret, msg).await
+            }
+            ChannelSettings::Webhook(w) => {
+                chat::send_webhook(self.client_for(&w.url).await?, w, secret, msg).await
+            }
             ChannelSettings::Jira(_) | ChannelSettings::ServiceNow(_) => self
                 .send_ticket(settings, secret, msg, None)
                 .await
@@ -427,7 +467,7 @@ impl Sender {
             ChannelSettings::Slack(_) | ChannelSettings::Teams(_) | ChannelSettings::Discord(_) => {
                 match (settings.hook(), secret) {
                     (Some(service), Some(url)) => {
-                        chat::send_hook(&self.http, service, url, msg).await
+                        chat::send_hook(self.client_for(url).await?, service, url, msg).await
                     }
                     _ => Err(SendError::permanent("the webhook URL is not set")),
                 }

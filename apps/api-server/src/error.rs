@@ -147,6 +147,7 @@ impl From<sqlx::Error> for ApiError {
 fn conflict_message(constraint: &str) -> String {
     match constraint {
         "users_username_lower_uq" => "username already exists".into(),
+        "tenants_name_uq" => "a customer with this name already exists".into(),
         "users_email_lower_uq" => "email already in use".into(),
         "roles_name_uq" => "role name already exists".into(),
         "notification_channels_name_key" => "a channel with this name already exists".into(),

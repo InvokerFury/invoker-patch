@@ -18,6 +18,7 @@ use crate::routes;
         routes::tokens::list, routes::tokens::create, routes::tokens::revoke,
         routes::users::list, routes::users::get, routes::users::create, routes::users::update,
         routes::users::set_roles, routes::users::set_host_access, routes::users::reset_password,
+        routes::tenants::list, routes::tenants::create, routes::tenants::update,
         routes::branding::get, routes::branding::set,
         routes::audit_forwarding::get, routes::audit_forwarding::set, routes::audit_forwarding::test,
         routes::proxy::get, routes::proxy::set, routes::proxy::test,

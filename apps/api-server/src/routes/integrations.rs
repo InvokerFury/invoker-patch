@@ -15,6 +15,7 @@ use invoker_audit::AuditEvent;
 use invoker_database::PageRequest;
 use invoker_database::repo::channels::SecretChange;
 use invoker_database::repo::{agents, integrations as repo};
+use invoker_database::scope;
 use invoker_integrations::IntegrationSettings;
 use invoker_rbac::Permission;
 use serde::{Deserialize, Serialize};
@@ -286,11 +287,18 @@ pub async fn test(
         events: 0,
         error: Some(e),
     };
-    let client =
-        match invoker_integrations::http::Client::new(settings.ca_pem(), Duration::from_secs(30)) {
-            Ok(c) => c,
-            Err(e) => return Ok(Json(fail(e))),
-        };
+    let reach = scope::reach(
+        principal.user.tenant_id,
+        state.cfg.customers.private_destinations,
+    );
+    let client = match invoker_integrations::http::Client::new(
+        settings.ca_pem(),
+        Duration::from_secs(30),
+        reach,
+    ) {
+        Ok(c) => c,
+        Err(e) => return Ok(Json(fail(e))),
+    };
     let version = match (&settings, secret.as_deref()) {
         (IntegrationSettings::Zabbix(z), _) => {
             invoker_integrations::zabbix::version(&client, z).await.ok()

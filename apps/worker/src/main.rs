@@ -70,6 +70,9 @@ async fn main() -> anyhow::Result<()> {
     } else if invoker_database::pending_migrations(&pool).await? > 0 {
         bail!("the database is not up to date; start the API server or run `invoker-api migrate`");
     }
+    invoker_database::check_tenants(&pool)
+        .await
+        .context("checking the separation of customers")?;
     // Notification, integration and proxy credentials are sealed with the
     // master key. A command that runs once needs it only for the proxy.
     let secrets =
@@ -191,7 +194,8 @@ async fn main() -> anyhow::Result<()> {
                     pool.clone(),
                     cfg.notifications.clone(),
                     secrets.clone(),
-                )?;
+                )?
+                .private_destinations(cfg.customers.private_destinations);
                 Some(tokio::spawn(notify::run_loop(n, stop_rx.clone())))
             } else {
                 None
@@ -202,7 +206,8 @@ async fn main() -> anyhow::Result<()> {
                     &cfg.notifications,
                     cfg.intel.stale_after_intervals,
                     secrets.clone(),
-                )?;
+                )?
+                .private_destinations(cfg.customers.private_destinations);
                 Some(tokio::spawn(reports::run_loop(m, stop_rx.clone())))
             } else {
                 None
@@ -236,6 +241,7 @@ async fn main() -> anyhow::Result<()> {
             let integrations = tokio::spawn(invoker_worker::integrations::run_loop(
                 pool.clone(),
                 secrets,
+                cfg.customers.private_destinations,
                 stop_rx.clone(),
             ));
             let gauges = tokio::spawn(invoker_worker::fleet_metrics::run_loop(

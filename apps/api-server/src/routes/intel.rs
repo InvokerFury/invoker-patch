@@ -46,7 +46,7 @@ pub async fn request_sync(
     principal: Principal,
     Path(provider): Path<String>,
 ) -> ApiResult<StatusCode> {
-    principal.require(Permission::CvesSync)?;
+    principal.require_platform(Permission::CvesSync)?;
     let provider: invoker_cve_intelligence::Provider =
         provider.parse().map_err(|_| ApiError::NotFound)?;
     let mut tx = state.pool.begin().await?;

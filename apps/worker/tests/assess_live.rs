@@ -51,7 +51,7 @@ async fn real_reports_are_assessed() {
             .into_owned();
         let agent: sqlx::types::Uuid = sqlx::query_scalar(
             "INSERT INTO agents (machine_id, hostname, agent_version) VALUES (md5($1), $1, 'ci') \
-             ON CONFLICT (machine_id) DO UPDATE SET hostname = EXCLUDED.hostname RETURNING id",
+             ON CONFLICT (tenant_id, machine_id) DO UPDATE SET hostname = EXCLUDED.hostname RETURNING id",
         )
         .bind(&name)
         .fetch_one(&pool)

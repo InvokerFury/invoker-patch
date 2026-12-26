@@ -86,7 +86,7 @@ Do this once, in this order.
 | AIOps | Infrastructure |
 | Security | Vulnerabilities (with Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Compliance, CIS Benchmarks, Reports |
-| System | Notifications, Enroll Hosts, Agent Updates, Integrations, Users, Roles, Audit Log, My Account, Settings |
+| System | Notifications, Enroll Hosts, Agent Updates, Integrations, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
 
 - You see only the pages and buttons your role allows.
 - **Ctrl K** searches hosts, packages, CVEs and patch jobs.
@@ -438,6 +438,7 @@ Single sign-on with OpenID Connect and mandatory two-factor login are set up on 
 - **Theme**: dark or light, for your browser.
 - **Outbound proxy**: for a server without direct internet access. Enter the address, list internal names under *Reached without the proxy*, save, then **Test the saved setting**. Hosts have a setting of their own: [Outbound proxy](../operations/proxy.md).
 - **Branding**: name and logo of your organization in the menu, on the login page and on PDF reports.
+- **Customers**: serve several customers from one installation, each with its own users and hosts. Only users of the first customer see it. See [Customers](../operations/tenants.md).
 - **Integrations**: connect Zabbix or Wazuh to see their data beside each host. Both are only read. [Integrations](../operations/integrations.md) also covers Grafana and OpenBao.
 
 ## 19. Agent updates

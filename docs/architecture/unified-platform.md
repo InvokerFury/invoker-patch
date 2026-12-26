@@ -41,7 +41,7 @@ Assessed on 2026-12-26 at `develop` 9a5c7cf (version 0.6.0), before any change.
 
 | Area | Finding |
 |---|---|
-| **Tenants** | None. Every table and query covers one organization. The limit to host groups separates teams, not customers. |
+| **Tenants** (added since, [ADR-0010](adr/0010-tenants.md)) | None. Every table and query covers one organization. The limit to host groups separates teams, not customers. |
 | Metrics | Load, memory and disk size were reported but only the last value was kept. No history. |
 | AI | Nothing: no provider, no tool registry, no safety controls. |
 | Policy and approval | No shared engine. Three separate approvals with the same rule. |
@@ -125,8 +125,8 @@ Status: **done** (merged with tests), **in review**, **next**, **planned**.
 | 0 | 0 | This assessment | Written down with baseline results | in review |
 | 1 | 1, 2 | Host metrics: CPU, memory, disks, network; history; Infrastructure page | An enrolled agent's samples show on the dashboard and can be queried back | in review |
 | 2 | 2 | Alerts on resource limits; deterministic forecast of full filesystems, with its uncertainty | A host over its limit raises one alert, which ends by itself; a forecast needs enough history or says so | in review |
-| 3 | 1 | Tenants: a default tenant for existing data, tenant on users, hosts, tokens, integrations and audit; row level security as second line | A test walks every route as another tenant and finds nothing | next |
-| 4 | 1 | Policy and approval engine; the three existing approvals move onto it | Old API answers unchanged; no action runs without a decision on record | planned |
+| 3 | 1 | Tenants: a default tenant for existing data, tenant on users, hosts, tokens, integrations and audit; row level security as second line | A test walks every route as another tenant and finds nothing | in review |
+| 4 | 1 | Policy and approval engine; the three existing approvals move onto it | Old API answers unchanged; no action runs without a decision on record | next |
 | 5 | 2 | Service checks: port, HTTP, certificate expiry, process; processes with the highest use | A stopped service raises an alert | planned |
 | 6 | 1 | AI gateway: providers, limits, cost, failover; tool registry; redaction | Works with none, one or a failing provider; tests with hostile log text | planned |
 | 7 | 2 | Diagnosis that cites metrics, services, changes and alerts | Every statement links to a record; without evidence it says so | planned |
@@ -148,5 +148,5 @@ pages, and slice 14 brings them together.
 - Live tests of providers and devices (AI, Cloudflare, FortiGate, threat
   intelligence, Wazuh) need accounts or test devices. Until then they are tested
   against stand-ins, and the documents say so.
-- Whether customers share one installation (tenants) or each get their own
-  decides how much of slice 3 is needed first.
+- Decided on 2026-12-26: customers share one installation, so tenants come
+  before AI and SOC.

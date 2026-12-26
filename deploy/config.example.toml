@@ -152,6 +152,11 @@ allow_self_approval = false
 # Minutes hosts have to collect and run a dry-run.
 dry_run_deadline_minutes = 60
 
+[customers]
+# Let channels and integrations of customers other than the operator connect
+# to private addresses. See docs/operations/tenants.md.
+private_destinations = false
+
 [notifications]
 # Dashboard address used for links in Telegram and email messages.
 public_url = ""

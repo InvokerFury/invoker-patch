@@ -15,6 +15,7 @@ use invoker_auth::token::{self, TokenKind};
 use invoker_config::OidcConfig;
 use invoker_database::DbError;
 use invoker_database::repo::{identities, roles, sessions, users};
+use invoker_database::scope;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -322,7 +323,8 @@ async fn connect(
     // The session that asked for it must still be signed in.
     let live = sessions::list_active(&state.pool, user).await?;
     let user = users::get(&state.pool, user).await?;
-    if !user.is_active || !live.iter().any(|s| s.id == session) {
+    scope::enter(user.tenant_id);
+    if !user.may_sign_in() || !live.iter().any(|s| s.id == session) {
         return Err(Refused("sso_expired"));
     }
     let mut tx = state.pool.begin().await?;
@@ -349,12 +351,16 @@ async fn resolve(
     cfg: &OidcConfig,
     claims: &Claims,
 ) -> Result<users::User, Refused> {
-    let wanted = role_ids(state, cfg, claims).await?;
     let Some(identity) = identities::find(&state.pool, &cfg.issuer, &claims.subject).await? else {
+        // New accounts belong to the operator of the installation, whose
+        // provider this is; so do the roles that the configuration names.
+        let wanted = scope::tenant(scope::DEFAULT_TENANT, role_ids(state, cfg, claims)).await?;
         return create(state, ctx, cfg, claims, &wanted).await;
     };
     let user = users::get(&state.pool, identity.user_id).await?;
-    if !user.is_active {
+    scope::enter(user.tenant_id);
+    let wanted = role_ids(state, cfg, claims).await?;
+    if !user.may_sign_in() {
         return Err(Refused("sso_disabled"));
     }
     let mut tx = state.pool.begin().await?;

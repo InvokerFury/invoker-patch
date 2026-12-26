@@ -27,6 +27,7 @@ pub mod restarts;
 pub mod roles;
 pub mod rules;
 pub mod sessions;
+pub mod tenants;
 pub mod two_factor;
 pub mod users;
 pub mod vulns;

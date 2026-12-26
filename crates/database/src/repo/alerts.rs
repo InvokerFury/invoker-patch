@@ -156,6 +156,9 @@ pub struct NewEvent {
     pub kev: bool,
     /// Host criticality; looked up from `agent_id` when `None`.
     pub criticality: Option<String>,
+    /// The customer it is for, when neither the host nor the patch job says
+    /// so. Without any it goes to the operator of the installation.
+    pub tenant_id: Option<Uuid>,
     /// A fact rather than an ongoing problem (a patch job finished, fixes
     /// became available): stored already resolved, so it is sent once,
     /// never deduplicated, escalated or followed by a recovery.
@@ -206,11 +209,13 @@ pub async fn emit(conn: &mut PgConnection, e: &NewEvent) -> DbResult<Emitted> {
     }
     let row: (i64, bool) = sqlx::query_as(
         "INSERT INTO alert_events (kind, severity, dedup_key, title, summary, details, agent_id, cve_id, \
-           patch_job_id, kev, criticality, state, resolved_at, host_ids) \
+           patch_job_id, kev, criticality, state, resolved_at, host_ids, tenant_id) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
            COALESCE($11, (SELECT criticality FROM agents WHERE id = $7)), \
-           CASE WHEN $12 THEN 'resolved' ELSE 'open' END, CASE WHEN $12 THEN now() END, $13) \
-         ON CONFLICT (dedup_key) WHERE state <> 'resolved' AND recovery_of IS NULL \
+           CASE WHEN $12 THEN 'resolved' ELSE 'open' END, CASE WHEN $12 THEN now() END, $13, \
+           COALESCE((SELECT tenant_id FROM agents WHERE id = $7), (SELECT tenant_id FROM patch_jobs WHERE id = $9), \
+             $14, invoker_tenant_id(), '00000000-0000-0000-0000-000000000001')) \
+         ON CONFLICT (tenant_id, dedup_key) WHERE state <> 'resolved' AND recovery_of IS NULL \
          DO UPDATE SET occurrences = alert_events.occurrences + 1, last_seen_at = now() \
          RETURNING id, (xmax = 0)",
     )
@@ -227,6 +232,7 @@ pub async fn emit(conn: &mut PgConnection, e: &NewEvent) -> DbResult<Emitted> {
     .bind(&e.criticality)
     .bind(e.informational)
     .bind(&e.host_ids)
+    .bind(e.tenant_id)
     .fetch_one(conn)
     .await
     .map_err(DbError::classify)?;
@@ -267,8 +273,9 @@ pub async fn resolve(
     };
     let rec: i64 = sqlx::query_scalar(
         "INSERT INTO alert_events (kind, severity, dedup_key, title, summary, details, agent_id, cve_id, \
-           patch_job_id, kev, criticality, state, recovery_of, resolved_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'resolved', $12, now()) RETURNING id",
+           patch_job_id, kev, criticality, state, recovery_of, resolved_at, tenant_id) \
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'resolved', id, now(), tenant_id \
+         FROM alert_events WHERE id = $12 RETURNING id",
     )
     .bind(&recovery.kind)
     .bind(severity)
@@ -309,7 +316,7 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
          SELECT DISTINCT ON (e.id, c.id) e.id, r.id, c.id, \
            CASE WHEN COALESCE(r.muted_until > now(), FALSE) THEN 'suppressed' ELSE 'pending' END \
          FROM alert_events e \
-         JOIN alert_rules r ON r.enabled \
+         JOIN alert_rules r ON r.enabled AND r.tenant_id = e.tenant_id \
            AND (cardinality(r.event_kinds) = 0 OR e.kind = ANY(r.event_kinds)) \
            AND {} >= {} \
            AND (cardinality(r.criticalities) = 0 OR e.criticality = ANY(r.criticalities) OR EXISTS (SELECT 1 FROM agents ag \
@@ -320,7 +327,8 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
            AND (cardinality(r.environments) = 0 OR EXISTS (SELECT 1 FROM agents ag \
                 WHERE (ag.id = e.agent_id OR ag.id = ANY(e.host_ids)) AND ag.environment = ANY(r.environments))) \
            AND (NOT r.kev_only OR e.kev) \
-         JOIN notification_channels c ON c.id = ANY(r.channel_ids) AND c.enabled \
+         JOIN notification_channels c ON c.id = ANY(r.channel_ids) AND c.enabled AND c.tenant_id = e.tenant_id \
+         JOIN tenants x ON x.id = e.tenant_id AND x.is_active \
          WHERE e.id = ANY($1) AND e.recovery_of IS NULL \
          ORDER BY e.id, c.id, COALESCE(r.muted_until > now(), FALSE) \
          ON CONFLICT DO NOTHING",
@@ -341,6 +349,7 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
            AND d.status IN ('pending', 'sending', 'sent', 'failed') \
          JOIN alert_rules r ON r.id = d.rule_id AND r.notify_recovery \
          JOIN notification_channels c ON c.id = d.channel_id AND c.enabled \
+         JOIN tenants x ON x.id = e.tenant_id AND x.is_active \
          WHERE e.id = ANY($1) AND e.recovery_of IS NOT NULL \
          ORDER BY e.id, d.channel_id \
          ON CONFLICT DO NOTHING",
@@ -371,7 +380,8 @@ pub async fn escalate_due(pool: &PgPool) -> DbResult<Vec<i64>> {
          JOIN alert_rules r ON r.id = d.rule_id AND r.enabled AND r.escalate_after_minutes IS NOT NULL \
            AND NOT COALESCE(r.muted_until > now(), FALSE) \
          CROSS JOIN LATERAL unnest(r.escalation_channel_ids) AS ch \
-         JOIN notification_channels c ON c.id = ch AND c.enabled \
+         JOIN notification_channels c ON c.id = ch AND c.enabled AND c.tenant_id = e.tenant_id \
+         JOIN tenants x ON x.id = e.tenant_id AND x.is_active \
          WHERE e.state = 'open' AND e.recovery_of IS NULL \
            AND e.created_at + make_interval(mins => r.escalate_after_minutes) < now() \
          ORDER BY e.id, ch \
@@ -398,6 +408,7 @@ pub async fn escalate_due(pool: &PgPool) -> DbResult<Vec<i64>> {
 #[derive(Debug, Clone, FromRow)]
 pub struct Claimed {
     pub id: i64,
+    pub tenant_id: Uuid,
     pub attempts: i32,
     pub purpose: String,
     pub event_id: i64,
@@ -431,11 +442,13 @@ pub async fn claim_due(pool: &PgPool, limit: i64, lock_secs: i64) -> DbResult<Ve
            UPDATE notification_deliveries d SET status = 'sending', attempts = d.attempts + 1, \
              locked_until = now() + make_interval(secs => $2) \
            WHERE d.id IN (SELECT id FROM notification_deliveries \
-             WHERE (status IN ('pending', 'failed') AND next_attempt_at <= now()) \
-                OR (status = 'sending' AND locked_until < now()) \
+             WHERE ((status IN ('pending', 'failed') AND next_attempt_at <= now()) \
+                OR (status = 'sending' AND locked_until < now())) \
+               AND channel_id IN (SELECT p.id FROM notification_channels p \
+                 JOIN tenants x ON x.id = p.tenant_id AND x.is_active) \
              ORDER BY next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED) \
            RETURNING d.id, d.attempts, d.purpose, d.event_id, d.channel_id) \
-         SELECT c.id, c.attempts, c.purpose, e.id AS event_id, e.kind, e.dedup_key, e.severity, e.title, e.summary, \
+         SELECT c.id, e.tenant_id, c.attempts, c.purpose, e.id AS event_id, e.kind, e.dedup_key, e.severity, e.title, e.summary, \
            e.agent_id, a.hostname, e.cve_id, e.patch_job_id, e.kev, e.occurrences, e.recovery_of, \
            EXISTS (SELECT 1 FROM alert_events r WHERE r.recovery_of = e.id) AS over, \
            e.created_at AS event_created_at, ch.id AS channel_id, ch.name AS channel_name, \

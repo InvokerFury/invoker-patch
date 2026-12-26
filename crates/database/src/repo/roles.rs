@@ -81,6 +81,15 @@ pub async fn create(
     description: &str,
     permissions: &[String],
 ) -> DbResult<Uuid> {
+    // The index only compares the roles of one customer.
+    let builtin: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM roles WHERE is_builtin AND name = $1)")
+            .bind(name)
+            .fetch_one(&mut **tx)
+            .await?;
+    if builtin {
+        return Err(DbError::Conflict("roles_name_uq".into()));
+    }
     let id: Uuid =
         sqlx::query_scalar("INSERT INTO roles (name, description) VALUES ($1, $2) RETURNING id")
             .bind(name)
@@ -99,16 +108,19 @@ pub async fn update(
     description: Option<&str>,
     permissions: Option<&[String]>,
 ) -> DbResult<()> {
-    let builtin: Option<bool> =
-        sqlx::query_scalar("SELECT is_builtin FROM roles WHERE id = $1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut **tx)
-            .await?;
+    let builtin: Option<bool> = sqlx::query_scalar("SELECT is_builtin FROM roles WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
     match builtin {
         None => return Err(DbError::NotFound),
         Some(true) => return Err(DbError::Constraint("builtin_role_immutable".into())),
         Some(false) => {}
     }
+    sqlx::query("SELECT 1 FROM roles WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
     if let Some(d) = description {
         sqlx::query("UPDATE roles SET description = $2, updated_at = now() WHERE id = $1")
             .bind(id)

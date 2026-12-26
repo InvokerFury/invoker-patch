@@ -87,7 +87,7 @@ Lakukan sekali, dengan urutan ini.
 | AIOps | Infrastructure |
 | Security | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Compliance, CIS Benchmarks, Reports |
-| System | Notifications, Enroll Hosts, Agent Updates, Integrations, Users, Roles, Audit Log, My Account, Settings |
+| System | Notifications, Enroll Hosts, Agent Updates, Integrations, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
 
 - Anda hanya melihat halaman dan tombol yang diizinkan oleh role Anda.
 - **Ctrl K** mencari host, paket, CVE dan patch job.
@@ -439,6 +439,7 @@ Single sign-on dengan OpenID Connect dan kewajiban login dua faktor diatur di se
 - **Theme**: gelap atau terang, untuk browser Anda.
 - **Outbound proxy**: untuk server tanpa akses internet langsung. Isi alamatnya, daftarkan nama internal di *Reached without the proxy*, simpan, lalu klik **Test the saved setting**. Host punya pengaturan sendiri: [Outbound proxy](../operations/proxy.md).
 - **Branding**: nama dan logo organisasi Anda di menu, halaman login dan laporan PDF.
+- **Customers**: layani beberapa pelanggan dari satu instalasi, masing-masing dengan user dan host sendiri. Hanya user dari pelanggan pertama yang melihatnya. Lihat [Customers](../operations/tenants.md).
 - **Integrations**: hubungkan Zabbix atau Wazuh untuk melihat datanya di samping setiap host. Keduanya hanya dibaca. [Integrations](../operations/integrations.md) juga menjelaskan Grafana dan OpenBao.
 
 ## 19. Update agent

@@ -99,12 +99,13 @@ pub struct PackageTrendPoint {
 pub async fn snapshot_packages(pool: &PgPool) -> DbResult<u64> {
     Ok(sqlx::query(
         "INSERT INTO fleet_package_history \
-           (captured_hour, hosts, hosts_reporting, total_packages, outdated_packages, security_updates) \
-         SELECT date_trunc('hour', now(), 'UTC'), count(*), count(*) FILTER (WHERE updates_state = 'ok'), \
-           COALESCE(sum(package_count), 0), COALESCE(sum(update_count), 0), \
-           COALESCE(sum(security_update_count), 0) \
-         FROM agents WHERE status = 'active' \
-         ON CONFLICT (captured_hour) DO UPDATE SET hosts = EXCLUDED.hosts, \
+           (tenant_id, captured_hour, hosts, hosts_reporting, total_packages, outdated_packages, security_updates) \
+         SELECT t.id, date_trunc('hour', now(), 'UTC'), count(a.id), \
+           count(*) FILTER (WHERE a.updates_state = 'ok'), \
+           COALESCE(sum(a.package_count), 0), COALESCE(sum(a.update_count), 0), \
+           COALESCE(sum(a.security_update_count), 0) \
+         FROM tenants t LEFT JOIN agents a ON a.tenant_id = t.id AND a.status = 'active' GROUP BY t.id \
+         ON CONFLICT (tenant_id, captured_hour) DO UPDATE SET hosts = EXCLUDED.hosts, \
            hosts_reporting = EXCLUDED.hosts_reporting, total_packages = EXCLUDED.total_packages, \
            outdated_packages = EXCLUDED.outdated_packages, security_updates = EXCLUDED.security_updates",
     )

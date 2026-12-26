@@ -126,7 +126,7 @@ pub fn SettingsPage() -> impl IntoView {
                 <p class="muted">"Saved in this browser."</p>
                 <Segmented label="Theme" value=choice options=&[("dark", "Dark"), ("light", "Light")]/>
             </section>
-            {session.can("settings.write").then(|| view! { <ProxyCard/><BrandingCard/> })}
+            {session.can_shared("settings.write").then(|| view! { <ProxyCard/><BrandingCard/> })}
             <section class="card">
                 <div class="card-head"><h2>"Platform"</h2></div>
                 {move || match health.get() {

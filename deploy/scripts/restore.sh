@@ -38,5 +38,16 @@ if [[ "$tables" != "0" ]]; then
   echo "refusing to restore: target database is not empty ($tables tables)" >&2
   exit 1
 fi
+# The dump grants rights to this role, and roles are not part of a dump.
+if ! psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -Atq >/dev/null 2>&1 <<'SQL'
+SELECT 'CREATE ROLE invoker_tenant NOLOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'invoker_tenant') \gexec
+SELECT format('GRANT invoker_tenant TO %I', current_user)
+  WHERE NOT pg_has_role(current_user, 'invoker_tenant', 'MEMBER') \gexec
+SQL
+then
+  echo "the role invoker_tenant is missing. As a PostgreSQL administrator, run:" >&2
+  echo "  CREATE ROLE invoker_tenant NOLOGIN; GRANT invoker_tenant TO <the database user>;" >&2
+  exit 1
+fi
 pg_restore --no-owner --exit-on-error --dbname="$DATABASE_URL" "$FILE"
 echo "restore complete"

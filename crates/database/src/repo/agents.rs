@@ -263,7 +263,7 @@ pub async fn get(pool: &PgPool, id: Uuid, offline_after_secs: i64) -> DbResult<H
     .ok_or(DbError::NotFound)
 }
 
-/// Create or re-activate the agent for a machine id. Returns (id, re-enrolled).
+/// Create or re-activate the agent for a machine id of the current customer. Returns (id, re-enrolled).
 pub async fn upsert_enrolled(
     tx: &mut Transaction<'_, Postgres>,
     machine_id: &str,
@@ -273,7 +273,7 @@ pub async fn upsert_enrolled(
 ) -> DbResult<(Uuid, bool)> {
     sqlx::query_as(
         "INSERT INTO agents (machine_id, hostname, agent_version, enrolled_with) VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (machine_id) DO UPDATE SET hostname = EXCLUDED.hostname, \
+         ON CONFLICT (tenant_id, machine_id) DO UPDATE SET hostname = EXCLUDED.hostname, \
            agent_version = EXCLUDED.agent_version, enrolled_with = EXCLUDED.enrolled_with, \
            status = 'active', revoked_at = NULL, enrolled_at = now(), updated_at = now() \
          RETURNING id, (xmax <> 0) AS reenrolled",
@@ -353,19 +353,21 @@ pub async fn supersede_older_certificates(
 }
 
 /// True when the certificate is current, unrevoked and its agent is active.
-pub async fn certificate_is_valid(
+/// The customer of an active agent with this certificate; `None` if the
+/// certificate must be refused.
+pub async fn authenticate_certificate(
     db: impl PgExecutor<'_>,
     agent_id: Uuid,
     serial_hex: &str,
-) -> DbResult<bool> {
+) -> DbResult<Option<Uuid>> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM agent_certificates c JOIN agents a ON a.id = c.agent_id \
+        "SELECT a.tenant_id FROM agent_certificates c JOIN agents a ON a.id = c.agent_id \
          WHERE c.serial = $2 AND c.agent_id = $1 AND c.revoked_at IS NULL \
-           AND c.not_after > now() AND a.status = 'active')",
+           AND c.not_after > now() AND a.status = 'active'",
     )
     .bind(agent_id)
     .bind(serial_hex)
-    .fetch_one(db)
+    .fetch_optional(db)
     .await?)
 }
 
@@ -404,6 +406,8 @@ pub async fn record_heartbeat(
     row.ok_or(DbError::NotFound)
 }
 
+/// Writes only when something changed: the lock on the row would hold up the
+/// reports of all other hosts with the same system.
 pub async fn upsert_os(
     db: impl PgExecutor<'_>,
     distro_id: &str,
@@ -413,10 +417,13 @@ pub async fn upsert_os(
     codename: Option<&str>,
 ) -> DbResult<i32> {
     Ok(sqlx::query_scalar(
-        "INSERT INTO operating_systems (distro_id, version_id, name, family, codename) \
-         VALUES ($1, $2, $3, $4, $5) \
-         ON CONFLICT (distro_id, version_id) DO UPDATE SET name = EXCLUDED.name, codename = EXCLUDED.codename \
-         RETURNING id",
+        "WITH known AS (SELECT id FROM operating_systems WHERE distro_id = $1 AND version_id = $2 \
+             AND name = $3 AND codename IS NOT DISTINCT FROM $5), \
+           stored AS (INSERT INTO operating_systems (distro_id, version_id, name, family, codename) \
+             SELECT $1, $2, $3, $4, $5 WHERE NOT EXISTS (SELECT 1 FROM known) \
+             ON CONFLICT (tenant_id, distro_id, version_id) DO UPDATE SET name = EXCLUDED.name, codename = EXCLUDED.codename \
+             RETURNING id) \
+         SELECT id FROM known UNION ALL SELECT id FROM stored",
     )
     .bind(distro_id)
     .bind(version_id)

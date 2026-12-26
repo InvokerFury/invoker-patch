@@ -75,6 +75,7 @@ permissions! {
     NotificationsRead => "notifications.read", "View notifications and delivery history";
     NotificationsWrite => "notifications.write", "Manage channels and alert rules";
     ReportsRead => "reports.read", "View and export reports";
+    TenantsWrite => "tenants.write", "Add, rename and pause the customers of the installation";
     IntegrationsWrite => "integrations.write", "Configure external integrations";
 }
 

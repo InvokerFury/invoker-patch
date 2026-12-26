@@ -414,6 +414,9 @@ local_database() {
 SET password_encryption = 'scram-sha-256';
 SELECT 'CREATE ROLE invoker LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'invoker') \gexec
 ALTER ROLE invoker PASSWORD '$pw';
+-- Keeps the data of customers apart, see docs/operations/tenants.md.
+SELECT 'CREATE ROLE invoker_tenant NOLOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'invoker_tenant') \gexec
+GRANT invoker_tenant TO invoker;
 SELECT 'CREATE DATABASE invoker OWNER invoker' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'invoker') \gexec
 SQL
     url="postgres://invoker:$pw@127.0.0.1:$port/invoker"

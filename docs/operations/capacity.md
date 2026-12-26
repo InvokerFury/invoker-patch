@@ -150,6 +150,46 @@ history (750,000 rows, 104 MB) and samples of 4 hours, all in one pass:
 | Resource alerts | every minute | 0.10 to 0.13 s |
 | Forecast of 25,000 filesystems | every hour | 1.6 to 1.8 s |
 
+## Customers
+
+Keeping customers apart in the database (ADR-0010) costs a statement each time a
+connection is taken, and a check for each row that is read or written. Measured
+before and after on the same machine (4 vCPU, everything on it), release build.
+
+1,000 agents that enroll at once, then heartbeat and metrics every 15 seconds,
+for 60 seconds; two runs each, no errors:
+
+| | Before | After |
+|---|---|---|
+| Heartbeat, typical / 99th percentile | 2.4 / 6 to 11 ms | 3.9 / 34 to 38 ms |
+| Metrics, typical / 99th percentile | 2.2 / 6 to 7 ms | 5.7 / 34 to 37 ms |
+| Inventory, typical / 99th percentile | 50 / 60 to 187 ms | 51 / 448 to 575 ms |
+| CPU of the API | 12.6 s | 14.0 s |
+
+The slowest inventories fall into the first seconds, when all hosts report for
+the first time. They no longer wait for each other there, so more of them compete
+for the four cores. That this also explains the slower heartbeats is likely, not proven.
+
+Dashboard with 1,000 hosts, 300,000 findings and 1.6 million packages, typical
+of several calls:
+
+| Query | Before | After |
+|---|---|---|
+| Overview | 35 ms | 45 ms |
+| Packages | 0.74 s | 1.13 s |
+| Vulnerabilities, summary | 0.19 s, 0.77 s | 0.22 s, 0.79 s |
+| Compliance summary, hosts | 1.1 s, 0.12 s | 0.96 s, 0.14 s |
+| Metrics of the fleet, 30 days | 0.23 s | 0.23 s |
+| Vulnerability report | 0.90 s | 0.87 s |
+
+Two bottlenecks were found and fixed on the way. Every inventory updated the row
+of its operating system, so all hosts with the same system waited for each other
+(3 seconds with the first version of this change). And PostgreSQL overrated the
+cost of the checks and compiled each query first (JIT), which took up to 20 times
+as long as the query; JIT is off for these connections.
+
+All hosts belonged to one customer. Not measured: hundreds of customers.
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

@@ -256,7 +256,7 @@ pub fn BenchmarksPage() -> impl IntoView {
                 </tr>
             })}</tbody>
         </DataTable>
-        {move || schedule.get().filter(|_| can_scan()).map(|s| view! { <ScheduleCard current=s reload=reload/> })}
+        {move || schedule.get().filter(|_| session.can_shared("benchmarks.scan")).map(|s| view! { <ScheduleCard current=s reload=reload/> })}
     }
 }
 

@@ -101,7 +101,7 @@ async fn fleet_overview_and_trend(pool: PgPool) {
         .expect("same hour again");
     exec(
         &pool,
-        "INSERT INTO fleet_package_history SELECT date_trunc('hour', now(), 'UTC') - make_interval(hours => g), 3, 2, 3, 5, 4
+        "INSERT INTO fleet_package_history (captured_hour, hosts, hosts_reporting, total_packages, outdated_packages, security_updates) SELECT date_trunc('hour', now(), 'UTC') - make_interval(hours => g), 3, 2, 3, 5, 4
          FROM generate_series(1, 400) g",
     )
     .await;
