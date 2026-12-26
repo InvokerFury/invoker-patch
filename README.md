@@ -18,6 +18,7 @@ See which servers are exposed, why, and fix them with approved, verified patchin
 [Features](#features) ·
 [Screenshots](#screenshots) ·
 [Quick start](#quick-start) ·
+[User guide](docs/guide/README.md) ·
 [Architecture](#architecture) ·
 [Documentation](#documentation) ·
 [Changelog](CHANGELOG.md)
@@ -101,7 +102,8 @@ Then open **Enroll Hosts** in the dashboard to add a server.
 **Full tutorial: [English](docs/deployment/install.md) ·
 [Bahasa Indonesia](docs/deployment/install.id.md)**, from an empty VM to the
 first patch job, with certificates, upgrades, backups, removal and
-troubleshooting.
+troubleshooting. Then continue with the
+**[user guide](docs/guide/README.md) ([Indonesia](docs/guide/README.id.md))**.
 
 > [!IMPORTANT]
 > Try it on a few non-production servers first. See [Known limits](#known-limits).
@@ -193,6 +195,7 @@ agent refuses to apply a transaction that differs from the approved plan.
 
 | Topic | Guides |
 |---|---|
+| **Use** | **[User guide](docs/guide/README.md) ([Indonesia](docs/guide/README.id.md))**: every page, step by step, with screenshots |
 | Install | [Tutorial](docs/deployment/install.md) ([Indonesia](docs/deployment/install.id.md)) · [Deployment reference](docs/deployment/README.md) · [Agent](docs/deployment/agent.md) · [Releases and verification](docs/deployment/releases.md) |
 | Vulnerabilities | [CVE intelligence](docs/operations/cve-intelligence.md) · [Assessment](docs/operations/vulnerability-assessment.md) · [Risk score](docs/operations/risk-scoring.md) · [Accepted CVEs](docs/operations/exceptions.md) |
 | Operate | [CIS benchmarks](docs/operations/benchmarks.md) · [Docker](docs/operations/docker.md) · [Branding](docs/operations/branding.md) · [Patching](docs/operations/patching.md) · [Health checks](docs/operations/health-checks.md) · [Service restarts](docs/operations/service-restarts.md) · [Compliance](docs/operations/compliance.md) · [Notifications](docs/operations/notifications.md) · [Agent updates](docs/operations/agent-updates.md) |
