@@ -70,6 +70,8 @@ so the number of series does not grow with the fleet.
 | `invoker_metric_samples_total` | API | `result` = stored, skipped |
 | `invoker_security_events_total` | API | `result` = stored, duplicate, refused |
 | `invoker_syslog_unknown_senders_total` | API | Syslog messages from addresses that no source has |
+| `invoker_incidents_opened_total` | Worker | |
+| `invoker_incident_events_total` | Worker | `result` = placed, muted |
 | `invoker_external_checks_total` | Worker | `kind`, `result` = ok, failing, unknown |
 | `invoker_agent_jobs_delivered_total`, `invoker_agent_job_results_total` | API | |
 | `invoker_report_exports_total` | API | `kind`, `format` |

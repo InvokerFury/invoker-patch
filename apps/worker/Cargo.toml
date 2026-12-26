@@ -51,6 +51,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+invoker-security-events.workspace = true
 flate2.workspace = true
 bzip2.workspace = true
 zip = { workspace = true, features = ["deflate-flate2"] }

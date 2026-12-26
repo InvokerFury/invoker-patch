@@ -7,9 +7,9 @@ use crate::api;
 use crate::components::{EmptyState, Shell, ToastHost, Toasts};
 use crate::pages::{
     account, agent_updates, ai, aiops, approvals, audit, benchmarks, checks, compliance, customers,
-    dashboard, docker, enrollment, exceptions, external, hosts, integrations, intel, inventory,
-    login, notifications, patch_schedules, patching, restarts, roles, runbooks, settings, soc,
-    two_factor, users, vulns,
+    dashboard, docker, enrollment, exceptions, external, hosts, incidents, integrations, intel,
+    inventory, login, notifications, patch_schedules, patching, restarts, roles, runbooks,
+    settings, soc, two_factor, users, vulns,
 };
 use crate::theme;
 use crate::types::{Branding, Me};
@@ -129,6 +129,9 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/aiops/checks") view=checks::ChecksPage/>
                     <Route path=path!("/runbooks") view=runbooks::RunbooksPage/>
                     <Route path=path!("/runbooks/runs") view=runbooks::RunbookRunsPage/>
+                    <Route path=path!("/soc/incidents") view=incidents::IncidentsPage/>
+                    <Route path=path!("/soc/incidents/:id") view=incidents::IncidentPage/>
+                    <Route path=path!("/soc/mutes") view=incidents::MutesPage/>
                     <Route path=path!("/soc/events") view=soc::EventsPage/>
                     <Route path=path!("/soc/sources") view=soc::SourcesPage/>
                     <Route path=path!("/packages") view=inventory::PackagesPage/>

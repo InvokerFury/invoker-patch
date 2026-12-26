@@ -2243,6 +2243,7 @@ dependencies = [
  "invoker-rbac",
  "invoker-reporting",
  "invoker-secrets",
+ "invoker-security-events",
  "invoker-vulnerability-engine",
  "metrics",
  "metrics-exporter-prometheus",

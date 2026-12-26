@@ -21,6 +21,7 @@ pub mod external;
 pub mod fleet_metrics;
 pub mod forecast;
 pub mod health;
+pub mod incidents;
 pub mod integrations;
 pub mod notify;
 pub mod patch_schedules;
