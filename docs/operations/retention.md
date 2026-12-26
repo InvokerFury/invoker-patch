@@ -9,6 +9,9 @@
 | CVE records (`cves`) | Kept | One row per CVE (about 320k with EPSS); updated in place, never deleted when a feed fails |
 | Package inventory (current) | Replaced in place on each changed inventory | Rows only for currently installed packages |
 | Heartbeats | Not stored as rows | Only `agents.last_seen_at` and `health` are updated |
+| Host metrics, every sample (`host_metrics`) | `retention.metrics_days` (default 14, at least 2, 0 = keep) | One partition for each UTC day; the worker drops whole days. The API creates the partitions from yesterday until three days ahead |
+| Host metrics, hourly (`host_metrics_hourly`) | `retention.metrics_hourly_days` (default 180, 0 = keep) | One row per host and hour (about 8,800 a year for each host); worker retention pass |
+| Host metrics, newest sample (`host_metrics_latest`) | One row per host, replaced in place | Deleted with the host |
 | Fleet package trend (`fleet_package_history`) | `retention.compliance_days` (default 730, 0 = keep) | One row per hour for the whole fleet, written by the worker |
 | Compliance history (`host_compliance_daily`) | `retention.compliance_days` (default 730, 0 = keep) | One row per active host per UTC day, refreshed hourly by the worker (about 365k rows a year for 1,000 hosts) |
 | Integration events (`integration_events`) | `retention.integration_events_days` (default 90, 0 = keep) | Resolved Zabbix problems and Wazuh alerts older than the period |

@@ -18,13 +18,13 @@ const PAGE: i64 = 25;
 
 /// Shared filter row: group and environment (scope every figure below).
 #[derive(Clone, Copy)]
-struct Scope {
+pub struct Scope {
     group: RwSignal<String>,
     environment: RwSignal<String>,
 }
 
 impl Scope {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             group: RwSignal::new(String::new()),
             environment: RwSignal::new(String::new()),
@@ -32,7 +32,7 @@ impl Scope {
     }
 
     /// `&group_id=..&environment=..` for the current selection (tracked).
-    fn query(&self) -> String {
+    pub fn query(&self) -> String {
         let mut q = String::new();
         let g = self.group.get();
         if !g.is_empty() {
@@ -47,7 +47,7 @@ impl Scope {
 }
 
 #[component]
-fn ScopeFilters(scope: Scope, #[prop(optional)] labelled: bool) -> impl IntoView {
+pub fn ScopeFilters(scope: Scope, #[prop(optional)] labelled: bool) -> impl IntoView {
     let groups = LocalResource::new(|| async {
         api::get::<Vec<HostGroup>>("/host-groups")
             .await

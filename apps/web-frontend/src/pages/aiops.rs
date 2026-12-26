@@ -1,0 +1,591 @@
+//! Resource metrics: the whole fleet, and one host.
+
+use leptos::prelude::*;
+
+use crate::api;
+use crate::app::use_session;
+use crate::components::{
+    DataTable, Donut, EmptyState, FilterDropdown, HBar, HBars, LineChart, PageHeader, Pager,
+    SearchInput, Segmented, Series, Slice, SortTh, StatCard, ago, badge, capital, epoch_ms,
+    error_box, loading_block, now_ms, options, stat_skeletons, table_rows, thousands,
+};
+use crate::live::every;
+use crate::pages::compliance::{Scope, ScopeFilters};
+use crate::pages::hosts::bytes;
+use crate::pages::short_time;
+use crate::types::{
+    FilesystemUsage, FleetPoint, HostLoad, HostMetrics, HostPoint, MetricSample, MetricsOverview,
+    Page,
+};
+
+const PAGE: i64 = 25;
+
+/// Length and point width in seconds of the periods the API offers.
+fn window(range: &str) -> (i64, i64) {
+    match range {
+        "1h" => (3600, 60),
+        "6h" => (6 * 3600, 300),
+        "7d" => (7 * 86_400, 3600),
+        "30d" => (30 * 86_400, 6 * 3600),
+        "90d" => (90 * 86_400, 86_400),
+        _ => (86_400, 900),
+    }
+}
+
+fn level_badge(level: &str) -> AnyView {
+    match level {
+        "ok" => badge("badge ok", "Normal"),
+        "warning" => badge("badge warn", "Warning"),
+        "critical" => badge("badge bad", "Critical"),
+        "stale" => badge("badge warn", "No recent data"),
+        _ => badge("badge", "Not reporting"),
+    }
+}
+
+/// The colour that goes with a use in percent, by the limits of the server.
+fn tone(percent: f64) -> &'static str {
+    if percent >= 90.0 {
+        "bad"
+    } else if percent >= 80.0 {
+        "warn"
+    } else {
+        "ok"
+    }
+}
+
+/// Rounded down, so that 89.6 does not read as the 90 of a critical host.
+fn meter(percent: Option<f64>, note: Option<String>) -> AnyView {
+    match percent {
+        None => view! { <span class="muted">"No data"</span> }.into_any(),
+        Some(p) => view! {
+            <div class="meter"><div class=format!("bar tone-{}", tone(p)) aria-hidden="true">
+                <span style:width=format!("{:.1}%", p.clamp(0.0, 100.0))></span></div>
+                <span class="tnum">{format!("{:.0}%", p.floor())}</span></div>
+            {note.map(|n| view! { <div class="muted small">{n}</div> })}
+        }
+        .into_any(),
+    }
+}
+
+/// Every period between the start and the end of the chart, so that times
+/// without samples show as a gap.
+struct Periods {
+    x: Vec<f64>,
+    labels: Vec<String>,
+    /// The time of day, or the day in longer charts.
+    short: Vec<String>,
+    /// The point of each period, if there is one.
+    index: Vec<Option<usize>>,
+}
+
+fn periods(ats: &[&str], secs: i64, bucket: i64) -> Periods {
+    let step = bucket as f64 * 1000.0;
+    let slot = |ms: f64| (ms / step).floor() as i64;
+    let slots: Vec<i64> = ats
+        .iter()
+        .map(|a| slot(epoch_ms(a).unwrap_or(0.0)))
+        .collect();
+    // The clock of the browser may differ from the server's.
+    let end = slots.last().copied().unwrap_or(0).max(slot(now_ms()));
+    let start = end - secs / bucket;
+    let mut out = Periods {
+        x: vec![],
+        labels: vec![],
+        short: vec![],
+        index: vec![],
+    };
+    for s in start..=end {
+        let found = slots.binary_search(&s).ok();
+        // The period that has just begun may have no sample yet.
+        if s == end && found.is_none() {
+            continue;
+        }
+        let ms = s as f64 * step;
+        out.x.push(ms);
+        let iso = String::from(js_sys::Date::new(&ms.into()).to_iso_string());
+        let time = short_time(&iso);
+        let part = if secs <= 86_400 { 11..16 } else { 5..10 };
+        out.short
+            .push(time.get(part).unwrap_or_default().to_owned());
+        out.labels.push(format!("{time} UTC"));
+        out.index.push(found);
+    }
+    out
+}
+
+/// A unit for rates up to `max` bytes per second, and what one of it is.
+fn rate_unit(max: f64) -> (f64, &'static str) {
+    const K: f64 = 1024.0;
+    if max >= K * K * K {
+        (K * K * K, " GiB/s")
+    } else if max >= K * K {
+        (K * K, " MiB/s")
+    } else if max >= K {
+        (K, " KiB/s")
+    } else {
+        (1.0, " B/s")
+    }
+}
+
+const RANGES: &[(&str, &str)] = &[
+    ("1h", "1 h"),
+    ("6h", "6 h"),
+    ("24h", "24 h"),
+    ("7d", "7 days"),
+    ("30d", "30 days"),
+    ("90d", "90 days"),
+];
+
+// ----------------------------------------------------------------- fleet
+
+fn fleet_tiles(o: &MetricsOverview) -> impl IntoView + use<> {
+    let reporting = o.ok + o.warning + o.critical;
+    let when = |n: i64, tone: &'static str| if n > 0 { tone } else { "" };
+    let mean = |v: Option<f64>| v.map(|v| format!("{v:.0}%"));
+    view! {
+        <div class="tiles">
+            <StatCard icon="server" label="Reporting hosts" value=Some(thousands(reporting))
+                hint=format!("of {}", thousands(o.hosts)) tone="accent"/>
+            <StatCard icon="alert" label="Critical" value=Some(thousands(o.critical)) tone=when(o.critical, "bad")
+                hint=format!("{} in warning", thousands(o.warning))/>
+            <StatCard icon="cpu" label="Mean CPU use" value=mean(o.cpu)/>
+            <StatCard icon="layers" label="Mean memory use" value=mean(o.memory)/>
+            <StatCard icon="wifi-off" label="No recent data" value=Some(thousands(o.stale)) tone=when(o.stale, "warn")/>
+            <StatCard icon="settings" label="Failed services" value=Some(thousands(o.failed_services))
+                tone=when(o.failed_services, "bad") hint="reported by systemd"/>
+        </div>
+    }
+}
+
+fn fleet_chart(points: Vec<FleetPoint>, range: &str) -> impl IntoView + use<> {
+    let (secs, bucket) = window(range);
+    let ats: Vec<&str> = points.iter().map(|p| p.at.as_str()).collect();
+    let Periods {
+        x,
+        labels,
+        short,
+        index,
+    } = periods(&ats, secs, bucket.max(3600));
+    let values = |f: fn(&FleetPoint) -> f64| -> Vec<Option<f64>> {
+        index.iter().map(|i| i.map(|i| f(&points[i]))).collect()
+    };
+    let series = vec![
+        Series {
+            name: "CPU",
+            slot: 1,
+            values: values(|p| p.cpu),
+        },
+        Series {
+            name: "Memory",
+            slot: 2,
+            values: values(|p| p.memory),
+        },
+    ];
+    let notes = index
+        .iter()
+        .map(|i| i.map_or(String::new(), |i| format!("{} hosts", points[i].hosts)))
+        .collect();
+    view! { <LineChart label="Mean CPU and memory use of the hosts over time" suffix="%" x=x x_labels=labels axis_labels=short series=series notes=notes/> }
+}
+
+#[component]
+pub fn AiopsPage() -> impl IntoView {
+    let scope = Scope::new();
+    let range = RwSignal::new("24h".to_owned());
+    let reload = RwSignal::new(0u32);
+    every(60, move || reload.update(|n| *n += 1));
+    let overview = LocalResource::new(move || {
+        reload.track();
+        let q = scope.query();
+        async move { api::get::<MetricsOverview>(&format!("/aiops/overview?{q}")).await }
+    });
+    let trend = LocalResource::new(move || {
+        let (q, r) = (scope.query(), range.get());
+        // The longer charts hardly change within a minute.
+        if r == "24h" {
+            reload.track();
+        }
+        async move {
+            let points = api::get::<Vec<FleetPoint>>(&format!("/aiops/metrics?range={r}{q}")).await;
+            points.map(|p| (r, p))
+        }
+    });
+    view! {
+        <PageHeader title="Infrastructure" subtitle="CPU, memory and disk use as the agents measure it.">
+            <ScopeFilters scope=scope/>
+        </PageHeader>
+        {move || match overview.get() {
+            None => stat_skeletons(6),
+            Some(Err(e)) => error_box(&e),
+            Some(Ok(o)) => view! {
+                {fleet_tiles(&o)}
+                <div class="grid">
+                    <section class="card">
+                        <div class="card-head"><h2>"Host state"</h2></div>
+                        {if o.hosts == 0 {
+                            view! { <EmptyState icon="server" title="No hosts in this scope"/> }.into_any()
+                        } else {
+                            view! { <Donut center="hosts" slices=vec![
+                                Slice { label: "Normal", value: o.ok, tone: "ok", href: None },
+                                Slice { label: "Warning", value: o.warning, tone: "warn", href: None },
+                                Slice { label: "Critical", value: o.critical, tone: "bad", href: None },
+                                Slice { label: "No recent data", value: o.stale, tone: "info", href: None },
+                                Slice { label: "Not reporting", value: o.none, tone: "none", href: None },
+                            ]/> }.into_any()
+                        }}
+                    </section>
+                    <section class="card">
+                        <div class="card-head"><h2>"What is short on critical hosts"</h2></div>
+                        {if o.critical == 0 {
+                            view! { <EmptyState icon="check-circle" title="No critical host"
+                                text="Critical means that CPU, memory or a filesystem is at least 90% used. A warning starts at 80%."/> }.into_any()
+                        } else {
+                            view! {
+                                <HBars bars=[("CPU, mean of 15 minutes", o.critical_cpu), ("Memory", o.critical_memory),
+                                    ("Fullest filesystem", o.critical_disk)].into_iter()
+                                    .map(|(l, v)| HBar { label: l.into(), value: v, text: None, tone: "bad", href: None }).collect()/>
+                                <p class="muted small">"Hosts with at least 90% in use. A warning starts at 80%."</p>
+                            }.into_any()
+                        }}
+                    </section>
+                </div>
+            }.into_any(),
+        }}
+        <section class="card">
+            <div class="card-head"><h2>"Mean use over time"</h2>
+                <Segmented label="Period" value=range options=&[("24h", "24 h"), ("7d", "7 days"), ("30d", "30 days"), ("90d", "90 days")]/></div>
+            {move || match trend.get() {
+                None => loading_block(),
+                Some(Err(e)) => error_box(&e),
+                Some(Ok((_, p))) if p.is_empty() => view! {
+                    <EmptyState icon="activity" title="No samples in this period"
+                        text="Agents of version 0.7 and later send them every minute."/>
+                }.into_any(),
+                Some(Ok((r, p))) => fleet_chart(p, &r).into_any(),
+            }}
+        </section>
+        <HostTable scope=scope reload=reload/>
+    }
+}
+
+#[component]
+fn HostTable(scope: Scope, reload: RwSignal<u32>) -> impl IntoView {
+    let search = RwSignal::new(String::new());
+    let level = RwSignal::new(String::new());
+    let criticality = RwSignal::new(String::new());
+    let sort = RwSignal::new("level".to_owned());
+    let offset = RwSignal::new(0i64);
+    Effect::new(move || {
+        scope.query();
+        offset.set(0);
+    });
+    let list = LocalResource::new(move || {
+        reload.track();
+        let mut url = format!(
+            "/aiops/hosts?limit={PAGE}&offset={}{}",
+            offset.get(),
+            scope.query()
+        );
+        for (key, value) in [
+            ("search", search.get()),
+            ("level", level.get()),
+            ("criticality", criticality.get()),
+            ("sort", sort.get()),
+        ] {
+            if !value.is_empty() {
+                url.push_str(&format!("&{key}={}", api::enc(&value)));
+            }
+        }
+        async move { api::get::<Page<HostLoad>>(&url).await }
+    });
+    let total = Signal::derive(move || list.get().and_then(Result::ok).map_or(0, |p| p.total));
+    view! {
+        <h2 class="section-title">"Hosts"</h2>
+        <div class="toolbar">
+            <SearchInput value=search offset=offset placeholder="Search host"/>
+            <FilterDropdown label="State" value=level offset=offset options=options(&[
+                ("", "All states"), ("critical", "Critical"), ("warning", "Warning"), ("ok", "Normal"),
+                ("stale", "No recent data"), ("none", "Not reporting")])/>
+            <FilterDropdown label="Criticality" value=criticality offset=offset options=options(&[
+                ("", "Any criticality"), ("critical", "Critical"), ("high", "High"), ("medium", "Medium"), ("low", "Low")])/>
+        </div>
+        <DataTable label="Hosts by resource use" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
+            <thead><tr>
+                <SortTh sort=sort offset=offset key="hostname" label="Host"/>
+                <SortTh sort=sort offset=offset key="level" label="State"/>
+                <SortTh sort=sort offset=offset key="cpu" label="CPU"/>
+                <SortTh sort=sort offset=offset key="memory" label="Memory"/>
+                <SortTh sort=sort offset=offset key="disk" label="Fullest filesystem"/>
+                <th scope="col" class="hide-md">"Criticality"</th>
+                <th scope="col" class="hide-sm">"Last sample"</th>
+            </tr></thead>
+            <tbody>
+                {move || table_rows(list.get().map(|r| r.map(|p| p.items)), 7, "No hosts match.", |h| {
+                    let load = h.load1.zip(h.cores).map(|(l, c)| format!("load {l:.2}, {c} cores"));
+                    let memory = h.memory_total_bytes.map(|b| format!("of {}", bytes(u64::try_from(b).unwrap_or(0))));
+                    view! {
+                        <tr>
+                            <td><a href=format!("/hosts/{}?tab=metrics", h.id)>{h.hostname.clone()}</a>
+                                <div class="muted small">{h.os_name.clone()}{h.environment.clone().map(|e| view! { " "<span class="tag env">{e}</span> })}</div></td>
+                            <td>{level_badge(&h.level)}</td>
+                            <td>{meter(h.cpu, load)}</td>
+                            <td>{meter(h.memory, memory)}</td>
+                            <td>{meter(h.disk, h.disk_mount.clone())}</td>
+                            <td class="hide-md">{capital(&h.criticality)}</td>
+                            <td class="muted hide-sm">{ago(h.sampled_at.as_deref())}</td>
+                        </tr>
+                    }
+                })}
+            </tbody>
+        </DataTable>
+    }
+}
+
+// ------------------------------------------------------------------ host
+
+fn host_charts(m: &HostMetrics, range: &str) -> impl IntoView + use<> {
+    let (secs, _) = window(range);
+    let ats: Vec<&str> = m.points.iter().map(|p| p.at.as_str()).collect();
+    let Periods {
+        x,
+        labels,
+        short,
+        index,
+    } = periods(&ats, secs, m.bucket_secs);
+    let values = |scale: f64, f: fn(&HostPoint) -> Option<f64>| -> Vec<Option<f64>> {
+        index
+            .iter()
+            .map(|i| i.and_then(|i| f(&m.points[i])).map(|v| v / scale))
+            .collect()
+    };
+    let line = |name, slot, values| Series { name, slot, values };
+    let mut memory = vec![line("Memory", 1, values(1.0, |p| Some(p.memory)))];
+    if m.points.iter().any(|p| p.swap.is_some()) {
+        memory.push(line("Swap", 2, values(1.0, |p| p.swap)));
+    }
+    let max = |f: fn(&HostPoint) -> f64| m.points.iter().map(f).fold(0.0, f64::max);
+    let (disk, disk_unit) = rate_unit(max(|p| p.disk_read.max(p.disk_write)));
+    let (net, net_unit) = rate_unit(max(|p| p.net_rx.max(p.net_tx)));
+    [
+        (
+            "CPU use",
+            "%",
+            vec![
+                line("Mean", 1, values(1.0, |p| Some(p.cpu))),
+                line("Highest sample", 2, values(1.0, |p| Some(p.cpu_max))),
+                line("Waiting for disk", 3, values(1.0, |p| Some(p.iowait))),
+            ],
+        ),
+        ("Memory use", "%", memory),
+        (
+            "Disk traffic",
+            disk_unit,
+            vec![
+                line("Read", 1, values(disk, |p| Some(p.disk_read))),
+                line("Written", 2, values(disk, |p| Some(p.disk_write))),
+            ],
+        ),
+        (
+            "Network traffic",
+            net_unit,
+            vec![
+                line("Received", 1, values(net, |p| Some(p.net_rx))),
+                line("Sent", 2, values(net, |p| Some(p.net_tx))),
+            ],
+        ),
+    ]
+    .into_iter()
+    .map(|(title, unit, series)| {
+        view! {
+            <section class="card">
+                <div class="card-head"><h2>{title}</h2></div>
+                <LineChart label=format!("{title} over time") suffix=unit x=x.clone() x_labels=labels.clone() axis_labels=short.clone() series=series/>
+            </section>
+        }
+    })
+    .collect_view()
+}
+
+fn used_percent(f: &FilesystemUsage) -> Option<f64> {
+    let usable = f.used_bytes + f.available_bytes;
+    (usable > 0).then(|| f.used_bytes as f64 * 100.0 / usable as f64)
+}
+
+fn rate(v: u64) -> String {
+    format!("{}/s", bytes(v))
+}
+
+fn now_tiles(s: &MetricSample) -> impl IntoView + use<> {
+    let m = &s.memory;
+    let used = m.total_bytes.saturating_sub(m.available_bytes);
+    let memory = used as f64 * 100.0 / m.total_bytes.max(1) as f64;
+    let c = &s.cpu;
+    let mut parts = format!("user {:.0}%, system {:.0}%", c.user, c.system);
+    for (name, v) in [("disk wait", c.iowait), ("stolen", c.steal)] {
+        if v >= 1.0 {
+            parts.push_str(&format!(", {name} {v:.0}%"));
+        }
+    }
+    let tcp = s.tcp.as_ref().map(|t| {
+        let again = t
+            .retransmitted
+            .map(|r| format!("{r:.1}% sent again"))
+            .unwrap_or_default();
+        view! { <StatCard icon="globe" label="TCP connections" value=Some(thousands(t.established.into())) hint=again/> }
+    });
+    let swap = if m.swap_total_bytes > 0 {
+        format!(
+            "swap {} of {}",
+            bytes(m.swap_used_bytes),
+            bytes(m.swap_total_bytes)
+        )
+    } else {
+        "no swap".into()
+    };
+    view! {
+        <div class="tiles">
+            <StatCard icon="cpu" label="CPU use" value=Some(format!("{:.0}%", c.used)) tone=tone(c.used) hint=parts/>
+            <StatCard icon="activity" label="Load, 1 minute" value=Some(format!("{:.2}", s.load_average[0]))
+                hint=format!("{} cores; 5 min {:.2}, 15 min {:.2}", c.cores.len(), s.load_average[1], s.load_average[2])/>
+            <StatCard icon="layers" label="Memory use" value=Some(format!("{memory:.0}%")) tone=tone(memory)
+                hint=format!("{} of {}; {swap}", bytes(used), bytes(m.total_bytes))/>
+            {tcp}
+        </div>
+    }
+}
+
+fn now_details(s: MetricSample) -> impl IntoView {
+    let cores = s
+        .cpu
+        .cores
+        .iter()
+        .enumerate()
+        .map(|(i, v)| HBar {
+            label: format!("Core {}", i + 1),
+            value: v.round() as i64,
+            text: Some(format!("{v:.0}%")),
+            tone: "",
+            href: None,
+        })
+        .collect::<Vec<_>>();
+    let many = cores.len() > 16;
+    view! {
+        <h2 class="section-title">"Filesystems"</h2>
+        <DataTable label="Filesystems">
+            <thead><tr><th scope="col">"Mounted on"</th><th scope="col">"Used"</th><th scope="col" class="num">"Available"</th>
+                <th scope="col" class="num hide-sm">"Size"</th><th scope="col" class="num hide-sm">"Inodes used"</th></tr></thead>
+            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.filesystems)), 5, "No filesystem reported.", |f| view! {
+                <tr>
+                    <td><code>{f.mount_point.clone()}</code><div class="muted small">{f.filesystem.clone()}</div></td>
+                    <td>{meter(used_percent(&f), None)}</td>
+                    <td class="num">{bytes(f.available_bytes)}</td>
+                    <td class="num hide-sm">{bytes(f.total_bytes)}</td>
+                    <td class="num hide-sm">{if f.inodes_total == 0 { "n/a".to_owned() }
+                        else { format!("{:.0}%", f.inodes_used as f64 * 100.0 / f.inodes_total as f64) }}</td>
+                </tr>
+            })}</tbody>
+        </DataTable>
+        <h2 class="section-title">"Disks"</h2>
+        <DataTable label="Disks">
+            <thead><tr><th scope="col">"Disk"</th><th scope="col">"Busy"</th><th scope="col" class="num">"Read"</th>
+                <th scope="col" class="num">"Written"</th><th scope="col" class="num hide-sm">"Requests per second"</th>
+                <th scope="col" class="num hide-sm">"Time per request"</th></tr></thead>
+            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.disks)), 6, "No disk visible to the host.", |d| view! {
+                <tr>
+                    <td><code>{d.name.clone()}</code></td>
+                    <td>{meter(Some(d.busy), None)}</td>
+                    <td class="num">{rate(d.read_bytes)}</td>
+                    <td class="num">{rate(d.written_bytes)}</td>
+                    <td class="num hide-sm">{format!("{:.1}", d.reads + d.writes)}</td>
+                    <td class="num hide-sm">{d.latency_ms.map_or("no requests".to_owned(), |l| format!("{l:.1} ms"))}</td>
+                </tr>
+            })}</tbody>
+        </DataTable>
+        <h2 class="section-title">"Network interfaces"</h2>
+        <DataTable label="Network interfaces">
+            <thead><tr><th scope="col">"Interface"</th><th scope="col">"State"</th><th scope="col" class="num">"Received"</th>
+                <th scope="col" class="num">"Sent"</th><th scope="col" class="num hide-sm">"Errors per second"</th>
+                <th scope="col" class="num hide-sm">"Drops per second"</th></tr></thead>
+            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.interfaces)), 6, "No interface besides loopback.", |i| view! {
+                <tr>
+                    <td><code>{i.name.clone()}</code></td>
+                    <td>{if i.up { badge("badge ok", "Up") } else { badge("badge", "Not up") }}</td>
+                    <td class="num">{rate(i.rx_bytes)}</td>
+                    <td class="num">{rate(i.tx_bytes)}</td>
+                    <td class="num hide-sm">{format!("{:.2}", i.errors)}</td>
+                    <td class="num hide-sm">{format!("{:.2}", i.drops)}</td>
+                </tr>
+            })}</tbody>
+        </DataTable>
+        <div class="grid">
+            <section class="card">
+                <div class="card-head"><h2>"CPU use of each core"</h2></div>
+                {if many {
+                    view! { <details><summary>{format!("Show {} cores", cores.len())}</summary><HBars bars=cores max=100/></details> }.into_any()
+                } else {
+                    view! { <HBars bars=cores max=100/> }.into_any()
+                }}
+            </section>
+            <section class="card">
+                <div class="card-head"><h2>"Time that work waited"</h2></div>
+                {match s.pressure {
+                    None => view! { <EmptyState icon="info" title="Not offered by this kernel"
+                        text="Pressure figures need a kernel with PSI turned on. On RHEL and its rebuilds that is the boot option psi=1."/> }.into_any(),
+                    Some(p) => view! {
+                        <HBars max=100 bars=[("For a processor", p.cpu_some), ("For memory", p.memory_some), ("For disks", p.io_some)]
+                            .into_iter().map(|(l, v)| HBar { label: l.into(), value: v.round() as i64,
+                                text: Some(format!("{v:.1}%")), tone: "", href: None }).collect()/>
+                        <p class="muted small">"Share of the last minute in which at least one task had to wait."</p>
+                    }.into_any(),
+                }}
+            </section>
+        </div>
+    }
+}
+
+/// The Metrics tab of a host.
+#[component]
+pub fn MetricsTab(id: String) -> impl IntoView {
+    if !use_session().can("metrics.read") {
+        return view! { <div class="error" role="alert">"You do not have permission to see this."</div> }.into_any();
+    }
+    let range = RwSignal::new("24h".to_owned());
+    let reload = RwSignal::new(0u32);
+    every(60, move || reload.update(|n| *n += 1));
+    let data = LocalResource::new(move || {
+        reload.track();
+        let r = range.get();
+        let url = format!("/hosts/{}/metrics?range={r}", api::enc(&id));
+        async move { api::get::<HostMetrics>(&url).await.map(|m| (r, m)) }
+    });
+    view! {
+        {move || match data.get() {
+            None => loading_block(),
+            Some(Err(e)) => error_box(&e),
+            Some(Ok((r, m))) => match m.sample.clone() {
+                None => view! {
+                    <section class="card"><EmptyState icon="activity" title="No metrics from this host yet"
+                        text="Agents of version 0.7 and later send them, two minutes after they start at the latest. They stay off while the server has them turned off."/></section>
+                }.into_any(),
+                Some(s) => view! {
+                    <div class="card-head">
+                        <p class="muted">{level_badge(&m.level)}" Sampled "{ago(m.sampled_at.as_deref())}
+                            {format!(", over {} seconds.", s.period_secs)}</p>
+                        <Segmented label="Period" value=range options=RANGES/>
+                    </div>
+                    {(m.level == "stale").then(|| view! {
+                        <div class="notice warn">"The host has sent no sample for a while. The figures below are its last ones."</div>
+                    })}
+                    {now_tiles(&s)}
+                    {if m.points.is_empty() {
+                        view! { <section class="card"><EmptyState icon="chart" title="No samples in this period"/></section> }.into_any()
+                    } else {
+                        view! { <div class="grid charts">{host_charts(&m, &r)}</div> }.into_any()
+                    }}
+                    {now_details(s)}
+                }.into_any(),
+            },
+        }}
+    }
+    .into_any()
+}

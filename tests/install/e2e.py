@@ -65,6 +65,20 @@ for name, expected in ((UBUNTU, {"nginx", "invoker-api", "invoker-agent"}), ("ro
     assert expected <= running, running
 assert host("rocky-host")["security_update_count"] > 0
 
+
+# From inside the sandbox of the agent's unit, two minutes after the start at the latest.
+def measured(name):
+    m = admin("GET", f"/hosts/{host(name)['id']}/metrics?range=1h")
+    return m["level"] in ("ok", "warning", "critical"), m
+
+
+for name in HOSTS:
+    s = wait(f"{name} sends resource metrics", lambda: measured(name), 180)["sample"]
+    print(f"    {name}: CPU {s['cpu']['used']}% on {len(s['cpu']['cores'])} cores, filesystems {[f['mount_point'] for f in s['filesystems']]}, interfaces {[i['name'] for i in s['interfaces']]}")
+    assert s["memory"]["total_bytes"] > 0 and s["cpu"]["cores"] and s["interfaces"], s
+    # Its root is read-only inside the sandbox, and still a disk that can fill up.
+    assert name != UBUNTU or "/" in [f["mount_point"] for f in s["filesystems"]], s
+
 step("rocky-host reaches the server and its repositories through a proxy")
 PROXY_LOG = WORK / "proxy.log"
 gateway = run(["docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"])

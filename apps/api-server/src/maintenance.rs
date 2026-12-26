@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use invoker_database::repo::sessions;
+use invoker_database::repo::{metrics as host_metrics, sessions};
 use invoker_observability::names;
 
 use crate::state::AppState;
@@ -25,6 +25,9 @@ pub fn spawn(state: AppState) {
                 Ok(n) if n > 0 => tracing::info!(removed = n, "purged expired sessions"),
                 Ok(_) => {}
                 Err(e) => tracing::warn!(error = %e, "session purge failed"),
+            }
+            if let Err(e) = host_metrics::create_partitions(&state.pool).await {
+                tracing::warn!(error = %e, "creating metric partitions failed");
             }
             let size = f64::from(state.pool.size());
             let idle = state.pool.num_idle() as f64;

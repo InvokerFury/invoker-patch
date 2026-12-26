@@ -32,6 +32,7 @@ See which servers are exposed, why, and fix them with approved, verified patchin
 | | |
 |---|---|
 | 🖥️ **Host inventory** | A small Rust agent reports packages, repositories, pending updates, services, Docker containers and reboot state over mTLS. |
+| 📈 **Host metrics** | CPU, memory, disk and network use of every host with history, hosts that run short first. |
 | 🛡️ **CVE intelligence** | NVD, CISA KEV, FIRST EPSS and vendor advisories, collected centrally. Stale sources are flagged, never hidden. |
 | 🎯 **Accurate assessment** | Matches each distribution's own advisories, so vendor backports count as fixed. Every finding shows its evidence and risk score. A CVE can be accepted with a reason, an end date and a second person's approval. |
 | 📦 **Controlled patching** | Dry-run on every host, approval by a second person, schedules per host group, maintenance windows, canary and batches, then verification from a fresh inventory. |

@@ -1,0 +1,268 @@
+//! Resource metrics: from the agent channel to the dashboard API.
+
+mod common;
+
+use axum::http::StatusCode;
+use common::{Harness, agent_post, client, nonce};
+use invoker_agent_protocol::telemetry::{
+    CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MemoryUsage, MetricSample, MetricsAck,
+    MetricsReport,
+};
+use invoker_agent_protocol::{EnrollResponse, paths};
+use invoker_database::repo::metrics;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+fn now() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
+}
+
+/// `cpu` percent used, half of the memory and a filesystem at `disk` percent.
+fn sample(at: i64, cpu: f32, disk: u64) -> MetricSample {
+    MetricSample {
+        at,
+        period_secs: 60,
+        cpu: CpuUsage {
+            used: cpu,
+            cores: vec![cpu, cpu],
+            ..Default::default()
+        },
+        load_average: [1.5, 1.0, 0.5],
+        memory: MemoryUsage {
+            total_bytes: 1000,
+            available_bytes: 500,
+            ..Default::default()
+        },
+        disks: vec![DiskRate {
+            name: "sda".into(),
+            read_bytes: 100,
+            written_bytes: 200,
+            busy: 5.0,
+            ..Default::default()
+        }],
+        filesystems: vec![FilesystemUsage {
+            mount_point: "/var".into(),
+            filesystem: "xfs".into(),
+            total_bytes: 100,
+            used_bytes: disk,
+            available_bytes: 100 - disk,
+            ..Default::default()
+        }],
+        interfaces: vec![InterfaceRate {
+            name: "eth0".into(),
+            up: true,
+            physical: true,
+            rx_bytes: 10,
+            tx_bytes: 20,
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
+async fn enrolled(h: &Harness) -> (EnrollResponse, reqwest::Client, u16) {
+    let t = h.new_token(1).await;
+    let (s, v, key) = h.enroll(t["secret"].as_str().expect("token")).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let e: EnrollResponse = serde_json::from_value(v).expect("enrolled");
+    let c = client(&e, &key);
+    (e, c, h.start_listener().await)
+}
+
+async fn ok(h: &Harness, uri: &str) -> Value {
+    let (s, v) = h.admin("GET", uri, None).await;
+    assert_eq!(s, StatusCode::OK, "{uri}: {v}");
+    v
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn samples_of_an_agent_reach_the_dashboard(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let (e, c, port) = enrolled(&h).await;
+    assert_eq!(e.config.metrics_interval_secs, 60, "on by default");
+    let host = format!("/api/v1/hosts/{}/metrics", e.agent_id);
+    let empty = ok(&h, &host).await;
+    assert_eq!(empty["level"], "none");
+    assert_eq!(empty["sample"], Value::Null);
+    assert_eq!(empty["points"], json!([]));
+    assert_eq!(ok(&h, "/api/v1/aiops/overview").await["none"], 1);
+    let row = &ok(&h, "/api/v1/aiops/hosts").await["items"][0];
+    for field in [
+        "cpu",
+        "load1",
+        "cores",
+        "memory",
+        "memory_total_bytes",
+        "disk",
+    ] {
+        assert_eq!(row[field], Value::Null, "{field} is unknown, not a number");
+    }
+
+    let t = now();
+    let send = async |samples: Vec<MetricSample>| {
+        agent_post(
+            &c,
+            port,
+            paths::METRICS,
+            &MetricsReport { samples },
+            &nonce(),
+        )
+        .await
+        .expect("send")
+    };
+    let report = vec![
+        sample(t - 120, 20.0, 50),
+        sample(t - 60, 40.0, 50),
+        sample(t, 60.0, 95),
+        // Too old, and too far in the future.
+        sample(t - 2 * 86_400, 1.0, 1),
+        sample(t + 3600, 1.0, 1),
+        sample(i64::MIN, 1.0, 1),
+    ];
+    let ack: MetricsAck = send(report.clone()).await.json().await.expect("ack");
+    assert_eq!((ack.stored, ack.skipped), (3, 3));
+    // The answer was lost and the agent sends the report again.
+    let ack: MetricsAck = send(report).await.json().await.expect("ack");
+    assert_eq!((ack.stored, ack.skipped), (0, 6));
+
+    let m = ok(&h, &format!("{host}?range=1h")).await;
+    assert_eq!(m["level"], "critical", "a full filesystem");
+    assert_eq!(m["sample"]["filesystems"][0]["mount_point"], "/var");
+    let points = m["points"].as_array().expect("points");
+    let total: f64 = points.iter().map(|p| p["cpu"].as_f64().expect("cpu")).sum();
+    assert_eq!((points.len(), total), (3, 120.0));
+    assert_eq!(points[0]["memory"], 50.0);
+    assert_eq!(points[0]["swap"], Value::Null, "no swap is not 0 %");
+    assert_eq!(points[0]["disk_write"], 200.0);
+
+    // Beyond a day the hourly figures answer; sent twice, counted once.
+    let samples: i64 = sqlx::query_scalar("SELECT sum(samples) FROM host_metrics_hourly")
+        .fetch_one(&pool)
+        .await
+        .expect("samples");
+    assert_eq!(samples, 3);
+    let week = ok(&h, &format!("{host}?range=7d")).await;
+    let peak = week["points"]
+        .as_array()
+        .expect("points")
+        .iter()
+        .filter_map(|p| p["cpu_max"].as_f64())
+        .fold(0.0, f64::max);
+    assert_eq!(peak, 60.0);
+
+    let o = ok(&h, "/api/v1/aiops/overview").await;
+    assert_eq!(
+        (&o["critical"], &o["critical_disk"], &o["critical_cpu"]),
+        (&json!(1), &json!(1), &json!(0))
+    );
+    assert_eq!(o["cpu"], 40.0, "mean of 15 minutes, not the last peak");
+    let list = ok(&h, "/api/v1/aiops/hosts?level=critical&sort=cpu").await;
+    assert_eq!(list["total"], 1);
+    let row = &list["items"][0];
+    assert_eq!((&row["disk"], &row["cores"]), (&json!(95.0), &json!(2)));
+    assert_eq!(ok(&h, "/api/v1/aiops/hosts?level=ok").await["total"], 0);
+    let trend = ok(&h, "/api/v1/aiops/metrics?range=24h").await;
+    assert_eq!(trend[0]["hosts"], 1);
+
+    // An older sample arriving late does not become the newest one.
+    send(vec![sample(t - 1800, 99.0, 10)]).await;
+    assert_eq!(ok(&h, &host).await["sample"]["cpu"]["used"], 60.0);
+
+    // Nothing says "ok" once the host is silent.
+    sqlx::query("UPDATE host_metrics_latest SET sampled_at = now() - interval '1 hour'")
+        .execute(&pool)
+        .await
+        .expect("age");
+    assert_eq!(ok(&h, &host).await["level"], "stale");
+    let o = ok(&h, "/api/v1/aiops/overview").await;
+    assert_eq!((&o["stale"], &o["cpu"]), (&json!(1), &Value::Null));
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn bad_reports_and_questions_are_refused(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let (e, c, port) = enrolled(&h).await;
+    let mut bad = sample(now(), 50.0, 50);
+    bad.cpu.used = 250.0;
+    let many = vec![sample(now(), 1.0, 1); 121];
+    for samples in [vec![bad], many] {
+        let r = agent_post(
+            &c,
+            port,
+            paths::METRICS,
+            &MetricsReport { samples },
+            &nonce(),
+        )
+        .await
+        .expect("send");
+        assert_eq!(r.status().as_u16(), 422);
+    }
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM host_metrics")
+        .fetch_one(&pool)
+        .await
+        .expect("rows");
+    assert_eq!(rows, 0);
+
+    let host = format!("/api/v1/hosts/{}/metrics", e.agent_id);
+    for uri in [
+        format!("{host}?range=2h"),
+        "/api/v1/aiops/metrics?range=x".into(),
+        "/api/v1/aiops/hosts?level=bad".into(),
+        "/api/v1/aiops/hosts?sort=hostname;drop".into(),
+    ] {
+        let (s, v) = h.admin("GET", &uri, None).await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{uri}: {v}");
+    }
+    let unknown = format!("/api/v1/hosts/{}/metrics", uuid::Uuid::new_v4());
+    assert_eq!(
+        h.admin("GET", &unknown, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn metrics_can_be_turned_off(pool: PgPool) {
+    let h = Harness::new_with(&pool, |c| c.agent.metrics_interval_secs = 0).await;
+    let (e, c, port) = enrolled(&h).await;
+    assert_eq!(e.config.metrics_interval_secs, 0);
+    let samples = vec![sample(now(), 50.0, 50)];
+    let ack: MetricsAck = agent_post(
+        &c,
+        port,
+        paths::METRICS,
+        &MetricsReport { samples },
+        &nonce(),
+    )
+    .await
+    .expect("send")
+    .json()
+    .await
+    .expect("ack");
+    assert_eq!((ack.stored, ack.skipped), (0, 1));
+}
+
+/// Old days go as whole tables, and there is always room for tomorrow.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn partitions_come_and_go(pool: PgPool) {
+    let days = async || -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM pg_inherits WHERE inhparent = 'host_metrics'::regclass",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("partitions")
+    };
+    assert_eq!(days().await, 5, "yesterday until three days ahead");
+    metrics::create_partitions(&pool).await.expect("again");
+    assert_eq!(days().await, 5);
+    sqlx::query(
+        "CREATE TABLE host_metrics_20200101 PARTITION OF host_metrics \
+         FOR VALUES FROM ('2020-01-01 00:00:00+00') TO ('2020-01-02 00:00:00+00')",
+    )
+    .execute(&pool)
+    .await
+    .expect("old day");
+    assert_eq!(metrics::drop_older_than(&pool, 14).await.expect("drop"), 1);
+    assert_eq!(metrics::drop_older_than(&pool, 14).await.expect("drop"), 0);
+    assert_eq!(days().await, 5);
+}

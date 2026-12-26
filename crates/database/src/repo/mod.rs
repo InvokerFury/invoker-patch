@@ -15,6 +15,7 @@ pub mod groups;
 pub mod identities;
 pub mod integrations;
 pub mod inventory;
+pub mod metrics;
 pub mod patch_runs;
 pub mod patch_schedules;
 pub mod patches;

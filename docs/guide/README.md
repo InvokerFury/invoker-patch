@@ -83,6 +83,7 @@ Do this once, in this order.
 |---|---|
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
+| AIOps | Infrastructure |
 | Security | Vulnerabilities (with Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Compliance, CIS Benchmarks, Reports |
 | System | Notifications, Enroll Hosts, Agent Updates, Integrations, Users, Roles, Audit Log, My Account, Settings |
@@ -117,6 +118,7 @@ Click a host name to open it.
 |---|---|
 | Overview | System, support end, agent health, services to restart |
 | Updates | Available updates; *Security only* narrows them |
+| Metrics | CPU, memory, disk and network use now and over time |
 | Vulnerabilities | Open findings of this host, and its criticality, environment and groups |
 | Packages, Package history | What is installed, and what changed and when |
 | Repositories | Where its packages come from |
@@ -127,6 +129,14 @@ Click a host name to open it.
 | Monitoring & security | Data from Zabbix and Wazuh, when connected |
 
 **Refresh** reloads the page. **Plan patch job** starts a job for this host.
+
+### Resource use
+
+![Resource use of all hosts](../images/guide/infrastructure.png)
+
+**Infrastructure** in the *AIOps* menu shows the CPU, memory and disk use of all hosts, those with a problem first. A host is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. Click a host for its charts, from one hour to 90 days, and its filesystems, disks and network interfaces.
+
+*Not reporting* means that the host runs an agent older than 0.7. *No recent data* means that the host is off or its agent cannot connect. These states do not send alerts yet. More: [Host metrics](../operations/host-metrics.md).
 
 ### Criticality, environment and groups
 

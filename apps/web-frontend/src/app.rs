@@ -6,7 +6,7 @@ use leptos_router::path;
 use crate::api;
 use crate::components::{EmptyState, Shell, ToastHost, Toasts};
 use crate::pages::{
-    account, agent_updates, audit, benchmarks, compliance, dashboard, docker, enrollment,
+    account, agent_updates, aiops, audit, benchmarks, compliance, dashboard, docker, enrollment,
     exceptions, hosts, integrations, intel, inventory, login, notifications, patch_schedules,
     patching, restarts, roles, settings, two_factor, users, vulns,
 };
@@ -104,6 +104,7 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/host-groups") view=hosts::HostGroupsPage/>
                     <Route path=path!("/repositories") view=inventory::RepositoriesPage/>
                     <Route path=path!("/containers") view=docker::ContainersPage/>
+                    <Route path=path!("/aiops") view=aiops::AiopsPage/>
                     <Route path=path!("/packages") view=inventory::PackagesPage/>
                     <Route path=path!("/benchmarks") view=benchmarks::BenchmarksPage/>
                     <Route path=path!("/compliance") view=compliance::CompliancePage/>

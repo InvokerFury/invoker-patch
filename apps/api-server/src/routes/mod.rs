@@ -5,6 +5,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use crate::state::AppState;
 
 pub mod agent_releases;
+pub mod aiops;
 pub mod alerts;
 pub mod audit;
 pub mod audit_forwarding;
@@ -184,6 +185,10 @@ pub fn api_v1() -> Router<AppState> {
         .route("/hosts/{id}/repositories", get(hosts::repositories))
         .route("/hosts/{id}/services", get(hosts::services))
         .route("/hosts/{id}/docker", get(hosts::docker))
+        .route("/hosts/{id}/metrics", get(aiops::host))
+        .route("/aiops/overview", get(aiops::overview))
+        .route("/aiops/hosts", get(aiops::hosts))
+        .route("/aiops/metrics", get(aiops::trend))
         .route("/hosts/{id}/revoke", post(hosts::revoke))
         .route(
             "/enrollment-tokens",

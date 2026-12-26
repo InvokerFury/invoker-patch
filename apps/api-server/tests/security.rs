@@ -642,6 +642,8 @@ async fn split_fleet(h: &Harness, pool: &PgPool) -> (String, Hidden) {
             "INSERT INTO benchmark_scans (agent_id, profile, status, finished_at, error, benchmark, score, passed, failed, unclear) VALUES ($1, 'cis_level1_server', 'completed', now(), $2, $2, 50, 1, 1, 0)",
             "INSERT INTO benchmark_rules (agent_id, profile, rule_id, title, severity, result) VALUES ($1, 'cis_level1_server', $2 || '_rule', $2, 'high', 'fail')",
             "INSERT INTO host_compliance_daily (day, agent_id, compliant, assessed, open_findings, overdue_findings, risk_critical, risk_high, kev_findings, reboot_required) VALUES ((now() AT TIME ZONE 'UTC')::date, $1, $2 <> '', true, 1, 0, 0, 1, 0, true)",
+            "INSERT INTO host_metrics_latest (agent_id, sampled_at, sample, cpu, memory, disk, disk_mount) VALUES ($1, now(), '{\"at\": 0, \"period_secs\": 60, \"cpu\": {\"used\": 1, \"user\": 1, \"system\": 0, \"iowait\": 0, \"steal\": 0, \"cores\": [1]}, \"load_average\": [0, 0, 0], \"memory\": {\"total_bytes\": 1, \"available_bytes\": 1, \"swap_total_bytes\": 0, \"swap_used_bytes\": 0}, \"disks\": [], \"filesystems\": [], \"interfaces\": []}', 1, 1, 1, '/' || $2)",
+            "INSERT INTO host_metrics_hourly (agent_id, hour, samples, cpu_sum, cpu_max, iowait_sum, steal_sum, load1_sum, memory_sum, memory_max, disk_read_sum, disk_write_sum, net_rx_sum, net_tx_sum) SELECT $1, date_trunc('hour', now()), 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0 WHERE $2 <> ''",
             "INSERT INTO alert_events (agent_id, kind, severity, dedup_key, title, summary) VALUES ($1, 'host.reboot_required', 'low', $2, $2, $2)",
             "INSERT INTO audit_logs (actor_type, action, outcome, target_type, target_id) SELECT 'system', 'x.y', 'success', 'agent', $2 WHERE $1::uuid IS NOT NULL",
         ] {
@@ -837,6 +839,9 @@ async fn limited_users_see_only_their_hosts(pool: PgPool) {
         ("/api/v1/compliance/summary", "hosts"),
         ("/api/v1/compliance/hosts", "total"),
         ("/api/v1/compliance/violations", "total"),
+        ("/api/v1/aiops/overview", "hosts"),
+        ("/api/v1/aiops/overview", "ok"),
+        ("/api/v1/aiops/hosts", "total"),
         ("/api/v1/patch-jobs", "total"),
         ("/api/v1/patch-jobs/summary", "total"),
     ] {
@@ -844,6 +849,7 @@ async fn limited_users_see_only_their_hosts(pool: PgPool) {
     }
     assert_eq!(get("/api/v1/cves/CVE-2024-7777/hosts").await["total"], 0);
     assert_eq!(get("/api/v1/compliance/history").await[0]["hosts"], 1);
+    assert_eq!(get("/api/v1/aiops/metrics").await[0]["hosts"], 1);
     for kind in ["vulnerabilities", "compliance", "patches", "inventory"] {
         let uri = format!("/api/v1/reports/{kind}");
         let (s, _, body) = raw(&h, "GET", &uri, Some(&cookie), None, None).await;

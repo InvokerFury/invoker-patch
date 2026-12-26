@@ -48,6 +48,9 @@ pki_dir = "/var/lib/invoker/pki"
 cert_validity_days = 30
 heartbeat_interval_secs = 60
 inventory_interval_secs = 3600
+# CPU, memory, disk and network samples for the AIOps pages. 0 turns them
+# off, otherwise 15 to 3600.
+metrics_interval_secs = 60
 offline_after_secs = 300
 # Connection limits (see docs/operations/capacity.md).
 max_connections = 4096
@@ -125,6 +128,9 @@ alerts_days = 180
 compliance_days = 730
 # Resolved Zabbix problems and Wazuh alerts.
 integration_events_days = 90
+# Every metric sample (at least 2), and their hourly figures.
+metrics_days = 14
+metrics_hourly_days = 180
 interval_secs = 21600
 
 [log]

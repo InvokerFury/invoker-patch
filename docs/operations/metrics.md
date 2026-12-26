@@ -1,5 +1,8 @@
 # Metrics, Prometheus and Grafana
 
+This page is about the figures of Invoker Patch itself. For CPU, memory, disk
+and network use of the managed hosts, see [host metrics](host-metrics.md).
+
 Invoker Patch works without Prometheus or Grafana. When you run them, both
 services expose Prometheus text on `/metrics`:
 
@@ -21,6 +24,7 @@ side. Health endpoints stay open.
 `invoker_inventory_backpressure_total` counts inventory reports answered with 429 because
 `agent.max_concurrent_inventory` writes were already running. A steady rise means the database is too slow
 for the inventory schedule; see `capacity.md`.
+`invoker_metrics_backpressure_total` counts the same for host metrics.
 
 ## Fleet gauges
 
@@ -63,6 +67,7 @@ so the number of series does not grow with the fleet.
 | `invoker_http_requests_total`, `invoker_http_request_duration_seconds` | API | `method`, `route`, `status` |
 | `invoker_login_attempts_total` | API | `outcome` |
 | `invoker_inventory_reports_total` | API | `unchanged` |
+| `invoker_metric_samples_total` | API | `result` = stored, skipped |
 | `invoker_agent_jobs_delivered_total`, `invoker_agent_job_results_total` | API | |
 | `invoker_report_exports_total` | API | `kind`, `format` |
 | `invoker_scheduled_reports_total` | worker | `status` (`sent`, `retrying`, `failed`) |

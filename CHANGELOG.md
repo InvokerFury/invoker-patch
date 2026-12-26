@@ -4,6 +4,16 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+The first part of Invoker AIOps: resource metrics of hosts. One database migration.
+
+### Added
+- Host metrics: agents measure CPU, memory, disk, filesystem and network use every minute and
+  the server keeps the history. New page *Infrastructure* and new tab *Metrics* on a host, with
+  charts from one hour to 90 days. Hosts at 80 % and 90 % use are marked. Needs agent 0.7;
+  older agents keep working without it. `agent.metrics_interval_secs = 0` turns it off.
+- Permission `metrics.read`, given to the four built-in roles. Custom roles need it added.
+- Assessment and plan for the unified platform: `docs/architecture/unified-platform.md`.
+
 ## [0.6.0] - 2026-12-26
 
 Accepted CVEs, service restarts, health checks after patching, an outbound proxy, the audit

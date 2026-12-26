@@ -1,0 +1,117 @@
+//! Resource metrics: state and history of hosts, and of the fleet.
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use invoker_database::repo::compliance::Scope;
+use invoker_database::repo::metrics;
+use invoker_database::{Page, PageRequest};
+use invoker_rbac::Permission;
+use serde::Deserialize;
+use uuid::Uuid;
+
+use crate::error::{ApiError, ApiResult};
+use crate::principal::Principal;
+use crate::state::AppState;
+
+/// A newest sample older than this says nothing about the host now.
+fn stale_secs(state: &AppState) -> i64 {
+    let a = &state.cfg.agent;
+    // Samples travel with heartbeats.
+    a.offline_after_secs
+        .max(3 * i64::from(a.metrics_interval_secs.max(a.heartbeat_interval_secs)))
+}
+
+/// The hosts asked for, within the limit of the user.
+fn scope(principal: &Principal, mut s: Scope) -> ApiResult<Scope> {
+    s.allowed = principal
+        .require_hosts(Permission::MetricsRead)?
+        .map(<[_]>::to_vec);
+    Ok(s)
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct RangeQuery {
+    /// `1h`, `6h`, `24h` (default), `7d`, `30d` or `90d`.
+    pub range: Option<String>,
+}
+
+impl RangeQuery {
+    fn get(&self) -> ApiResult<metrics::Range> {
+        metrics::Range::find(self.range.as_deref().unwrap_or("24h"))
+            .ok_or_else(|| ApiError::validation("range must be 1h, 6h, 24h, 7d, 30d or 90d"))
+    }
+}
+
+/// Newest resource metrics of a host, and their history.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/metrics", tag = "aiops", params(RangeQuery),
+    responses((status = 200, body = metrics::HostMetrics), (status = 404)))]
+pub async fn host(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Query(q): Query<RangeQuery>,
+) -> ApiResult<Json<metrics::HostMetrics>> {
+    principal.require_host(Permission::MetricsRead, id)?;
+    metrics::host(&state.pool, id, q.get()?, stale_secs(&state))
+        .await?
+        .map(Json)
+        .ok_or(ApiError::NotFound)
+}
+
+/// Active hosts by the state of their resources.
+#[utoipa::path(get, path = "/api/v1/aiops/overview", tag = "aiops", params(Scope),
+    responses((status = 200, body = metrics::MetricsOverview)))]
+pub async fn overview(
+    State(state): State<AppState>,
+    principal: Principal,
+    Query(s): Query<Scope>,
+) -> ApiResult<Json<metrics::MetricsOverview>> {
+    let s = scope(&principal, s)?;
+    Ok(Json(
+        metrics::overview(&state.pool, &s, stale_secs(&state)).await?,
+    ))
+}
+
+/// Active hosts with their load, those with a problem first.
+#[utoipa::path(get, path = "/api/v1/aiops/hosts", tag = "aiops",
+    params(Scope, metrics::HostFilter, PageRequest),
+    responses((status = 200, body = Page<metrics::HostLoad>)))]
+pub async fn hosts(
+    State(state): State<AppState>,
+    principal: Principal,
+    Query(s): Query<Scope>,
+    Query(f): Query<metrics::HostFilter>,
+    Query(page): Query<PageRequest>,
+) -> ApiResult<Json<Page<metrics::HostLoad>>> {
+    let s = scope(&principal, s)?;
+    if f.search.as_deref().is_some_and(|s| s.len() > 256) {
+        return Err(ApiError::validation("search term too long"));
+    }
+    let known = |v: &Option<String>, list: &[&str]| v.as_deref().is_none_or(|v| list.contains(&v));
+    if !known(&f.level, metrics::LEVELS) {
+        return Err(ApiError::validation(
+            "level must be critical, warning, ok, stale or none",
+        ));
+    }
+    if !known(&f.sort, metrics::SORTS) {
+        return Err(ApiError::validation(
+            "sort must be level, hostname, cpu, memory or disk",
+        ));
+    }
+    Ok(Json(
+        metrics::hosts(&state.pool, &s, &f, page, stale_secs(&state)).await?,
+    ))
+}
+
+/// Mean load of the hosts in scope over time, at most one point an hour.
+#[utoipa::path(get, path = "/api/v1/aiops/metrics", tag = "aiops", params(Scope, RangeQuery),
+    responses((status = 200, body = Vec<metrics::FleetPoint>)))]
+pub async fn trend(
+    State(state): State<AppState>,
+    principal: Principal,
+    Query(s): Query<Scope>,
+    Query(q): Query<RangeQuery>,
+) -> ApiResult<Json<Vec<metrics::FleetPoint>>> {
+    let s = scope(&principal, s)?;
+    Ok(Json(metrics::trend(&state.pool, &s, q.get()?).await?))
+}

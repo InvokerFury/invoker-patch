@@ -509,3 +509,8 @@ table[aria-label="Hosts"] th:first-child, table[aria-label="Hosts"] td:first-chi
 .or { display: flex; align-items: center; gap: .75rem; margin: .5rem 0 0 !important; color: var(--muted); font-size: .8rem; }
 .or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
 .login a.sso { justify-content: center; text-align: center; margin-top: .5rem; }
+
+/* Resource metrics */
+.grid.charts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+.hbars + p { margin-top: .75rem; }
+.legend + .chart { margin-top: .85rem; }

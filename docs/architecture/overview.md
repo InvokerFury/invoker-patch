@@ -16,7 +16,7 @@ Agents   ── mTLS ───>  invoker-api
 |---|---|
 | `invoker-api` | REST API under `/api/v1`, serves the dashboard, and the agent listener on its own port (8443). Applies migrations at start-up. |
 | `invoker-worker` | Feed synchronisation, vulnerability assessment, patch rollouts, alerts and deliveries, scheduled reports, audit log forwarding, retention |
-| `invoker-agent` | Runs on each managed host. Connects out to the server, reports inventory and runs typed, signed jobs |
+| `invoker-agent` | Runs on each managed host. Connects out to the server, reports inventory and metrics and runs typed, signed jobs |
 
 The dashboard is a Leptos application compiled to WASM. It uses only the public
 API, and the API checks every permission itself.
@@ -30,6 +30,11 @@ PostgreSQL holds all state, including the job queue and the deliveries that
 still have to be sent. Work is written in the same transaction as the change
 that causes it, and row locks keep two workers from taking the same item. A
 restart of a program loses nothing. There is no Redis or message broker.
+
+Host metrics are the largest stream of rows. They have their own partitioned
+tables and their own limit on writes ([ADR-0008](adr/0008-host-metrics.md)).
+
+Where the product is going is in the [plan](unified-platform.md).
 
 Two things live outside the database and belong in every backup: the agent CA
 with the job-signing key (`agent.pki_dir`) and the master key for stored

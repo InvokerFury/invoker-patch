@@ -260,6 +260,7 @@ pub async fn role_names(db: impl PgExecutor<'_>, user_id: Uuid) -> DbResult<Vec<
 pub const RESTRICTED_PERMISSIONS: &[&str] = &[
     "hosts.read",
     "inventory.read",
+    "metrics.read",
     "cves.read",
     "vulnerabilities.read",
     "vulnerabilities.triage",

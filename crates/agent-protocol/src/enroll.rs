@@ -63,6 +63,10 @@ pub struct RenewResponse {
 pub struct AgentConfig {
     pub heartbeat_interval_secs: u32,
     pub inventory_interval_secs: u32,
+    /// Seconds between two metric samples; 0 turns them off. Servers before
+    /// 0.7 leave it out and do not take metrics.
+    #[serde(default)]
+    pub metrics_interval_secs: u32,
     /// Ed25519 public key (base64) that signs jobs for this agent.
     pub job_signing_key: Option<String>,
 }
@@ -72,6 +76,9 @@ impl AgentConfig {
     pub fn sanitized(mut self) -> Self {
         self.heartbeat_interval_secs = self.heartbeat_interval_secs.clamp(15, 3600);
         self.inventory_interval_secs = self.inventory_interval_secs.clamp(300, 86_400);
+        if self.metrics_interval_secs > 0 {
+            self.metrics_interval_secs = self.metrics_interval_secs.clamp(15, 3600);
+        }
         self
     }
 }
@@ -81,6 +88,7 @@ impl Default for AgentConfig {
         Self {
             heartbeat_interval_secs: 60,
             inventory_interval_secs: 3600,
+            metrics_interval_secs: 0,
             job_signing_key: None,
         }
     }
@@ -125,12 +133,23 @@ mod tests {
         let c = AgentConfig {
             heartbeat_interval_secs: 0,
             inventory_interval_secs: 10,
+            metrics_interval_secs: 1,
             job_signing_key: None,
         }
         .sanitized();
         assert_eq!(
-            (c.heartbeat_interval_secs, c.inventory_interval_secs),
-            (15, 300)
+            (
+                c.heartbeat_interval_secs,
+                c.inventory_interval_secs,
+                c.metrics_interval_secs
+            ),
+            (15, 300, 15)
         );
+        // An older server says nothing about metrics: they stay off.
+        let old: AgentConfig = serde_json::from_str(
+            r#"{"heartbeat_interval_secs":60,"inventory_interval_secs":3600,"job_signing_key":null}"#,
+        )
+        .expect("config of an older server");
+        assert_eq!(old.sanitized().metrics_interval_secs, 0);
     }
 }

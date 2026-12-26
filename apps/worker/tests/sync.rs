@@ -384,11 +384,23 @@ async fn retention_purges_only_expired_history(pool: PgPool) {
     syncer.run_now(&feed).await.expect("sync");
     sqlx::query("UPDATE cve_history SET changed_at = now() - interval '800 days' WHERE cve_id = 'CVE-2026-152070'")
         .execute(&pool).await.expect("age");
+    sqlx::query(
+        "WITH a AS (INSERT INTO agents (machine_id, hostname, agent_version) \
+           VALUES (repeat('a', 32), 'h', '0') RETURNING id) \
+         INSERT INTO host_metrics_hourly (agent_id, hour, samples, cpu_sum, cpu_max, iowait_sum, steal_sum, \
+           load1_sum, memory_sum, memory_max, disk_read_sum, disk_write_sum, net_rx_sum, net_tx_sum) \
+         SELECT id, now() - make_interval(days => d), 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 \
+         FROM a, unnest(ARRAY[179, 181]) d",
+    )
+    .execute(&pool)
+    .await
+    .expect("hours");
     let cfg = invoker_config::RetentionConfig::default();
     let p = invoker_worker::retention::run_once(&pool, &cfg)
         .await
         .expect("retention");
     assert_eq!(p.cve_history, 1);
+    assert_eq!(p.metrics_hourly, 1);
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM cve_history")
         .fetch_one(&pool)
         .await

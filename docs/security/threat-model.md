@@ -35,6 +35,8 @@ the ability to change packages on every managed server.
 | Compromised or decommissioned agent | Revocation checked in DB on every request | `enrollment_heartbeat_inventory_and_revocation` |
 | Replay of agent requests | ±300 s timestamp + per-agent nonce cache | same test (replayed nonce → 403) |
 | Malicious inventory payload | Size limits, control-char rejection, decompressed body limit (32 MiB), typed parsing | `agent-protocol` unit tests |
+| Made-up or oversized metrics from a compromised host | A host writes only its own rows; values, lengths and counts are checked; one sample per 10 s and none older than a day or ahead of the clock; writes have their own limit on database connections | `samples_are_validated`, `bad_reports_and_questions_are_refused`, `samples_of_an_agent_reach_the_dashboard` |
+| Metrics showing hosts of another team | `metrics.read` with the limit to host groups on every route | `limited_users_see_only_their_hosts` |
 | Poisoned or hostile intelligence feed | HTTPS only with certificate verification; CVE id/date/score validation; control chars stripped and length caps; feed text stored as data only, never executed or templated | `invalid_ids_are_rejected_and_text_is_cleaned`, `kev_sync_tracks_inclusion_removal_and_changes` |
 | Feed outage or truncated feed wiping intelligence | Transactional apply; integrity checks (declared count, invalid-row ratio); shrink guard (>10 % drop refused); older EPSS refused; failures keep last-known-good data | `failures_keep_last_known_good_data`, `epss_sync_records_material_moves` |
 | Oversized or compressed-bomb feed | Streaming download cap and decompressed-size cap (`intel.max_download_bytes`) | `gzip_is_detected_and_bounded` |

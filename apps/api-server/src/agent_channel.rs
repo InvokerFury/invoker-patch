@@ -23,10 +23,13 @@ use invoker_agent_protocol::{
     AgentConfig, EnrollRequest, EnrollResponse, Heartbeat, HeartbeatResponse, InventoryReport,
     PROTOCOL_VERSION, RenewRequest, RenewResponse, headers,
     jobs::{self as agent_jobs, Job, JobResult, SignedJob},
+    telemetry::{MetricsAck, MetricsReport},
 };
 use invoker_audit::{Actor, ActorType, AuditEvent, Outcome};
 use invoker_auth::token::{self, TokenKind};
-use invoker_database::repo::{agents, enrollment_tokens, inventory, patches};
+use invoker_database::repo::{
+    agents, enrollment_tokens, inventory, metrics as host_metrics, patches,
+};
 use invoker_pki::ClientIdentity;
 use rustls::RootCertStore;
 use rustls::server::WebPkiClientVerifier;
@@ -54,6 +57,7 @@ fn agent_config(state: &AppState, rt: &AgentRuntime) -> AgentConfig {
     AgentConfig {
         heartbeat_interval_secs: state.cfg.agent.heartbeat_interval_secs,
         inventory_interval_secs: state.cfg.agent.inventory_interval_secs,
+        metrics_interval_secs: state.cfg.agent.metrics_interval_secs,
         job_signing_key: Some(rt.ca.job_verifying_key_b64()),
     }
     .sanitized()
@@ -298,6 +302,40 @@ async fn inventory_report(
     }))
 }
 
+/// Store resource metrics. No audit record: they are measurements, and a
+/// host sends them every minute.
+async fn metrics_report(
+    State(state): State<AppState>,
+    agent: AgentPrincipal,
+    Json(report): Json<MetricsReport>,
+) -> ApiResult<Json<MetricsAck>> {
+    let rt = runtime(&state)?;
+    report
+        .validate()
+        .map_err(|e| ApiError::validation(e.to_string()))?;
+    // Turned off since the agent last heard from the server.
+    if state.cfg.agent.metrics_interval_secs == 0 {
+        return Ok(Json(MetricsAck {
+            stored: 0,
+            skipped: report.samples.len(),
+        }));
+    }
+    let Ok(Ok(_slot)) =
+        tokio::time::timeout(StdDuration::from_secs(5), rt.metrics_slots.acquire()).await
+    else {
+        metrics::counter!("invoker_metrics_backpressure_total").increment(1);
+        return Err(ApiError::RateLimited(30));
+    };
+    let mut tx = state.pool.begin().await?;
+    let ack = host_metrics::store(&mut tx, agent.agent_id, &report.samples).await?;
+    tx.commit().await?;
+    metrics::counter!("invoker_metric_samples_total", "result" => "stored")
+        .increment(ack.stored as u64);
+    metrics::counter!("invoker_metric_samples_total", "result" => "skipped")
+        .increment(ack.skipped as u64);
+    Ok(Json(ack))
+}
+
 async fn renew(
     State(state): State<AppState>,
     agent: AgentPrincipal,
@@ -457,6 +495,7 @@ pub fn agent_router(state: AppState) -> Router {
             invoker_agent_protocol::paths::INVENTORY,
             post(inventory_report),
         )
+        .route(invoker_agent_protocol::paths::METRICS, post(metrics_report))
         .route(invoker_agent_protocol::paths::RENEW, post(renew))
         .route(invoker_agent_protocol::paths::JOBS_NEXT, post(next_job))
         .route(invoker_agent_protocol::paths::JOB_RESULT, post(job_result))

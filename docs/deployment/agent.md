@@ -37,6 +37,11 @@ DNF is preferred over YUM where both exist. The distribution is read from
   The agent only makes three fixed read requests to the local engine. It
   leaves out environment variables, commands, mounts and other labels,
   because they often hold credentials.
+- Resource use, every minute by default: CPU (total and each core), load, memory,
+  swap, pressure, disks, filesystems, network interfaces and the number of TCP
+  connections. All of it comes from `/proc`, `/sys` and `statvfs`; no command
+  runs and no process, address or port is reported. See
+  [host metrics](../operations/host-metrics.md).
 - Whether OpenSCAP and its content are installed, for
   [CIS benchmark scans](../operations/benchmarks.md).
 - Configured repositories from `/etc/yum.repos.d/*.repo`,
@@ -118,6 +123,7 @@ Behind a proxy, add `--proxy` (to the server) and `--package-proxy` (for dnf, yu
 |---|---|---|
 | Heartbeat | every `heartbeat_interval_secs` (server setting, 15-3600 s) | retry with backoff 5 s to 5 min |
 | Inventory | at start, every `inventory_interval_secs` (300-86400 s), or when the server asks | report saved to the offline spool, retried with backoff |
+| Metrics | sampled every `metrics_interval_secs` (server setting, 15-3600 s, 0 = off), sent after a heartbeat | the last 120 samples are kept in memory and sent later |
 | Certificate renewal | when a third of the validity (max 10 days) remains; checked hourly | retried every 5 min |
 
 - Renewal rotates the key. The server revokes the old certificate as soon

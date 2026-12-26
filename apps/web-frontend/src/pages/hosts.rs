@@ -455,6 +455,9 @@ pub fn HostDetailPage() -> impl IntoView {
             ("overview", "Overview".into()),
             ("updates", "Updates".into()),
         ];
+        if session.can("metrics.read") {
+            t.push(("metrics", "Metrics".into()));
+        }
         if session.can("vulnerabilities.read") {
             t.push(("vulnerabilities", "Vulnerabilities".into()));
         }
@@ -515,6 +518,7 @@ pub fn HostDetailPage() -> impl IntoView {
                 "history" => view! { <ChangesTab id=id/> }.into_any(),
                 "repositories" => view! { <ReposTab id=id detail=detail/> }.into_any(),
                 "services" => view! { <ServicesTab id=id/> }.into_any(),
+                "metrics" => view! { <crate::pages::aiops::MetricsTab id=id/> }.into_any(),
                 "docker" => view! { <crate::pages::docker::DockerTab id=id/> }.into_any(),
                 "benchmark" => view! { <crate::pages::benchmarks::BenchmarkTab id=id/> }.into_any(),
                 "system" => view! { <FactsTab detail=detail/> }.into_any(),

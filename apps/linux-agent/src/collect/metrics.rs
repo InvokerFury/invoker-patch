@@ -1,0 +1,583 @@
+//! Resource metrics from procfs and sysfs. No commands are executed here.
+//!
+//! The kernel counts since boot, so a sample is the difference between two
+//! readings. The first reading after a start gives no sample.
+
+use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::path::Path;
+use std::time::Instant;
+
+use invoker_agent_protocol::telemetry::{
+    CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MAX_CORES, MAX_DEVICES, MAX_SAMPLES,
+    MemoryUsage, MetricSample, Pressure, TcpUsage,
+};
+
+use super::system;
+
+/// Two decimals are enough and keep the report small.
+fn round(v: f64) -> f32 {
+    ((v * 100.0).round() / 100.0) as f32
+}
+
+fn percent(part: f64, whole: f64) -> f32 {
+    if whole > 0.0 {
+        round((part * 100.0 / whole).clamp(0.0, 100.0))
+    } else {
+        0.0
+    }
+}
+
+/// Processor time of one line of `/proc/stat`, in clock ticks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct CpuTicks {
+    user: u64,
+    system: u64,
+    idle: u64,
+    iowait: u64,
+    steal: u64,
+}
+
+impl CpuTicks {
+    fn parse(fields: &str) -> Option<Self> {
+        let v: Vec<u64> = fields
+            .split_whitespace()
+            .map_while(|f| f.parse().ok())
+            .collect();
+        // user nice system idle iowait irq softirq steal; guest time is
+        // already part of user and nice.
+        let [user, nice, system, idle, iowait, irq, softirq, steal, ..] = v[..] else {
+            return None;
+        };
+        Some(Self {
+            user: user + nice,
+            system: system + irq + softirq,
+            idle,
+            iowait,
+            steal,
+        })
+    }
+
+    /// Time since `prev`. The kernel's idle and iowait counters can step
+    /// back a little; that counts as no time.
+    fn since(self, prev: Self) -> Self {
+        Self {
+            user: self.user.saturating_sub(prev.user),
+            system: self.system.saturating_sub(prev.system),
+            idle: self.idle.saturating_sub(prev.idle),
+            iowait: self.iowait.saturating_sub(prev.iowait),
+            steal: self.steal.saturating_sub(prev.steal),
+        }
+    }
+
+    fn total(self) -> f64 {
+        (self.user + self.system + self.idle + self.iowait + self.steal) as f64
+    }
+
+    fn used(self) -> f32 {
+        percent((self.user + self.system + self.steal) as f64, self.total())
+    }
+}
+
+/// All processors together, then each core by number (cores can be offline).
+fn parse_stat(text: &str) -> Option<(CpuTicks, HashMap<u32, CpuTicks>)> {
+    let mut all = None;
+    let mut cores = HashMap::new();
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("cpu") else {
+            continue;
+        };
+        let (n, fields) = rest.split_once(' ')?;
+        let ticks = CpuTicks::parse(fields)?;
+        if n.is_empty() {
+            all = Some(ticks);
+        } else if let Ok(n) = n.parse() {
+            cores.insert(n, ticks);
+        }
+    }
+    Some((all?, cores))
+}
+
+/// Counters of a disk in `/proc/diskstats`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct DiskCounters {
+    reads: u64,
+    sectors_read: u64,
+    writes: u64,
+    sectors_written: u64,
+    /// Milliseconds that requests took, all together.
+    request_ms: u64,
+    busy_ms: u64,
+    weighted_ms: u64,
+}
+
+fn parse_diskstats(text: &str) -> HashMap<String, DiskCounters> {
+    text.lines()
+        .filter_map(|line| {
+            let mut f = line.split_whitespace().skip(2);
+            let name = f.next()?.to_owned();
+            let v: Vec<u64> = f.map_while(|x| x.parse().ok()).collect();
+            let [
+                reads,
+                _,
+                sectors_read,
+                read_ms,
+                writes,
+                _,
+                sectors_written,
+                write_ms,
+                _,
+                busy_ms,
+                weighted_ms,
+                ..,
+            ] = v[..]
+            else {
+                return None;
+            };
+            Some((
+                name,
+                DiskCounters {
+                    reads,
+                    sectors_read,
+                    writes,
+                    sectors_written,
+                    request_ms: read_ms + write_ms,
+                    busy_ms,
+                    weighted_ms,
+                },
+            ))
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct NetCounters {
+    rx_bytes: u64,
+    rx_packets: u64,
+    tx_bytes: u64,
+    tx_packets: u64,
+    errors: u64,
+    drops: u64,
+}
+
+fn parse_net_dev(text: &str) -> HashMap<String, NetCounters> {
+    text.lines()
+        .filter_map(|line| {
+            // An address alias in old kernels has a colon in its name.
+            let (name, rest) = line.rsplit_once(':')?;
+            let v: Vec<u64> = rest
+                .split_whitespace()
+                .map_while(|x| x.parse().ok())
+                .collect();
+            if v.len() < 12 {
+                return None;
+            }
+            Some((
+                name.trim().to_owned(),
+                NetCounters {
+                    rx_bytes: v[0],
+                    rx_packets: v[1],
+                    tx_bytes: v[8],
+                    tx_packets: v[9],
+                    errors: v[2] + v[10],
+                    drops: v[3] + v[11],
+                },
+            ))
+        })
+        .collect()
+}
+
+/// (established connections, segments sent, segments sent again)
+fn parse_tcp(text: &str) -> Option<(u32, u64, u64)> {
+    let mut lines = text.lines().filter_map(|l| l.strip_prefix("Tcp:"));
+    let names = lines.next()?.split_whitespace();
+    let values: HashMap<&str, &str> = names.zip(lines.next()?.split_whitespace()).collect();
+    let get = |k| values.get(k)?.parse::<u64>().ok();
+    Some((
+        get("CurrEstab")?.try_into().ok()?,
+        get("OutSegs")?,
+        get("RetransSegs")?,
+    ))
+}
+
+/// A `name value` line, as in `/proc/vmstat`.
+fn counter(text: &str, name: &str) -> Option<u64> {
+    text.lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// `avg60` of the `some` and `full` lines of a `/proc/pressure` file.
+fn parse_pressure(text: &str) -> (Option<f32>, Option<f32>) {
+    let line = |kind: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(kind))?
+            .split_whitespace()
+            .find_map(|f| f.strip_prefix("avg60="))?
+            .parse::<f32>()
+            .ok()
+            .filter(|v| (0.0..=100.0).contains(v))
+    };
+    (line("some"), line("full"))
+}
+
+fn pressure() -> Option<Pressure> {
+    let read = |name: &str| {
+        fs::read_to_string(format!("/proc/pressure/{name}"))
+            .ok()
+            .map(|t| parse_pressure(&t))
+    };
+    let (cpu, memory, io) = (read("cpu")?, read("memory")?, read("io")?);
+    Some(Pressure {
+        cpu_some: cpu.0?,
+        memory_some: memory.0?,
+        memory_full: memory.1?,
+        io_some: io.0?,
+        io_full: io.1?,
+    })
+}
+
+fn memory(meminfo: &str) -> Option<MemoryUsage> {
+    let (total_bytes, available) = system::parse_meminfo(meminfo);
+    let swap = |name: &str| {
+        meminfo
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .and_then(|r| r.split_whitespace().next()?.parse::<u64>().ok())
+            .map_or(0, |kib| kib * 1024)
+    };
+    let swap_total_bytes = swap("SwapTotal:");
+    (total_bytes > 0).then(|| MemoryUsage {
+        total_bytes,
+        available_bytes: available.min(total_bytes),
+        swap_total_bytes,
+        swap_used_bytes: swap_total_bytes.saturating_sub(swap("SwapFree:")),
+        oom_kills: None,
+    })
+}
+
+/// Whole disks. Partitions, and the devices built on top of disks (LVM,
+/// RAID, loop, RAM), would count the same request again.
+fn is_disk(name: &str) -> bool {
+    let layered = ["loop", "ram", "zram", "dm-", "md", "sr", "fd", "nbd"];
+    !layered.iter().any(|p| name.starts_with(p)) && Path::new("/sys/block").join(name).exists()
+}
+
+/// Loopback, and the host's end of a container's interface.
+fn is_shown_interface(name: &str) -> bool {
+    name != "lo" && !name.starts_with("veth")
+}
+
+struct Reading {
+    at: Instant,
+    cpu: CpuTicks,
+    cores: HashMap<u32, CpuTicks>,
+    disks: HashMap<String, DiskCounters>,
+    interfaces: HashMap<String, NetCounters>,
+    tcp: Option<(u32, u64, u64)>,
+    oom_kills: Option<u64>,
+}
+
+impl Reading {
+    fn now() -> Option<Self> {
+        let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
+        let (cpu, cores) = parse_stat(&read("/proc/stat"))?;
+        let mut disks = parse_diskstats(&read("/proc/diskstats"));
+        disks.retain(|name, _| is_disk(name));
+        let mut interfaces = parse_net_dev(&read("/proc/net/dev"));
+        interfaces.retain(|name, _| is_shown_interface(name));
+        Some(Self {
+            at: Instant::now(),
+            cpu,
+            cores,
+            disks,
+            interfaces,
+            tcp: parse_tcp(&read("/proc/net/snmp")),
+            // Kernels before 4.13 do not count them.
+            oom_kills: counter(&read("/proc/vmstat"), "oom_kill"),
+        })
+    }
+}
+
+fn disk_rates(now: &Reading, prev: &Reading, secs: f64) -> Vec<DiskRate> {
+    let mut out: Vec<DiskRate> = now
+        .disks
+        .iter()
+        .filter_map(|(name, n)| {
+            let p = prev.disks.get(name)?;
+            let d = |a: u64, b: u64| a.saturating_sub(b) as f64;
+            let requests = d(n.reads, p.reads) + d(n.writes, p.writes);
+            Some(DiskRate {
+                name: name.clone(),
+                // diskstats counts sectors of 512 bytes on every disk.
+                read_bytes: (d(n.sectors_read, p.sectors_read) * 512.0 / secs) as u64,
+                written_bytes: (d(n.sectors_written, p.sectors_written) * 512.0 / secs) as u64,
+                reads: round(d(n.reads, p.reads) / secs),
+                writes: round(d(n.writes, p.writes) / secs),
+                busy: percent(d(n.busy_ms, p.busy_ms), secs * 1000.0),
+                latency_ms: (requests > 0.0)
+                    .then(|| round(d(n.request_ms, p.request_ms) / requests)),
+                queue: round(d(n.weighted_ms, p.weighted_ms) / (secs * 1000.0)),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out.truncate(MAX_DEVICES);
+    out
+}
+
+fn interface_rates(now: &Reading, prev: &Reading, secs: f64) -> Vec<InterfaceRate> {
+    let mut out: Vec<InterfaceRate> = now
+        .interfaces
+        .iter()
+        .filter_map(|(name, n)| {
+            let p = prev.interfaces.get(name)?;
+            let d = |a: u64, b: u64| a.saturating_sub(b) as f64 / secs;
+            let sys = Path::new("/sys/class/net").join(name);
+            Some(InterfaceRate {
+                name: name.clone(),
+                up: fs::read_to_string(sys.join("operstate")).is_ok_and(|s| s.trim() == "up"),
+                physical: sys.join("device").exists(),
+                rx_bytes: d(n.rx_bytes, p.rx_bytes) as u64,
+                tx_bytes: d(n.tx_bytes, p.tx_bytes) as u64,
+                rx_packets: round(d(n.rx_packets, p.rx_packets)),
+                tx_packets: round(d(n.tx_packets, p.tx_packets)),
+                errors: round(d(n.errors, p.errors)),
+                drops: round(d(n.drops, p.drops)),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| (!a.physical, &a.name).cmp(&(!b.physical, &b.name)));
+    out.truncate(MAX_DEVICES);
+    out
+}
+
+fn sample(now: &Reading, prev: &Reading, at: i64) -> Option<MetricSample> {
+    let secs = now.at.duration_since(prev.at).as_secs_f64();
+    let cpu = now.cpu.since(prev.cpu);
+    if secs < 1.0 || cpu.total() == 0.0 {
+        return None;
+    }
+    let mut core_ids: Vec<&u32> = now.cores.keys().collect();
+    core_ids.sort();
+    let mut memory = memory(&fs::read_to_string("/proc/meminfo").ok()?)?;
+    memory.oom_kills = now
+        .oom_kills
+        .zip(prev.oom_kills)
+        .map(|(n, p)| n.saturating_sub(p).try_into().unwrap_or(u32::MAX));
+    Some(MetricSample {
+        at,
+        period_secs: secs.round() as u32,
+        cpu: CpuUsage {
+            used: cpu.used(),
+            user: percent(cpu.user as f64, cpu.total()),
+            system: percent(cpu.system as f64, cpu.total()),
+            iowait: percent(cpu.iowait as f64, cpu.total()),
+            steal: percent(cpu.steal as f64, cpu.total()),
+            cores: core_ids
+                .into_iter()
+                .filter_map(|n| Some(now.cores[n].since(*prev.cores.get(n)?).used()))
+                .take(MAX_CORES)
+                .collect(),
+        },
+        load_average: system::load_average(),
+        memory,
+        pressure: pressure(),
+        disks: disk_rates(now, prev, secs),
+        filesystems: filesystems(),
+        interfaces: interface_rates(now, prev, secs),
+        tcp: now.tcp.map(|(established, sent, again)| TcpUsage {
+            established,
+            retransmitted: prev.tcp.and_then(|(_, s, a)| {
+                let sent = sent.saturating_sub(s);
+                (sent > 0).then(|| percent(again.saturating_sub(a) as f64, sent as f64))
+            }),
+        }),
+    })
+}
+
+fn filesystems() -> Vec<FilesystemUsage> {
+    system::local_writable()
+        .into_iter()
+        .map(|(mount_point, filesystem, st, block)| FilesystemUsage {
+            mount_point,
+            filesystem,
+            total_bytes: st.f_blocks.saturating_mul(block),
+            used_bytes: st.f_blocks.saturating_sub(st.f_bfree).saturating_mul(block),
+            available_bytes: st.f_bavail.saturating_mul(block),
+            inodes_total: st.f_files,
+            inodes_used: st.f_files.saturating_sub(st.f_ffree),
+        })
+        .collect()
+}
+
+/// Takes samples and keeps them until the server has them.
+#[derive(Default)]
+pub struct Recorder {
+    prev: Option<Reading>,
+    waiting: VecDeque<MetricSample>,
+}
+
+impl Recorder {
+    /// Read the counters; from the second reading on this gives a sample.
+    pub fn record(&mut self, at: i64) {
+        let Some(now) = Reading::now() else {
+            return;
+        };
+        if let Some(s) = self.prev.as_ref().and_then(|p| sample(&now, p, at)) {
+            if self.waiting.len() == MAX_SAMPLES {
+                self.waiting.pop_front();
+            }
+            self.waiting.push_back(s);
+        }
+        self.prev = Some(now);
+    }
+
+    pub fn waiting(&self) -> Vec<MetricSample> {
+        self.waiting.iter().cloned().collect()
+    }
+
+    /// Forget the oldest `n` samples: the server has them.
+    pub fn delivered(&mut self, n: usize) {
+        self.waiting.drain(..n.min(self.waiting.len()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_time_becomes_percent() {
+        let (all, cores) = parse_stat(
+            "cpu  100 10 40 800 30 5 5 10 7 0\ncpu0 50 5 20 400 15 3 2 5 0 0\ncpu2 50 5 20 400 15 2 3 5 0 0\nintr 5\n",
+        )
+        .expect("stat");
+        assert_eq!(
+            all,
+            CpuTicks {
+                user: 110,
+                system: 50,
+                idle: 800,
+                iowait: 30,
+                steal: 10
+            }
+        );
+        assert_eq!(all.used(), 17.0);
+        assert_eq!(cores.len(), 2);
+        assert!(cores.contains_key(&2), "core 1 is offline");
+        // iowait may go backwards.
+        let later = CpuTicks {
+            iowait: 29,
+            idle: 900,
+            ..all
+        };
+        assert_eq!(later.since(all).used(), 0.0);
+        assert!(parse_stat("intr 5\n").is_none());
+    }
+
+    #[test]
+    fn disk_counters_become_rates() {
+        let read = |secs: u64, stats: &str| Reading {
+            at: start() + std::time::Duration::from_secs(secs),
+            cpu: CpuTicks::default(),
+            cores: HashMap::new(),
+            disks: parse_diskstats(stats),
+            interfaces: HashMap::new(),
+            tcp: None,
+            oom_kills: None,
+        };
+        let a = read(
+            0,
+            "   8  0 sda 100 0 2000 50 10 0 400 30 0 1000 80 0 0 0 0\n",
+        );
+        let b = read(
+            10,
+            "   8  0 sda 200 0 22000 250 110 0 2400 130 0 6000 5080 0 0 0 0\n 8 16 sdb 1 0 1 1 1 0 1 1 0 1 1\n",
+        );
+        let rates = disk_rates(&b, &a, 10.0);
+        assert_eq!(
+            rates,
+            [DiskRate {
+                name: "sda".into(),
+                read_bytes: 20_000 * 512 / 10,
+                written_bytes: 2_000 * 512 / 10,
+                reads: 10.0,
+                writes: 10.0,
+                busy: 50.0,
+                latency_ms: Some(1.5),
+                queue: 0.5,
+            }],
+            "a disk that has just appeared has no rate yet"
+        );
+        // No request: no latency. Counters reset: no rate below zero.
+        assert_eq!(disk_rates(&b, &b, 10.0)[0].latency_ms, None);
+        assert_eq!(disk_rates(&a, &b, 10.0)[0].read_bytes, 0);
+    }
+
+    fn start() -> Instant {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *START.get_or_init(Instant::now)
+    }
+
+    #[test]
+    fn network_files_are_parsed() {
+        let dev = "Inter-|   Receive                                                |  Transmit\n \
+             face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n    \
+             lo: 1 1 0 0 0 0 0 0 1 1 0 0 0 0 0 0\n  \
+             eth0:1000 10 1 2 0 0 0 0 2000 20 3 4 0 0 0 0\n";
+        let v = parse_net_dev(dev);
+        assert_eq!(v.len(), 2);
+        assert_eq!(
+            v["eth0"],
+            NetCounters {
+                rx_bytes: 1000,
+                rx_packets: 10,
+                tx_bytes: 2000,
+                tx_packets: 20,
+                errors: 4,
+                drops: 6
+            }
+        );
+        let snmp = "Ip: Forwarding\nIp: 1\nTcp: RtoAlgorithm CurrEstab InSegs OutSegs RetransSegs\nTcp: 1 7 100 200 3\nUdp: x\nUdp: 1\n";
+        assert_eq!(parse_tcp(snmp), Some((7, 200, 3)));
+        assert_eq!(parse_tcp("Ip: 1\n"), None);
+    }
+
+    #[test]
+    fn pressure_memory_and_counters_are_parsed() {
+        let psi = "some avg10=1.00 avg60=2.50 avg300=3.00 total=9\nfull avg10=0.00 avg60=0.25 avg300=0.00 total=1\n";
+        assert_eq!(parse_pressure(psi), (Some(2.5), Some(0.25)));
+        // Kernels before 5.13 have no `full` line for the processor.
+        assert_eq!(parse_pressure("some avg60=1.0\n"), (Some(1.0), None));
+        let m = memory("MemTotal: 100 kB\nMemAvailable: 40 kB\nSwapTotal: 10 kB\nSwapFree: 4 kB\n")
+            .expect("memory");
+        assert_eq!((m.swap_total_bytes, m.swap_used_bytes), (10_240, 6_144));
+        assert!(memory("").is_none());
+        assert_eq!(counter("oom_kill_x 9\noom_kill 3\n", "oom_kill"), Some(3));
+        assert_eq!(counter("", "oom_kill"), None);
+    }
+
+    #[test]
+    fn records_the_build_host_and_keeps_undelivered_samples() {
+        let mut r = Recorder::default();
+        r.record(1);
+        assert!(r.waiting().is_empty(), "nothing to compare with yet");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        r.record(2);
+        let s = r.waiting().pop().expect("a sample");
+        assert_eq!(s.validate(), Ok(()));
+        assert!(s.memory.total_bytes > 0 && !s.cpu.cores.is_empty());
+        for at in 0..200 {
+            r.waiting.push_back(MetricSample { at, ..s.clone() });
+            if r.waiting.len() > MAX_SAMPLES {
+                r.waiting.pop_front();
+            }
+        }
+        r.delivered(MAX_SAMPLES - 1);
+        assert_eq!(r.waiting().len(), 1);
+        assert_eq!(r.waiting()[0].at, 199, "the newest is kept");
+        r.delivered(5);
+        assert!(r.waiting().is_empty());
+    }
+}
