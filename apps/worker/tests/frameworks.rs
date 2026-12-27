@@ -65,6 +65,8 @@ async fn evidence_covers_its_own_customer_only(pool: PgPool) {
          SELECT gen_random_uuid(), tenant_id, id, md5('x'), now(), 'other', 'high', 'x', 'x' FROM s",
         "INSERT INTO audit_logs (tenant_id, actor_type, action, outcome) SELECT id, 'system', 'x.y', 'success' FROM tenants",
         "INSERT INTO users (tenant_id, username, password_hash) SELECT id, 'u' || id, 'x' FROM tenants",
+        "INSERT INTO risks (tenant_id, number, title, asset, threat, likelihood, impact, judge_name, creator_name, review_on, treatment) \
+         SELECT id, 1, 'x', 'x', 'x', 2, 5, 'x', 'x', current_date - 1, 'mitigate' FROM tenants",
     ] {
         sqlx::query(sql)
             .execute(&pool)
@@ -73,7 +75,7 @@ async fn evidence_covers_its_own_customer_only(pool: PgPool) {
     }
     let worker = scope::open_copy(&pool);
     // Every collector finds something, for both customers.
-    assert_eq!(frameworks::run_once(&worker).await.expect("run"), 26);
+    assert_eq!(frameworks::run_once(&worker).await.expect("run"), 28);
     assert_eq!(
         frameworks::run_once(&worker).await.expect("again"),
         0,
@@ -111,6 +113,13 @@ async fn evidence_covers_its_own_customer_only(pool: PgPool) {
         ("network_devices", "Read with SNMP version 3", "1", "1"),
         ("changes", "Approved by a person", "1", "1"),
         ("incidents", "Open now", "1", "1"),
+        (
+            "risks",
+            "High or critical with the measures of today",
+            "1",
+            "1",
+        ),
+        ("risks", "With an overdue review", "1", "1"),
         ("security_events", "Of these, high or critical", "1", "1"),
         ("accounts", "Active users with a password only", "1", "1"),
     ] {
@@ -130,7 +139,7 @@ async fn evidence_covers_its_own_customer_only(pool: PgPool) {
     .fetch_one(&pool)
     .await
     .expect("audit");
-    assert_eq!(digests, 26);
+    assert_eq!(digests, 28);
 
     sqlx::raw_sql("ALTER TABLE evidence DISABLE TRIGGER evidence_no_change; \
         UPDATE evidence SET expires_on = current_date - CASE collector WHEN 'patching' THEN 1200 ELSE 100 END; \

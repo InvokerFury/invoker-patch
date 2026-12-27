@@ -144,8 +144,8 @@ comes first, and of the SOC only the core with Wazuh. Slices 10a and 10b were ad
 | 10b | 2 | Network devices over SNMP, read only: up or down, state, traffic and errors of ports | A device or port that goes down raises an alert ([ADR-0018](adr/0018-network-devices.md), [network devices](../operations/network-devices.md)). So far tested with stand-ins and Net-SNMP only, not with a real switch | done |
 | 11 | 3 | Indicators: AbuseIPDB, OTX, MISP, VirusTotal, TAXII; AI investigation | Matches show source and age; findings cite events | on hold |
 | 12 | 3 | Response: Cloudflare, FortiGate, host; allow-list, expiry, rollback | Tested against a controlled account or device; Cloudflare's own addresses are refused | on hold |
-| 13 | 4 | Control catalogues for PCI DSS 4.0.1 and ISO 27001:2022, evidence with hashes, judgements, findings, reports | Both catalogues can be assessed; expired evidence is flagged ([ADR-0019](adr/0019-frameworks.md), [frameworks](../operations/frameworks.md)) | in review |
-| 13b | 4 | Risk register: rating, treatment, acceptance by a second person, evidence for both frameworks | An accepted risk has a reason, a second person and an end date | next |
+| 13 | 4 | Control catalogues for PCI DSS 4.0.1 and ISO 27001:2022, evidence with hashes, judgements, findings, reports | Both catalogues can be assessed; expired evidence is flagged ([ADR-0019](adr/0019-frameworks.md), [frameworks](../operations/frameworks.md)) | done |
+| 13b | 4 | Risk register: rating, treatment, acceptance by a second person, evidence for both frameworks | An accepted risk has a reason, a second person and an end date ([ADR-0020](adr/0020-risk-register.md), [risks](../operations/risks.md)) | in review |
 | 14 | 5 | Common navigation, global overview, assistant panel, product name | Every page is reachable by permission; phone and desktop | planned |
 | 15 | 6 | Requirement matrices for OWASP Top 10:2025, ASVS 5.0 and API Security; AI and tenant tests; fuzzing | Each line names its test or says what is open | planned |
 | 16 | 7 | Several API replicas, load, failure and restore tests, guides | Measured and written down | planned |

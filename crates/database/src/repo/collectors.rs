@@ -17,7 +17,7 @@ const VALID_DAYS: i64 = 30;
 /// One collection at a time, also when somebody asks for it.
 const LOCK: &str = "frameworks.collect";
 
-const ALL: [Collector; 13] = [
+const ALL: [Collector; 14] = [
     Collector::Accounts,
     Collector::AuditLog,
     Collector::Benchmarks,
@@ -29,6 +29,7 @@ const ALL: [Collector; 13] = [
     Collector::Monitoring,
     Collector::NetworkDevices,
     Collector::Patching,
+    Collector::Risks,
     Collector::SecurityEvents,
     Collector::Vulnerabilities,
 ];
@@ -42,8 +43,8 @@ struct Source {
     facts: &'static [(&'static str, &'static str)],
 }
 
-const fn source(c: Collector) -> Option<Source> {
-    Some(match c {
+const fn source(c: Collector) -> Source {
+    match c {
         Collector::Accounts => Source {
             title: "Accounts of this platform",
             note: "Covers users of Invoker only, not accounts on hosts or in other systems.",
@@ -335,8 +336,39 @@ const fn source(c: Collector) -> Option<Source> {
                 ),
             ],
         },
-        // Comes with the risk register.
-        Collector::Risks => return None,
+        Collector::Risks => Source {
+            title: "Risk register",
+            note: "The register as people keep it. It does not show that every risk was found.",
+            any: "SELECT count(*) FROM risks",
+            facts: &[
+                (
+                    "Open risks",
+                    "SELECT count(*) FROM risks WHERE closed_at IS NULL",
+                ),
+                // From 10 on, as in `risks::level`.
+                (
+                    "High or critical with the measures of today",
+                    "SELECT count(*) FROM risks WHERE closed_at IS NULL \
+                     AND COALESCE(residual_likelihood * residual_impact, likelihood * impact) >= 10",
+                ),
+                (
+                    "Without a decision",
+                    "SELECT count(*) FROM risks WHERE closed_at IS NULL AND treatment IS NULL",
+                ),
+                (
+                    "Accepted, with the agreement of a second person",
+                    "SELECT count(*) FROM risks WHERE closed_at IS NULL AND approved_at IS NOT NULL",
+                ),
+                (
+                    "Accepted, but nobody else has agreed yet",
+                    "SELECT count(*) FROM risks WHERE closed_at IS NULL AND treatment = 'accept' AND approved_at IS NULL",
+                ),
+                (
+                    "With an overdue review",
+                    "SELECT count(*) FROM risks WHERE closed_at IS NULL AND review_on < current_date",
+                ),
+            ],
+        },
         Collector::SecurityEvents => Source {
             title: "Security events",
             note: "Events received from connected sources in the last 7 days.",
@@ -398,7 +430,7 @@ const fn source(c: Collector) -> Option<Source> {
                 ),
             ],
         },
-    })
+    }
 }
 
 /// A piece that was collected.
@@ -420,7 +452,7 @@ pub async fn collect(conn: &mut PgConnection, now: bool) -> DbResult<Vec<Stored>
     .await?;
     let mut stored = vec![];
     for collector in ALL {
-        let Some(s) = source(collector) else { continue };
+        let s = source(collector);
         let id = serde_json::to_value(collector).unwrap_or_default();
         // Somebody who presses twice gets one piece.
         let recent: bool = sqlx::query_scalar(

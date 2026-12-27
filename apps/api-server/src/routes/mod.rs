@@ -36,6 +36,7 @@ pub mod proxy;
 pub mod report_schedules;
 pub mod reports;
 pub mod restarts;
+pub mod risks;
 pub mod roles;
 pub mod runbooks;
 pub mod sessions;
@@ -223,6 +224,9 @@ pub fn api_v1() -> Router<AppState> {
         .route("/compliance/evidence/{id}/file", get(frameworks::file))
         .route("/compliance/evidence/{id}/check", get(frameworks::check))
         .route("/compliance/evidence/{id}/review", post(frameworks::review))
+        .route("/compliance/risks", get(risks::list).post(risks::add))
+        .route("/compliance/risks/{id}", get(risks::one).put(risks::update))
+        .route("/compliance/risks/{id}/approve", post(risks::approve))
         .route("/fleet/overview", get(fleet::overview))
         .route("/fleet/package-trend", get(fleet::package_trend))
         .route("/packages", get(fleet::packages))

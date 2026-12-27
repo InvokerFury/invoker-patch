@@ -412,11 +412,17 @@ const REPORTS: &[(&str, &str, &str, &str)] = &[
         "ISO 27001 assessment",
         "The same for ISO/IEC 27001:2022, including which controls do not apply and why.",
     ),
+    (
+        "risks",
+        "alert",
+        "Risk register",
+        "Every open risk with its rating, measures, treatment, plan, owner and review date.",
+    ),
 ];
 
 /// A report about the whole organization.
 fn whole(kind: &str) -> bool {
-    matches!(kind, "pci_dss" | "iso_27001")
+    matches!(kind, "pci_dss" | "iso_27001" | "risks")
 }
 
 #[component]

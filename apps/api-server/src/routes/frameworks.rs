@@ -40,7 +40,7 @@ const SEVERITIES: [&str; 4] = ["low", "medium", "high", "critical"];
 
 /// Text of a person. Card numbers and passwords do not belong here, so what
 /// looks like one is refused instead of kept.
-fn text(s: &str, what: &str, min: usize, max: usize) -> ApiResult<String> {
+pub(super) fn text(s: &str, what: &str, min: usize, max: usize) -> ApiResult<String> {
     let s = s.trim();
     let n = s.chars().count();
     if n < min || n > max {
@@ -73,12 +73,12 @@ fn framework(id: &str) -> ApiResult<Framework> {
     all.find(|f| f.id() == id).ok_or(ApiError::NotFound)
 }
 
-fn today() -> Date {
+pub(super) fn today() -> Date {
     OffsetDateTime::now_utc().date()
 }
 
 /// A date that somebody plans with.
-fn planned(d: Option<Date>, what: &str) -> ApiResult<Option<Date>> {
+pub(super) fn planned(d: Option<Date>, what: &str) -> ApiResult<Option<Date>> {
     let years = today() + Duration::days(3660);
     if d.is_some_and(|d| d < today() - Duration::days(3660) || d > years) {
         return Err(ApiError::validation(format!(
@@ -89,7 +89,7 @@ fn planned(d: Option<Date>, what: &str) -> ApiResult<Option<Date>> {
 }
 
 /// An owner who has left stays until somebody names another.
-async fn owner(
+pub(super) async fn owner(
     state: &AppState,
     principal: &Principal,
     id: Option<Uuid>,
@@ -592,8 +592,15 @@ pub struct EvidenceBody {
 }
 
 fn links(all: &[Link]) -> ApiResult<Vec<(Framework, &'static str)>> {
-    if all.is_empty() || all.len() > 200 {
+    if all.is_empty() {
         return Err(ApiError::validation("choose 1 to 200 controls"));
+    }
+    control_links(all)
+}
+
+pub(super) fn control_links(all: &[Link]) -> ApiResult<Vec<(Framework, &'static str)>> {
+    if all.len() > 200 {
+        return Err(ApiError::validation("choose at most 200 controls"));
     }
     all.iter()
         .map(|l| known(&l.framework, &l.control).map(|(f, c)| (f, c.number)))

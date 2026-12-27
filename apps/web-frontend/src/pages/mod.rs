@@ -26,6 +26,7 @@ pub mod patch_schedules;
 pub mod patching;
 pub mod report_schedules;
 pub mod restarts;
+pub mod risks;
 pub mod roles;
 pub mod runbooks;
 pub mod settings;

@@ -435,7 +435,7 @@ Kalau tidak ada yang menyetujui, tidak ada yang dipasang, dan job itu diganti pa
 
 **Reports** mengekspor datanya:
 
-1. Pilih laporannya: kerentanan, compliance, CIS benchmark, PCI DSS, ISO 27001, inventaris host atau hasil patch.
+1. Pilih laporannya: kerentanan, compliance, CIS benchmark, PCI DSS, ISO 27001, register risiko, inventaris host atau hasil patch.
 2. Tentukan tanggal, grup, environment atau severity.
 3. Klik **Export CSV** (semua baris, untuk Excel) atau **Export PDF** (sampai 2.000 baris, untuk dibaca).
 
@@ -453,6 +453,19 @@ Untuk mengirim laporan secara rutin, klik **New schedule** di bagian *Scheduled 
 4. Ada yang kurang? Klik **Add finding**, lalu tentukan penanggung jawab dan tenggatnya.
 
 Kalau bukti sebuah kontrol habis masa berlakunya, kontrol itu perlu ditinjau lagi. Hasilnya diekspor di **Reports**: *PCI DSS assessment* atau *ISO 27001 assessment*. Jangan pernah mengunggah nomor kartu atau kata sandi. Selengkapnya: [PCI DSS and ISO 27001](../operations/frameworks.md).
+
+### Register risiko
+
+![Register risiko dengan matriks kemungkinan dan dampak](../images/guide/risks.png)
+
+Tab **Risks** di halaman yang sama berisi hal yang bisa salah dan apa yang dilakukan untuk mengatasinya.
+
+1. Klik **Add risk**. Tulis apa yang akan dirugikan dan apa yang bisa terjadi, lalu pilih kemungkinan (*likelihood*) dan dampak (*impact*) dari 1 sampai 5.
+2. Tulis langkah pengaman yang sudah ada, lalu nilai risiko yang tersisa.
+3. Pilih penanganannya: *mitigate* (dikurangi), *avoid* (dihindari), *transfer* (dialihkan) atau *accept* (diterima). Tentukan penanggung jawab dan tanggal tinjauannya.
+4. **Accept** juga membutuhkan alasan dan tinjauan dalam satu tahun. Risiko baru dianggap diterima setelah orang kedua membukanya dan mengklik **Agree**.
+
+Klik angka di matriks untuk melihat risiko di kotak itu saja. Risiko yang sudah tidak ada ditutup dengan alasan, tidak pernah dihapus. Selengkapnya: [Risk register](../operations/risks.md).
 
 ## 13. CIS benchmark
 

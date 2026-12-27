@@ -6,9 +6,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
 installation. One record of approvals, with policies. Service checks. Network devices. Questions to an AI, off by default. Runbooks.
-The first part of Invoker SOC AI: security events and incidents, with an optional triage by the AI. Compliance with PCI DSS and ISO 27001. Fourteen database migrations.
+The first part of Invoker SOC AI: security events and incidents, with an optional triage by the AI. Compliance with PCI DSS and ISO 27001, and a risk register. Fifteen database migrations.
 
 ### Added
+- Risk register: asset, threat, rating before and with the measures, treatment, plan, owner and review of every risk, a
+  matrix, and links to the controls that treat it. Accepting a risk needs a reason, a review within a year and a second
+  person. Nothing is deleted, and every decision stays in the history. Report `risks`, also on a schedule. The
+  figures are weekly evidence for the controls about risks. See `docs/operations/risks.md`.
 - PCI DSS 4.0.1 and ISO/IEC 27001:2022: all 63 sections and 116 clauses and controls in our own words, each with
   status, statement, owner, dates, evidence, findings and history. *Implemented* needs valid evidence, and
   *not applicable* a second person. Evidence cannot be changed, has a SHA-256 and an end, and can serve many controls.

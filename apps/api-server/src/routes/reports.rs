@@ -12,7 +12,7 @@ use invoker_audit::AuditEvent;
 use invoker_database::repo::compliance::Scope;
 use invoker_database::repo::reports::ReportFilter;
 use invoker_rbac::Permission;
-use invoker_reporting::build::{KINDS, PDF_LIMIT, build, framework, short};
+use invoker_reporting::build::{KINDS, PDF_LIMIT, build, short, whole};
 use serde::Deserialize;
 use time::macros::format_description;
 use time::{Date, OffsetDateTime, Time};
@@ -165,7 +165,7 @@ pub async fn export(
         Some(_) => return Err(ApiError::validation("format must be csv or pdf")),
     };
     let mut f = filter(&kind, &q)?;
-    if framework(&kind).is_some() {
+    if whole(&kind) {
         principal.require(Permission::ReportsRead)?;
         if !f.is_empty() {
             return Err(ApiError::validation("this report takes no filters"));

@@ -4,6 +4,7 @@ use invoker_compliance::Framework;
 use invoker_database::repo::compliance;
 use invoker_database::repo::frameworks;
 use invoker_database::repo::reports::{self, ReportFilter};
+use invoker_database::repo::risks;
 use invoker_database::{DbError, DbResult};
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -22,10 +23,15 @@ pub const KINDS: &[&str] = &[
     "benchmark",
     "pci_dss",
     "iso_27001",
+    "risks",
 ];
-/// The framework that a kind of report is about. Such a report covers the whole
-/// customer and takes no filters.
-pub fn framework(kind: &str) -> Option<Framework> {
+/// A report about the whole customer. It takes no filters.
+pub fn whole(kind: &str) -> bool {
+    kind == "risks" || framework(kind).is_some()
+}
+
+/// The framework that a kind of report is about.
+fn framework(kind: &str) -> Option<Framework> {
     Framework::ALL.into_iter().find(|f| f.id() == kind)
 }
 
@@ -142,10 +148,28 @@ fn words(status: &str) -> String {
 
 /// The assessment of a framework. For ISO/IEC 27001 this is also the
 /// statement of applicability.
-async fn assessment(pool: &PgPool, f: Framework) -> DbResult<Report> {
+async fn assessment(pool: &PgPool, f: Framework, pdf: bool) -> DbResult<Report> {
     let controls = frameworks::controls(pool, f, None).await?;
     let of = |s: &str| controls.iter().filter(|c| c.counts_as == s).count();
     let day = |d: Option<time::Date>| d.map(|d| d.to_string()).unwrap_or_default();
+    // Heading, width, and whether it fits on the page of a PDF.
+    let columns = [
+        ("Control", 0.8, true),
+        ("About", 2.6, true),
+        ("Status", 1.3, true),
+        ("Why this status", 1.4, false),
+        ("Statement", 2.6, true),
+        ("Plan", 1.6, true),
+        ("Owner", 1.0, true),
+        ("Judged by", 0.9, false),
+        ("Judged on", 0.8, false),
+        ("Agreed by", 1.0, true),
+        ("Tested on", 0.8, false),
+        ("Review on", 1.1, true),
+        ("Valid evidence", 1.3, true),
+        ("Expired evidence", 0.7, false),
+        ("Open findings", 1.3, true),
+    ];
     Ok(Report {
         title: format!("{} assessment", f.edition()),
         context: vec![
@@ -153,33 +177,22 @@ async fn assessment(pool: &PgPool, f: Framework) -> DbResult<Report> {
             "An own assessment with evidence, not a certification: only a qualified assessor decides \
              whether the requirements are met. Titles of controls are descriptions by Invoker."
                 .into(),
+            "The CSV has more columns than the PDF.".into(),
         ],
         summary: ["implemented", "partial", "not_implemented", "not_applicable", "needs_review", "not_assessed"]
             .into_iter()
             .map(|s| (words(s), of(s).to_string()))
             .collect(),
-        columns: vec![
-            Column::new("Control", 0.6),
-            Column::new("About", 2.4),
-            Column::new("Status", 1.0),
-            Column::new("Why this status", 1.4),
-            Column::new("Statement", 2.4),
-            Column::new("Plan", 1.4),
-            Column::new("Owner", 0.9),
-            Column::new("Judged by", 0.9),
-            Column::new("Judged on", 0.8),
-            Column::new("Agreed by", 0.9),
-            Column::new("Tested on", 0.8),
-            Column::new("Review on", 0.8),
-            Column::new("Valid evidence", 0.7),
-            Column::new("Expired evidence", 0.7),
-            Column::new("Open findings", 0.7),
-        ],
+        columns: columns
+            .iter()
+            .filter(|c| c.2 || !pdf)
+            .map(|c| Column::new(c.0, c.1))
+            .collect(),
         rows: controls
             .iter()
             .map(|c| {
                 let j = c.judgement.as_ref();
-                vec![
+                let cells: [String; 15] = [
                     c.control.number.into(),
                     c.control.title.into(),
                     words(c.counts_as),
@@ -195,10 +208,90 @@ async fn assessment(pool: &PgPool, f: Framework) -> DbResult<Report> {
                     c.evidence.valid.to_string(),
                     c.evidence.expired.to_string(),
                     c.open_findings.to_string(),
-                ]
+                ];
+                let shown = cells.into_iter().zip(&columns);
+                shown.filter(|(_, c)| c.2 || !pdf).map(|(v, _)| v).collect()
             })
             .collect(),
         omitted_rows: 0,
+    })
+}
+
+/// Open risks and what is done about them: the risk treatment plan.
+async fn register(pool: &PgPool, limit: i64, pdf: bool) -> DbResult<Report> {
+    let risks = risks::list(pool, &risks::RiskFilter::default(), limit).await?;
+    let total = risks::count(pool, false).await?;
+    let of = |f: &dyn Fn(&risks::Risk) -> bool| risks.iter().filter(|r| f(r)).count().to_string();
+    // Heading, width, whether it fits on the page of a PDF, and the cell.
+    type Cell = fn(&risks::Risk) -> String;
+    let all: [(&str, f32, bool, Cell); 18] = [
+        ("No.", 0.6, true, |r| r.number.to_string()),
+        ("Risk", 2.2, true, |r| r.title.clone()),
+        ("Asset", 1.2, true, |r| r.asset.clone()),
+        ("Threat", 2.0, true, |r| r.threat.clone()),
+        ("Weakness", 1.6, false, |r| r.vulnerability.clone()),
+        ("Before", 1.1, true, |r| {
+            format!(
+                "{} x {} = {}",
+                r.likelihood,
+                r.impact,
+                r.likelihood * r.impact
+            )
+        }),
+        ("Measures", 1.8, false, |r| r.measures.clone()),
+        ("What is left", 1.1, true, |r| {
+            let left = r.residual_likelihood.zip(r.residual_impact);
+            left.map_or("not rated".into(), |(l, i)| {
+                format!("{l} x {i} = {}", l * i)
+            })
+        }),
+        ("Level now", 0.9, true, |r| words(r.level)),
+        ("Treatment", 0.9, true, |r| {
+            r.treatment.as_deref().map(words).unwrap_or_default()
+        }),
+        ("State", 1.2, true, |r| words(r.state)),
+        ("Reason", 1.6, false, |r| r.reason.clone()),
+        ("Plan", 1.8, true, |r| r.plan.clone()),
+        ("Owner", 1.0, true, |r| opt(&r.owner_name)),
+        ("Review on", 1.1, true, |r| opt(&r.review_on)),
+        ("Decided by", 0.9, false, |r| r.judge_name.clone()),
+        ("Agreed by", 1.0, true, |r| opt(&r.approver_name)),
+        ("Controls", 1.2, false, |r| {
+            let of = |c: &frameworks::Link| format!("{} {}", c.framework, c.control);
+            r.controls.iter().map(of).collect::<Vec<_>>().join(", ")
+        }),
+    ];
+    let mut summary = vec![("Open risks".to_owned(), total.to_string())];
+    for l in ["critical", "high", "medium", "low"] {
+        summary.push((format!("{} now", words(l)), of(&|r| r.level == l)));
+    }
+    for s in ["undecided", "waiting"] {
+        summary.push((words(s), of(&|r| r.state == s)));
+    }
+    summary.push(("Review overdue".into(), of(&|r| r.overdue)));
+    Ok(Report {
+        title: "Risk register".into(),
+        context: vec![
+            format!("Generated {}", short(OffsetDateTime::now_utc())),
+            "Likelihood and impact go from 1 to 5 and are the judgement of people. Their product is low \
+             up to 4, medium up to 9, high up to 15 and critical above."
+                .into(),
+            "The CSV has more columns than the PDF.".into(),
+        ],
+        summary,
+        columns: all
+            .iter()
+            .filter(|c| c.2 || !pdf)
+            .map(|c| Column::new(c.0, c.1))
+            .collect(),
+        rows: risks
+            .iter()
+            .map(|r| {
+                let cells = all.iter().filter(|c| c.2 || !pdf);
+                cells.map(|c| (c.3)(r)).collect()
+            })
+            .collect(),
+        omitted_rows: (total - risks.len() as i64).max(0) as u64,
     })
 }
 
@@ -212,7 +305,10 @@ pub async fn build(
     pdf: bool,
 ) -> DbResult<Report> {
     if let Some(f) = framework(kind) {
-        return assessment(pool, f).await;
+        return assessment(pool, f, pdf).await;
+    }
+    if kind == "risks" {
+        return register(pool, limit, pdf).await;
     }
     let ts = stamp(pdf);
     let now = OffsetDateTime::now_utc();

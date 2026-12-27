@@ -139,7 +139,7 @@ pub fn ReportSchedules() -> impl IntoView {
         form.set(true);
     };
     let has_period = move || matches!(kind.get().as_str(), "vulnerabilities" | "patches");
-    let whole = move || matches!(kind.get().as_str(), "pci_dss" | "iso_27001");
+    let whole = move || matches!(kind.get().as_str(), "pci_dss" | "iso_27001" | "risks");
     let has_severity = move || matches!(kind.get().as_str(), "vulnerabilities" | "compliance");
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -295,6 +295,7 @@ pub fn ReportSchedules() -> impl IntoView {
                             <option value="benchmark">"CIS benchmarks"</option>
                             <option value="pci_dss">"PCI DSS assessment"</option>
                             <option value="iso_27001">"ISO/IEC 27001 assessment"</option>
+                            <option value="risks">"Risk register"</option>
                             <option value="inventory">"Host inventory"</option>
                         </select>
                     </label>
