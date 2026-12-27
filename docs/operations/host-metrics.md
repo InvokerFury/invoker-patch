@@ -1,7 +1,7 @@
 # Host metrics
 
 Agents of version 0.7 and later measure the resource use of their host. The
-dashboard shows it under *Infrastructure → Resource usage* and on the *Metrics* tab of a
+dashboard shows it under *Monitoring → Resource usage* and on the *Metrics* tab of a
 host. The permission is `metrics.read`; users limited to host groups see only
 their hosts.
 
@@ -41,9 +41,14 @@ fixed; those of the alerts can be set.
 | Kind | When | Ends |
 |---|---|---|
 | `host.cpu_high` (medium) | the mean of 15 minutes is at least 90 % | below 85 % |
+| `host.load_high` (medium) | the mean load of 15 minutes is at least 2 for each processor core | below 1.8 |
 | `host.memory_high` (high) | the mean of 15 minutes is at least 90 % | below 85 % |
 | `host.disk_full` (high) | a filesystem is at least 90 % used | below 85 % |
 | `host.disk_filling` (medium) | a filesystem is expected to be full within 7 days | expected later than 10.5 days, or no longer expected |
+
+`host.offline` (high) is about the host itself: it has not been heard of for 5 minutes. It ends with the next
+heartbeat. After the Invoker server was away the count starts again, so its restart or upgrade does not report
+every host as offline.
 
 There is one alert for each host, or for each filesystem. It ends 5 points below
 the limit, so a value that moves around the limit does not alert again and again.
@@ -93,6 +98,8 @@ cpu_alert_percent = 90        # 50 to 100, 0 = off
 memory_alert_percent = 90
 disk_alert_percent = 90
 disk_full_alert_days = 7      # at most 60, 0 = off
+load_alert_per_core = 2.0     # 0.5 to 100, 0 = off
+offline_alert_minutes = 5     # at most 1440, 0 = off
 
 [retention]
 metrics_days = 14             # every sample; at least 2, 0 = keep

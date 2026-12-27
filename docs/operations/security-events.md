@@ -1,10 +1,12 @@
 # Security events
 
+> The dashboard has no pages for this any more: the focus is on monitoring. The API below,
+> the collection and the stored data stay. Where this page names a page or a button, use the API.
+
 Security products, firewalls and servers report what they see. Invoker SOC AI
 collects these events, brings them into one form and makes them searchable. Severe ones
 open [incidents](incidents.md), which raise alerts; the others only wait to be searched.
-Find events under *Security operations → Security events*, on the
-*Events* tab of a host, and what sends them under *Event sources*.
+Find events with `GET /api/v1/soc/events`.
 
 ## Connect a source
 

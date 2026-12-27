@@ -3,7 +3,7 @@
 
 use invoker_agent_protocol::telemetry::{CpuUsage, FilesystemUsage, MemoryUsage, MetricSample};
 use invoker_config::AppConfig;
-use invoker_database::repo::{compliance::Scope, forecast as repo, metrics};
+use invoker_database::repo::{alerts, compliance::Scope, forecast as repo, metrics};
 use invoker_worker::alerting::ScanStats;
 use invoker_worker::forecast;
 use invoker_worker::resources::{Limits, scan};
@@ -171,6 +171,96 @@ async fn a_host_over_its_limit_alerts_once_and_recovers(pool: PgPool) {
         scan(&pool, &limits).await.expect("scan"),
         ScanStats::default()
     );
+}
+
+/// A host that is not heard of, but only while it could have reported.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_silent_host_alerts_but_not_after_the_server_was_away(pool: PgPool) {
+    let limits = Limits::new(&AppConfig::default());
+    let (web, db) = (host(&pool, "web01").await, host(&pool, "db01").await);
+    let seen = async |id: Uuid, minutes: i32| {
+        sqlx::query(
+            "UPDATE agents SET last_seen_at = now() - make_interval(mins => $2) WHERE id = $1",
+        )
+        .bind(id)
+        .bind(minutes)
+        .execute(&pool)
+        .await
+        .expect("seen");
+    };
+    let shift = async |name: &str, minutes: i32| {
+        sqlx::query("UPDATE alert_scan_state SET scanned_until = now() - make_interval(mins => $2) WHERE name = $1")
+            .bind(name)
+            .bind(minutes)
+            .execute(&pool)
+            .await
+            .expect("shift");
+    };
+    seen(web, 60).await;
+    seen(db, 0).await;
+    let quiet = ScanStats::default();
+    // No server was ever reachable, and then one has just started.
+    assert_eq!(scan(&pool, &limits).await.expect("scan"), quiet);
+    alerts::note_reachable(&pool).await.expect("note");
+    assert_eq!(scan(&pool, &limits).await.expect("scan"), quiet);
+
+    shift("agents.reachable_since", 10).await;
+    assert_eq!(scan(&pool, &limits).await.expect("scan").raised, 1);
+    assert_eq!(open(&pool).await, ["web01 is offline"]);
+    assert_eq!(scan(&pool, &limits).await.expect("scan"), quiet);
+
+    // The server is away for a while: nothing begins, and nothing ends.
+    seen(db, 30).await;
+    shift("agents.reachable_until", 30).await;
+    assert_eq!(scan(&pool, &limits).await.expect("scan"), quiet);
+    alerts::note_reachable(&pool).await.expect("note");
+    assert_eq!(scan(&pool, &limits).await.expect("scan"), quiet);
+    assert_eq!(open(&pool).await, ["web01 is offline"]);
+
+    seen(web, 0).await;
+    seen(db, 0).await;
+    assert_eq!(scan(&pool, &limits).await.expect("scan").resolved, 1);
+    assert!(open(&pool).await.is_empty());
+
+    // Off: open problems end.
+    seen(web, 60).await;
+    shift("agents.reachable_since", 90).await;
+    assert_eq!(scan(&pool, &limits).await.expect("scan").raised, 1);
+    let off = Limits {
+        offline_secs: None,
+        ..limits
+    };
+    assert_eq!(scan(&pool, &off).await.expect("scan").resolved, 1);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn load_counts_for_each_core(pool: PgPool) {
+    let limits = Limits::new(&AppConfig::default());
+    let web = host(&pool, "web01").await;
+    let load = async |load: f32| {
+        report(&pool, web, 15, (10.0, 10), &[]).await;
+        sqlx::query("UPDATE host_metrics SET load1 = $1")
+            .bind(load)
+            .execute(&pool)
+            .await
+            .expect("load");
+        sqlx::query(
+            "UPDATE host_metrics_latest SET sample = jsonb_set(sample, '{cpu,cores}', '[1, 1, 1, 1]')",
+        )
+        .execute(&pool)
+        .await
+        .expect("cores");
+        scan(&pool, &limits).await.expect("scan")
+    };
+    // Six tasks are much for one core, not for four.
+    assert_eq!(load(6.0).await, ScanStats::default());
+    assert_eq!(load(9.0).await.raised, 1);
+    assert_eq!(
+        open(&pool).await,
+        ["web01: load of 2.2 for each processor core"]
+    );
+    assert_eq!(load(7.6).await.resolved, 0);
+    assert_eq!(load(4.0).await.resolved, 1);
 }
 
 /// The agent chooses the names of its filesystems.
@@ -402,4 +492,15 @@ async fn a_filling_filesystem_is_foreseen(pool: PgPool) {
     forecast::run_once(&pool, stale).await.expect("run");
     assert_eq!(scan(&pool, &limits).await.expect("scan").resolved, 1);
     assert!(open(&pool).await.is_empty());
+}
+
+#[test]
+fn rare_heartbeats_do_not_look_like_silence() {
+    let mut cfg = AppConfig::default();
+    assert_eq!(Limits::new(&cfg).offline_secs, Some(300.0));
+    cfg.agent.heartbeat_interval_secs = 600;
+    let l = Limits::new(&cfg);
+    assert_eq!((l.offline_secs, l.offline_after_secs), (Some(1800.0), 1800));
+    cfg.notifications.offline_alert_minutes = 0;
+    assert_eq!(Limits::new(&cfg).offline_secs, None);
 }

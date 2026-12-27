@@ -39,6 +39,42 @@ pub async fn record(pool: &PgPool, stale_secs: i64) -> DbResult<u64> {
     .rows_affected())
 }
 
+/// How full a filesystem was at the end of a day.
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct FilesystemDay {
+    pub mount_point: String,
+    /// `2027-01-31`, in UTC.
+    pub day: String,
+    pub used_bytes: i64,
+    pub available_bytes: i64,
+}
+
+/// The last `days` days of the filesystems of a host that are fullest now,
+/// at most `max` of them, the fullest first.
+pub async fn by_day(
+    pool: &PgPool,
+    agent_id: Uuid,
+    days: i32,
+    max: i64,
+) -> DbResult<Vec<FilesystemDay>> {
+    Ok(sqlx::query_as(
+        "WITH d AS (SELECT mount_point, day, used_bytes, available_bytes FROM host_filesystem_daily \
+           WHERE agent_id = $1 AND day > (now() AT TIME ZONE 'UTC')::date - $2), \
+         newest AS (SELECT DISTINCT ON (mount_point) mount_point, day, \
+             used_bytes::float8 / greatest(used_bytes::float8 + available_bytes, 1) AS used \
+           FROM d ORDER BY mount_point, day DESC), \
+         fullest AS (SELECT mount_point, used FROM newest WHERE day = (SELECT max(day) FROM newest) \
+           ORDER BY used DESC, mount_point LIMIT $3) \
+         SELECT d.mount_point, to_char(d.day, 'YYYY-MM-DD') AS day, d.used_bytes, d.available_bytes \
+         FROM d JOIN fullest f USING (mount_point) ORDER BY f.used DESC, d.mount_point, d.day",
+    )
+    .bind(agent_id)
+    .bind(days)
+    .bind(max)
+    .fetch_all(pool)
+    .await?)
+}
+
 /// A filesystem now, with its use at the end of the days before today.
 #[derive(Debug, Clone, FromRow)]
 pub struct History {
@@ -238,6 +274,8 @@ pub struct HostUse {
     /// after a start.
     pub cpu: Option<f64>,
     pub memory: Option<f64>,
+    /// Waiting and running tasks for each processor core.
+    pub load_per_core: Option<f64>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -299,12 +337,14 @@ pub async fn snapshot(
     let hosts = sqlx::query_as(
         "SELECT a.id AS agent_id, a.hostname, (w.secs / 60)::int AS minutes, \
            CASE WHEN m.span + w.period >= 600 THEN m.cpu END AS cpu, \
-           CASE WHEN m.span >= 600 THEN m.memory END AS memory \
+           CASE WHEN m.span >= 600 THEN m.memory END AS memory, \
+           CASE WHEN m.span >= 600 THEN m.load \
+             / nullif(jsonb_array_length(l.sample->'cpu'->'cores'), 0) END AS load_per_core \
          FROM agents a JOIN host_metrics_latest l ON l.agent_id = a.id \
          CROSS JOIN LATERAL (SELECT least((l.sample->>'period_secs')::float8, 3600) AS period, \
            greatest(900, 2 * least((l.sample->>'period_secs')::float8, 3600) + 60) AS secs) w \
          CROSS JOIN LATERAL ( \
-           SELECT avg(h.cpu) AS cpu, avg(h.memory) AS memory, \
+           SELECT avg(h.cpu) AS cpu, avg(h.memory) AS memory, avg(h.load1) AS load, \
              extract(epoch FROM max(h.sampled_at) - min(h.sampled_at))::float8 AS span \
            FROM host_metrics h WHERE h.agent_id = a.id AND h.sampled_at <= l.sampled_at \
              AND h.sampled_at > l.sampled_at - make_interval(secs => w.secs) \

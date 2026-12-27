@@ -620,7 +620,11 @@ fn charts(t: &[PortTraffic], days: i64, step: i64) -> impl IntoView + use<> {
             .fold(0.0, f64::max),
     );
     let round = move |v: f64| (v / one * 100.0).round() / 100.0;
-    let line = |name, slot, values| Series { name, slot, values };
+    let line = |name: &str, slot, values| Series {
+        name: name.into(),
+        slot,
+        values,
+    };
     let rates = vec![
         line("In", 1, values(&|b| round(b.in_bps))),
         line("Out", 3, values(&|b| round(b.out_bps))),

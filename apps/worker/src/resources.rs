@@ -1,5 +1,5 @@
-//! Alerts on the resources of hosts: processor and memory over their limit
-//! for 15 minutes, a filesystem that is almost full, and one that will be.
+//! Alerts on hosts that are silent, and on the resources of the others:
+//! processor, load and memory over their limit for 15 minutes, a filesystem that is almost full, and one that will be.
 //!
 //! Each is one open problem per host (and filesystem). It ends when the
 //! figure is clearly below the limit again, so a value that moves around the
@@ -32,6 +32,8 @@ const MAX_PER_HOST: usize = 10;
 /// this time, for the same reason.
 const MISSING_SECS: i64 = 1800;
 
+const OFFLINE: &str = "host.offline";
+const LOAD: &str = "host.load_high";
 const CPU: &str = "host.cpu_high";
 const MEMORY: &str = "host.memory_high";
 const FULL: &str = "host.disk_full";
@@ -45,6 +47,12 @@ pub struct Limits {
     pub disk: Option<f64>,
     /// Alert when a filesystem is expected to be full within these days.
     pub disk_full_days: Option<f64>,
+    /// Tasks for each processor core.
+    pub load: Option<f64>,
+    /// Seconds without a word from a host.
+    pub offline_secs: Option<f64>,
+    /// From here on a host counts as offline in the dashboard.
+    pub offline_after_secs: i64,
     pub stale_secs: i64,
 }
 
@@ -52,12 +60,22 @@ impl Limits {
     pub fn new(cfg: &AppConfig) -> Self {
         let n = &cfg.notifications;
         let measured = cfg.agent.metrics_interval_secs > 0;
+        // One heartbeat may be late or lost, whatever the interval is.
+        let offline_after_secs = cfg
+            .agent
+            .offline_after_secs
+            .max(3 * i64::from(cfg.agent.heartbeat_interval_secs));
         let on = |v: u32| (measured && v > 0).then_some(f64::from(v));
         Self {
             cpu: on(n.cpu_alert_percent),
             memory: on(n.memory_alert_percent),
             disk: on(n.disk_alert_percent),
             disk_full_days: on(n.disk_full_alert_days),
+            load: (measured && n.load_alert_per_core > 0.0).then_some(n.load_alert_per_core),
+            offline_secs: (n.offline_alert_minutes > 0).then(|| {
+                (offline_after_secs as f64).max(f64::from(n.offline_alert_minutes) * 60.0)
+            }),
+            offline_after_secs,
             stale_secs: cfg.agent.metrics_stale_secs(),
         }
     }
@@ -169,6 +187,11 @@ async fn reconcile(
                         format!("{host}: {} is no longer about to be full", short(m)),
                         "It was cleaned or enlarged, or it grows more slowly.",
                     ),
+                    (OFFLINE, _) => (format!("{host}: back online"), "The host reports again."),
+                    (LOAD, None) => (
+                        format!("{host}: the load is back to normal"),
+                        "The mean is clearly below the limit.",
+                    ),
                     (MEMORY, None) => (
                         format!("{host}: memory use is back to normal"),
                         "The mean is clearly below the limit.",
@@ -255,6 +278,7 @@ fn day(t: Option<OffsetDateTime>) -> String {
 /// One scan of the newest samples and forecasts.
 pub async fn scan(pool: &PgPool, limits: &Limits) -> anyhow::Result<ScanStats> {
     let mut stats = ScanStats::default();
+    silence(pool, limits, &mut stats).await?;
     let days = limits.disk_full_days.unwrap_or(0.0) * RELEASE_DAYS;
     let s = forecast::snapshot(pool, limits.stale_secs, days, FILLING).await?;
     let names: HashMap<Uuid, &str> = s
@@ -274,6 +298,7 @@ pub async fn scan(pool: &PgPool, limits: &Limits) -> anyhow::Result<ScanStats> {
 
     let mut cpu = all(limits.cpu);
     let mut memory = all(limits.memory);
+    let mut tasks = all(limits.load);
     for h in &s.hosts {
         if let Some(limit) = limits.cpu {
             load(&mut cpu, h, CPU, h.cpu, limit);
@@ -281,9 +306,13 @@ pub async fn scan(pool: &PgPool, limits: &Limits) -> anyhow::Result<ScanStats> {
         if let Some(limit) = limits.memory {
             load(&mut memory, h, MEMORY, h.memory, limit);
         }
+        if let Some(limit) = limits.load {
+            waiting(&mut tasks, h, limit);
+        }
     }
     reconcile(pool, CPU, cpu, &mut stats).await?;
     reconcile(pool, MEMORY, memory, &mut stats).await?;
+    reconcile(pool, LOAD, tasks, &mut stats).await?;
 
     let mut full = all(limits.disk);
     let mut filling = all(limits.disk_full_days);
@@ -359,6 +388,74 @@ fn load(out: &mut Findings, h: &HostUse, kind: &str, value: Option<f64>, limit: 
         Found::Near(event)
     };
     out.found.insert(format!("{kind}:{}", h.agent_id), found);
+}
+
+/// Load over the limit. It ends a tenth below it.
+fn waiting(out: &mut Findings, h: &HostUse, limit: f64) {
+    let Some(v) = h.load_per_core else {
+        out.unknown.insert(h.agent_id);
+        return;
+    };
+    if v < limit * 0.9 {
+        return;
+    }
+    let event = NewEvent {
+        severity: "medium".into(),
+        title: format!("{}: load of {v:.1} for each processor core", h.hostname),
+        summary: format!(
+            "Mean of the last {} minutes; the limit is {limit}. From 1 on, tasks wait for a processor \
+             or for a disk. The Metrics tab shows which of the two.",
+            h.minutes
+        ),
+        details: serde_json::json!({ "hostname": h.hostname, "load_per_core": v, "limit": limit }),
+        agent_id: Some(h.agent_id),
+        ..NewEvent::default()
+    };
+    let found = if v >= limit {
+        Found::Over(event)
+    } else {
+        Found::Near(event)
+    };
+    out.found.insert(format!("{LOAD}:{}", h.agent_id), found);
+}
+
+/// Hosts that are not heard of. While no server can be reached by them, all
+/// open problems stay as they are and none begins.
+async fn silence(pool: &PgPool, limits: &Limits, stats: &mut ScanStats) -> anyhow::Result<()> {
+    let mut f = Findings::default();
+    if let Some(limit) = limits.offline_secs {
+        let Some(hosts) = alerts::contacts(pool, limits.offline_after_secs).await? else {
+            return Ok(());
+        };
+        for h in hosts {
+            f.watched.insert(h.agent_id);
+            if h.online {
+                continue;
+            }
+            let found = if h.silent_secs >= limit {
+                Found::Over(NewEvent {
+                    severity: "high".into(),
+                    title: format!("{} is offline", h.hostname),
+                    summary: format!(
+                        "Last heard of on {} at {:02}:{:02} UTC. The host is off, cannot reach this \
+                         server, or its agent does not run.",
+                        h.last_seen.date(),
+                        h.last_seen.hour(),
+                        h.last_seen.minute()
+                    ),
+                    details: serde_json::json!({
+                        "hostname": h.hostname, "last_seen": h.last_seen.unix_timestamp(),
+                    }),
+                    agent_id: Some(h.agent_id),
+                    ..NewEvent::default()
+                })
+            } else {
+                Found::Unclear
+            };
+            f.found.insert(format!("{OFFLINE}:{}", h.agent_id), found);
+        }
+    }
+    reconcile(pool, OFFLINE, f, stats).await
 }
 
 fn fullness(host: &str, f: &FilesystemUse, limit: f64) -> Option<Found> {

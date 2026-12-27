@@ -83,14 +83,15 @@ Lakukan sekali, dengan urutan ini.
 | Menu | Halaman |
 |---|---|
 | Overview | Dashboard, Approvals, Notifications |
-| Infrastructure | Resource usage, Hosts, Containers, Service checks, Websites & domains, Network devices |
+| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Network devices |
 | AIOps | Ask AI, Runbooks |
-| Security operations | Incidents, Security events, Event sources |
 | Vulnerabilities & patching | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence, Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Packages, Repositories |
 | Compliance | Patch compliance, PCI DSS & ISO 27001 (termasuk Evidence, Findings), Risk register, CIS Benchmarks, Reports |
 | Platform | Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
 
-Kartu di bagian atas dashboard merangkum semua modul: host yang kekurangan resource, check yang gagal, insiden terbuka, kerentanan critical, permintaan yang menunggu persetujuan, PCI DSS, ISO 27001, dan risiko. Klik kartunya untuk membuka halamannya. *Not available* berarti belum ada yang dipasang atau diukur di sana, jadi bukan berarti tidak ada masalah.
+Dashboard diawali satu kalimat: *Everything is running*, atau berapa masalah yang perlu diperhatikan, beserta daftarnya. Di bawahnya ada angka monitoring, grafik riwayat, disk yang paling penuh, dan host Anda, yang bermasalah lebih dulu. Klik sebuah angka atau host untuk membuka halamannya. *Not available* berarti belum ada yang dipasang atau diukur di sana, jadi bukan berarti tidak ada masalah.
+
+**History** menampilkan CPU dan memori, load, jaringan, disk, atau jumlah host yang melapor, dari 24 jam sampai 90 hari. **Problem history** menghitung masalah per hari dan menunjukkan berapa lama masalah terakhir berlangsung.
 
 - Anda hanya melihat halaman dan tombol yang diizinkan oleh role Anda.
 - **Ctrl K** mencari host, paket, CVE dan patch job.
@@ -139,11 +140,11 @@ Klik nama host untuk membukanya.
 
 ![Pemakaian resource semua host](../images/guide/infrastructure.png)
 
-**Resource usage** di menu *Infrastructure* menampilkan pemakaian CPU, memori dan disk semua host, yang bermasalah lebih dulu. Host berstatus *Critical* mulai 90 % dan *Warning* mulai 80 %; untuk CPU dipakai rata-rata 15 menit. Klik host untuk melihat grafiknya, dari satu jam sampai 90 hari, serta filesystem, disk dan antarmuka jaringannya.
+**Resource usage** di menu *Monitoring* menampilkan pemakaian CPU, memori dan disk semua host, yang bermasalah lebih dulu. Host berstatus *Critical* mulai 90 % dan *Warning* mulai 80 %; untuk CPU dipakai rata-rata 15 menit. Klik host untuk melihat grafiknya, dari satu jam sampai 90 hari, serta filesystem, disk, antarmuka jaringan, dan masalah yang pernah terjadi.
 
-**Filesystems that will be full** menampilkan filesystem yang diperkirakan penuh dalam 90 hari, beserta rentang tanggal kemungkinannya. Host perlu riwayat 8 hari penuh lebih dulu. Alert muncul saat CPU atau memori bertahan di 90 % selama 15 menit, saat filesystem mencapai 90 %, dan saat filesystem diperkirakan penuh dalam 7 hari. Administrator dapat mengubah batas ini; lihat [host metrics](../operations/host-metrics.md).
+**Filesystems that will be full** menampilkan filesystem yang diperkirakan penuh dalam 90 hari, beserta rentang tanggal kemungkinannya. Host perlu riwayat 8 hari penuh lebih dulu. Alert muncul saat CPU atau memori bertahan di 90 % selama 15 menit, saat load bertahan di 2 per core prosesor, saat filesystem mencapai 90 %, dan saat filesystem diperkirakan penuh dalam 7 hari. Administrator dapat mengubah batas ini; lihat [host metrics](../operations/host-metrics.md).
 
-*Not reporting* berarti host memakai agent yang lebih lama dari 0.7. *No recent data* berarti host mati atau agent-nya tidak bisa terhubung. Status ini belum mengirim alert. Selengkapnya: [Host metrics](../operations/host-metrics.md).
+*Not reporting* berarti host memakai agent yang lebih lama dari 0.7. *No recent data* berarti host mati atau agent-nya tidak bisa terhubung. Kalau host tidak terdengar selama 5 menit, alert dikirim, dan alert itu selesai sendiri saat host kembali. Selengkapnya: [Host metrics](../operations/host-metrics.md).
 
 ### Service check
 
@@ -151,7 +152,7 @@ Klik nama host untuk membukanya.
 
 Service check menentukan apa yang harus berfungsi, dan mengirim alert kalau tidak. Tanpa check, hanya service yang crash yang mengirim alert, bukan service yang dihentikan.
 
-1. Buka **Infrastructure > Service checks > Add check**.
+1. Buka **Monitoring > Service checks > Add check**.
 2. Isi nama dan pilih yang diperiksa: service, proses, port, halaman web atau sertifikat TLS.
 3. Pilih grup host atau environment, atau kosongkan keduanya untuk semua host. Klik **Save**.
 
@@ -163,7 +164,7 @@ Host mengambil check itu dalam satu sampai dua menit. Alert muncul setelah dua k
 
 Di sini server Invoker sendiri yang memeriksa apa yang dilihat pengguna Anda dari luar: website, port, sertifikat SSL, dan pendaftaran domain.
 
-1. Buka **Infrastructure > Websites & domains > Add check**.
+1. Buka **Monitoring > Websites & domains > Add check**.
 2. Pilih yang diperiksa, lalu isi nama dan alamatnya. Untuk domain, isi sesuai pendaftarannya, misalnya `example.co.id`, tanpa `www`.
 3. Untuk sertifikat atau domain, tentukan berapa hari sebelum berakhir alert dikirim. Klik **Save**.
 
@@ -176,7 +177,7 @@ Hasil pertama muncul dalam satu menit. Alert muncul setelah dua kali gagal bertu
 Server Invoker membaca switch, router, firewall, dan access point lewat SNMP. Tidak ada yang diubah di perangkat.
 
 1. Di perangkat, aktifkan SNMP dengan login yang hanya bisa membaca, dan izinkan alamat server Invoker.
-2. Buka **Infrastructure > Network devices > Add device**. Isi nama, alamat, dan login. Pakai versi 3 jika perangkat mendukungnya. Klik **Save**.
+2. Buka **Monitoring > Network devices > Add device**. Isi nama, alamat, dan login. Pakai versi 3 jika perangkat mendukungnya. Klik **Save**.
 3. Buka perangkat itu dan klik **Watch** pada port yang penting, misalnya uplink. **Watch all ports that are up** memilih semuanya sekaligus.
 
 Alert muncul jika perangkat tidak menjawab dua kali berturut-turut, dan jika port yang dipantau mati atau punya banyak error. Port lain tidak mengirim alert. **Traffic** menampilkan trafik sebuah port sampai 30 hari ke belakang; perlu dua kali pembacaan dulu. Perangkat tidak menjawab? Lihat [Network devices](../operations/network-devices.md#no-answer).
@@ -277,32 +278,6 @@ Temuan baru ditutup setelah inventaris baru menunjukkan versi yang sudah diperba
 ### Menjaga data tetap baru
 
 **CVE Intelligence** menampilkan setiap sumber dan waktu berhasil terakhirnya. *Stale* atau *Failed* berarti CVE baru mungkin belum terlihat. **Sync now** langsung menjalankan satu sumber. Daftar sumber: [CVE intelligence](../operations/cve-intelligence.md).
-
-### Event keamanan
-
-![Event keamanan dengan ringkasan, filter dan daftar](../images/guide/security-events.png)
-
-Alert dari Wazuh, Suricata, firewall dan program Anda sendiri dalam satu daftar.
-
-1. Hubungkan sumber: buka **Security operations > Event sources > Add source**, pilih formatnya, simpan, lalu salin tokennya. Token hanya tampil sekali. Jalankan perintah di halaman itu untuk mencobanya. Alert Wazuh muncul sendiri kalau integrasi Wazuh memakai indexer.
-2. Buka **Security events**. Pilih periode, cari teks, atau saring menurut tingkat, kategori dan sumber.
-3. **Details** menampilkan semua isi sebuah event. **Find events with this** mencari alamat, pengguna atau rule yang sama.
-
-Isi event adalah klaim dari sumbernya. Event yang parah membuka insiden, lihat di bawah. Untuk firewall lewat syslog, port harus dibuka dulu di konfigurasi server. Rincian: [Security events](../operations/security-events.md).
-
-### Insiden keamanan
-
-![Insiden dengan ringkasan, prioritas, event dan catatan](../images/guide/incident.png)
-
-Event parah yang saling berkaitan menjadi satu insiden. **Event sources > Open incidents** menentukan mulai dari tingkat apa.
-
-1. Buka **Security operations > Incidents**. Yang paling mendesak ada di atas. Buka salah satu: **Priority** menjelaskan mengapa insiden itu mendesak, dan setiap event menyebutkan mengapa ia ada di sana.
-2. Pilih orang di **Assigned to**, lalu klik **Investigate**. Tulis temuan Anda sebagai komentar.
-3. Klik **Close**, pilih *Real attack* (serangan nyata), *False alarm* (alarm palsu) atau *Harmless activity* (aktivitas wajar), dan tulis apa yang Anda temukan.
-
-Kalau AI diaktifkan, **Ask the AI** menyarankan apa sebenarnya insiden itu dan menautkan event buktinya. **Needs a person** berarti datanya belum cukup untuk memutuskan. AI tidak pernah menutup insiden.
-
-Kalau sebuah rule hanya mengganggu, klik **Mute rule** di samping event-nya, sebisa mungkin untuk satu host dan waktu yang singkat. Invoker tidak memblokir apa pun sendiri. Rincian: [Security incidents](../operations/incidents.md).
 
 ## 7. Menerima risiko CVE
 

@@ -119,7 +119,7 @@ fn event(i: &Open) -> NewEvent {
         severity: i.severity.clone(),
         dedup_key: format!("{KIND}:{}:{}", i.id, i.severity),
         summary: format!(
-            "Security events opened an incident with priority {} of 100. Open it under Security operations, Incidents.",
+            "Security events opened an incident with priority {} of 100. Read it with GET /api/v1/soc/incidents.",
             i.priority
         ),
         details: serde_json::json!({ "incident_id": i.id, "number": i.number, "title": title }),

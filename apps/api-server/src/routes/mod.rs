@@ -261,6 +261,10 @@ pub fn api_v1() -> Router<AppState> {
         .route("/hosts/{id}/docker", get(hosts::docker))
         .route("/hosts/{id}/metrics", get(aiops::host))
         .route("/hosts/{id}/forecasts", get(aiops::host_forecasts))
+        .route(
+            "/hosts/{id}/filesystems/history",
+            get(aiops::host_filesystems),
+        )
         .route("/aiops/forecasts", get(aiops::forecasts))
         .route("/aiops/overview", get(aiops::overview))
         .route("/aiops/hosts", get(aiops::hosts))
@@ -417,6 +421,7 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/alerts", get(alerts::list_alerts))
         .route("/alerts/summary", get(alerts::alert_summary))
+        .route("/alerts/history", get(alerts::history))
         .route("/alerts/overview", get(alerts::overview))
         .route("/alerts/read-all", post(alerts::mark_all_read))
         .route("/alerts/{id}/read", post(alerts::mark_read))

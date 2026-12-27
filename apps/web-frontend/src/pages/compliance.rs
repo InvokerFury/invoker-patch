@@ -178,7 +178,7 @@ fn trend_chart(points: Vec<HistoryPoint>) -> impl IntoView {
             x_labels=points.iter().map(|p| p.day.clone()).collect()
             notes=points.iter().map(|p| format!("{} of {} assessed hosts, {} findings past target",
                 p.hosts_compliant, p.hosts_assessed, thousands(p.overdue_findings))).collect()
-            series=vec![Series { name: "Compliant hosts", slot: 1, values: points.iter().map(|p| p.compliance_percent).collect() }]/>
+            series=vec![Series { name: "Compliant hosts".into(), slot: 1, values: points.iter().map(|p| p.compliance_percent).collect() }]/>
         {few.then(|| view! { <p class="muted small">"One point is recorded per day, so the line fills in over time."</p> })}
         <details class="table-view">
             <summary>"Show as table"</summary>

@@ -67,6 +67,29 @@ pub async fn host_forecasts(
     Ok(Json(forecast::of_host(&state.pool, id).await?))
 }
 
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct DaysQuery {
+    /// 1 to 90, default 30.
+    pub days: Option<i32>,
+}
+
+/// How full the three fullest filesystems of a host were on each day.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/filesystems/history", tag = "aiops", params(DaysQuery),
+    responses((status = 200, body = Vec<forecast::FilesystemDay>), (status = 422)))]
+pub async fn host_filesystems(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Query(q): Query<DaysQuery>,
+) -> ApiResult<Json<Vec<forecast::FilesystemDay>>> {
+    principal.require_host(Permission::MetricsRead, id)?;
+    let days = q.days.unwrap_or(30);
+    if !(1..=90).contains(&days) {
+        return Err(ApiError::validation("days must be between 1 and 90"));
+    }
+    Ok(Json(forecast::by_day(&state.pool, id, days, 3).await?))
+}
+
 /// Filesystems that are expected to be full within 90 days, the first ones
 /// first.
 #[utoipa::path(get, path = "/api/v1/aiops/forecasts", tag = "aiops", params(Scope, PageRequest),

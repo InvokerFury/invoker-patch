@@ -810,6 +810,12 @@ pub struct NotificationConfig {
     /// Raise `host.disk_filling` when a filesystem is expected to be full
     /// within this many days. 0 turns it off.
     pub disk_full_alert_days: u32,
+    /// Raise `host.load_high` when the mean load of 15 minutes reaches this
+    /// many waiting or running tasks for each processor core. 0 turns it off.
+    pub load_alert_per_core: f64,
+    /// Raise `host.offline` when a host has not been heard of for this many
+    /// minutes, but never before `agent.offline_after_secs` or three heartbeats. 0 turns it off.
+    pub offline_alert_minutes: u32,
 }
 
 impl Default for NotificationConfig {
@@ -828,6 +834,8 @@ impl Default for NotificationConfig {
             memory_alert_percent: 90,
             disk_alert_percent: 90,
             disk_full_alert_days: 7,
+            load_alert_per_core: 2.0,
+            offline_alert_minutes: 5,
         }
     }
 }
@@ -1027,6 +1035,12 @@ impl AppConfig {
         }
         if n.disk_full_alert_days > 60 {
             return invalid("notifications.disk_full_alert_days must be at most 60");
+        }
+        if n.load_alert_per_core != 0.0 && !(0.5..=100.0).contains(&n.load_alert_per_core) {
+            return invalid("notifications.load_alert_per_core must be 0 or between 0.5 and 100");
+        }
+        if n.offline_alert_minutes > 1440 {
+            return invalid("notifications.offline_alert_minutes must be at most 1440");
         }
         if n.ignored_services.iter().any(|s| {
             let name = s.strip_suffix('*').unwrap_or(s);

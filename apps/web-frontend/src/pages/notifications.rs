@@ -88,10 +88,11 @@ pub fn AlertsPage() -> impl IntoView {
             unread.set(get("unread") == "1");
             category.set(get("category"));
             min.set(get("severity"));
-            state.set(if unread.get_untracked() {
-                String::new()
-            } else {
-                "open".into()
+            state.set(match get("state").as_str() {
+                "all" => String::new(),
+                "" if unread.get_untracked() => String::new(),
+                "" => "open".into(),
+                s => s.to_owned(),
             });
             offset.set(0);
         });
@@ -198,11 +199,11 @@ pub fn AlertsPage() -> impl IntoView {
         <div class="toolbar">
             <SearchInput value=search offset=offset placeholder="Search alerts"/>
             <FilterDropdown label="Category" value=category offset=offset options=options(&[
-                ("", "All categories"), ("vulnerability", "Vulnerabilities"), ("patch", "Patch jobs"), ("host", "Hosts and agents")])/>
+                ("", "All categories"), ("monitoring", "Monitoring"), ("vulnerability", "Vulnerabilities"), ("patch", "Patch jobs"), ("host", "Hosts and agents")])/>
             <FilterDropdown label="Lowest severity" value=min offset=offset options=options(&[
                 ("", "Any severity"), ("critical", "Critical"), ("high", "High and above"), ("medium", "Medium and above"), ("low", "Low and above")])/>
             <FilterDropdown label="State" value=state offset=offset options=options(&[
-                ("open", "Open"), ("acknowledged", "Acknowledged"), ("resolved", "Resolved and one-off"), ("", "Any state")])/>
+                ("open", "Open"), ("unresolved", "Open and acknowledged"), ("acknowledged", "Acknowledged"), ("resolved", "Resolved and one-off"), ("", "Any state")])/>
             <FilterCheck label="Unread only" value=unread offset=offset/>
         </div>
         <DataTable label="Alerts" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
