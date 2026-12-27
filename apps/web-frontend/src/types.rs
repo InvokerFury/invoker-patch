@@ -2734,3 +2734,65 @@ pub struct ControlEvidence {
     pub reviewer_name: Option<String>,
     pub controls: Vec<ControlLink>,
 }
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Risk {
+    pub id: String,
+    pub number: i64,
+    pub title: String,
+    pub asset: String,
+    pub threat: String,
+    pub vulnerability: String,
+    pub likelihood: i64,
+    pub impact: i64,
+    pub measures: String,
+    pub residual_likelihood: Option<i64>,
+    pub residual_impact: Option<i64>,
+    pub score: i64,
+    pub level: String,
+    pub inherent_level: String,
+    pub treatment: Option<String>,
+    pub reason: String,
+    pub plan: String,
+    pub owner_id: Option<String>,
+    pub owner_name: Option<String>,
+    pub review_on: Option<String>,
+    pub creator_name: String,
+    pub created_at: String,
+    pub judge_name: String,
+    pub judged_at: String,
+    pub approver_name: Option<String>,
+    pub closed_reason: Option<String>,
+    pub controls: Vec<ControlLink>,
+    pub overdue: bool,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RiskStep {
+    pub at: String,
+    pub actor_name: String,
+    pub approved: bool,
+    pub entry: RiskEntry,
+}
+
+/// A risk as it was at an earlier decision.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RiskEntry {
+    pub likelihood: i64,
+    pub impact: i64,
+    pub residual_likelihood: Option<i64>,
+    pub residual_impact: Option<i64>,
+    pub treatment: Option<String>,
+    pub reason: String,
+    pub review_on: Option<String>,
+    pub closed_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RiskDetail {
+    #[serde(flatten)]
+    pub risk: Risk,
+    pub history: Vec<RiskStep>,
+    pub may_approve: bool,
+}

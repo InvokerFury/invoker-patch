@@ -33,6 +33,7 @@ pub mod proxy;
 pub mod report_schedules;
 pub mod reports;
 pub mod restarts;
+pub mod risks;
 pub mod roles;
 pub mod rules;
 pub mod runbooks;

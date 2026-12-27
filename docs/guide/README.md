@@ -434,7 +434,7 @@ If nobody approves, nothing is installed, and the next run replaces the job. An 
 
 **Reports** exports the data:
 
-1. Choose the report: vulnerabilities, compliance, CIS benchmarks, PCI DSS, ISO 27001, host inventory or patch execution.
+1. Choose the report: vulnerabilities, compliance, CIS benchmarks, PCI DSS, ISO 27001, risk register, host inventory or patch execution.
 2. Set the dates, group, environment or severity.
 3. Click **Export CSV** (all rows, for Excel) or **Export PDF** (up to 2,000 rows, for people).
 
@@ -452,6 +452,19 @@ To send one regularly, click **New schedule** under *Scheduled reports*. It need
 4. Is something missing? Click **Add finding** and give it an owner and a due date.
 
 When the evidence of a control ends, the control needs a review again. Export the result under **Reports**: *PCI DSS assessment* or *ISO 27001 assessment*. Never upload card numbers or passwords. More: [PCI DSS and ISO 27001](../operations/frameworks.md).
+
+### Risk register
+
+![Risk register with the matrix of likelihood and impact](../images/guide/risks.png)
+
+The tab **Risks** on the same page lists what could go wrong and what is done about it.
+
+1. Click **Add risk**. Say what would be harmed and what could happen, and choose likelihood and impact from 1 to 5.
+2. Write down the measures you already have, and rate what is left with them.
+3. Choose the treatment: mitigate, avoid, transfer or accept. Give the risk an owner and a review date.
+4. **Accept** also needs a reason and a review within a year. It counts once a second person opens the risk and clicks **Agree**.
+
+Click a number in the matrix to see only those risks. A risk that is gone is closed with a reason, never deleted. More: [Risk register](../operations/risks.md).
 
 ## 13. CIS benchmarks
 

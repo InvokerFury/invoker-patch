@@ -1122,6 +1122,9 @@ async fn rest_of_a_customer(h: &Harness, pool: &PgPool) {
         "WITH e AS (INSERT INTO evidence (title, kind, note, file_name, file, digest, collected_at, expires_on, creator_name) \
            VALUES ('zzhidden', 'external', 'zzhidden', 'zzhidden', 'zzhidden', repeat('a', 64), now(), current_date + 9, 'zzhidden') RETURNING id) \
          INSERT INTO evidence_controls (evidence_id, framework, version, control) SELECT id, 'pci_dss', '4.0.1', '6.3' FROM e",
+        "WITH r AS (INSERT INTO risks (number, title, asset, threat, likelihood, impact, owner_id, creator_name, judge_name) \
+           SELECT 1, 'zzhidden', 'zzhidden', 'zzhidden', 3, 3, id, 'zzhidden', 'zzhidden' FROM users LIMIT 1 RETURNING id) \
+         INSERT INTO risk_controls (risk_id, framework, version, control) SELECT id, 'pci_dss', '4.0.1', '6.3' FROM r",
         "INSERT INTO host_filesystem_daily (agent_id, mount_point, day, sampled_at, used_bytes, available_bytes) SELECT id, '/zzhidden', current_date, now(), 1, 1 FROM agents",
     ] {
         sqlx::query(sql)

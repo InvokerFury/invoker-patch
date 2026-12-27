@@ -53,8 +53,8 @@ differently on an earlier day.
 
 Once a week the worker records figures of what it really has, valid for 30 days:
 accounts, audit log, CIS benchmarks, capacity, certificates, approved changes,
-incidents, inventory, monitoring, network devices, patching, security events and
-vulnerabilities. *Collect now* does it at once, at most once an hour. An area without
+incidents, inventory, monitoring, network devices, patching, the [risk register](risks.md), security
+events and vulnerabilities. *Collect now* does it at once, at most once an hour. An area without
 data gives no evidence.
 
 These figures are a start. They cover hosts and accounts that Invoker knows, and no
@@ -79,7 +79,7 @@ schedule. The ISO report has what a statement of applicability needs.
 
 ## Not included
 
-- A risk register, and accepting a finding as a risk.
+- Turning a finding into a risk. Add it to the [risk register](risks.md) by hand.
 - Alerts when evidence ends or a review is overdue. The pages show both.
 - The single requirements below the PCI DSS sections.
 - Own tools for policies, internal audits and management reviews. Keep their results

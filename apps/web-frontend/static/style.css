@@ -518,3 +518,10 @@ table[aria-label="Hosts"] th:first-child, table[aria-label="Hosts"] td:first-chi
 .plain-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; }
 form.card > .toolbar { margin-top: .6rem; }
 form.card > .toolbar button { white-space: normal; text-align: left; }
+
+/* Risk matrix */
+.matrix { table-layout: fixed; min-width: 20rem; }
+.matrix th { white-space: normal; font-weight: 500; }
+.matrix td { height: 2.9rem; text-align: center; border: 2px solid var(--panel); border-radius: 8px; background: color-mix(in srgb, var(--c) 22%, transparent); }
+.matrix button[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cell-low { --c: var(--info); } .cell-medium { --c: var(--warn); } .cell-high { --c: var(--high); } .cell-critical { --c: var(--bad); }

@@ -16,6 +16,7 @@ use crate::components::{
     PageHeader, Pager, SearchInput, ago, badge, capital, error_box, humanize, loading_block,
     options, severity_badge, table_rows, thousands, use_toasts,
 };
+use crate::pages::risks::RiskList;
 use crate::pages::settings::read_base64;
 use crate::pages::short_time;
 use crate::types::{
@@ -24,7 +25,7 @@ use crate::types::{
 };
 
 const PAGE: i64 = 25;
-const FRAMEWORKS: [(&str, &str); 2] = [
+pub(super) const FRAMEWORKS: [(&str, &str); 2] = [
     ("pci_dss", "PCI DSS 4.0.1"),
     ("iso_27001", "ISO/IEC 27001:2022"),
 ];
@@ -44,7 +45,7 @@ const KINDS: &[(&str, &str)] = &[
     ("external", "From an outside assessor"),
 ];
 
-fn name(list: &[(&str, &'static str)], key: &str) -> String {
+pub(super) fn name(list: &[(&str, &'static str)], key: &str) -> String {
     let found = list.iter().find(|(k, _)| *k == key);
     found.map_or_else(|| humanize(key), |(_, l)| (*l).to_owned())
 }
@@ -59,7 +60,7 @@ fn status_badge(status: &str) -> AnyView {
     badge(class, name(STATUSES, status))
 }
 
-fn control_href(framework: &str, control: &str) -> String {
+pub(super) fn control_href(framework: &str, control: &str) -> String {
     format!("/frameworks/{}/{}", api::enc(framework), api::enc(control))
 }
 
@@ -72,18 +73,19 @@ fn not_a_certificate() -> AnyView {
 }
 
 #[component]
-fn Tabs() -> impl IntoView {
+pub(super) fn Tabs() -> impl IntoView {
     view! {
         <nav class="tabs" aria-label="Frameworks">
             <A href="/frameworks" attr:class="tab">"Frameworks"</A>
             <A href="/evidence" attr:class="tab">"Evidence"</A>
             <A href="/findings" attr:class="tab">"Findings"</A>
+            <A href="/risks" attr:class="tab">"Risks"</A>
         </nav>
     }
 }
 
 /// These pages cover all hosts, so they are not for users limited to some.
-fn refused() -> AnyView {
+pub(super) fn refused() -> AnyView {
     view! {
         <EmptyState icon="shield-check" title="Not available for your account"
             text="Your account is limited to host groups, and an assessment covers the whole organization."/>
@@ -400,6 +402,7 @@ pub fn ControlPage() -> impl IntoView {
         <Show when=move || matches!(detail.get(), Some(Ok(_)))>
             <EvidenceTable control=Signal::derive(move || Some(id.get())) state=RwSignal::new(String::new()) reload=reload/>
             <Findings control=Signal::derive(move || Some(id.get())) reload=reload/>
+            <RiskList control=Signal::derive(move || Some(id.get())) all=None/>
         </Show>
         <DetailPanel open=judging title=Signal::derive(move || format!("Assess {}", id.get().1))>
             {move || view! {
@@ -431,7 +434,10 @@ pub fn ControlPage() -> impl IntoView {
 
 /// A select over the people who can own something.
 #[component]
-fn OwnerSelect(value: RwSignal<String>, before: Option<(String, String)>) -> impl IntoView {
+pub(super) fn OwnerSelect(
+    value: RwSignal<String>,
+    before: Option<(String, String)>,
+) -> impl IntoView {
     let people = LocalResource::new(|| async {
         api::get::<Vec<ControlOwner>>("/compliance/owners")
             .await
@@ -458,7 +464,7 @@ fn OwnerSelect(value: RwSignal<String>, before: Option<(String, String)>) -> imp
 }
 
 /// An empty field is no value.
-fn some(s: RwSignal<String>) -> Option<String> {
+pub(super) fn some(s: RwSignal<String>) -> Option<String> {
     Some(s.get_untracked().trim().to_owned()).filter(|s| !s.is_empty())
 }
 
@@ -533,7 +539,7 @@ fn JudgeForm(
 
 /// Choose controls of all frameworks.
 #[component]
-fn ControlPicker(chosen: RwSignal<BTreeSet<ControlLink>>) -> impl IntoView {
+pub(super) fn ControlPicker(chosen: RwSignal<BTreeSet<ControlLink>>) -> impl IntoView {
     let search = RwSignal::new(String::new());
     let all = LocalResource::new(|| async {
         let mut out = vec![];

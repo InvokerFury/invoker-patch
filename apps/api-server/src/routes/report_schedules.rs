@@ -112,7 +112,7 @@ async fn validate(state: &AppState, b: ScheduleBody) -> ApiResult<Definition> {
             r => r?,
         };
     }
-    if invoker_reporting::build::framework(&b.kind).is_some()
+    if invoker_reporting::build::whole(&b.kind)
         && (scope.group_id.is_some() || scope.environment.is_some())
     {
         return bad("this report covers all hosts");

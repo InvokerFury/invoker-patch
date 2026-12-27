@@ -220,7 +220,7 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "layers",
                 "PCI DSS & ISO 27001",
                 "reports.read",
-                &["/evidence", "/findings"],
+                &["/evidence", "/findings", "/risks"],
             ),
             item(
                 "/benchmarks",
