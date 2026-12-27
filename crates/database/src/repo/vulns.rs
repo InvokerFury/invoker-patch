@@ -1017,12 +1017,17 @@ pub struct VulnSummary {
 /// Counts over the hosts in `allowed`, or all hosts.
 pub async fn summary(pool: &PgPool, allowed: Option<&[Uuid]>) -> DbResult<VulnSummary> {
     Ok(sqlx::query_as::<_, VulnSummary>(
-        "WITH h AS (SELECT * FROM agents WHERE $1::uuid[] IS NULL OR id = ANY($1)), \
-              open AS (SELECT v.* FROM vulnerability_assessments v JOIN h a ON a.id = v.agent_id \
-                       WHERE v.resolved_at IS NULL AND v.exception_id IS NULL AND a.status = 'active'), \
-              per_cve AS (SELECT o.cve_id, \
-                bool_or(o.fix_available AND NOT o.fix_requires_subscription) AS fixable, \
-                bool_or(o.fix_requires_subscription) AS sub_fix FROM open o GROUP BY o.cve_id) \
+        "WITH h AS (SELECT id, status, assessment_state FROM agents WHERE $1::uuid[] IS NULL OR id = ANY($1)), \
+              per_cve AS (SELECT v.cve_id, count(*) AS findings, \
+                bool_or(v.fix_available AND NOT v.fix_requires_subscription) AS fixable, \
+                bool_or(v.fix_requires_subscription) AS sub_fix, \
+                count(*) FILTER (WHERE v.risk_level = 'critical') AS critical, \
+                count(*) FILTER (WHERE v.risk_level = 'high') AS high, \
+                count(*) FILTER (WHERE v.risk_level = 'medium') AS medium, \
+                count(*) FILTER (WHERE v.risk_level = 'low') AS low, \
+                count(*) FILTER (WHERE v.sla_due_at < now()) AS overdue \
+                FROM vulnerability_assessments v JOIN h ON h.id = v.agent_id \
+                WHERE v.resolved_at IS NULL AND v.exception_id IS NULL AND h.status = 'active' GROUP BY v.cve_id) \
          SELECT count(*) AS cves, \
            count(*) FILTER (WHERE c.severity = 'critical') AS critical, \
            count(*) FILTER (WHERE c.severity = 'high') AS high, \
@@ -1032,18 +1037,19 @@ pub async fn summary(pool: &PgPool, allowed: Option<&[Uuid]>) -> DbResult<VulnSu
            count(*) FILTER (WHERE c.kev) AS kev, \
            count(*) FILTER (WHERE p.fixable) AS fixable, \
            count(*) FILTER (WHERE p.sub_fix AND NOT p.fixable) AS fixable_with_subscription, \
-           (SELECT count(*) FROM open) AS findings, \
-           (SELECT count(DISTINCT agent_id) FROM open) AS affected_hosts, \
+           COALESCE(sum(p.findings), 0)::bigint AS findings, \
+           (SELECT count(*) FROM h WHERE status = 'active' AND EXISTS (SELECT 1 FROM vulnerability_assessments v \
+              WHERE v.agent_id = h.id AND v.resolved_at IS NULL AND v.exception_id IS NULL)) AS affected_hosts, \
            (SELECT count(*) FROM vulnerability_assessments v JOIN h ON h.id = v.agent_id \
               WHERE v.resolved_at > now() - interval '30 days') AS resolved_30d, \
            (SELECT count(*) FROM vulnerability_assessments v JOIN h ON h.id = v.agent_id \
               WHERE v.resolved_at IS NULL AND v.exception_id IS NOT NULL AND h.status = 'active') AS accepted, \
            (SELECT count(*) FROM h WHERE status = 'active' AND assessment_state = 'ok') AS hosts_assessed, \
-           (SELECT count(*) FROM open WHERE risk_level = 'critical') AS risk_critical, \
-           (SELECT count(*) FROM open WHERE risk_level = 'high') AS risk_high, \
-           (SELECT count(*) FROM open WHERE risk_level = 'medium') AS risk_medium, \
-           (SELECT count(*) FROM open WHERE risk_level = 'low') AS risk_low, \
-           (SELECT count(*) FROM open WHERE sla_due_at < now()) AS overdue, \
+           COALESCE(sum(p.critical), 0)::bigint AS risk_critical, \
+           COALESCE(sum(p.high), 0)::bigint AS risk_high, \
+           COALESCE(sum(p.medium), 0)::bigint AS risk_medium, \
+           COALESCE(sum(p.low), 0)::bigint AS risk_low, \
+           COALESCE(sum(p.overdue), 0)::bigint AS overdue, \
            (SELECT count(*) FROM h WHERE status = 'active' \
               AND (assessment_state IS NULL OR assessment_state <> 'ok')) AS hosts_unassessed \
          FROM per_cve p JOIN cves c ON c.id = p.cve_id",

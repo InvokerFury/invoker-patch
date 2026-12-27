@@ -21,7 +21,7 @@ pub const MAX_AGE: Duration = Duration::days(7);
 const MAX_AHEAD: Duration = Duration::minutes(5);
 /// A search that takes longer is ended, so that a few of them cannot hold up
 /// the platform.
-const SEARCH_TIMEOUT: &str = "15s";
+const SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub struct SecuritySource {
@@ -690,11 +690,18 @@ const COLUMNS: &str = "e.id, e.occurred_at, e.source_id, s.name AS source_name, 
 
 async fn limited(pool: &PgPool) -> DbResult<sqlx::Transaction<'static, sqlx::Postgres>> {
     let mut tx = pool.begin().await?;
-    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-        .bind(SEARCH_TIMEOUT)
-        .execute(&mut *tx)
-        .await?;
+    limit(&mut tx, SEARCH_TIMEOUT).await?;
     Ok(tx)
+}
+
+/// End the next statements after this time.
+async fn limit(tx: &mut sqlx::PgConnection, time: std::time::Duration) -> DbResult<()> {
+    // Zero would mean no limit.
+    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+        .bind(time.as_millis().max(1).to_string())
+        .execute(tx)
+        .await?;
+    Ok(())
 }
 
 fn too_slow(e: sqlx::Error) -> DbError {
@@ -782,25 +789,21 @@ pub async fn summary(
     allowed: Option<&[Uuid]>,
 ) -> DbResult<EventSummary> {
     let (from, to) = f.period();
+    // The same period, events and time limit for all parts.
+    let f = &EventFilter {
+        from: Some(from),
+        to: Some(to),
+        ..f.clone()
+    };
+    let started = std::time::Instant::now();
     let secs = (to - from).whole_seconds().max(1);
     let step_secs = [300, 900, 3600, 3 * 3600, 6 * 3600, 86_400]
         .into_iter()
         .find(|s| secs / s <= 60)
         .unwrap_or(86_400);
-    let mut tx = limited(pool).await?;
-    let sql = format!(
-        "WITH found AS MATERIALIZED (SELECT e.occurred_at, e.severity, e.category, e.source_ip, e.agent_id, e.host \
-           FROM security_events e WHERE {WHERE}) \
-         SELECT 'severity' AS kind, severity AS name, NULL::uuid AS agent_id, NULL::timestamptz AS start, \
-           count(*) AS events, 0::bigint AS severe FROM found GROUP BY severity \
-         UNION ALL SELECT 'category', category, NULL, NULL, count(*), 0 FROM found GROUP BY category \
-         UNION ALL (SELECT 'ip', host(source_ip), NULL, NULL, count(*), 0 FROM found WHERE source_ip IS NOT NULL \
-           GROUP BY source_ip ORDER BY 5 DESC, 2 LIMIT 5) \
-         UNION ALL (SELECT 'host', host, agent_id, NULL, count(*), 0 FROM found WHERE host IS NOT NULL \
-           GROUP BY host, agent_id ORDER BY 5 DESC, 2 LIMIT 5) \
-         UNION ALL SELECT 'time', '', NULL, date_bin(make_interval(secs => $15), occurred_at, 'epoch'), count(*), \
-           count(*) FILTER (WHERE severity IN ('high', 'critical')) FROM found GROUP BY 4"
-    );
+    let mut tx = pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .await?;
     type R = (
         String,
         String,
@@ -809,11 +812,35 @@ pub async fn summary(
         i64,
         i64,
     );
-    let rows: Vec<R> = filter!(sqlx::query_as(AssertSqlSafe(sql)), f, allowed)
-        .bind(step_secs as f64)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(too_slow)?;
+    let mut rows: Vec<R> = Vec::new();
+    // Three passes over the events are faster than one that has to keep all
+    // of them for five groupings.
+    for (n, part) in [
+        "WITH g AS (SELECT e.severity, e.category, date_bin(make_interval(secs => $15), e.occurred_at, 'epoch') AS start, \
+             count(*) AS events FROM security_events e WHERE {} GROUP BY 1, 2, 3) \
+         SELECT 'severity' AS kind, severity AS name, NULL::uuid AS agent_id, NULL::timestamptz AS start, \
+           sum(events)::bigint AS events, 0::bigint AS severe FROM g GROUP BY severity \
+         UNION ALL SELECT 'category', category, NULL, NULL, sum(events)::bigint, 0 FROM g GROUP BY category \
+         UNION ALL SELECT 'time', '', NULL, start, sum(events)::bigint, \
+           COALESCE(sum(events) FILTER (WHERE severity IN ('high', 'critical')), 0)::bigint FROM g GROUP BY start",
+        "SELECT 'ip', host(e.source_ip), NULL::uuid, NULL::timestamptz, count(*), 0::bigint \
+         FROM security_events e WHERE {} AND e.source_ip IS NOT NULL \
+         GROUP BY e.source_ip ORDER BY 5 DESC, 2 LIMIT 5",
+        "SELECT 'host', e.host, e.agent_id, NULL::timestamptz, count(*), 0::bigint \
+         FROM security_events e WHERE {} AND e.host IS NOT NULL \
+         GROUP BY e.host, e.agent_id ORDER BY 5 DESC, 2 LIMIT 5",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        limit(&mut tx, SEARCH_TIMEOUT.saturating_sub(started.elapsed())).await?;
+        let sql = part.replace("{}", WHERE);
+        let mut query = filter!(sqlx::query_as::<_, R>(AssertSqlSafe(sql)), f, allowed);
+        if n == 0 {
+            query = query.bind(step_secs as f64);
+        }
+        rows.extend(query.fetch_all(&mut *tx).await.map_err(too_slow)?);
+    }
     let of = |kind: &str| {
         let mut v: Vec<Count> = rows
             .iter()

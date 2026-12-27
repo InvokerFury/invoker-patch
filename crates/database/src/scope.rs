@@ -35,11 +35,30 @@ const TENANT_ROLE: &str = "invoker_tenant";
 
 tokio::task_local! {
     static SCOPE: Arc<Mutex<Scope>>;
+    /// Set while a host reports, see [`host`].
+    static HOST: ();
 }
 
 /// Run a web request: no customer's data until [`enter`].
 pub async fn request<F: Future>(f: F) -> F::Output {
     SCOPE.scope(Arc::new(Mutex::new(Scope::Nobody)), f).await
+}
+
+/// Like [`request`], for a report of a host. All hosts send the same few
+/// queries again and again, so PostgreSQL may keep one plan for each.
+pub async fn host<F: Future>(f: F) -> F::Output {
+    HOST.scope((), request(f)).await
+}
+
+/// How PostgreSQL plans a query that it already knows. People set different
+/// filters each time. After five calls it would switch to one plan for all
+/// values, which cannot use the index of the filter that is set and takes many
+/// times as long.
+fn plan_mode() -> &'static str {
+    match HOST.try_with(|()| ()) {
+        Ok(()) => "auto",
+        Err(_) => "force_custom_plan",
+    }
 }
 
 /// Limit the rest of the request to one customer. Does nothing outside of
@@ -152,6 +171,10 @@ async fn apply(pool: &Pool, conn: &mut PgConnection) -> sqlx::Result<()> {
     };
     if role != "none" && !pool.ready.load(Ordering::Acquire) {
         if !is_enforced(conn).await? {
+            sqlx::query("SELECT set_config('plan_cache_mode', $1, false)")
+                .bind(plan_mode())
+                .execute(conn)
+                .await?;
             // One customer, whose data this is.
             return match tenant.as_str() {
                 "" => Ok(()),
@@ -168,10 +191,11 @@ async fn apply(pool: &Pool, conn: &mut PgConnection) -> sqlx::Result<()> {
     // for that costs more than the query itself.
     sqlx::query(
         "SELECT set_config('invoker.tenant', $1, false), set_config('role', $2, false), \
-           set_config('jit', 'off', false)",
+           set_config('jit', 'off', false), set_config('plan_cache_mode', $3, false)",
     )
     .bind(tenant)
     .bind(role)
+    .bind(plan_mode())
     .execute(conn)
     .await?;
     Ok(())
@@ -197,7 +221,13 @@ fn limited(options: PgPoolOptions, outside: Scope) -> PgPoolOptions {
     options
         .after_connect(move |conn, _| {
             let pool = pool.clone();
-            Box::pin(async move { apply(&pool, conn).await })
+            Box::pin(async move {
+                // The first use of a worker's connection sets nothing else.
+                sqlx::query("SET plan_cache_mode = force_custom_plan")
+                    .execute(&mut *conn)
+                    .await?;
+                apply(&pool, conn).await
+            })
         })
         .before_acquire(move |conn, _| {
             let pool = again.clone();

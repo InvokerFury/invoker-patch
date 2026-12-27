@@ -4,9 +4,20 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
-The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
-installation. One record of approvals, with policies. Service checks. Network devices. Questions to an AI, off by default. Runbooks.
-The first part of Invoker SOC AI: security events and incidents, with an optional triage by the AI. Compliance with PCI DSS and ISO 27001, and a risk register. Sixteen database migrations.
+## [0.7.0] - 2026-12-28
+
+Invoker Patch becomes Invoker Unified Platform. New next to patching: monitoring of hosts, services, network devices,
+websites, certificates and domains; security events and incidents; runbooks; compliance with PCI DSS and ISO 27001 with a
+risk register; several customers in one installation; and an AI that explains and suggests, off by default.
+Everything of 0.6.0 stays, and its agents keep working. Seventeen database migrations.
+Read [the upgrade notes](docs/deployment/README.md#from-060-to-070) first.
+
+### Performance
+- Every page was measured with 1,000 hosts and 20 million rows, and most slow ones are 2 to 160 times as fast: the
+  findings of one host, compliance, vulnerabilities, packages, the overview, the audit log and the figures of security
+  events. See `docs/operations/capacity.md#every-page-and-query`.
+- Docker and `install-server.sh` wait up to 15 minutes for the server at an upgrade, so that a large database can be
+  brought up to date without the worker being left out.
 
 ### Security
 - The limit of wrong passwords and codes is shared by all API servers of one installation, and a restart no longer resets it.
@@ -14,6 +25,7 @@ The first part of Invoker SOC AI: security events and incidents, with an optiona
   database. Before, they made new ones without a word, and stored credentials and all hosts were lost.
 - **Everybody signs in once more after this upgrade**: the session cookie has a new name that no other host of the domain
   can set. A new login now also ends the session that the browser had before.
+- The upgrade from 0.6.0 already stops when the key files are missing, not only later starts.
 - Guesses at the same time no longer pass the login limit together, a whole IPv6 network counts as one address, and
   only a few passwords are checked at once, so that logins cannot use up the memory.
 - New passwords must not be one of 20,000 common ones or a variation of the product's name. Existing passwords stay valid.

@@ -339,9 +339,12 @@ async fn load_secrets(
     cfg: &SecretsConfig,
 ) -> anyhow::Result<(SecretBox, KeySource)> {
     let mut known = None;
-    // The API may be starting for the first time.
+    // The API may be starting for the first time, or for the first time since
+    // the upgrade that began to record keys, which leaves an empty entry.
     for tries in 0..30 {
-        known = server_keys::recorded(pool, server_keys::SECRETS).await?;
+        known = server_keys::recorded(pool, server_keys::SECRETS)
+            .await?
+            .filter(|k| !k.is_empty());
         if known.is_some() || source::is_off(cfg) {
             break;
         }

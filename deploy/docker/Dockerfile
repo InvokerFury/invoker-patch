@@ -24,7 +24,7 @@ ENV INVOKER_SERVER__BIND=0.0.0.0:8080 \
     INVOKER_LOG__FORMAT=json
 USER invoker
 EXPOSE 8080 8443
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15m --retries=3 \
   CMD curl -fsS http://127.0.0.1:8080/health/ready || exit 1
 ENTRYPOINT ["/usr/local/bin/invoker-api"]
 CMD ["serve"]
