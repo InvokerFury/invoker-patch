@@ -24,6 +24,7 @@ invoker-cve-intelligence.workspace = true
 invoker-database.workspace = true
 invoker-egress.workspace = true
 invoker-external-checks.workspace = true
+invoker-snmp.workspace = true
 invoker-integrations.workspace = true
 invoker-notification.workspace = true
 invoker-observability.workspace = true
@@ -51,6 +52,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+async-snmp = { version = "0.20.1", features = ["agent"] }
 invoker-security-events.workspace = true
 flate2.workspace = true
 bzip2.workspace = true

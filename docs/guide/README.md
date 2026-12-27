@@ -83,7 +83,7 @@ Do this once, in this order.
 |---|---|
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
-| AIOps | Infrastructure, Ask AI, Service checks, Websites & domains, Runbooks |
+| AIOps | Infrastructure, Ask AI, Service checks, Websites & domains, Network devices, Runbooks |
 | Security operations | Incidents, Security events, Event sources |
 | Security | Vulnerabilities (with Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
@@ -164,6 +164,18 @@ Here the Invoker server itself checks what your users see from outside: websites
 3. For a certificate or domain, choose how many days before the end you want the alert. Click **Save**.
 
 The first result comes within a minute. The alert comes after two failures in a row and ends by itself. **History** shows uptime and time to answer of a website or port. *Unknown* means that the registry of a domain gives no answer or no end date; it raises no alert. More: [External checks](../operations/external-checks.md).
+
+### Network devices
+
+![A switch with its ports](../images/guide/network-devices.png)
+
+The Invoker server reads switches, routers, firewalls and access points over SNMP. It changes nothing on them.
+
+1. On the device, turn on SNMP with a login that can only read, and allow the address of the Invoker server.
+2. Open **AIOps > Network devices > Add device**. Enter a name, the address and the login. Use version 3 if the device has it. Click **Save**.
+3. Open the device and click **Watch** for the ports that matter, such as uplinks. **Watch all ports that are up** chooses all of them at once.
+
+You get an alert when the device does not answer twice in a row, and when a watched port goes down or has many errors. Other ports raise no alert. **Traffic** shows what went through a port, up to 30 days back; it needs two readings. No answer? See [Network devices](../operations/network-devices.md#no-answer).
 
 ### Ask AI
 
@@ -470,6 +482,7 @@ Open **Alert rules > New rule**. Good rules to start with:
 | Work for approvers | Patch: approval needed, Exception: approval needed, Service restart: approval needed | Info |
 | Services that stop | Host: check failed, Host: service failed | Low |
 | Websites, SSL and domains | External: unavailable, External: certificate, External: domain | Low |
+| Network devices | Network: device down, Network: port down, Network: port errors | Low |
 | Problems when patching | Patch: failed, Patch: health failed, Patch: schedule missed | Medium |
 
 An empty choice means everything. *Also send recoveries* tells you when a problem is over. *Escalate* informs another channel when nobody reacts.

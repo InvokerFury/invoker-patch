@@ -2520,3 +2520,83 @@ pub struct IncidentMute {
 pub struct IncidentMutes {
     pub items: Vec<IncidentMute>,
 }
+
+/// How to log in to a network device, without the community or passwords.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SnmpLogin {
+    /// `v2c` or `v3`. The rest is for `v3`.
+    pub version: String,
+    pub user: Option<String>,
+    pub digest: Option<String>,
+    pub cipher: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SnmpAccess {
+    pub host: String,
+    pub port: u16,
+    pub login: SnmpLogin,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct NetworkDevice {
+    pub id: String,
+    pub name: String,
+    pub access: SnmpAccess,
+    pub severity: String,
+    pub interval_secs: i64,
+    pub enabled: bool,
+    pub state: Option<String>,
+    pub detail: Option<String>,
+    pub since: Option<String>,
+    pub checked_at: Option<String>,
+    pub answered_at: Option<String>,
+    pub sys_name: Option<String>,
+    pub description: Option<String>,
+    pub location: Option<String>,
+    pub uptime_secs: Option<i64>,
+    pub more_ports: bool,
+    pub ports: i64,
+    pub ports_up: i64,
+    pub ports_watched: i64,
+    pub ports_bad: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct NetworkPort {
+    pub id: i64,
+    pub name: String,
+    pub alias: Option<String>,
+    pub speed_mbps: Option<i64>,
+    pub enabled: bool,
+    pub state: String,
+    pub since: String,
+    pub watched: bool,
+    pub problem: Option<String>,
+    pub in_bps: Option<i64>,
+    pub out_bps: Option<i64>,
+    pub error_percent: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct NetworkDeviceDetail {
+    pub device: NetworkDevice,
+    pub ports: Vec<NetworkPort>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PortHistory {
+    pub step_minutes: i64,
+    pub points: Vec<PortTraffic>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PortTraffic {
+    pub start: String,
+    pub in_bps: f64,
+    pub out_bps: f64,
+    pub in_max_bps: f64,
+    pub out_max_bps: f64,
+    pub errors: f64,
+    pub discards: f64,
+}

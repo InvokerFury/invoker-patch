@@ -237,6 +237,26 @@ up to 15 seconds for each, so by calculation about 128 targets a minute that do 
 answer at all fill one worker. Checks are then made late, not lost; more workers
 share them. Certificates and domains over real networks were not measured.
 
+## Network devices
+
+Action: 99 devices with 24 ports each, read every minute over SNMP version 3 with SHA-256
+and AES-128. Limit: every device is read once in its interval. 100 devices are the most one
+customer can have. Measured on 2026-12-27 over one minute, with one worker (debug build,
+4 CPUs, PostgreSQL and one stand-in switch for all devices on the same machine):
+
+| | |
+|---|---|
+| Devices read in the last interval | 99 of 99 |
+| CPU time of the worker | 8.4 seconds a minute |
+| Memory of the worker | 52 MB |
+| Stored traffic | about 220 bytes for each port and step |
+
+By calculation, a port that is always up needs about 1.4 MB with the default retention
+(2,016 steps of 10 minutes and 4,320 hours). A worker reads 16 devices at the same time and
+gives up a silent one after 9 seconds, or 27 when its name has three addresses, so about
+100 silent devices a minute fill one worker. Real switches, which answer more slowly, were
+not measured.
+
 ## Incidents
 
 Action: putting events that open [incidents](incidents.md) into them. Limit: as fast as one

@@ -19,6 +19,7 @@ pub mod integrations;
 pub mod intel;
 pub mod inventory;
 pub mod login;
+pub mod network;
 pub mod notifications;
 pub mod patch_schedules;
 pub mod patching;

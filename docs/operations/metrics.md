@@ -73,6 +73,7 @@ so the number of series does not grow with the fleet.
 | `invoker_incidents_opened_total` | Worker | |
 | `invoker_incident_events_total` | Worker | `result` = placed, muted |
 | `invoker_external_checks_total` | Worker | `kind`, `result` = ok, failing, unknown |
+| `invoker_snmp_readings_total` | Worker | `result` = ok, failing, unknown |
 | `invoker_agent_jobs_delivered_total`, `invoker_agent_job_results_total` | API | |
 | `invoker_report_exports_total` | API | `kind`, `format` |
 | `invoker_scheduled_reports_total` | worker | `status` (`sent`, `retrying`, `failed`) |

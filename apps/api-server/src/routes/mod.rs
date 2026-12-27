@@ -25,6 +25,7 @@ pub mod hosts;
 pub mod incidents;
 pub mod integrations;
 pub mod intel;
+pub mod network_devices;
 pub mod notifications;
 pub mod oidc;
 pub mod patch_schedules;
@@ -252,6 +253,28 @@ pub fn api_v1() -> Router<AppState> {
         .route(
             "/aiops/external-checks/{id}/history",
             get(external_checks::history),
+        )
+        .route(
+            "/aiops/network-devices",
+            get(network_devices::list).post(network_devices::create),
+        )
+        .route(
+            "/aiops/network-devices/{id}",
+            get(network_devices::get)
+                .put(network_devices::update)
+                .delete(network_devices::delete),
+        )
+        .route(
+            "/aiops/network-devices/{id}/run",
+            post(network_devices::run),
+        )
+        .route(
+            "/aiops/network-devices/{id}/ports",
+            put(network_devices::watch),
+        )
+        .route(
+            "/aiops/network-devices/{id}/traffic",
+            get(network_devices::traffic),
         )
         .route("/hosts/{id}/revoke", post(hosts::revoke))
         .route(

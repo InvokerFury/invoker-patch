@@ -5,10 +5,15 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
-installation. One record of approvals, with policies. Service checks. Questions to an AI, off by default. Runbooks.
-The first part of Invoker SOC AI: security events and incidents, with an optional triage by the AI. Twelve database migrations.
+installation. One record of approvals, with policies. Service checks. Network devices. Questions to an AI, off by default. Runbooks.
+The first part of Invoker SOC AI: security events and incidents, with an optional triage by the AI. Thirteen database migrations.
 
 ### Added
+- Network devices: the server reads switches, routers, firewalls and access points over SNMP 2c or 3,
+  and never changes them. It shows whether they answer, and the state, traffic and errors of their ports.
+  Alerts `network.device_down`, and for the ports you watch `network.port_down` and
+  `network.port_errors`. New page *Network devices*. Reading needs `metrics.read`, changing
+  `hosts.write`. Other customers reach public addresses only. See `docs/operations/network-devices.md`.
 - AI triage of a security incident, optional: *Ask the AI* suggests a real attack, a false alarm or
   harmless activity, with links to the events that show it, or says that a person has to look. It never
   closes or changes anything. A verdict without an event of the incident does not count, and neither
