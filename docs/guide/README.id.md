@@ -83,7 +83,7 @@ Lakukan sekali, dengan urutan ini.
 | Menu | Halaman |
 |---|---|
 | Overview | Dashboard, Approvals, Notifications |
-| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Network devices |
+| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Availability (SLA), Network devices |
 | AIOps | Ask AI, Runbooks |
 | Vulnerabilities & patching | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence, Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Packages, Repositories |
 | Compliance | Patch compliance, PCI DSS & ISO 27001 (termasuk Evidence, Findings), Risk register, CIS Benchmarks, Reports |
@@ -169,6 +169,16 @@ Di sini server Invoker sendiri yang memeriksa apa yang dilihat pengguna Anda dar
 3. Untuk sertifikat atau domain, tentukan berapa hari sebelum berakhir alert dikirim. Klik **Save**.
 
 Hasil pertama muncul dalam satu menit. Alert muncul setelah dua kali gagal berturut-turut dan selesai sendiri. **History** menampilkan uptime dan waktu respons website atau port. *Unknown* berarti registry domain tidak menjawab atau tidak memberi tanggal berakhir; status ini tidak mengirim alert. Selengkapnya: [External checks](../operations/external-checks.md).
+
+### Availability (SLA)
+
+**Monitoring > Availability (SLA)** menunjukkan berapa lama setiap host, website dan port aktif.
+
+1. Pilih bulan dan target Anda, misalnya 99.9%.
+2. Baca daftarnya: yang paling buruk ada di atas. *Met* dan *Missed* membandingkan downtime dengan batas dari target. Setiap garis di *By day* adalah satu hari.
+3. Klik **Download PDF** untuk laporan, atau **CSV** untuk spreadsheet.
+
+Supaya terkirim setiap bulan, buka **Reports**, klik **New schedule**, lalu pilih *Availability (SLA)*. Downtime saat Invoker melakukan patching ditampilkan sebagai *planned* dan tidak menurunkan uptime. Host diukur sejak versi yang punya halaman ini; waktu yang tidak terukur tidak pernah dihitung sebagai uptime. Selengkapnya: [Availability](../operations/availability.md).
 
 ### Network devices
 
@@ -413,7 +423,7 @@ Kalau tidak ada yang menyetujui, tidak ada yang dipasang, dan job itu diganti pa
 
 **Reports** mengekspor datanya:
 
-1. Pilih laporannya: kerentanan, compliance, CIS benchmark, PCI DSS, ISO 27001, register risiko, inventaris host atau hasil patch.
+1. Pilih laporannya: kerentanan, compliance, CIS benchmark, availability (SLA), PCI DSS, ISO 27001, register risiko, inventaris host atau hasil patch.
 2. Tentukan tanggal, grup, environment atau severity.
 3. Klik **Export CSV** (semua baris, untuk Excel) atau **Export PDF** (sampai 2.000 baris, untuk dibaca).
 

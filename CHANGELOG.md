@@ -11,6 +11,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - History on the dashboard and on *Resource usage*: CPU and memory, load, network, disk traffic and reporting hosts, for
   24 hours to 90 days. Each host also has charts of its load and of its fullest filesystems by day.
 - Problem history: the problems of each day, and how long the latest ones lasted, for all hosts and for one host.
+- *Availability (SLA)*: uptime of every host, website and port by month against a target, with downtime, outages and each
+  day. As PDF and CSV, and by email on a schedule. Downtime during patching is shown apart, and time that was not
+  measured never counts. Hosts are measured from this version on. See `docs/operations/availability.md`.
+- `retention.availability_days` (800). The hourly figures of websites and ports are now kept as long, instead of 180 days.
+- API: `GET /availability`, `GET /reports/availability`.
 - API: `GET /alerts/history`, `GET /hosts/{id}/filesystems/history`; `/alerts` takes `state=unresolved`,
   `category=monitoring` and `worst_first=true`; `/aiops/metrics` also has load, disk and network.
 

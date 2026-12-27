@@ -49,7 +49,7 @@ Uptime is the part of the checked time in which a website or port answered as
 expected, for the last 24 hours and 30 days. The time between two
 checks counts as what the first of them found, so a figure appears after the second
 check. Times in which no worker ran do not count. *History* shows it with the time to answer, by hour or in steps of six hours.
-The hourly figures are kept for `retention.metrics_hourly_days` (180).
+The hourly figures are kept for `retention.availability_days` (800), for [availability reports](availability.md).
 
 ## From where
 

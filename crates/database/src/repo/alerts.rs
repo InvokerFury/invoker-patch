@@ -1015,10 +1015,10 @@ pub async fn purge_older_than(pool: &PgPool, days: i64) -> DbResult<u64> {
 
 /// Rows of `alert_scan_state` that say since when, and until when, hosts could
 /// reach a server.
-const REACHABLE_SINCE: &str = "agents.reachable_since";
-const REACHABLE_UNTIL: &str = "agents.reachable_until";
+pub(super) const REACHABLE_SINCE: &str = "agents.reachable_since";
+pub(super) const REACHABLE_UNTIL: &str = "agents.reachable_until";
 /// A longer time without a server starts the count again.
-const REACHABLE_GAP_SECS: f64 = 120.0;
+pub(super) const REACHABLE_GAP_SECS: f64 = 120.0;
 
 /// Note that hosts can reach this server now. Without it, every host would
 /// look silent after the server itself was away.

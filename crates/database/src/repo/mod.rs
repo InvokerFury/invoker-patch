@@ -3,6 +3,7 @@ pub mod agents;
 pub mod ai;
 pub mod alerts;
 pub mod api_tokens;
+pub mod availability;
 pub mod benchmarks;
 pub mod branding;
 pub mod channels;

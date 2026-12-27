@@ -534,6 +534,9 @@ pub struct RetentionConfig {
     pub metrics_days: u32,
     /// Hourly figures of the same metrics. 0 keeps them forever.
     pub metrics_hourly_days: u32,
+    /// Uptime of hosts by day, and by hour of websites and ports (at least as
+    /// long as `metrics_hourly_days`). 0 keeps it forever.
+    pub availability_days: u32,
     /// Questions to the AI and their answers. 0 keeps them forever.
     pub ai_questions_days: u32,
     /// What the steps of runbooks printed, such as log lines. 0 keeps it
@@ -560,6 +563,7 @@ impl Default for RetentionConfig {
             integration_events_days: 90,
             metrics_days: 14,
             metrics_hourly_days: 180,
+            availability_days: 800,
             ai_questions_days: 90,
             runbook_output_days: 30,
             security_events_days: 30,

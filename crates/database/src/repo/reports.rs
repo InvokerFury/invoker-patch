@@ -23,6 +23,8 @@ pub struct ReportFilter {
     /// Vulnerabilities: `open` (default), `resolved`, `all`. Patch history:
     /// a target status such as `verified` or `failed`.
     pub status: Option<String>,
+    /// Percent, for availability.
+    pub target: Option<f64>,
 }
 
 impl ReportFilter {
@@ -34,6 +36,7 @@ impl ReportFilter {
             && s.allowed.is_none()
             && self.from.is_none()
             && self.to.is_none()
+            && self.target.is_none()
             && [
                 &s.environment,
                 &s.os_distro,

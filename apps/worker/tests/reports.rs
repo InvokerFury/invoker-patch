@@ -77,6 +77,7 @@ fn definition(name: &str, channel_id: Uuid) -> Definition {
         environment: None,
         severity: None,
         period_days: None,
+        target: None,
         frequency: "daily".into(),
         weekday: None,
         month_day: None,
@@ -402,4 +403,23 @@ async fn a_report_stays_with_its_customer(pool: PgPool) {
             .await
             .expect("audit");
     assert_eq!(audited, ["Other"]);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn availability_is_sent_with_its_target_and_whole_days(pool: PgPool) {
+    let s = setup(&pool).await;
+    let mut d = definition("Uptime", s.channel);
+    d.kind = "availability".into();
+    d.period_days = Some(30);
+    d.target = Some(99.95);
+    let id = add(&pool, &s, &d).await;
+    make_due(&pool, id).await;
+    assert_eq!(s.mailer.tick().await.expect("tick"), 1);
+    let inbox = s.inbox.lock().expect("lock").clone();
+    // Lines of a message may be folded with "=".
+    let text = inbox[0].1.replace("=\r\n", "").replace("=\n", "");
+    let today = OffsetDateTime::now_utc().date();
+    let first = today - time::Duration::days(29);
+    assert!(text.contains("Target: 99.95%"), "{text}");
+    assert!(text.contains(&format!("{first} to {today}")), "{text}");
 }

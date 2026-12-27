@@ -1104,6 +1104,7 @@ pub struct ReportSchedule {
     pub environment: Option<String>,
     pub severity: Option<String>,
     pub period_days: Option<i32>,
+    pub target: Option<f64>,
     pub frequency: String,
     pub weekday: Option<i32>,
     pub month_day: Option<i32>,
@@ -2680,4 +2681,40 @@ pub struct PlatformOverview {
     pub risks: Option<OpenRisks>,
     pub approvals: Option<i64>,
     pub windows: Option<Vec<NextWindow>>,
+}
+
+/// How a host, website or port did in a period.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AvailabilityItem {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub environment: Option<String>,
+    pub down_secs: f64,
+    pub planned_secs: f64,
+    pub outages: Option<i64>,
+    pub measured_percent: f64,
+    pub uptime: Option<f64>,
+    pub status: String,
+    pub allowed_secs: f64,
+    pub days: Vec<Option<f64>>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AvailabilityTotals {
+    pub met: i64,
+    pub missed: i64,
+    pub not_measured: i64,
+    pub uptime: Option<f64>,
+    pub down_secs: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AvailabilityReport {
+    pub from: String,
+    pub target: f64,
+    pub since: Option<String>,
+    pub total: i64,
+    pub totals: AvailabilityTotals,
+    pub items: Vec<AvailabilityItem>,
 }

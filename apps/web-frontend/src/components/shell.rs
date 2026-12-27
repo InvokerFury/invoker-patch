@@ -139,6 +139,13 @@ const NAV: &[(&str, &[NavItem])] = &[
                 &[],
             ),
             item(
+                "/availability",
+                "calendar",
+                "Availability (SLA)",
+                "metrics.read",
+                &[],
+            ),
+            item(
                 "/aiops/network",
                 "network",
                 "Network devices",

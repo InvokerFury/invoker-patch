@@ -1,6 +1,7 @@
 //! Builds the reports from the database, for exports and scheduled emails.
 
 use invoker_compliance::Framework;
+use invoker_database::repo::availability;
 use invoker_database::repo::compliance;
 use invoker_database::repo::frameworks;
 use invoker_database::repo::reports::{self, ReportFilter};
@@ -21,6 +22,7 @@ pub const KINDS: &[&str] = &[
     "patches",
     "inventory",
     "benchmark",
+    "availability",
     "pci_dss",
     "iso_27001",
     "risks",
@@ -295,6 +297,114 @@ async fn register(pool: &PgPool, limit: i64, pdf: bool) -> DbResult<Report> {
     })
 }
 
+/// `99.95%`, never rounded up to a target that was missed.
+fn uptime_percent(v: Option<f64>) -> String {
+    v.map_or("not measured".into(), |v| {
+        format!("{:.3}%", (v * 1000.0 + 1e-6).floor() / 1000.0)
+    })
+}
+
+/// `2 h 5 min`.
+fn length(secs: f64) -> String {
+    let s = secs.round() as i64;
+    match (s / 86_400, s / 3600 % 24, s / 60 % 60, s % 60) {
+        (0, 0, 0, s) => format!("{s} s"),
+        (0, 0, m, 0) => format!("{m} min"),
+        (0, 0, m, s) => format!("{m} min {s} s"),
+        (0, h, m, _) => format!("{h} h {m} min"),
+        (d, h, _, _) => format!("{d} d {h} h"),
+    }
+}
+
+/// Uptime of hosts, websites and ports against a target.
+async fn uptime(
+    pool: &PgPool,
+    f: &ReportFilter,
+    limit: i64,
+    pdf: bool,
+    mut context: Vec<String>,
+) -> DbResult<Report> {
+    let to = f.to.unwrap_or_else(OffsetDateTime::now_utc).date();
+    let from = f.from.map_or_else(
+        || to.saturating_sub(time::Duration::days(29)),
+        OffsetDateTime::date,
+    );
+    let target = f.target.unwrap_or(availability::TARGET);
+    let items = availability::list(pool, &f.scope, from, to).await?;
+    let t = availability::totals(&items, target);
+    let since = availability::since(pool, &f.scope).await?;
+    if f.from.is_none() || f.to.is_none() {
+        context.push(format!("Period: {from} to {to}"));
+    }
+    context.push(format!(
+        "Days are in UTC. Hosts are measured since {}. Time that was not measured, for example while this \
+         server was away, counts neither as up nor as down.",
+        since.map_or("today".into(), |d| d.to_string())
+    ));
+    context.push(
+        "Planned: the host was down while Invoker patched it. This does not lower the uptime."
+            .into(),
+    );
+    if !availability::with_checks(&f.scope) {
+        context.push(
+            "Websites and ports are left out: they belong to no host, group or environment.".into(),
+        );
+    }
+    // People read the PDF, programs the CSV.
+    let secs = |s: f64| {
+        if pdf { length(s) } else { format!("{s:.0}") }
+    };
+    let head = |s: &str| {
+        if pdf {
+            s.to_owned()
+        } else {
+            format!("{s} (seconds)")
+        }
+    };
+    Ok(Report {
+        title: "Availability (SLA) report".into(),
+        context,
+        summary: vec![
+            ("Target".into(), format!("{target}%")),
+            ("Uptime of all together".into(), uptime_percent(t.uptime)),
+            ("Target met".into(), t.met.to_string()),
+            ("Target missed".into(), t.missed.to_string()),
+            ("Not measured".into(), t.not_measured.to_string()),
+        ],
+        columns: vec![
+            Column::new("Name", 2.0),
+            Column::new("Kind", 0.7),
+            Column::new("Environment", 1.0),
+            Column::new("Uptime", 0.9),
+            Column::new("Target", 0.8),
+            Column::new(head("Down"), 1.0),
+            Column::new(head("Allowed"), 1.0),
+            Column::new(head("Planned"), 1.0),
+            Column::new("Outages", 0.7),
+            Column::new("Period measured", 0.9),
+        ],
+        rows: items
+            .iter()
+            .take(limit as usize)
+            .map(|i| {
+                vec![
+                    i.name.clone(),
+                    words(&i.kind),
+                    opt(&i.environment),
+                    uptime_percent(i.uptime()),
+                    words(i.status(target)),
+                    secs(i.down_secs),
+                    secs(i.allowed_secs(target)),
+                    secs(i.planned_secs),
+                    opt(&i.outages),
+                    format!("{:.1}%", i.measured_percent),
+                ]
+            })
+            .collect(),
+        omitted_rows: (items.len() as u64).saturating_sub(limit as u64),
+    })
+}
+
 /// Build a report with at most `limit` rows. Unknown kinds are `NotFound`.
 pub async fn build(
     pool: &PgPool,
@@ -316,7 +426,7 @@ pub async fn build(
         format!("Generated {}", short(now)),
         describe(pool, kind, f).await?,
     ];
-    if !matches!(kind, "patches" | "inventory" | "benchmark") {
+    if !matches!(kind, "patches" | "inventory" | "benchmark" | "availability") {
         context.push(freshness_line(pool, stale_after_intervals).await?);
     }
     let report = match kind {
@@ -573,6 +683,7 @@ pub async fn build(
                 omitted_rows: (total - rows.len() as i64).max(0) as u64,
             }
         }
+        "availability" => uptime(pool, f, limit, pdf, context).await?,
         "inventory" => {
             let (rows, total) = reports::inventory(pool, f, limit).await?;
             let count = |p: fn(&reports::InventoryRow) -> bool| {

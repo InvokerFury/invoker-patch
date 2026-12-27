@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 
 use invoker_config::AppConfig;
 use invoker_database::repo::alerts::{self, Emitted, NewEvent};
+use invoker_database::repo::availability;
 use invoker_database::repo::forecast::{self, Expected, FilesystemUse, HostUse};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -278,6 +279,7 @@ fn day(t: Option<OffsetDateTime>) -> String {
 /// One scan of the newest samples and forecasts.
 pub async fn scan(pool: &PgPool, limits: &Limits) -> anyhow::Result<ScanStats> {
     let mut stats = ScanStats::default();
+    availability::record(pool, limits.offline_after_secs).await?;
     silence(pool, limits, &mut stats).await?;
     let days = limits.disk_full_days.unwrap_or(0.0) * RELEASE_DAYS;
     let s = forecast::snapshot(pool, limits.stale_secs, days, FILLING).await?;

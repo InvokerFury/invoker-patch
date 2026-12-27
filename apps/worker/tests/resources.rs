@@ -504,3 +504,177 @@ fn rare_heartbeats_do_not_look_like_silence() {
     cfg.notifications.offline_alert_minutes = 0;
     assert_eq!(Limits::new(&cfg).offline_secs, None);
 }
+
+/// A patch job that runs on the host.
+async fn patching(pool: &PgPool, agent: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "WITH u AS (INSERT INTO users (username, password_hash) VALUES ('ops', 'x') RETURNING id), \
+         j AS (INSERT INTO patch_jobs (name, selection, status, created_by) \
+           SELECT 'monthly', '{\"kind\":\"all\"}', 'running', id FROM u RETURNING id) \
+         INSERT INTO patch_job_targets (job_id, agent_id, status) SELECT id, $1, 'running' FROM j RETURNING job_id",
+    )
+    .bind(agent)
+    .fetch_one(pool)
+    .await
+    .expect("job")
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn uptime_counts_only_what_was_measured(pool: PgPool) {
+    use invoker_database::repo::availability;
+    const OFFLINE: i64 = 180;
+    let ids = [
+        host(&pool, "steady").await,
+        host(&pool, "gone").await,
+        host(&pool, "patched").await,
+        host(&pool, "fresh").await,
+    ];
+    let [steady, gone, patched, _] = ids;
+    let run = async |sql: &str| {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(&pool)
+            .await
+            .expect("sql");
+    };
+    // Rows of today and yesterday together: the test may run at midnight.
+    let figures = async |id: Uuid| -> (f64, f64, f64, i64) {
+        sqlx::query_as(
+            "SELECT COALESCE(sum(up_secs), 0), COALESCE(sum(down_secs), 0), COALESCE(sum(planned_secs), 0), \
+               COALESCE(sum(outages), 0) FROM host_availability_daily WHERE agent_id = $1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .expect("figures")
+    };
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 5.0, "{a} is not about {b}");
+    let count = async || {
+        availability::record(&pool, OFFLINE).await.expect("record");
+    };
+
+    // Without a server nothing is counted, and nothing at the first time.
+    run(
+        "UPDATE agents SET enrolled_at = now() - interval '2 days', last_seen_at = now(); \
+         UPDATE agents SET last_seen_at = now() - interval '1 day' WHERE hostname = 'fresh'",
+    )
+    .await;
+    count().await;
+    alerts::note_reachable(&pool).await.expect("note");
+    run("UPDATE alert_scan_state SET scanned_until = now() - interval '3 days' WHERE name = 'agents.reachable_since'").await;
+    count().await;
+    for id in ids {
+        assert_eq!(figures(id).await, (0.0, 0.0, 0.0, 0));
+    }
+
+    // The worker counted a minute ago. Two hosts went away 9 minutes ago; one
+    // of them is being patched.
+    run(&format!(
+        "UPDATE host_availability_state SET counted_until = now() - interval '2 minutes' WHERE agent_id = '{steady}'; \
+         UPDATE host_availability_state SET counted_until = now() - interval '10 minutes' WHERE agent_id IN ('{gone}', '{patched}'); \
+         UPDATE agents SET last_seen_at = now() - interval '9 minutes' WHERE id IN ('{gone}', '{patched}')"
+    ))
+    .await;
+    let job: Uuid = patching(&pool, patched).await;
+    count().await;
+    let (up, down, planned, outages) = figures(steady).await;
+    near(up, 120.0);
+    assert_eq!((down, planned, outages), (0.0, 0.0, 0));
+    let (up, down, planned, outages) = figures(gone).await;
+    near(up, 60.0);
+    near(down, 540.0);
+    assert_eq!((planned, outages), (0.0, 1));
+    let (_, down, planned, outages) = figures(patched).await;
+    near(planned, 540.0);
+    assert_eq!((down, outages), (0.0, 0));
+
+    // Counting again adds nothing twice, and the outage stays one.
+    count().await;
+    near(figures(gone).await.1, 540.0);
+    assert_eq!(figures(gone).await.3, 1);
+
+    // The patch job ends, and the host is still away: now it is an outage.
+    sqlx::query("UPDATE patch_job_targets SET status = 'timed_out' WHERE job_id = $1")
+        .bind(job)
+        .execute(&pool)
+        .await
+        .expect("end");
+    let minute =
+        "UPDATE host_availability_state SET counted_until = counted_until - interval '1 minute'";
+    run(minute).await;
+    count().await;
+    let (_, down, planned, outages) = figures(patched).await;
+    near(down, 60.0);
+    near(planned, 540.0);
+    assert_eq!(outages, 1);
+
+    // The server was away: that time does not count, and an outage that goes
+    // on is not a second one.
+    let since = async |minutes: i32| {
+        run(&format!(
+            "UPDATE host_availability_state SET counted_until = now() - interval '3 hours'; \
+             UPDATE alert_scan_state SET scanned_until = now() - interval '{minutes} minutes' WHERE name = 'agents.reachable_since'"
+        ))
+        .await;
+    };
+    let before = figures(gone).await;
+    run(&format!(
+        "UPDATE agents SET last_seen_at = now() - interval '4 hours' WHERE id = '{gone}'"
+    ))
+    .await;
+    since(1).await;
+    count().await;
+    assert_eq!(figures(gone).await, before);
+    since(10).await;
+    count().await;
+    near(figures(gone).await.1, before.1 + 600.0);
+    assert_eq!(figures(gone).await.3, 1);
+
+    // The worker was away: the same.
+    let before = figures(gone).await;
+    since(600).await;
+    run("UPDATE alert_scan_state SET scanned_until = now() - interval '1 hour' WHERE name = 'availability.counted'").await;
+    count().await;
+    assert_eq!(figures(gone).await, before);
+    run(minute).await;
+    count().await;
+    near(figures(gone).await.1, before.1 + 60.0);
+    assert_eq!(figures(gone).await.3, 1);
+
+    // Silent for longer than allowed, and back before the worker looked.
+    let before = figures(steady).await;
+    run(&format!(
+        "UPDATE agents SET last_seen_at = now() WHERE id = '{steady}'; \
+         UPDATE host_availability_state SET counted_until = now() - interval '200 seconds' WHERE agent_id = '{steady}'"
+    ))
+    .await;
+    count().await;
+    let after = figures(steady).await;
+    near(after.1, before.1 + 200.0);
+    assert_eq!((after.0, after.3), (before.0, before.3 + 1));
+
+    // Enrolled again: the time without an enrollment does not count.
+    let before = figures(gone).await;
+    run(&format!(
+        "UPDATE agents SET enrolled_at = now() - interval '4 minutes' WHERE id = '{gone}'; \
+         UPDATE host_availability_state SET counted_until = now() - interval '9 hours' WHERE agent_id = '{gone}'"
+    ))
+    .await;
+    count().await;
+    near(figures(gone).await.1, before.1 + 240.0);
+
+    // A span over midnight belongs to both days, and nothing is lost.
+    run(&format!(
+        "DELETE FROM host_availability_daily; \
+         UPDATE alert_scan_state SET scanned_until = now() - interval '3 days' WHERE name = 'agents.reachable_since'; \
+         UPDATE agents SET last_seen_at = now() - interval '30 hours', enrolled_at = now() - interval '9 days' WHERE id = '{gone}'; \
+         UPDATE host_availability_state SET counted_until = now() - interval '30 hours' WHERE agent_id = '{gone}'"
+    ))
+    .await;
+    count().await;
+    near(figures(gone).await.1, 30.0 * 3600.0);
+    let most: f64 = sqlx::query_scalar("SELECT max(down_secs) FROM host_availability_daily")
+        .fetch_one(&pool)
+        .await
+        .expect("days");
+    assert!(most <= 86_400.0, "{most}");
+}
