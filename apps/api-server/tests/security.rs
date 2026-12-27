@@ -1407,10 +1407,12 @@ const SHARED_TABLES: &[&str] = &[
     "cve_references",
     "cve_sources",
     "cves",
+    "login_attempts",
     "module_lifecycle",
     "os_lifecycle",
     "outbound_proxy",
     "permissions",
+    "server_keys",
     "vendor_advisories",
 ];
 
@@ -1433,7 +1435,15 @@ async fn every_table_is_protected_or_shared(pool: PgPool) {
     .fetch_all(&pool)
     .await
     .expect("rights");
-    assert_eq!(unusable, ["_sqlx_migrations", "audit_outbox"]);
+    assert_eq!(
+        unusable,
+        [
+            "_sqlx_migrations",
+            "audit_outbox",
+            "login_attempts",
+            "server_keys"
+        ]
+    );
     // Each reference between two customers' rows is checked by a policy.
     let unchecked: Vec<String> = sqlx::query_scalar(
         "SELECT c.conrelid::regclass || '.' || a.attname FROM pg_constraint c \

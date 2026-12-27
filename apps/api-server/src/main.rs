@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use invoker_config::AppConfig;
+use invoker_database::repo::server_keys;
 use invoker_database::scope;
 
 #[derive(Parser)]
@@ -49,9 +50,21 @@ enum Command {
     /// Re-encrypt stored credentials with the current master key. Run after
     /// moving the old key to INVOKER_SECRETS__PREVIOUS_KEYS.
     RotateSecrets,
+    /// After a key was lost for good: let the next start of the API record the
+    /// one that it has, or a new one. After `agent-ca` all hosts must enroll
+    /// again, after `secrets` stored credentials must be entered again.
+    AcceptNewKeys { key: LostKey },
     /// Offline signing of agent releases (run where the release key lives).
     #[command(subcommand)]
     AgentRelease(ReleaseCommand),
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum LostKey {
+    /// `agent.pki_dir`
+    AgentCa,
+    /// The secrets master key
+    Secrets,
 }
 
 #[derive(Subcommand)]
@@ -159,6 +172,16 @@ async fn main() -> anyhow::Result<()> {
             println!("re-encrypted {rotated} credential(s) with key {key_id}");
             Ok(())
         }
+        Command::AcceptNewKeys { key } => {
+            let pool = invoker_database::connect(&cfg.database).await?;
+            let kind = match key {
+                LostKey::AgentCa => server_keys::AGENT_CA,
+                LostKey::Secrets => server_keys::SECRETS,
+            };
+            invoker_api::bootstrap::accept_new_key(&pool, kind).await?;
+            println!("The next start of the API records the key of that server.");
+            Ok(())
+        }
         Command::Serve => serve(cfg).await,
         Command::Openapi | Command::GenerateKey | Command::AgentRelease(_) => unreachable!(),
     }
@@ -238,9 +261,7 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
     .await?;
     let bind = cfg.server.bind;
     let agent_cfg = cfg.agent.clone();
-    let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
-        .await
-        .context("loading the secrets master key")?;
+    let (secrets, source) = invoker_api::bootstrap::load_secrets(&pool, &cfg.secrets).await?;
     if cfg.auth.require_two_factor && !secrets.is_enabled() {
         bail!("auth.require_two_factor needs a secrets master key (secrets.key_file)");
     }
@@ -263,8 +284,7 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
         .with_secrets(secrets)
         .with_oidc(oidc);
     if agent_cfg.enabled {
-        let ca =
-            invoker_pki::AgentCa::load_or_create(&agent_cfg.pki_dir).context("loading agent CA")?;
+        let ca = invoker_api::bootstrap::load_agent_ca(&pool, &agent_cfg.pki_dir).await?;
         tracing::info!(fingerprint = %ca.fingerprint(), "agent CA loaded");
         state = state.with_agents(invoker_api::state::AgentRuntime::new(ca));
     }

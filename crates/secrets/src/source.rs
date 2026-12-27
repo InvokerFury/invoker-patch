@@ -59,6 +59,25 @@ pub async fn load(cfg: &SecretsConfig) -> Result<(SecretBox, KeySource), KeySour
     Ok((secrets, source))
 }
 
+/// Whether the key comes from a file, as no other source is configured.
+fn from_file(cfg: &SecretsConfig) -> bool {
+    let given = cfg
+        .master_key
+        .as_deref()
+        .is_some_and(|k| !k.trim().is_empty());
+    !given && !cfg.openbao.enabled
+}
+
+/// Whether [`load`] would write a new key file.
+pub fn would_create(cfg: &SecretsConfig) -> bool {
+    from_file(cfg) && !is_off(cfg) && !cfg.key_file.exists()
+}
+
+/// Whether no key is configured at all.
+pub fn is_off(cfg: &SecretsConfig) -> bool {
+    from_file(cfg) && cfg.key_file.as_os_str().is_empty()
+}
+
 async fn resolve(cfg: &SecretsConfig) -> Result<(Option<String>, KeySource), KeySourceError> {
     if let Some(k) = cfg.master_key.as_deref().filter(|k| !k.trim().is_empty()) {
         return Ok((Some(k.trim().to_owned()), KeySource::Environment));

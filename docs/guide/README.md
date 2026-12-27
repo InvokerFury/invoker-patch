@@ -646,6 +646,8 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 | No message arrives | **Channels > Test**, then **Delivery history** for the error. Check that a rule matches. |
 | Can I undo a patch? | Not automatically. The job shows what is possible before the approval. Use snapshots. |
 | Lost phone, and no other administrator | On the server: [reset two-factor login](../deployment/README.md#two-factor-login). |
+| *the database cannot be reached* | PostgreSQL is down or restarting. Nothing is lost: pages work again when it is back, and hosts send their reports again. |
+| The server does not start after a move or restore | Its keys are missing. Restore the state archive too, see [restoring](../operations/disaster-recovery.md#restoring-onto-a-new-host). |
 | Problems with the installation | [Installation tutorial](../deployment/install.md#8-troubleshooting) |
 
 ## 23. Terms

@@ -3,9 +3,12 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
-use invoker_config::AppConfig;
+use invoker_config::{AppConfig, SecretsConfig};
 use invoker_cve_intelligence::Provider;
 use invoker_cve_intelligence::fetch::Fetcher;
+use invoker_database::repo::server_keys;
+use invoker_secrets::SecretBox;
+use invoker_secrets::source::{self, KeySource};
 use invoker_worker::sync::{NvdOptions, OsvOptions};
 use invoker_worker::{
     Feed, Syncer, alerting, assess, benchmarks, compliance, forecast, health, notify,
@@ -77,13 +80,11 @@ async fn main() -> anyhow::Result<()> {
     // master key. A command that runs once needs it only for the proxy.
     let secrets =
         if matches!(command, Command::Run) || invoker_worker::proxy::needs_key(&pool).await? {
-            let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
-                .await
-                .context("loading the secrets master key")?;
+            let (secrets, source) = load_secrets(&pool, &cfg.secrets).await?;
             tracing::info!(%source, key_id = secrets.key_id(), "secrets master key loaded");
             secrets
         } else {
-            invoker_secrets::SecretBox::disabled()
+            SecretBox::disabled()
         };
     let secrets = std::sync::Arc::new(secrets);
     invoker_worker::proxy::refresh(&pool, &secrets)
@@ -329,6 +330,44 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::CheckConfig => unreachable!(),
     }
+}
+
+/// The master key, which must be the one that the API server recorded. The
+/// worker never decides which one is right, and never creates one.
+async fn load_secrets(
+    pool: &sqlx::PgPool,
+    cfg: &SecretsConfig,
+) -> anyhow::Result<(SecretBox, KeySource)> {
+    let mut known = None;
+    // The API may be starting for the first time.
+    for tries in 0..30 {
+        known = server_keys::recorded(pool, server_keys::SECRETS).await?;
+        if known.is_some() || source::is_off(cfg) {
+            break;
+        }
+        if tries == 0 {
+            tracing::info!("waiting for the API server to record its secrets master key");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    if source::would_create(cfg) {
+        bail!("the secrets master key is missing; copy it from the API server or the backup");
+    }
+    let (secrets, from) = source::load(cfg)
+        .await
+        .context("loading the secrets master key")?;
+    match (known, secrets.key_id()) {
+        (None, None) => {}
+        (None, Some(_)) => {
+            bail!("no API server has recorded its secrets master key yet; start it first")
+        }
+        // A key that the server just changed: both are given for a while.
+        (Some(k), Some(id)) if k == id || secrets.has_key(&k) => {}
+        (Some(_), _) => bail!(
+            "the secrets master key is not the one of this database; use the one of the API server"
+        ),
+    }
+    Ok((secrets, from))
 }
 
 async fn shutdown_signal() {

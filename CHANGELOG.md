@@ -6,9 +6,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
 installation. One record of approvals, with policies. Service checks. Network devices. Questions to an AI, off by default. Runbooks.
-The first part of Invoker SOC AI: security events and incidents, with an optional triage by the AI. Compliance with PCI DSS and ISO 27001, and a risk register. Fifteen database migrations.
+The first part of Invoker SOC AI: security events and incidents, with an optional triage by the AI. Compliance with PCI DSS and ISO 27001, and a risk register. Sixteen database migrations.
 
 ### Security
+- The limit of wrong passwords and codes is shared by all API servers of one installation, and a restart no longer resets it.
+- The API and the worker refuse to start when the master key or the agent CA is missing or belongs to another
+  database. Before, they made new ones without a word, and stored credentials and all hosts were lost.
 - **Everybody signs in once more after this upgrade**: the session cookie has a new name that no other host of the domain
   can set. A new login now also ends the session that the browser had before.
 - Guesses at the same time no longer pass the login limit together, a whole IPv6 network counts as one address, and
@@ -23,6 +26,10 @@ The first part of Invoker SOC AI: security events and incidents, with an optiona
   the test for each line and what is open. Fuzzing for twelve kinds of input. See `docs/security/testing.md`.
 
 ### Added
+- Several API servers and workers can serve one installation behind a balancer. See `docs/deployment/several-servers.md`.
+- `invoker-api accept-new-keys agent-ca|secrets`, for the case that a key is lost for good.
+- `tests/failure/run.py` kills a server, a worker and PostgreSQL under load and restores a backup. It runs in CI.
+- While the database cannot be reached, the API answers 503 and says so, instead of 500.
 - The dashboard sums up every module on top, each card linked to its page, and has the panels *Maintenance windows* and
   *AI insights*. One request, `GET /api/v1/overview`, answers it; a part that the caller may not read is null.
 - *Ask AI* opens beside every page, and on the page of a host starts with a diagnosis of that host.

@@ -201,8 +201,8 @@ disk_full_alert_days = 7
 #   3. key_file, created with a random key on first start (default)
 # API and worker must resolve the same key. Back up the key file with the
 # database; losing the key means re-entering channel credentials. To rotate,
-# set the new key and INVOKER_SECRETS__PREVIOUS_KEYS='["<old key>"]', then
-# run `invoker-api rotate-secrets`.
+# set the new key and INVOKER_SECRETS__PREVIOUS_KEYS='["<old key>"]' for every
+# API server and worker, restart them, and run `invoker-api rotate-secrets`.
 [secrets]
 key_file = "/var/lib/invoker/secrets/master.key"
 

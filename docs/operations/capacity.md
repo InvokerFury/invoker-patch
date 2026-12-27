@@ -272,12 +272,30 @@ That is about 29,000 events a minute. Receiving was not slowed down by it: event
 queue. Only one worker places events, so more workers do not help; send less severe events
 to search only.
 
+## Two API servers
+
+Action: 1,000 hosts that enroll at once and then send heartbeat and metrics every 5 seconds, for 40 seconds, while one
+dashboard asks for the overview five times a second. All through nginx, on one machine with 4 cores that also runs PostgreSQL,
+two workers and the simulated hosts. Limit: no errors. Measured on 2026-12-27, release build, two runs each in turn:
+
+| | One server | Two servers |
+|---|---|---|
+| Heartbeat, typical / 99th percentile | 4.4 to 5.1 / 188 to 193 ms | 5.9 to 6.2 / 1,193 to 1,198 ms |
+| Metrics, typical / 99th percentile | 5.2 to 6.2 / 484 to 713 ms | 7.0 to 7.1 / 1,123 to 1,227 ms |
+| First inventory, typical | 3.7 to 4.0 s | 3.1 to 3.9 s |
+| Overview, typical / 99th percentile | 46 / 528 to 586 ms | 57 / 665 to 883 ms |
+| CPU of the API | 17.6 to 17.9 s | 8.9 to 9.6 s each |
+
+On one machine a second server makes nothing faster: the four cores are the limit, and two servers let twice as many
+inventories in at once. The work is split evenly. A second server is for a failure or for a second machine, not for speed on the
+same one. Repeat it with `tests/failure/run.py --servers 1 --agents 1000 --seconds 40`.
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).
-- API and PostgreSQL on separate machines, and more than one API replica.
+- API servers and PostgreSQL on separate machines, which several API servers are for.
 - Patch rollout of many hosts at once.
-- Dashboard queries while the fleet is under load.
+- Dashboard pages other than the overview while the fleet is under load.
 
 ## Running the test
 

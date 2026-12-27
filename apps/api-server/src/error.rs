@@ -132,8 +132,26 @@ impl From<DbError> for ApiError {
             DbError::Timeout => ApiError::Validation(
                 "the search took too long: choose a shorter period or add a filter".into(),
             ),
+            DbError::Sqlx(e) if unreachable(&e) => {
+                tracing::error!(error = ?e, "the database cannot be reached");
+                ApiError::Unavailable("the database cannot be reached at the moment".into())
+            }
             other => ApiError::Internal(other.into()),
         }
+    }
+}
+
+/// The database is down, restarting or full of connections: trying again later
+/// can work, unlike after an error in a query.
+fn unreachable(e: &sqlx::Error) -> bool {
+    match e {
+        sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => true,
+        // admin_shutdown, crash_shutdown, cannot_connect_now, too_many_connections
+        sqlx::Error::Database(db) => matches!(
+            db.code().as_deref(),
+            Some("57P01" | "57P02" | "57P03" | "53300")
+        ),
+        _ => false,
     }
 }
 

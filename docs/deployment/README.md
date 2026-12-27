@@ -58,6 +58,10 @@ database connection for it, which must reach PostgreSQL directly or through a
 pooler in session mode: `LISTEN` does not work with transaction pooling. If
 live updates cannot work, pages refresh on timers instead.
 
+## Several servers
+
+See [several API servers](several-servers.md).
+
 ## Agent channel
 
 Agents enroll over the normal API and then use a separate mTLS listener

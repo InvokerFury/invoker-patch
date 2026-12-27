@@ -27,6 +27,9 @@ pub fn spawn(state: AppState) {
                 Ok(_) => {}
                 Err(e) => tracing::warn!(error = %e, "session purge failed"),
             }
+            if let Err(e) = state.login_limiter.purge().await {
+                tracing::warn!(error = %e, "purging login attempts failed");
+            }
             if let Err(e) = host_metrics::create_partitions(&state.pool).await {
                 tracing::warn!(error = %e, "creating metric partitions failed");
             }
