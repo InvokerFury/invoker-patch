@@ -86,19 +86,27 @@ pub async fn login(
     if username.is_empty() || username.len() > 64 || req.password.is_empty() {
         return Err(ApiError::InvalidCredentials);
     }
-    let limited = |wait: std::time::Duration| {
-        metrics::counter!(names::LOGIN_ATTEMPTS_TOTAL, "outcome" => "rate_limited").increment(1);
-        ApiError::RateLimited(wait.as_secs().max(1))
+    let limited = |e: &ApiError| {
+        if matches!(e, ApiError::RateLimited(_)) {
+            metrics::counter!(names::LOGIN_ATTEMPTS_TOTAL, "outcome" => "rate_limited")
+                .increment(1);
+        }
     };
     let address = address_key(ctx.client_ip);
     let ip_try = state
         .ip_limiter
-        .begin(format!("ip:{address}"))
-        .map_err(limited)?;
-    let user_try = state
-        .login_limiter
-        .begin(format!("u:{username}|{address}"))
-        .map_err(limited)?;
+        .begin(&format!("ip:{address}"))
+        .await
+        .inspect_err(limited)?;
+    let user_key = format!("u:{username}|{address}");
+    let user_try = match state.login_limiter.begin(&user_key).await {
+        Ok(t) => t,
+        Err(e) => {
+            limited(&e);
+            ip_try.end().await?;
+            return Err(e);
+        }
+    };
 
     let found = users::find_for_login(&state.pool, &username).await?;
     if let Some((user, _)) = &found {
@@ -112,8 +120,8 @@ pub async fn login(
     let verified = hashing::verify(&state, req.password.clone(), stored).await?;
 
     let Some((user, stored_hash)) = found.filter(|_| verified) else {
-        user_try.wrong();
-        ip_try.wrong();
+        user_try.wrong().await?;
+        ip_try.wrong().await?;
         metrics::counter!(names::LOGIN_ATTEMPTS_TOTAL, "outcome" => "failure").increment(1);
         invoker_audit::record_detached(
             &state.pool,
@@ -128,14 +136,19 @@ pub async fn login(
         if code.is_empty() {
             metrics::counter!(names::LOGIN_ATTEMPTS_TOTAL, "outcome" => "second_factor")
                 .increment(1);
+            user_try.end().await?;
+            ip_try.end().await?;
             return Err(ApiError::TwoFactorRequired);
         }
         match two_factor::check_code(&state, user.id, code).await {
             Ok(used) => Some(used),
             Err(e) => {
                 // The password was right; wrong codes have their own limit.
+                user_try.end().await?;
                 if matches!(e, ApiError::TwoFactorInvalid) {
-                    ip_try.wrong();
+                    ip_try.wrong().await?;
+                } else {
+                    ip_try.end().await?;
                 }
                 metrics::counter!(names::LOGIN_ATTEMPTS_TOTAL, "outcome" => "failure").increment(1);
                 invoker_audit::record_detached(
@@ -152,8 +165,8 @@ pub async fn login(
     } else {
         None
     };
-    user_try.succeed();
-    drop(ip_try);
+    user_try.succeed().await;
+    ip_try.end().await?;
 
     if password::needs_rehash(&stored_hash)
         && let Ok(h) = hashing::hash(&state, req.password.clone()).await
@@ -306,11 +319,11 @@ pub async fn confirm_password(
 ) -> ApiResult<()> {
     let attempt = state
         .login_limiter
-        .begin(format!("pw:{}", principal.user.id))
-        .map_err(|wait| ApiError::RateLimited(wait.as_secs().max(1)))?;
+        .begin(&format!("pw:{}", principal.user.id))
+        .await?;
     let current_hash = users::password_hash(&state.pool, principal.user.id).await?;
     if !hashing::verify(state, given.to_owned(), Some(current_hash)).await? {
-        attempt.wrong();
+        attempt.wrong().await?;
         invoker_audit::record_detached(
             &state.pool,
             &principal.actor(),
@@ -319,7 +332,7 @@ pub async fn confirm_password(
         .await;
         return Err(ApiError::InvalidCredentials);
     }
-    attempt.succeed();
+    attempt.succeed().await;
     Ok(())
 }
 

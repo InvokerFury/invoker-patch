@@ -1,27 +1,29 @@
-//! In-memory fixed-window limiter for login attempts.
+//! Limits of attempts.
 //!
-//! Keys combine the normalised username and client IP so that one attacker
-//! cannot lock out a user from other addresses, and a second key per IP caps
-//! password spraying across usernames. State is per process; with several API
-//! replicas the effective limit is multiplied by the replica count.
+//! Guesses of passwords and codes ([`GuessLimiter`]) are counted in the
+//! database, for all API processes together. Keys combine the normalised
+//! username and client IP so that one attacker cannot lock out a user from
+//! other addresses, and a second key per IP caps password spraying across
+//! usernames. The other limits only protect a process or keep a log short,
+//! so each process has its own.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use invoker_database::repo::login_attempts;
+use invoker_database::scope;
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
 use uuid::Uuid;
+
+use crate::error::{ApiError, ApiResult};
 
 const MAX_KEYS: usize = 50_000;
 
-#[derive(Clone, Copy)]
-struct Entry {
-    wrong: u32,
-    /// When the first wrong attempt of this window was made.
-    start: Instant,
-    /// Attempts whose outcome is not known yet.
-    open: u32,
-}
+/// How many, and since when.
+type Entry = (u32, Instant);
 
 type Entries = HashMap<String, Entry>;
 
@@ -44,41 +46,13 @@ impl RateLimiter {
         self.entries.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Start an attempt, or say how long to wait. Attempts under way count
-    /// like wrong ones: checking first and counting later would let many
-    /// guesses at the same time pass. When only those fill the limit, the
-    /// wait is short.
-    pub fn begin(&self, key: String) -> Result<Attempt<'_>, Duration> {
-        let now = Instant::now();
-        let mut map = self.entries();
-        self.blocked(&map, &key, now)?;
-        self.make_room(&mut map, now);
-        let e = map.entry(key.clone()).or_insert(Entry {
-            wrong: 0,
-            start: now,
-            open: 0,
-        });
-        if now.duration_since(e.start) >= self.window {
-            e.wrong = 0;
-        }
-        if e.wrong + e.open >= self.max {
-            return Err(Duration::from_secs(1));
-        }
-        e.open += 1;
-        drop(map);
-        Ok(Attempt { limiter: self, key })
-    }
-
     /// Returns `Err(retry_after)` if the key is currently blocked. Only for
-    /// secrets that cannot be guessed; others use [`Self::begin`].
+    /// secrets that cannot be guessed; others use [`GuessLimiter`].
     pub fn check(&self, key: &str) -> Result<(), Duration> {
-        self.blocked(&self.entries(), key, Instant::now())
-    }
-
-    fn blocked(&self, map: &Entries, key: &str, now: Instant) -> Result<(), Duration> {
-        match map.get(key) {
-            Some(e) if now.duration_since(e.start) < self.window && e.wrong >= self.max => {
-                Err(self.window - now.duration_since(e.start))
+        let now = Instant::now();
+        match self.entries().get(key) {
+            Some((n, start)) if now.duration_since(*start) < self.window && *n >= self.max => {
+                Err(self.window - now.duration_since(*start))
             }
             _ => Ok(()),
         }
@@ -88,57 +62,104 @@ impl RateLimiter {
     pub fn fail(&self, key: &str) {
         let now = Instant::now();
         let mut map = self.entries();
-        self.make_room(&mut map, now);
-        let e = map.entry(key.to_owned()).or_insert(Entry {
-            wrong: 0,
-            start: now,
-            open: 0,
-        });
-        if e.wrong == 0 || now.duration_since(e.start) >= self.window {
-            (e.wrong, e.start) = (0, now);
-        }
-        e.wrong = e.wrong.saturating_add(1);
-    }
-
-    fn make_room(&self, map: &mut Entries, now: Instant) {
         if map.len() >= MAX_KEYS {
-            map.retain(|_, e| e.open > 0 || now.duration_since(e.start) < self.window);
+            map.retain(|_, (_, start)| now.duration_since(*start) < self.window);
+        }
+        let e = map.entry(key.to_owned()).or_insert((0, now));
+        if now.duration_since(e.1) >= self.window {
+            *e = (0, now);
+        }
+        e.0 = e.0.saturating_add(1);
+    }
+}
+
+/// Guesses of passwords and codes, limited over all API processes. The counts
+/// are in the database; a key that is blocked is also remembered here, so that
+/// a flood of refused guesses does not reach it.
+pub struct GuessLimiter {
+    pool: PgPool,
+    max: u32,
+    window: Duration,
+    blocked: Mutex<HashMap<[u8; 32], Instant>>,
+}
+
+impl GuessLimiter {
+    pub fn new(pool: PgPool, max: u32, window: Duration) -> Self {
+        Self {
+            pool,
+            max,
+            window,
+            blocked: Mutex::new(HashMap::new()),
         }
     }
-}
 
-/// An attempt under way. It counts as a wrong one only with [`Self::wrong`]:
-/// when the database fails or the caller goes away, nobody learned whether
-/// the guess was right, and people must not be locked out for that.
-#[must_use = "dropping it ends the attempt"]
-pub struct Attempt<'a> {
-    limiter: &'a RateLimiter,
-    key: String,
-}
-
-impl Attempt<'_> {
-    pub fn wrong(self) {
-        // Counted before it stops being open, so that no other fits between.
-        self.limiter.fail(&self.key);
-    }
-
-    /// The secret was right: forget the wrong guesses before it as well.
-    pub fn succeed(self) {
-        if let Some(e) = self.limiter.entries().get_mut(&self.key) {
-            e.wrong = 0;
+    /// Count a guess before its outcome is known. Checking first and counting
+    /// later would let many at the same time pass. One without an outcome,
+    /// because the database failed or the caller went away, stops counting
+    /// after a minute.
+    pub async fn begin(&self, key: &str) -> ApiResult<Guess<'_>> {
+        let limited = |wait: Duration| ApiError::RateLimited(wait.as_secs().max(1));
+        let key: [u8; 32] = Sha256::digest(key.as_bytes()).into();
+        let now = Instant::now();
+        let until = self.blocked().get(&key).copied();
+        if let Some(wait) = until.and_then(|t| t.checked_duration_since(now)) {
+            return Err(limited(wait));
         }
-    }
-}
-
-impl Drop for Attempt<'_> {
-    fn drop(&mut self) {
-        let mut map = self.limiter.entries();
-        if let Some(e) = map.get_mut(&self.key) {
-            e.open = e.open.saturating_sub(1);
-            if e.open == 0 && e.wrong == 0 {
-                map.remove(&self.key);
+        let window = time::Duration::try_from(self.window).unwrap_or(time::Duration::HOUR);
+        let begun = login_attempts::begin(&self.pool, &key, self.max, window);
+        match scope::platform(begun).await? {
+            Ok(id) => Ok(Guess { limiter: self, id }),
+            Err(wait) => {
+                let wait = wait.unsigned_abs();
+                // A short wait is for guesses under way, which may be right.
+                if wait > Duration::from_secs(1) {
+                    let mut map = self.blocked();
+                    if map.len() >= MAX_KEYS {
+                        map.retain(|_, until| *until > now);
+                    }
+                    if map.len() < MAX_KEYS {
+                        map.insert(key, now + wait);
+                    }
+                }
+                Err(limited(wait))
             }
         }
+    }
+
+    fn blocked(&self) -> MutexGuard<'_, HashMap<[u8; 32], Instant>> {
+        self.blocked.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub async fn purge(&self) -> ApiResult<u64> {
+        let window = time::Duration::try_from(self.window).unwrap_or(time::Duration::HOUR);
+        Ok(scope::platform(login_attempts::purge(&self.pool, window)).await?)
+    }
+}
+
+/// A guess under way.
+#[must_use = "say how it ended"]
+pub struct Guess<'a> {
+    limiter: &'a GuessLimiter,
+    id: i64,
+}
+
+impl Guess<'_> {
+    pub async fn wrong(self) -> ApiResult<()> {
+        Ok(scope::platform(login_attempts::wrong(&self.limiter.pool, self.id)).await?)
+    }
+
+    /// It was right: forget the wrong guesses before it as well. The code is
+    /// used up by now, so a failure here must not take the result away.
+    pub async fn succeed(self) {
+        let done = login_attempts::succeed(&self.limiter.pool, self.id);
+        if let Err(error) = scope::platform(done).await {
+            tracing::warn!(%error, "wrong guesses before a right one still count");
+        }
+    }
+
+    /// It ended without a wrong guess.
+    pub async fn end(self) -> ApiResult<()> {
+        Ok(scope::platform(login_attempts::end(&self.limiter.pool, self.id)).await?)
     }
 }
 
@@ -211,36 +232,6 @@ mod tests {
         }
         assert!(rl.check("k").is_err());
         assert!(rl.check("other").is_ok());
-    }
-
-    #[test]
-    fn guesses_at_the_same_time_are_counted() {
-        let rl = RateLimiter::new(3, Duration::from_secs(60));
-        let begin = || rl.begin("k".into());
-        let open: Vec<_> = (0..10).filter_map(|_| begin().ok()).collect();
-        assert_eq!(open.len(), 3);
-        // Nobody guessed wrong yet, so the wait is short.
-        assert_eq!(begin().err(), Some(Duration::from_secs(1)));
-        open.into_iter().for_each(Attempt::wrong);
-        assert!(begin().err().is_some_and(|w| w.as_secs() > 50));
-    }
-
-    #[test]
-    fn only_wrong_attempts_stay_counted() {
-        let rl = RateLimiter::new(3, Duration::from_secs(60));
-        let begin = || rl.begin("k".into()).expect("not blocked");
-        for _ in 0..10 {
-            drop(begin());
-        }
-        assert!(rl.entries().is_empty(), "nothing is left behind");
-        begin().wrong();
-        begin().wrong();
-        begin().succeed();
-        begin().wrong();
-        begin().wrong();
-        drop(begin());
-        begin().wrong();
-        assert!(rl.begin("k".into()).is_err());
     }
 
     #[test]

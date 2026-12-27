@@ -106,6 +106,14 @@ impl SecretBox {
         self.current.as_ref().map(|k| k.id.as_str())
     }
 
+    /// Whether values sealed with the key of this id can be opened.
+    pub fn has_key(&self, id: &str) -> bool {
+        self.current
+            .iter()
+            .chain(&self.previous)
+            .any(|k| k.id == id)
+    }
+
     /// Generate a new random master key (base64), e.g. for installation.
     pub fn generate_key() -> Result<String, SecretError> {
         let mut raw = [0u8; 32];

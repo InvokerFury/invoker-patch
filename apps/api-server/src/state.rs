@@ -9,7 +9,7 @@ use invoker_agent_protocol::replay::NonceCache;
 use invoker_pki::AgentCa;
 
 use crate::live::LiveHub;
-use crate::rate_limit::{EventLimiter, RateLimiter};
+use crate::rate_limit::{EventLimiter, GuessLimiter, RateLimiter};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -17,9 +17,9 @@ pub struct AppState {
     pub cfg: Arc<AppConfig>,
     pub metrics: Option<PrometheusHandle>,
     /// Failed logins per username+IP.
-    pub login_limiter: Arc<RateLimiter>,
+    pub login_limiter: Arc<GuessLimiter>,
     /// Failed logins per IP across usernames (password spraying), 4x looser to tolerate NAT.
-    pub ip_limiter: Arc<RateLimiter>,
+    pub ip_limiter: Arc<GuessLimiter>,
     /// Present when the agent channel is enabled.
     pub agents: Option<Arc<AgentRuntime>>,
     /// Encrypts stored credentials (notification channels). Disabled when
@@ -85,8 +85,12 @@ impl AgentRuntime {
 impl AppState {
     pub fn new(pool: PgPool, cfg: AppConfig, metrics: Option<PrometheusHandle>) -> Self {
         let window = Duration::from_secs(cfg.auth.login_window_secs);
-        let limiter = RateLimiter::new(cfg.auth.login_max_attempts, window);
-        let ip_limiter = RateLimiter::new(cfg.auth.login_max_attempts.saturating_mul(4), window);
+        let limiter = GuessLimiter::new(pool.clone(), cfg.auth.login_max_attempts, window);
+        let ip_limiter = GuessLimiter::new(
+            pool.clone(),
+            cfg.auth.login_max_attempts.saturating_mul(4),
+            window,
+        );
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         Self {
             hash_slots: Arc::new(tokio::sync::Semaphore::new(cores.max(2))),

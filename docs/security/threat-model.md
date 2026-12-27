@@ -69,6 +69,8 @@ the ability to change packages on every managed server.
 | Tampered release artifact or image | Keyless Sigstore signatures, SLSA provenance and SBOM per release; draft release reviewed before publishing | `docs/deployment/releases.md` (verification steps) |
 | Loss of signing or sealing keys in a disaster | Backup includes agent PKI and secrets key file, mode 0600, restore refuses foreign paths and overwrites | DR drill in `docs/operations/disaster-recovery.md` |
 | Stolen password | Two-factor login (TOTP, RFC 6238): each code works once, wrong codes are limited per user over all addresses, secrets sealed with the master key, recovery codes stored as hashes | `two_factor_login`, `second_factor_guesses_are_limited_over_all_addresses` |
+| Guessing on several API servers, or restarting one, to get more tries | Wrong passwords and codes are counted in the database, under a lock, before the password is checked; keys are digests; customers cannot read them | `servers_share_the_limit_of_guesses`, `unfinished_guesses_stop_counting` |
+| A server starts without its keys and quietly makes new ones, so that hosts are lost or trust a wrong server | The fingerprints of the agent CA and the master key are in the database; a server with other keys, or none, does not start | `a_server_with_other_keys_does_not_start` |
 | Forged or replayed single sign-on | Authorization code flow with PKCE, state and nonce sealed in a cookie of the same browser; ID token accepted only with an RS256/ES256 signature of the provider and the right issuer, audience, expiry and nonce | `a_forged_or_foreign_answer_is_refused`, `claims_must_fit_this_login` |
 | Taking over a local account by its name at the provider | Never matched by name or email; the owner connects the account with the password | `an_existing_account_is_only_connected_by_its_owner` |
 | Forced weak first password | Temporary passwords set `must_change_password`; API blocks other routes until changed | `user_lifecycle_with_forced_password_change` |
@@ -137,7 +139,9 @@ the ability to change packages on every managed server.
 - Files added as evidence are not searched for card numbers or malware. The page asks not to upload such data.
 - Whoever can run SQL on the database can replace evidence together with its digest. The digest in the audit log, sent to a
   SIEM, shows it.
-- Rate limiter state is per process; multiple replicas multiply the limit.
+- The limits of logins and codes are shared by all API servers. Those for enrollment, refused certificates, events and
+  parallel searches are kept by each server, so several servers multiply them. A copied request of a host is refused by the server that
+  has seen it only; sending it to another one within the allowed clock difference needs the certificate of that host.
 - Two-factor login is optional unless `auth.require_two_factor` is set.
 - `/metrics` is open unless `server.metrics_token` is set; restrict it at the proxy otherwise.
 - Request bodies are parsed before the permission check, so a user without the permission can get 400/422

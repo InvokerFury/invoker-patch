@@ -49,7 +49,7 @@ Assessed on 2026-12-26 at `develop` 9a5c7cf (version 0.6.0), before any change.
 | Threat intelligence | CISA KEV and EPSS for CVEs. No indicators (addresses, domains, hashes). |
 | Response | No firewall or Cloudflare connection, no action besides patching, restart and reboot. |
 | Compliance frameworks | No control catalogue, evidence store, risk register or assessments. |
-| Scale-out | One API process is assumed for rate limits and the replay cache; both live in memory. |
+| Scale-out (added since, [ADR-0022](adr/0022-several-servers.md)) | One API process is assumed for rate limits and the replay cache; both live in memory. |
 
 ### Risks
 
@@ -147,8 +147,8 @@ comes first, and of the SOC only the core with Wazuh. Slices 10a and 10b were ad
 | 13 | 4 | Control catalogues for PCI DSS 4.0.1 and ISO 27001:2022, evidence with hashes, judgements, findings, reports | Both catalogues can be assessed; expired evidence is flagged ([ADR-0019](adr/0019-frameworks.md), [frameworks](../operations/frameworks.md)) | done |
 | 13b | 4 | Risk register: rating, treatment, acceptance by a second person, evidence for both frameworks | An accepted risk has a reason, a second person and an end date ([ADR-0020](adr/0020-risk-register.md), [risks](../operations/risks.md)) | done |
 | 14 | 5 | Common navigation, global overview, assistant panel, product name | Every page is reachable by permission; phone and desktop ([ADR-0021](adr/0021-one-platform.md)) | done |
-| 15 | 6 | Requirement matrices for OWASP Top 10:2025, ASVS 5.0 and API Security; AI and tenant tests; fuzzing | Each line names its test or says what is open ([Security testing](../security/testing.md)) | in review |
-| 16 | 7 | Several API replicas, load, failure and restore tests, guides | Measured and written down | planned |
+| 15 | 6 | Requirement matrices for OWASP Top 10:2025, ASVS 5.0 and API Security; AI and tenant tests; fuzzing | Each line names its test or says what is open ([Security testing](../security/testing.md)) | done |
+| 16 | 7 | Several API replicas, load, failure and restore tests, guides | Two servers survive the loss of a server, a worker and the database, and a restored backup is identical ([ADR-0022](adr/0022-several-servers.md), [several servers](../deployment/several-servers.md)) | in review |
 
 The dashboard part of phase 5 is not left to the end: each slice brings its own
 pages, and slice 14 brings them together.

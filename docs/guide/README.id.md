@@ -647,6 +647,8 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 | Pesan tidak sampai | **Channels > Test**, lalu lihat error di **Delivery history**. Pastikan ada rule yang cocok. |
 | Bisakah patch dibatalkan? | Tidak otomatis. Job menampilkan yang mungkin dilakukan sebelum disetujui. Pakai snapshot. |
 | HP hilang dan tidak ada administrator lain | Di server: [reset login dua faktor](../deployment/README.md#two-factor-login). |
+| *the database cannot be reached* | PostgreSQL mati atau sedang dijalankan ulang. Tidak ada yang hilang: halaman berfungsi lagi setelah PostgreSQL kembali, dan host mengirim ulang laporannya. |
+| Server tidak mau jalan setelah dipindah atau di-restore | Kuncinya tidak ada. Restore juga arsip state-nya, lihat [cara restore](../operations/disaster-recovery.md#restoring-onto-a-new-host). |
 | Masalah instalasi | [Tutorial instalasi](../deployment/install.id.md#8-kalau-ada-masalah) |
 
 ## 23. Istilah

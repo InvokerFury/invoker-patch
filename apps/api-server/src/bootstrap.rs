@@ -1,14 +1,75 @@
 //! First-run administrator creation (CLI only; there is no unauthenticated
 //! setup endpoint that an attacker could race).
 
+use std::path::Path;
+
 use anyhow::{Context, bail};
 use invoker_audit::{Actor, AuditEvent};
 use invoker_auth::PasswordPolicy;
-use invoker_config::AppConfig;
-use invoker_database::repo::{roles, tenants, users};
+use invoker_config::{AppConfig, SecretsConfig};
+use invoker_database::repo::{roles, server_keys, tenants, users};
 use invoker_database::scope;
+use invoker_pki::AgentCa;
+use invoker_secrets::SecretBox;
+use invoker_secrets::source::{self, KeySource};
 use sqlx::PgPool;
 use uuid::Uuid;
+
+const OTHER_KEYS: &str = "Copy the files from the other API server or from the backup (docs/operations/disaster-recovery.md). \
+     If they are lost for good, see `invoker-api accept-new-keys --help`";
+
+/// The master key, which must be the one that this database was used with.
+pub async fn load_secrets(
+    pool: &PgPool,
+    cfg: &SecretsConfig,
+) -> anyhow::Result<(SecretBox, KeySource)> {
+    let known = scope::platform(server_keys::recorded(pool, server_keys::SECRETS)).await?;
+    if known.is_some() && source::would_create(cfg) {
+        bail!(
+            "the secrets master key {} is missing, and this database was used with one. {OTHER_KEYS}",
+            cfg.key_file.display()
+        );
+    }
+    let (secrets, from) = source::load(cfg)
+        .await
+        .context("loading the secrets master key")?;
+    if known.is_some() && secrets.key_id().is_none() {
+        bail!(
+            "no secrets master key is configured, and this database was used with one. {OTHER_KEYS}"
+        );
+    }
+    if let Some(id) = secrets.key_id() {
+        let has = |k: &str| secrets.has_key(k);
+        if !scope::platform(server_keys::agree(pool, server_keys::SECRETS, id, has)).await? {
+            bail!("the secrets master key ({from}) is not the one of this database. {OTHER_KEYS}");
+        }
+    }
+    Ok((secrets, from))
+}
+
+/// The CA of the hosts, which must be the one that they enrolled with.
+pub async fn load_agent_ca(pool: &PgPool, dir: &Path) -> anyhow::Result<AgentCa> {
+    let known = scope::platform(server_keys::recorded(pool, server_keys::AGENT_CA)).await?;
+    if known.is_some() && !AgentCa::exists(dir) {
+        bail!(
+            "the keys of the agent CA in {} are missing, and hosts use them. {OTHER_KEYS}",
+            dir.display()
+        );
+    }
+    let ca = AgentCa::load_or_create(dir).context("loading agent CA")?;
+    let id = ca.identity();
+    if !scope::platform(server_keys::agree(pool, server_keys::AGENT_CA, &id, |_| {
+        false
+    }))
+    .await?
+    {
+        bail!(
+            "the agent CA in {} is not the one of this database. {OTHER_KEYS}",
+            dir.display()
+        );
+    }
+    Ok(ca)
+}
 
 /// Another administrator for a customer that has none who can sign in.
 pub async fn create_admin_of(
@@ -167,6 +228,23 @@ pub async fn rotate_secrets(
             n += 1;
         }
     }
+    server_keys::replace(&mut tx, server_keys::SECRETS, key_id).await?;
     tx.commit().await?;
     Ok(n)
+}
+
+/// The key of this kind was lost: the next start of the API records the one
+/// that it has.
+pub async fn accept_new_key(pool: &PgPool, kind: &str) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let lost = server_keys::forget(&mut tx, kind).await?;
+    invoker_audit::record(
+        &mut *tx,
+        &Actor::system(),
+        &AuditEvent::new("server.key_accepted")
+            .details(serde_json::json!({ "key": kind, "lost": lost })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
