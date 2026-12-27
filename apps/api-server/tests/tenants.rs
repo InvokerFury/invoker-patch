@@ -331,3 +331,17 @@ async fn reports_of_a_host_stay_with_its_customer(pool: PgPool) {
         .await;
     assert_eq!(v["items"][0]["severity"], json!("important"), "{v}");
 }
+
+/// A browser that two people share, of two customers.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_login_ends_the_session_of_another_customer(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let (s, t) = h.admin("POST", "/api/v1/tenants", Some(acme())).await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let body = json!({"username": "acme-admin", "password": FIRST_PW});
+    let auth = Some((h.cookie.as_str(), ""));
+    let (s, v) = json_req(&h.app, "POST", "/api/v1/auth/login", Some(body), auth).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, _) = h.admin("GET", "/api/v1/auth/me", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}

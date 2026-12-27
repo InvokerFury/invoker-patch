@@ -40,7 +40,9 @@ differently on an earlier day.
 | External assessor | A report or test by somebody from outside |
 
 - Add a file (at most 10 MB, 1 GB in total for each customer), a link or a note, the
-  controls it is for, and the last day on which it counts.
+  controls it is for, and the last day on which it counts. Files can be PDF, PNG, JPEG, DOCX, XLSX, PPTX,
+  ODT, ODS, ODP, ZIP or text (TXT, CSV, LOG, JSON, XML, MD, YAML), and the content has to fit the name.
+  Invoker does not scan them for viruses.
 - The content and the last day cannot be changed. *Check that nothing changed* calculates its SHA-256 again.
 - *Restricted* evidence is visible only with `frameworks.write`.
 - A review accepts or rejects it. Rejected evidence does not count. The person who

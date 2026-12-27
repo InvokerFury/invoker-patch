@@ -50,7 +50,7 @@ who need evidence.
 ## Related documents
 
 - Interface rules: [development/ui-redesign.md](development/ui-redesign.md)
-- Threats, controls and known gaps: [security/threat-model.md](security/threat-model.md)
+- Threats, controls and known gaps: [security/threat-model.md](security/threat-model.md); tests against the lists of OWASP: [security/testing.md](security/testing.md)
 - Architecture: [architecture/overview.md](architecture/overview.md) and the
   decisions in [architecture/adr](architecture/adr)
 - AI, its limits and what is sent: [operations/ai.md](operations/ai.md)

@@ -655,7 +655,7 @@ fn EvidenceForm(first: Option<ControlLink>, #[prop(into)] on_saved: Callback<()>
                 <textarea rows="3" maxlength="4000" prop:value=move || note.get() on:input=move |e| note.set(event_target_value(&e))></textarea></label>
             <label>"Link to the original (optional)"<input type="url" maxlength="1000" placeholder="https://" prop:value=move || link.get()
                 on:input=move |e| link.set(event_target_value(&e))/></label>
-            <label>"File (optional, at most 10 MB)"<input type="file" on:change=pick/></label>
+            <label>"File (optional, at most 10 MB): PDF, picture, office document, ZIP or text"<input type="file" accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.pptx,.odt,.ods,.odp,.zip,.txt,.csv,.log,.json,.xml,.md,.yaml,.yml" on:change=pick/></label>
             <label>"Valid until"<input type="date" required prop:value=move || until.get() on:change=move |e| until.set(event_target_value(&e))/></label>
             <FilterCheck label="Only for people who manage frameworks" value=restricted/>
             <ControlPicker chosen=chosen/>

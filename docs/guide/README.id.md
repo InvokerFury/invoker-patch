@@ -554,7 +554,7 @@ Single sign-on dengan OpenID Connect dan kewajiban login dua faktor diatur di se
 
 **My Account** berisi pengaturan Anda sendiri:
 
-- **Password**: minimal 12 karakter. Kalau diganti, sesi Anda yang lain keluar.
+- **Password**: minimal 12 karakter, bukan password yang umum, dan bukan variasi nama produk ini. Kalau diganti, sesi Anda yang lain keluar.
 - **Two-factor login**: klik **Set up**, pindai kodenya dengan aplikasi authenticator, masukkan kode, lalu simpan recovery code di tempat aman, terpisah dari komputer ini.
 - **Active sessions**: tempat Anda sedang login. **End** mengakhiri satu sesi.
 - **API tokens**: untuk script, lihat [API](#20-api).

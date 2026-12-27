@@ -16,7 +16,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-pub use domain::Registries;
+pub use domain::{Registries, end_in_whois};
 
 /// One attempt to reach a website, port or certificate.
 const ATTEMPT: Duration = Duration::from_secs(15);
@@ -87,6 +87,10 @@ fn valid_host(host: &str) -> bool {
     host.starts_with('[')
         || (!host.is_empty()
             && host.len() <= 253
+            // One dot may end a name. Without this, `81..` would become `81`,
+            // another address.
+            && !host.strip_suffix('.').unwrap_or(host).split('.').any(str::is_empty)
+            && host.bytes().any(|b| b.is_ascii_alphanumeric())
             && host
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')))
@@ -435,7 +439,8 @@ mod tests {
             Some("xn--bcher-kva.example")
         );
         for bad in [
-            "", " ", "a b", "a/b", "a?b", "a#b", "u@h", "u:p@h", "h:22", "a\r\nb", "$(id)", "*.x",
+            "", " ", ".", "81..", "a..b", ".a", "-", "a b", "a/b", "a?b", "a#b", "u@h", "u:p@h",
+            "h:22", "a\r\nb", "$(id)", "*.x",
         ] {
             assert_eq!(host(bad), None, "{bad}");
         }
@@ -455,6 +460,7 @@ mod tests {
             json!({"kind": "website", "url": "ftp://x/"}),
             json!({"kind": "website", "url": "file:///etc/passwd"}),
             json!({"kind": "website", "url": "https://u:p@x/"}),
+            json!({"kind": "website", "url": "https://./"}),
             json!({"kind": "website", "url": "https://x/", "status": 99}),
             json!({"kind": "website", "url": "https://x/", "command": "id"}),
             json!({"kind": "port", "host": "x", "port": 0}),

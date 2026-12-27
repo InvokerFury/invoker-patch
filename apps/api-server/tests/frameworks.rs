@@ -241,8 +241,8 @@ async fn a_second_person_agrees_that_a_control_does_not_apply(pool: PgPool) {
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
 async fn evidence_cannot_change_unnoticed(pool: PgPool) {
     let h = Harness::new(&pool).await;
-    let bytes = b"\x00<script>alert(1)</script>\xff".to_vec();
-    let file = json!({"name": "../board minutes.html", "base64": base64::engine::general_purpose::STANDARD.encode(&bytes)});
+    let bytes = b"<script>alert(1)</script>".to_vec();
+    let file = json!({"name": "../board minutes.txt", "base64": base64::engine::general_purpose::STANDARD.encode(&bytes)});
     let (s, e) = h
         .admin(
             "POST",
@@ -253,7 +253,7 @@ async fn evidence_cannot_change_unnoticed(pool: PgPool) {
     assert_eq!(s, StatusCode::CREATED, "{e}");
     assert_eq!(
         (&e["file_name"], &e["file_bytes"]),
-        (&json!(".._board_minutes.html"), &json!(bytes.len()))
+        (&json!(".._board_minutes.txt"), &json!(bytes.len()))
     );
     let one = format!("{EVIDENCE}/{}", e["id"].as_str().expect("id"));
     let (_, v) = h.admin("GET", &format!("{one}/check"), None).await;
@@ -322,8 +322,11 @@ async fn evidence_cannot_change_unnoticed(pool: PgPool) {
         json!({"expires_on": day(-1)}),
         json!({"controls": []}),
         json!({"controls": [{"framework": "pci_dss", "control": "A.8.8"}]}),
-        json!({"file": {"name": "x", "base64": "***"}}),
-        json!({"file": {"name": "x", "base64": ""}}),
+        json!({"file": {"name": "x.txt", "base64": "***"}}),
+        json!({"file": {"name": "x.txt", "base64": ""}}),
+        // A page, although its content is harmless text.
+        json!({"file": {"name": "x.html", "base64": "eA=="}}),
+        json!({"file": {"name": "x.pdf", "base64": "eA=="}}),
         json!({"digest": "x"}),
     ] {
         let (s, v) = h
@@ -338,7 +341,9 @@ async fn evidence_cannot_change_unnoticed(pool: PgPool) {
 async fn a_file_has_its_own_size_limit(pool: PgPool) {
     let h = Harness::new(&pool).await;
     let of = |n: usize| {
-        let base64 = base64::engine::general_purpose::STANDARD.encode(vec![7u8; n]);
+        let mut bytes = b"%PDF-".to_vec();
+        bytes.resize(n, 7);
+        let base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
         with(
             evidence("Scan"),
             json!({"file": {"name": "scan.pdf", "base64": base64}}),

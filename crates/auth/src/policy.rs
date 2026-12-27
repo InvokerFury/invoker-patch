@@ -1,27 +1,52 @@
 //! Password policy following NIST SP 800-63B: length over composition rules,
-//! reject known-common passwords and passwords derived from the username.
+//! reject often used passwords and those made of the username or of words of
+//! this product.
 
-/// Small built-in blocklist of the most common passwords. Deployments can
-/// extend this later with a breached-password corpus.
-const COMMON: &[&str] = &[
-    "password",
-    "password1",
-    "password123",
-    "123456789012",
-    "qwertyuiop",
-    "letmein",
-    "welcome",
+use sha2::{Digest, Sha256};
+
+/// Often used passwords as sorted hash prefixes, see `data/README.md`.
+static COMMON: &[u8] = include_bytes!("../data/common.bin");
+const PREFIX: usize = 5;
+
+/// Words that whoever guesses a password here tries first.
+const CONTEXT: &[&str] = &[
+    "invoker",
+    "unified",
+    "platform",
+    "patch",
     "administrator",
-    "changeme",
-    "iloveyou",
-    "1q2w3e4r5t6y",
+    "admin",
+    "password",
     "passw0rd",
-    "qwerty123456",
-    "admin123",
-    "abc123456789",
-    "000000000000",
-    "111111111111",
+    "p@ssw0rd",
+    "changeme",
+    "welcome",
+    "letmein",
+    "server",
+    "linux",
+    "root",
 ];
+
+/// What has to be left of a password without [`CONTEXT`], in letters.
+const MIN_OWN_LETTERS: usize = 4;
+
+fn is_common(lower: &str) -> bool {
+    let hash = Sha256::digest(lower.as_bytes());
+    let (entries, _) = COMMON.as_chunks::<PREFIX>();
+    entries
+        .binary_search_by(|e| e.as_slice().cmp(&hash[..PREFIX]))
+        .is_ok()
+}
+
+/// Whether a password is one of the words of [`CONTEXT`] with digits, signs
+/// or a few letters around it, such as `InvokerPatch-2026!`.
+fn is_context_word(lower: &str) -> bool {
+    let mut rest = lower.to_owned();
+    for word in CONTEXT {
+        rest = rest.replace(word, " ");
+    }
+    rest.len() < lower.len() && rest.chars().filter(|c| c.is_alphabetic()).count() < MIN_OWN_LETTERS
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PolicyViolation {
@@ -31,6 +56,8 @@ pub enum PolicyViolation {
     TooLong(usize),
     #[error("password is too common")]
     Common,
+    #[error("password is a word that is easy to guess here, with digits or signs added")]
+    Context,
     #[error("password must not contain the username")]
     ContainsUsername,
     #[error("password must contain more than one distinct character class or be longer")]
@@ -69,8 +96,11 @@ impl PasswordPolicy {
             return Err(PolicyViolation::TooLong(self.max_length));
         }
         let lower = password.to_lowercase();
-        if COMMON.iter().any(|c| lower == *c) {
+        if is_common(&lower) {
             return Err(PolicyViolation::Common);
+        }
+        if is_context_word(&lower) {
+            return Err(PolicyViolation::Context);
         }
         let user = username.trim().to_lowercase();
         if user.len() >= 3 && lower.contains(&user) {
@@ -107,10 +137,46 @@ mod tests {
 
     #[test]
     fn rejects_common_case_insensitive() {
-        assert_eq!(
-            PasswordPolicy::default().check("QWERTY123456", "alice"),
-            Err(PolicyViolation::Common)
-        );
+        for p in [
+            "QWERTY123456",
+            "basketball11",
+            "1qaz2wsx3edc",
+            "iloveyou1234",
+        ] {
+            assert_eq!(
+                PasswordPolicy::default().check(p, "alice"),
+                Err(PolicyViolation::Common),
+                "{p}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_list_of_common_passwords_is_complete_and_sorted() {
+        let (entries, rest) = COMMON.as_chunks::<PREFIX>();
+        assert!(rest.is_empty());
+        assert!(entries.len() > 19_000, "{}", entries.len());
+        assert!(entries.is_sorted());
+    }
+
+    #[test]
+    fn rejects_words_of_this_product_with_decoration() {
+        for p in [
+            "InvokerPatch2026",
+            "invoker-platform!1",
+            "P@ssw0rd-2026-12",
+            "Admin.Server.01",
+        ] {
+            assert_eq!(
+                PasswordPolicy::default().check(p, "alice"),
+                Err(PolicyViolation::Context),
+                "{p}"
+            );
+        }
+        // The same words are fine inside something of one's own.
+        for p in ["patch-tangerine-orbit", "93184-20571-66204"] {
+            assert_eq!(PasswordPolicy::default().check(p, "alice"), Ok(()), "{p}");
+        }
     }
 
     #[test]

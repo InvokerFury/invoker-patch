@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
 use crate::principal::Principal;
+use crate::rate_limit::Attempt;
 use crate::routes::auth::confirm_password;
 use crate::state::AppState;
 
@@ -27,13 +28,10 @@ pub fn seal_context(user: Uuid) -> String {
 /// Wrong codes are counted per user over all addresses: whoever tries them
 /// already knows the password. Returns which factor was used.
 pub async fn check_code(state: &AppState, user: Uuid, code: &str) -> ApiResult<&'static str> {
-    let key = format!("2fa:{user}");
-    if let Err(wait) = state.login_limiter.check(&key) {
-        return Err(ApiError::RateLimited(wait.as_secs().max(1)));
-    }
+    let attempt = begin_attempt(state, user)?;
     if let Some(hash) = totp::recovery_hash(code) {
         if two_factor::use_recovery_code(&state.pool, user, &hash).await? {
-            state.login_limiter.reset(&key);
+            attempt.succeed();
             return Ok("recovery_code");
         }
     } else if let Some(sealed) = two_factor::secret(&state.pool, user, true).await? {
@@ -42,12 +40,19 @@ pub async fn check_code(state: &AppState, user: Uuid, code: &str) -> ApiResult<&
         if let Some(step) = totp::verify(&secret, code, now)
             && two_factor::accept_step(&state.pool, user, step).await?
         {
-            state.login_limiter.reset(&key);
+            attempt.succeed();
             return Ok("totp");
         }
     }
-    state.login_limiter.fail(&key);
+    attempt.wrong();
     Err(ApiError::TwoFactorInvalid)
+}
+
+fn begin_attempt(state: &AppState, user: Uuid) -> ApiResult<Attempt<'_>> {
+    state
+        .login_limiter
+        .begin(format!("2fa:{user}"))
+        .map_err(|wait| ApiError::RateLimited(wait.as_secs().max(1)))
 }
 
 fn open(state: &AppState, user: Uuid, sealed: &str) -> ApiResult<String> {
@@ -226,14 +231,11 @@ pub async fn enable(
     let sealed = two_factor::secret(&state.pool, user, false)
         .await?
         .ok_or_else(|| ApiError::Conflict("start the setup first".into()))?;
-    let key = format!("2fa:{user}");
-    if let Err(wait) = state.login_limiter.check(&key) {
-        return Err(ApiError::RateLimited(wait.as_secs().max(1)));
-    }
+    let attempt = begin_attempt(&state, user)?;
     let secret = open(&state, user, &sealed)?;
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let Some(step) = totp::verify(&secret, &req.code, now) else {
-        state.login_limiter.fail(&key);
+        attempt.wrong();
         return Err(ApiError::TwoFactorInvalid);
     };
     let (recovery_codes, hashes) = new_recovery_codes()?;
@@ -252,7 +254,7 @@ pub async fn enable(
     )
     .await?;
     tx.commit().await?;
-    state.login_limiter.reset(&key);
+    attempt.succeed();
     Ok(Json(RecoveryCodes { recovery_codes }))
 }
 

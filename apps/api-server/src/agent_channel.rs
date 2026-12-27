@@ -45,6 +45,7 @@ use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
 use crate::principal::RequestContext;
+use crate::rate_limit::address_key;
 use crate::state::{AgentRuntime, AppState};
 
 fn runtime(state: &AppState) -> ApiResult<&AgentRuntime> {
@@ -84,7 +85,7 @@ pub async fn enroll(
     Json(req): Json<EnrollRequest>,
 ) -> ApiResult<Json<EnrollResponse>> {
     let rt = runtime(&state)?;
-    let ip_key = ctx.client_ip.map(|i| i.to_string()).unwrap_or_default();
+    let ip_key = address_key(ctx.client_ip);
     if let Err(wait) = rt.enroll_limiter.check(&ip_key) {
         return Err(ApiError::RateLimited(wait.as_secs().max(1)));
     }

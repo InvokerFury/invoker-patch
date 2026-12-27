@@ -198,6 +198,7 @@ agent refuses to apply a transaction that differs from the approved plan.
 | `crates/security-events`, `crates/redact` | Security events of other products in one form; removing secrets from text |
 | `crates/external-checks` | Checks of websites, ports, certificates and domains |
 | `crates/snmp` | Reading of network devices over SNMP |
+| `crates/hostile-input`, `fuzz` | Broken input for everything that reads data from outside; tests only |
 | `crates/compliance` | Controls of PCI DSS and ISO 27001 in our own words |
 | `crates/reporting`, `crates/integrations` | CSV and PDF reports; Zabbix and Wazuh clients |
 | `migrations/` | SQL migrations, applied on start |
@@ -215,7 +216,7 @@ agent refuses to apply a transaction that differs from the approved plan.
 | Operate | [Approvals and policies](docs/operations/approvals.md) · [AI](docs/operations/ai.md) · [Customers](docs/operations/tenants.md) · [CIS benchmarks](docs/operations/benchmarks.md) · [Docker](docs/operations/docker.md) · [Branding](docs/operations/branding.md) · [Patching](docs/operations/patching.md) · [Health checks](docs/operations/health-checks.md) · [Service checks](docs/operations/service-checks.md) · [External checks](docs/operations/external-checks.md) · [Network devices](docs/operations/network-devices.md) · [Service restarts](docs/operations/service-restarts.md) · [Compliance](docs/operations/compliance.md) · [PCI DSS and ISO 27001](docs/operations/frameworks.md) · [Risk register](docs/operations/risks.md) · [Notifications](docs/operations/notifications.md) · [Agent updates](docs/operations/agent-updates.md) |
 | Integrate | [Integrations](docs/operations/integrations.md) · [Security events](docs/operations/security-events.md) · [Audit log to a SIEM](docs/operations/audit-forwarding.md) · [Metrics](docs/operations/metrics.md) · API reference at `/api/v1/openapi.json` |
 | Run at scale | [Capacity](docs/operations/capacity.md) · [Disaster recovery](docs/operations/disaster-recovery.md) · [Retention](docs/operations/retention.md) · [Outbound proxy](docs/operations/proxy.md) |
-| Develop | [Product](docs/PRODUCT.md) · [Architecture](docs/architecture/overview.md) · [Development](docs/development/README.md) · [Design system](docs/development/ui-redesign.md) · [Decisions](docs/architecture/adr) · [Host access](docs/security/host-access.md) · [Threat model](docs/security/threat-model.md) |
+| Develop | [Product](docs/PRODUCT.md) · [Architecture](docs/architecture/overview.md) · [Development](docs/development/README.md) · [Design system](docs/development/ui-redesign.md) · [Decisions](docs/architecture/adr) · [Host access](docs/security/host-access.md) · [Threat model](docs/security/threat-model.md) · [Security testing](docs/security/testing.md) |
 
 ## Known limits
 

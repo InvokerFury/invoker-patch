@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["fuzz"]
 members = [
     "apps/api-server",
     "apps/linux-agent",
@@ -16,6 +17,7 @@ members = [
     "crates/database",
     "crates/egress",
     "crates/external-checks",
+    "crates/hostile-input",
     "crates/integrations",
     "crates/observability",
     "crates/package-inventory",
@@ -45,6 +47,7 @@ default-members = [
     "crates/database",
     "crates/egress",
     "crates/external-checks",
+    "crates/hostile-input",
     "crates/integrations",
     "crates/observability",
     "crates/package-inventory",

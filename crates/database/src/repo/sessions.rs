@@ -128,6 +128,17 @@ pub async fn revoke(db: impl PgExecutor<'_>, id: Uuid) -> DbResult<()> {
     Ok(())
 }
 
+/// Revoke the session with this token, if there is one.
+pub async fn revoke_by_token(db: impl PgExecutor<'_>, token_hash: &str) -> DbResult<()> {
+    sqlx::query(
+        "UPDATE sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL",
+    )
+    .bind(token_hash)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Revoke all sessions of a user, optionally keeping one (the caller's own).
 pub async fn revoke_all_for_user(
     db: impl PgExecutor<'_>,

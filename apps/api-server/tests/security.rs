@@ -456,6 +456,219 @@ async fn responses_carry_security_headers(pool: PgPool) {
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
 }
 
+/// Answers that never reach a handler are not a way around the headers.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn refusals_of_the_outer_layers_carry_security_headers(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let big = "a".repeat(h.state.cfg.server.max_body_bytes + 1);
+    let (s, too_large, _) = raw(&h, "POST", "/api/v1/auth/login", None, None, Some(big)).await;
+    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let panicking = axum::Router::new().route(
+        "/panic",
+        axum::routing::get(|| async {
+            if true {
+                panic!("secret detail");
+            }
+        }),
+    );
+    let app = invoker_api::middleware::apply(panicking, &h.state);
+    let req = Request::get("/panic").body(Body::empty()).expect("req");
+    let resp = app.oneshot(req).await.expect("resp");
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let panicked = resp.headers().clone();
+    let body = resp.into_body().collect().await.expect("body").to_bytes();
+    assert!(!String::from_utf8_lossy(&body).contains("secret detail"));
+
+    for headers in [too_large, panicked] {
+        for name in [
+            "x-content-type-options",
+            "x-frame-options",
+            "content-security-policy",
+            "strict-transport-security",
+        ] {
+            assert!(headers.contains_key(name), "missing {name}: {headers:?}");
+        }
+    }
+}
+
+/// Methods that no route has, such as TRACE, are refused without an echo.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn other_methods_are_refused(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    for method in ["TRACE", "CONNECT", "PROPFIND"] {
+        let (s, _, body) = raw(&h, method, "/api/v1/auth/me", Some(&h.cookie), None, None).await;
+        assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED, "{method}");
+        assert!(body.is_empty(), "{method} answered with a body");
+    }
+}
+
+/// The id a caller sends ends up in logs and audit records.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn only_plain_request_ids_are_kept(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let long = "a".repeat(65);
+    for (given, kept) in [
+        ("trace-0001.a_b", true),
+        (long.as_str(), false),
+        ("a b", false),
+        ("x\" outcome=success", false),
+        ("", false),
+    ] {
+        let req = Request::get("/health/live")
+            .header("x-request-id", given)
+            .body(Body::empty())
+            .expect("req");
+        let resp = h.app.clone().oneshot(req).await.expect("resp");
+        let id = resp.headers()["x-request-id"].to_str().expect("id");
+        assert_eq!(id == given, kept, "{given}");
+        assert!((1..=64).contains(&id.len()), "{given}");
+    }
+}
+
+/// Many guesses at the same time do not get more tries than one after the
+/// other.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn parallel_guesses_are_limited(pool: PgPool) {
+    let h = Harness::new_with(&pool, |c| c.auth.login_max_attempts = 3).await;
+    let guess = async |uri: &str, body: serde_json::Value| {
+        let guesses = (0..12).map(|_| {
+            json_req(
+                &h.app,
+                "POST",
+                uri,
+                Some(body.clone()),
+                Some((&h.cookie, &h.csrf)),
+            )
+        });
+        let answers = futures_util::future::join_all(guesses).await;
+        let count = |status| answers.iter().filter(|(s, _)| *s == status).count();
+        (
+            count(StatusCode::UNAUTHORIZED),
+            count(StatusCode::TOO_MANY_REQUESTS),
+        )
+    };
+    let wrong = json!({"username": "admin", "password": "wrong-password-123"});
+    assert_eq!(guess("/api/v1/auth/login", wrong).await, (3, 9));
+    let wrong =
+        json!({"current_password": "wrong-password-123", "new_password": "Second-Passw0rd-456"});
+    assert_eq!(guess("/api/v1/auth/password", wrong).await, (3, 9));
+}
+
+/// Signing in often with the right password is no attack.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn right_passwords_are_not_counted(pool: PgPool) {
+    let h = Harness::new_with(&pool, |c| c.auth.login_max_attempts = 2).await;
+    for _ in 0..12 {
+        login(&h.app, "admin", common::ADMIN_PW).await;
+    }
+}
+
+/// A new login ends the session that the browser had, and only that one.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_new_login_replaces_the_session(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let (other, _) = login(&h.app, "admin", common::ADMIN_PW).await;
+    let body = json!({"username": "admin", "password": common::ADMIN_PW}).to_string();
+    let (s, headers, _) = raw(
+        &h,
+        "POST",
+        "/api/v1/auth/login",
+        Some(&h.cookie),
+        None,
+        Some(body),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let set = headers[header::SET_COOKIE].to_str().expect("cookie");
+    let new = set.split(';').next().expect("pair").to_owned();
+    for (cookie, expected) in [
+        (&h.cookie, StatusCode::UNAUTHORIZED),
+        (&other, StatusCode::OK),
+        (&new, StatusCode::OK),
+    ] {
+        let (s, _, _) = raw(&h, "GET", "/api/v1/auth/me", Some(cookie), None, None).await;
+        assert_eq!(s, expected);
+    }
+}
+
+/// Over HTTPS the names of the cookies keep other hosts of the domain from
+/// planting them, and signing out still removes the session cookie.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn secure_cookies_belong_to_this_host(pool: PgPool) {
+    let h = Harness::new_with(&pool, |c| c.auth.cookie_secure = true).await;
+    let value = h
+        .cookie
+        .strip_prefix("__Host-invoker_session=")
+        .expect("prefix");
+    let (s, me) = json_req(
+        &h.app,
+        "GET",
+        "/api/v1/auth/me",
+        None,
+        Some((&h.cookie, "")),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{me}");
+    // The name that another host could set is not read.
+    let planted = format!("invoker_session={value}");
+    let (s, _, _) = raw(&h, "GET", "/api/v1/auth/me", Some(&planted), None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    let (s, headers, _) = raw(
+        &h,
+        "POST",
+        "/api/v1/auth/logout",
+        Some(&h.cookie),
+        Some(&h.csrf),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let removal = headers[header::SET_COOKIE].to_str().expect("cookie");
+    assert!(removal.starts_with("__Host-invoker_session=;"), "{removal}");
+    for part in ["Secure", "Path=/", "Max-Age=0"] {
+        assert!(removal.contains(part), "{removal}");
+    }
+}
+
+/// Refused changes are in the audit log of the customer, with a limit so that
+/// they cannot fill it; refused reads are not.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn refused_changes_are_audited(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let (cookie, csrf) = roleless_user(&h).await;
+    let (s, _, _) = raw(&h, "GET", "/api/v1/users", Some(&cookie), None, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    for _ in 0..30 {
+        let uri = format!("/api/v1/users/{NIL}");
+        let body = Some(json!({"is_active": false}).to_string());
+        let (s, _, _) = raw(&h, "PATCH", &uri, Some(&cookie), Some(&csrf), body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let body = Some(json!({"username": "x"}).to_string());
+        let (s, _, _) = raw(&h, "POST", "/api/v1/users", Some(&cookie), None, body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+    }
+    let (s, log) = h
+        .admin(
+            "GET",
+            "/api/v1/audit-logs?action=access.refused&limit=100",
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let rows = log["items"].as_array().expect("items");
+    assert_eq!(rows.len(), 20, "limited");
+    let csrf_failure = rows
+        .iter()
+        .find(|r| r["details"]["code"] == "csrf_failed")
+        .expect("a request without the CSRF token");
+    assert_eq!(csrf_failure["outcome"], "denied");
+    assert_eq!(csrf_failure["actor_name"], "nobody");
+    assert_eq!(csrf_failure["details"]["method"], "POST");
+    assert_eq!(csrf_failure["details"]["path"], "/api/v1/users");
+}
+
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
 async fn session_cookie_is_locked_down(pool: PgPool) {
     let h = Harness::new(&pool).await;
@@ -473,10 +686,7 @@ async fn session_cookie_is_locked_down(pool: PgPool) {
         .expect("cookie")
         .to_ascii_lowercase();
     assert!(cookie.contains("httponly"), "{cookie}");
-    assert!(
-        cookie.contains("samesite=strict") || cookie.contains("samesite=lax"),
-        "{cookie}"
-    );
+    assert!(cookie.contains("samesite=strict"), "{cookie}");
     assert!(cookie.contains("path=/"), "{cookie}");
 }
 

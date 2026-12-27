@@ -14,9 +14,11 @@ use serde::{Deserialize, Serialize};
 use time::Duration;
 
 use crate::error::{ApiError, ApiResult};
+use crate::hashing;
 use crate::principal::{
-    AuthMethod, Principal, RequestContext, SESSION_COOKIE, needs_two_factor_setup,
+    AuthMethod, Principal, RequestContext, needs_two_factor_setup, session_cookie,
 };
+use crate::rate_limit::address_key;
 use crate::routes::two_factor;
 use crate::state::AppState;
 
@@ -84,44 +86,34 @@ pub async fn login(
     if username.is_empty() || username.len() > 64 || req.password.is_empty() {
         return Err(ApiError::InvalidCredentials);
     }
-    let ip = ctx.client_ip.map(|i| i.to_string()).unwrap_or_default();
-    let user_key = format!("u:{username}|{ip}");
-    let ip_key = format!("ip:{ip}");
-    for (limiter, key) in [
-        (&state.login_limiter, &user_key),
-        (&state.ip_limiter, &ip_key),
-    ] {
-        if let Err(wait) = limiter.check(key) {
-            metrics::counter!(names::LOGIN_ATTEMPTS_TOTAL, "outcome" => "rate_limited")
-                .increment(1);
-            return Err(ApiError::RateLimited(wait.as_secs().max(1)));
-        }
-    }
+    let limited = |wait: std::time::Duration| {
+        metrics::counter!(names::LOGIN_ATTEMPTS_TOTAL, "outcome" => "rate_limited").increment(1);
+        ApiError::RateLimited(wait.as_secs().max(1))
+    };
+    let address = address_key(ctx.client_ip);
+    let ip_try = state
+        .ip_limiter
+        .begin(format!("ip:{address}"))
+        .map_err(limited)?;
+    let user_try = state
+        .login_limiter
+        .begin(format!("u:{username}|{address}"))
+        .map_err(limited)?;
 
     let found = users::find_for_login(&state.pool, &username).await?;
     if let Some((user, _)) = &found {
         // Everything else, the audit record included, is about this customer.
         scope::enter(user.tenant_id);
     }
-    let pw = req.password.clone();
-    let verified = match &found {
-        Some((user, hash)) if user.may_sign_in() => {
-            let hash = hash.clone();
-            tokio::task::spawn_blocking(move || password::verify(&pw, &hash))
-                .await
-                .map_err(|e| ApiError::Internal(e.into()))?
-        }
-        _ => {
-            tokio::task::spawn_blocking(move || password::verify_dummy(&pw))
-                .await
-                .map_err(|e| ApiError::Internal(e.into()))?;
-            false
-        }
-    };
+    let stored = found
+        .as_ref()
+        .filter(|(user, _)| user.may_sign_in())
+        .map(|(_, hash)| hash.clone());
+    let verified = hashing::verify(&state, req.password.clone(), stored).await?;
 
     let Some((user, stored_hash)) = found.filter(|_| verified) else {
-        state.login_limiter.fail(&user_key);
-        state.ip_limiter.fail(&ip_key);
+        user_try.wrong();
+        ip_try.wrong();
         metrics::counter!(names::LOGIN_ATTEMPTS_TOTAL, "outcome" => "failure").increment(1);
         invoker_audit::record_detached(
             &state.pool,
@@ -141,7 +133,10 @@ pub async fn login(
         match two_factor::check_code(&state, user.id, code).await {
             Ok(used) => Some(used),
             Err(e) => {
-                state.ip_limiter.fail(&ip_key);
+                // The password was right; wrong codes have their own limit.
+                if matches!(e, ApiError::TwoFactorInvalid) {
+                    ip_try.wrong();
+                }
                 metrics::counter!(names::LOGIN_ATTEMPTS_TOTAL, "outcome" => "failure").increment(1);
                 invoker_audit::record_detached(
                     &state.pool,
@@ -157,34 +152,48 @@ pub async fn login(
     } else {
         None
     };
-    state.login_limiter.reset(&user_key);
+    user_try.succeed();
+    drop(ip_try);
 
-    if password::needs_rehash(&stored_hash) {
-        let pw = req.password.clone();
-        if let Ok(Ok(h)) = tokio::task::spawn_blocking(move || password::hash(&pw)).await {
-            users::set_password(&state.pool, user.id, &h, user.must_change_password).await?;
-        }
+    if password::needs_rehash(&stored_hash)
+        && let Ok(h) = hashing::hash(&state, req.password.clone()).await
+    {
+        users::set_password(&state.pool, user.id, &h, user.must_change_password).await?;
     }
 
+    let previous = previous_session(&state, &jar);
     let (jar, body) = start_session(
         &state,
         &ctx,
         jar,
         user,
         LoginMethod::Password { second_factor },
+        previous,
     )
     .await?;
     Ok((jar, Json(body)))
 }
 
-/// Create the session of a user whose identity has been proven.
+/// Hash of the session that this browser has now, if any.
+pub fn previous_session(state: &AppState, jar: &CookieJar) -> Option<String> {
+    jar.get(session_cookie(state))
+        .map(|c| token::hash_token(c.value()))
+}
+
+/// Create the session of a user whose identity has been proven. It replaces
+/// the `previous` one of the browser.
 pub async fn start_session(
     state: &AppState,
     ctx: &RequestContext,
     jar: CookieJar,
     user: users::User,
     method: LoginMethod,
+    previous: Option<String>,
 ) -> ApiResult<(CookieJar, MeResponse)> {
+    if let Some(hash) = &previous {
+        // It may belong to a user of another customer.
+        scope::platform(sessions::revoke_by_token(&state.pool, hash)).await?;
+    }
     scope::enter(user.tenant_id);
     let sso = method == LoginMethod::Sso;
     let details = match method {
@@ -226,7 +235,7 @@ pub async fn start_session(
     tx.commit().await?;
     metrics::counter!(names::LOGIN_ATTEMPTS_TOTAL, "outcome" => "success").increment(1);
 
-    let cookie = Cookie::build((SESSION_COOKIE, session_tok.plaintext))
+    let cookie = Cookie::build((session_cookie(state), session_tok.plaintext))
         .http_only(true)
         .secure(state.cfg.auth.cookie_secure)
         .same_site(SameSite::Strict)
@@ -259,7 +268,11 @@ pub async fn logout(
         .await?;
         tx.commit().await?;
     }
-    let removal = Cookie::build((SESSION_COOKIE, "")).path("/").build();
+    // A browser ignores a `__Host-` cookie without `Secure`, also its removal.
+    let removal = Cookie::build((session_cookie(&state), ""))
+        .path("/")
+        .secure(state.cfg.auth.cookie_secure)
+        .build();
     Ok((jar.remove(removal), StatusCode::NO_CONTENT))
 }
 
@@ -291,17 +304,13 @@ pub async fn confirm_password(
     given: &str,
     action: &'static str,
 ) -> ApiResult<()> {
-    let key = format!("pw:{}", principal.user.id);
-    if let Err(wait) = state.login_limiter.check(&key) {
-        return Err(ApiError::RateLimited(wait.as_secs().max(1)));
-    }
+    let attempt = state
+        .login_limiter
+        .begin(format!("pw:{}", principal.user.id))
+        .map_err(|wait| ApiError::RateLimited(wait.as_secs().max(1)))?;
     let current_hash = users::password_hash(&state.pool, principal.user.id).await?;
-    let given = given.to_owned();
-    let ok = tokio::task::spawn_blocking(move || password::verify(&given, &current_hash))
-        .await
-        .map_err(|e| ApiError::Internal(e.into()))?;
-    if !ok {
-        state.login_limiter.fail(&key);
+    if !hashing::verify(state, given.to_owned(), Some(current_hash)).await? {
+        attempt.wrong();
         invoker_audit::record_detached(
             &state.pool,
             &principal.actor(),
@@ -310,7 +319,7 @@ pub async fn confirm_password(
         .await;
         return Err(ApiError::InvalidCredentials);
     }
-    state.login_limiter.reset(&key);
+    attempt.succeed();
     Ok(())
 }
 
@@ -346,11 +355,7 @@ pub async fn change_password(
     PasswordPolicy::new(state.cfg.auth.password_min_length)
         .check(&req.new_password, &principal.user.username)
         .map_err(|v| ApiError::validation(v.to_string()))?;
-    let new = req.new_password;
-    let hash = tokio::task::spawn_blocking(move || password::hash(&new))
-        .await
-        .map_err(|e| ApiError::Internal(e.into()))?
-        .map_err(|e| ApiError::Internal(e.into()))?;
+    let hash = hashing::hash(&state, req.new_password).await?;
     let mut tx = state.pool.begin().await?;
     users::set_password(&mut *tx, principal.user.id, &hash, false).await?;
     let revoked =

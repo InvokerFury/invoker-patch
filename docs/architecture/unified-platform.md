@@ -146,8 +146,8 @@ comes first, and of the SOC only the core with Wazuh. Slices 10a and 10b were ad
 | 12 | 3 | Response: Cloudflare, FortiGate, host; allow-list, expiry, rollback | Tested against a controlled account or device; Cloudflare's own addresses are refused | on hold |
 | 13 | 4 | Control catalogues for PCI DSS 4.0.1 and ISO 27001:2022, evidence with hashes, judgements, findings, reports | Both catalogues can be assessed; expired evidence is flagged ([ADR-0019](adr/0019-frameworks.md), [frameworks](../operations/frameworks.md)) | done |
 | 13b | 4 | Risk register: rating, treatment, acceptance by a second person, evidence for both frameworks | An accepted risk has a reason, a second person and an end date ([ADR-0020](adr/0020-risk-register.md), [risks](../operations/risks.md)) | done |
-| 14 | 5 | Common navigation, global overview, assistant panel, product name | Every page is reachable by permission; phone and desktop ([ADR-0021](adr/0021-one-platform.md)) | in review |
-| 15 | 6 | Requirement matrices for OWASP Top 10:2025, ASVS 5.0 and API Security; AI and tenant tests; fuzzing | Each line names its test or says what is open | planned |
+| 14 | 5 | Common navigation, global overview, assistant panel, product name | Every page is reachable by permission; phone and desktop ([ADR-0021](adr/0021-one-platform.md)) | done |
+| 15 | 6 | Requirement matrices for OWASP Top 10:2025, ASVS 5.0 and API Security; AI and tenant tests; fuzzing | Each line names its test or says what is open ([Security testing](../security/testing.md)) | in review |
 | 16 | 7 | Several API replicas, load, failure and restore tests, guides | Measured and written down | planned |
 
 The dashboard part of phase 5 is not left to the end: each slice brings its own

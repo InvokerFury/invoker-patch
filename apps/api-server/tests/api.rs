@@ -515,8 +515,10 @@ async fn two_factor_login(pool: PgPool) {
         .expect("row");
     assert!(!stored.contains(&secret));
 
+    // Not from the browser of `admin`, whose session a new login would end.
+    let browser = admin.anon();
     let login = async |code: Option<&str>| {
-        let (s, v, cookie) = admin
+        let (s, v, cookie) = browser
             .send(
                 "POST",
                 "/api/v1/auth/login",
