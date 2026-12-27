@@ -105,12 +105,246 @@ Bottlenecks found and fixed in this run:
    table for every host (470 ms per host at 200 hosts, growing with the fleet).
    It now goes through the primary key (30 ms).
 
+## Host metrics (measured 2026-12-26)
+
+4 vCPU, 15 GiB RAM, PostgreSQL 16, release builds, everything on one machine.
+1,000 simulated agents sent a heartbeat every 15 s for 90 s, first without and
+then with one metric sample after each. That is 66 samples per second, what
+4,000 hosts send at the default of one a minute.
+
+| | Without metrics | With metrics |
+|---|---|---|
+| Heartbeat p50 / p99 | 2.5 / 5.4 ms | 2.4 / 5.6 ms |
+| Metric report p50 / p99 | | 2.3 / 5.0 ms, 0 errors in 5,994 |
+| First inventory p50 / p99 (all 1,000 in the same run) | 50 / 65 ms | 51 / 205 ms |
+| CPU time of the API | 11.9 s | 15.7 s |
+
+Storage, with indexes: 218 bytes for each sample and 247 bytes for each hour of a
+host. With the default retention that is about 4.4 MB of samples and 1.1 MB of
+hourly figures for each host, so 5.5 GB for 1,000 hosts.
+
+Dashboard queries with 1,000 hosts, 1.4 million samples (one day) and 2.2 million
+hourly rows (90 days), over HTTP, typical of five calls:
+
+| Query | Time |
+|---|---|
+| Overview, host list | 5 ms, 8 ms |
+| One host, 24 hours or 90 days | 6 ms |
+| Whole fleet, 24 hours / 7 days | 17 ms / 0.13 s |
+| Whole fleet, 30 days / 90 days | 1.1 s / 6.3 s, after the fix below 0.5 s / 1.0 s |
+
+Bottleneck found and fixed: the fleet chart joined the hours to the hosts and
+counted distinct hosts, which sorted every row. It now reads the hosts first and
+groups by host. The dashboard also reloads only the 24-hour chart by itself.
+
+The simulated agents reused their connections. Not measured: metrics of more than
+1,000 hosts at once, and PostgreSQL on its own machine.
+
+### Alerts and forecast
+
+Same machine, release build, 5,000 hosts with 5 filesystems each, 30 days of
+history (750,000 rows, 104 MB) and samples of 4 hours, all in one pass:
+
+| Work of the worker | How often | Time |
+|---|---|---|
+| Resource alerts | every minute | 0.10 to 0.13 s |
+| Forecast of 25,000 filesystems | every hour | 1.6 to 1.8 s |
+
+## Customers
+
+Keeping customers apart in the database (ADR-0010) costs a statement each time a
+connection is taken, and a check for each row that is read or written. Measured
+before and after on the same machine (4 vCPU, everything on it), release build.
+
+1,000 agents that enroll at once, then heartbeat and metrics every 15 seconds,
+for 60 seconds; two runs each, no errors:
+
+| | Before | After |
+|---|---|---|
+| Heartbeat, typical / 99th percentile | 2.4 / 6 to 11 ms | 3.9 / 34 to 38 ms |
+| Metrics, typical / 99th percentile | 2.2 / 6 to 7 ms | 5.7 / 34 to 37 ms |
+| Inventory, typical / 99th percentile | 50 / 60 to 187 ms | 51 / 448 to 575 ms |
+| CPU of the API | 12.6 s | 14.0 s |
+
+The slowest inventories fall into the first seconds, when all hosts report for
+the first time. They no longer wait for each other there, so more of them compete
+for the four cores. That this also explains the slower heartbeats is likely, not proven.
+
+Dashboard with 1,000 hosts, 300,000 findings and 1.6 million packages, typical
+of several calls:
+
+| Query | Before | After |
+|---|---|---|
+| Overview | 35 ms | 45 ms |
+| Packages | 0.74 s | 1.13 s |
+| Vulnerabilities, summary | 0.19 s, 0.77 s | 0.22 s, 0.79 s |
+| Compliance summary, hosts | 1.1 s, 0.12 s | 0.96 s, 0.14 s |
+| Metrics of the fleet, 30 days | 0.23 s | 0.23 s |
+| Vulnerability report | 0.90 s | 0.87 s |
+
+Two bottlenecks were found and fixed on the way. Every inventory updated the row
+of its operating system, so all hosts with the same system waited for each other
+(3 seconds with the first version of this change). And PostgreSQL overrated the
+cost of the checks and compiled each query first (JIT), which took up to 20 times
+as long as the query; JIT is off for these connections.
+
+All hosts belonged to one customer. Not measured: hundreds of customers.
+
+## Security events
+
+Measured on 2026-12-26 with a release build: API, PostgreSQL 16 and the sender on one
+machine with 4 cores. Four senders posted batches of 500 events of about 0.6 KB for 25
+seconds. Then the table was filled to 3.6 million events in seven days, about 1.1 million
+of them in the last 24 hours, and each search was run three times (median).
+
+| Action | Result |
+|---|---|
+| Receive and store (webhook) | 22,700 events a second; 81 ms for a batch of 500, at most 275 ms |
+| Space with indexes | 1.1 KB for each event: about 1.1 GB a day for a million events |
+| Newest events, 24 hours and 7 days | 8 ms, 10 ms |
+| Figures and chart, 24 hours and 7 days | 1.9 s, 5.7 s |
+| One address, 7 days | 0.43 s |
+| Figures of one user, 7 days | 25 ms |
+| Text that does not occur, 24 hours and 7 days | 4.2 s, 14 s |
+
+The way repeats without a usable time are found was changed after this. Receiving was then
+measured again, old and new in turn on the same machine: 29,200 events a second before
+and 29,500 to 30,500 after, so it costs nothing that can be measured.
+
+Receiving is not the limit, reading is. Searches end after 15 seconds, which text over
+the whole week nearly reached here. Up to about a million events a day this works well
+for a day and with a filter for longer. Beyond several million a day, raise the
+severity from which sources send, or change the store
+([ADR-0014](../architecture/adr/0014-security-event-store.md)).
+
+Not measured: syslog at this rate, many customers, and searches while events arrive.
+
+## External checks
+
+Action: 2,000 checks that are due at the same moment (1,000 ports, 1,000 websites
+over plain HTTP), all answered at once by the same machine. Limit: every check is made
+within its shortest interval, 60 seconds. Measured on 2026-12-26 with one worker
+(debug build, 4 CPUs, PostgreSQL on the same machine):
+
+| | |
+|---|---|
+| All 2,000 checks made and stored | in about 3 seconds |
+| CPU time of the worker | 8 seconds |
+| Memory of the worker | 42 MB before, 46 MB after |
+
+Slow targets decide in practice. A worker makes 32 checks at the same time and waits
+up to 15 seconds for each, so by calculation about 128 targets a minute that do not
+answer at all fill one worker. Checks are then made late, not lost; more workers
+share them. Certificates and domains over real networks were not measured.
+
+## Network devices
+
+Action: 99 devices with 24 ports each, read every minute over SNMP version 3 with SHA-256
+and AES-128. Limit: every device is read once in its interval. 100 devices are the most one
+customer can have. Measured on 2026-12-27 over one minute, with one worker (debug build,
+4 CPUs, PostgreSQL and one stand-in switch for all devices on the same machine):
+
+| | |
+|---|---|
+| Devices read in the last interval | 99 of 99 |
+| CPU time of the worker | 8.4 seconds a minute |
+| Memory of the worker | 52 MB |
+| Stored traffic | about 220 bytes for each port and step |
+
+By calculation, a port that is always up needs about 1.4 MB with the default retention
+(2,016 steps of 10 minutes and 4,320 hours). A worker reads 16 devices at the same time and
+gives up a silent one after 9 seconds, or 27 when its name has three addresses, so about
+100 silent devices a minute fill one worker. Real switches, which answer more slowly, were
+not measured.
+
+## Incidents
+
+Action: putting events that open [incidents](incidents.md) into them. Limit: as fast as one
+source may send, 6,000 events a minute. Measured on 2026-12-26 with 20,000 events of severity
+*high*, sent within 5 seconds (debug build, one worker, 4 CPUs, PostgreSQL on the same machine):
+
+| Events | Placed |
+|---|---|
+| Spread over 1,000 hosts, one incident for each | in 41 s, about 480 a second |
+| All about one host | in 40 s, about 500 a second |
+
+That is about 29,000 events a minute. Receiving was not slowed down by it: events wait in a
+queue. Only one worker places events, so more workers do not help; send less severe events
+to search only.
+
+## Two API servers
+
+Action: 1,000 hosts that enroll at once and then send heartbeat and metrics every 5 seconds, for 40 seconds, while one
+dashboard asks for the overview five times a second. All through nginx, on one machine with 4 cores that also runs PostgreSQL,
+two workers and the simulated hosts. Limit: no errors. Measured on 2026-12-27, release build, two runs each in turn:
+
+| | One server | Two servers |
+|---|---|---|
+| Heartbeat, typical / 99th percentile | 4.4 to 5.1 / 188 to 193 ms | 5.9 to 6.2 / 1,193 to 1,198 ms |
+| Metrics, typical / 99th percentile | 5.2 to 6.2 / 484 to 713 ms | 7.0 to 7.1 / 1,123 to 1,227 ms |
+| First inventory, typical | 3.7 to 4.0 s | 3.1 to 3.9 s |
+| Overview, typical / 99th percentile | 46 / 528 to 586 ms | 57 / 665 to 883 ms |
+| CPU of the API | 17.6 to 17.9 s | 8.9 to 9.6 s each |
+
+On one machine a second server makes nothing faster: the four cores are the limit, and two servers let twice as many
+inventories in at once. The work is split evenly. A second server is for a failure or for a second machine, not for speed on the
+same one. Repeat it with `tests/failure/run.py --servers 1 --agents 1000 --seconds 40`.
+
+## Every page and query
+
+Action: every read of the dashboard API with its filters, 191 requests, and the queries of the worker.
+Limit: a page of the dashboard within half a second, reports and searches through millions of rows
+within two. Measured on 2026-12-28 on one machine with 4 cores and PostgreSQL 16, each request five
+times (typical value), as an administrator. The database had 1,000 hosts and about 20 million
+rows: 300,000 open and 300,000 resolved findings, 800,000 packages, 1.5 million audit entries,
+200,000 alerts, 400,000 deliveries, 2 million security events and 90 days of metrics.
+
+| Request | Before | After |
+|---|---|---|
+| Findings of one host | 1.6 s | 0.03 s |
+| Findings of one host as CSV | 8.3 s | 0.05 s |
+| Compliance summary | 2.0 s, at times 17.7 s | 0.59 s |
+| Compliance report | 2.4 s | 0.94 s |
+| Vulnerabilities, summary | 1.0 s | 0.44 s |
+| Vulnerabilities, list with a filter | 0.93 to 1.1 s | 0.36 to 0.47 s |
+| Vulnerabilities, list without a filter | 0.33 s | 0.47 s |
+| Packages | 1.5 s | 0.50 s |
+| Overview | 1.0 s | 0.52 s |
+| Audit log | 0.56 s | 0.29 s |
+| Notification deliveries, channels | 0.40 s, 0.23 s | 0.17 s, 0.08 s |
+| Metrics of the fleet, 90 days | 1.4 s | 0.77 s |
+| Figures of security events, 24 hours and 6 days | 0.63 s, 3.9 s | 0.37 s, 1.5 s |
+
+What was slow, and what changed:
+
+1. **PostgreSQL switched to a general plan after the fifth call of a query.** Such a plan does not know
+   the customer or the filter, and read whole tables. Requests of people and the worker now plan each query for its values. Reports of hosts keep
+   the general plan: with 1,000 hosts that enroll at once, planning each time made a first inventory take 0.8 s instead of 0.06 s.
+2. **The check of the customer read the parent table first** for findings' evidence, transactions of patch jobs and
+   incidents. It now looks up only the rows that are asked for.
+3. Missing indexes: the newest entries of the audit log, alerts and deliveries, dead deliveries of a channel, and jobs
+   that a host has not answered. The worker read all jobs ever made every few seconds for the last one.
+4. Four summaries read the same rows several times and now do so once.
+
+The answers before and after were compared and are the same. Still over the limit: the compliance summary (0.59 s), the
+overview (0.52 s), and a word that is rare in 2 million events (1.3 s). A CSV export of 100,000 rows takes about 3 s.
+All hosts belonged to one customer.
+
+The agent channel is as fast as before: 1,000 hosts that enroll at once and send heartbeat and metrics every 15 seconds,
+two runs each in turn, no errors:
+
+| | Before | After |
+|---|---|---|
+| Heartbeat, typical / 99th percentile | 6.1 to 6.7 / 63 to 77 ms | 7.4 to 7.5 / 35 to 75 ms |
+| First inventory, typical / 99th percentile | 58 to 77 / 765 to 1,106 ms | 61 to 66 / 111 to 896 ms |
+| CPU of the API | 14.7 to 15.8 s | 14.8 to 15.5 s |
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).
-- API and PostgreSQL on separate machines, and more than one API replica.
+- API servers and PostgreSQL on separate machines, which several API servers are for.
 - Patch rollout of many hosts at once.
-- Dashboard queries while the fleet is under load.
+- Dashboard pages other than the overview while the fleet is under load.
 
 ## Running the test
 

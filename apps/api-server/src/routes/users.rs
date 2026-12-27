@@ -2,7 +2,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use invoker_audit::AuditEvent;
-use invoker_auth::{PasswordPolicy, password};
+use invoker_auth::PasswordPolicy;
 use invoker_database::repo::{roles, sessions, users};
 use invoker_database::{Page, PageRequest};
 use invoker_rbac::{Permission, PermissionSet};
@@ -11,6 +11,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
+use crate::hashing;
 use crate::principal::Principal;
 use crate::state::AppState;
 
@@ -88,7 +89,7 @@ pub struct CreateUserRequest {
     pub role_ids: Vec<Uuid>,
 }
 
-fn validate_email(email: Option<&str>) -> ApiResult<()> {
+pub(super) fn validate_email(email: Option<&str>) -> ApiResult<()> {
     if let Some(e) = email {
         let ok = e.len() <= 254
             && e.split_once('@')
@@ -156,10 +157,7 @@ pub async fn create(
     ensure_can_grant(&state, &principal, &req.role_ids).await?;
 
     let pw = req.password.clone();
-    let hash = tokio::task::spawn_blocking(move || password::hash(&pw))
-        .await
-        .map_err(|e| ApiError::Internal(e.into()))?
-        .map_err(|e| ApiError::Internal(e.into()))?;
+    let hash = hashing::hash(&state, pw).await?;
     let mut tx = state.pool.begin().await?;
     let user = users::create(
         &mut tx,
@@ -399,10 +397,7 @@ pub async fn reset_password(
         .check(&req.new_password, &target.username)
         .map_err(|v| ApiError::validation(v.to_string()))?;
     let pw = req.new_password;
-    let hash = tokio::task::spawn_blocking(move || password::hash(&pw))
-        .await
-        .map_err(|e| ApiError::Internal(e.into()))?
-        .map_err(|e| ApiError::Internal(e.into()))?;
+    let hash = hashing::hash(&state, pw).await?;
     let mut tx = state.pool.begin().await?;
     users::set_password(&mut *tx, id, &hash, true).await?;
     sessions::revoke_all_for_user(&mut *tx, id, None).await?;

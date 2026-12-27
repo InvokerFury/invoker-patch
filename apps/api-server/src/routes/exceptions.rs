@@ -245,11 +245,11 @@ async fn change(
     let own = e.requested_by == Some(me.id);
     let name = match (action, e.status.as_str()) {
         (Action::Approve | Action::Reject, "requested") => {
-            if own && !state.cfg.patching.allow_self_approval {
-                return Err(ApiError::Denied(
-                    "a second person must decide: you asked for this exception".into(),
-                ));
-            }
+            principal.require_second_person(
+                &state,
+                e.requested_by,
+                "a second person must decide: you asked for this exception",
+            )?;
             if matches!(action, Action::Approve) {
                 if e.expires_at <= time::OffsetDateTime::now_utc() {
                     return Err(ApiError::Conflict("the exception has already ended".into()));

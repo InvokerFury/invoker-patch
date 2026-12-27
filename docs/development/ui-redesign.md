@@ -25,7 +25,7 @@ figures for metrics.
 
 | File | Contents |
 |---|---|
-| `shell.rs` | Sidebar, top bar, breadcrumbs, global search, notification and user menus |
+| `shell.rs` | Sidebar (one group for each module, only pages that exist), top bar with the assistant, breadcrumbs, global search, notification and user menus |
 | `ui.rs` | `PageHeader`, `StatCard`, badges, `DataTable`, `SortTh`, `Pager`, `SearchInput`, `FilterDropdown`, `FilterCheck`, `DateRangePicker`, `Segmented`, `TabNavigation`, empty, loading and error states |
 | `overlay.rs` | `ConfirmDialog`, `DetailPanel` (side drawer), `Menu`, toasts |
 | `charts.rs` | `Donut`, `HBars`, `LineChart` (tooltip and table view) |
@@ -36,9 +36,10 @@ figures for metrics.
 | Group | Routes |
 |---|---|
 | Overview | `/` |
+| AIOps | `/aiops` (Infrastructure) |
 | Assets | `/hosts`, `/hosts/{id}?tab=`, `/host-groups`, `/containers`, `/repositories`, `/packages` |
 | Security | `/vulnerabilities`, `/exceptions`, `/intel`, `/cves/{id}` |
-| Operations | `/patching`, `/patching/{id}`, `/patch-schedules`, `/service-restarts`, `/maintenance-windows`, `/compliance`, `/benchmarks`, `/reports` |
+| Operations | `/patching`, `/patching/{id}`, `/patch-schedules`, `/service-restarts`, `/maintenance-windows`, `/compliance`, `/frameworks`, `/frameworks/{framework}`, `/frameworks/{framework}/{control}`, `/evidence`, `/findings`, `/risks`, `/risks/{id}`, `/benchmarks`, `/reports` |
 | System | `/notifications` (alerts, channels, rules, deliveries), `/enroll`, `/agent-updates`, `/integrations`, `/users`, `/roles`, `/audit`, `/account`, `/settings` |
 
 ## Breakpoints

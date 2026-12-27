@@ -62,9 +62,9 @@ pub struct Report {
 }
 
 /// Quote a CSV cell and neutralise spreadsheet formulas (`=`, `+`, `-`,
-/// `@`, tab, carriage return at the start are prefixed with `'`).
+/// `@`, tab, line end at the start are prefixed with `'`).
 pub fn csv_cell(raw: &str) -> String {
-    let guarded = if raw.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+    let guarded = if raw.starts_with(['=', '+', '-', '@', '\t', '\r', '\n']) {
         format!("'{raw}")
     } else {
         raw.to_owned()
@@ -119,6 +119,7 @@ mod tests {
         assert_eq!(csv_cell("=HYPERLINK(1)"), "'=HYPERLINK(1)");
         assert_eq!(csv_cell("-1+2"), "'-1+2");
         assert_eq!(csv_cell("@x,y"), "\"'@x,y\"");
+        assert_eq!(csv_cell("\n=1+2"), "\"'\n=1+2\"");
         assert_eq!(csv_cell("line\nbreak"), "\"line\nbreak\"");
     }
 

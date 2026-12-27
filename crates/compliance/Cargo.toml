@@ -1,0 +1,15 @@
+[package]
+name = "invoker-compliance"
+description = "Catalogues of security frameworks, and which data of the platform is evidence for them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+utoipa.workspace = true
+
+[lints]
+workspace = true

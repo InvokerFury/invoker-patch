@@ -1,52 +1,76 @@
 use axum::Router;
-use axum::routing::{get, post, put};
+use axum::routing::{get, patch, post, put};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::state::AppState;
 
 pub mod agent_releases;
+pub mod ai;
+pub mod aiops;
 pub mod alerts;
 pub mod audit;
 pub mod audit_forwarding;
 pub mod auth;
 pub mod benchmarks;
 pub mod branding;
+pub mod checks;
 pub mod compliance;
 pub mod events;
 pub mod exceptions;
+pub mod external_checks;
 pub mod fleet;
+pub mod frameworks;
 pub mod groups;
 pub mod health;
 pub mod hosts;
+pub mod incidents;
 pub mod integrations;
 pub mod intel;
+pub mod network_devices;
 pub mod notifications;
 pub mod oidc;
+pub mod overview;
 pub mod patch_schedules;
 pub mod patches;
+pub mod policies;
 pub mod proxy;
 pub mod report_schedules;
 pub mod reports;
 pub mod restarts;
+pub mod risks;
 pub mod roles;
+pub mod runbooks;
 pub mod sessions;
+pub mod soc;
+pub mod tenants;
 pub mod tokens;
 pub mod two_factor;
 pub mod users;
 pub mod vulns;
 
+/// Marks a route that works without a signed-in user. Every other route has to
+/// ask for a `Principal` before it can see a customer's data.
+macro_rules! before_login {
+    () => {
+        axum::middleware::from_fn(crate::middleware::platform_scope)
+    };
+}
+
 pub fn api_v1() -> Router<AppState> {
     Router::new()
-        .route("/auth/login", post(auth::login))
+        .route("/auth/login", post(auth::login).layer(before_login!()))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
         .route("/auth/password", post(auth::change_password))
         .route("/auth/tokens", get(tokens::list).post(tokens::create))
         .route("/auth/tokens/{id}", axum::routing::delete(tokens::revoke))
-        .route("/auth/methods", get(oidc::methods))
+        .route("/auth/methods", get(oidc::methods).layer(before_login!()))
         .route("/auth/oidc", get(oidc::status))
-        .route("/auth/oidc/login", get(oidc::login))
-        .route("/auth/oidc/callback", get(oidc::callback))
+        .route("/auth/oidc/login", get(oidc::login).layer(before_login!()))
+        .route(
+            "/auth/oidc/callback",
+            get(oidc::callback).layer(before_login!()),
+        )
         .route("/auth/oidc/link", post(oidc::link))
         .route("/auth/oidc/unlink", post(oidc::unlink))
         .route("/auth/two-factor", get(two_factor::status))
@@ -74,7 +98,10 @@ pub fn api_v1() -> Router<AppState> {
             "/users/{id}/sessions",
             axum::routing::delete(sessions::revoke_user),
         )
-        .route("/branding", get(branding::get).put(branding::set))
+        .route(
+            "/branding",
+            get(branding::get).layer(before_login!()).put(branding::set),
+        )
         .route(
             "/audit-forwarding",
             get(audit_forwarding::get).put(audit_forwarding::set),
@@ -82,6 +109,8 @@ pub fn api_v1() -> Router<AppState> {
         .route("/audit-forwarding/test", post(audit_forwarding::test))
         .route("/proxy", get(proxy::get).put(proxy::set))
         .route("/proxy/test", post(proxy::test))
+        .route("/tenants", get(tenants::list).post(tenants::create))
+        .route("/tenants/{id}", patch(tenants::update))
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}", get(users::get).patch(users::update))
         .route("/users/{id}/roles", put(users::set_roles))
@@ -154,6 +183,51 @@ pub fn api_v1() -> Router<AppState> {
         .route("/compliance/history", get(compliance::history))
         .route("/compliance/violations", get(compliance::violations))
         .route("/compliance/policy", get(compliance::policy))
+        .route("/compliance/frameworks", get(frameworks::overview))
+        .route(
+            "/compliance/frameworks/{framework}/controls",
+            get(frameworks::controls),
+        )
+        .route(
+            "/compliance/frameworks/{framework}/controls/{control}",
+            get(frameworks::control).put(frameworks::judge),
+        )
+        .route(
+            "/compliance/frameworks/{framework}/controls/{control}/approve",
+            post(frameworks::approve),
+        )
+        .route(
+            "/compliance/frameworks/{framework}/changes",
+            get(frameworks::changes),
+        )
+        .route("/compliance/owners", get(frameworks::owners))
+        .route(
+            "/compliance/findings",
+            get(frameworks::findings).post(frameworks::add_finding),
+        )
+        .route(
+            "/compliance/findings/{id}",
+            axum::routing::put(frameworks::update_finding),
+        )
+        .route(
+            "/compliance/evidence",
+            get(frameworks::evidence)
+                .post(frameworks::add_evidence)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::middleware::EVIDENCE_MAX_BYTES,
+                )),
+        )
+        .route("/compliance/evidence/collect", post(frameworks::collect))
+        .route(
+            "/compliance/evidence/{id}",
+            axum::routing::put(frameworks::link).delete(frameworks::delete_evidence),
+        )
+        .route("/compliance/evidence/{id}/file", get(frameworks::file))
+        .route("/compliance/evidence/{id}/check", get(frameworks::check))
+        .route("/compliance/evidence/{id}/review", post(frameworks::review))
+        .route("/compliance/risks", get(risks::list).post(risks::add))
+        .route("/compliance/risks/{id}", get(risks::one).put(risks::update))
+        .route("/compliance/risks/{id}/approve", post(risks::approve))
         .route("/fleet/overview", get(fleet::overview))
         .route("/fleet/package-trend", get(fleet::package_trend))
         .route("/packages", get(fleet::packages))
@@ -176,6 +250,7 @@ pub fn api_v1() -> Router<AppState> {
             post(report_schedules::run_now),
         )
         .route("/hosts", get(hosts::list))
+        .route("/overview", get(overview::overview))
         .route("/hosts/summary", get(hosts::summary))
         .route("/hosts/{id}", get(hosts::get))
         .route("/hosts/{id}/packages", get(hosts::packages))
@@ -184,6 +259,72 @@ pub fn api_v1() -> Router<AppState> {
         .route("/hosts/{id}/repositories", get(hosts::repositories))
         .route("/hosts/{id}/services", get(hosts::services))
         .route("/hosts/{id}/docker", get(hosts::docker))
+        .route("/hosts/{id}/metrics", get(aiops::host))
+        .route("/hosts/{id}/forecasts", get(aiops::host_forecasts))
+        .route("/aiops/forecasts", get(aiops::forecasts))
+        .route("/aiops/overview", get(aiops::overview))
+        .route("/aiops/hosts", get(aiops::hosts))
+        .route("/aiops/metrics", get(aiops::trend))
+        .route("/ai/settings", get(ai::settings).put(ai::save_settings))
+        .route("/ai/usage", get(ai::usage))
+        .route("/ai/tools", get(ai::list_tools))
+        .route("/ai/status", get(ai::status))
+        .route("/ai/questions", get(ai::questions).post(ai::ask))
+        .route("/ai/questions/{id}", get(ai::question))
+        .route("/ai/diagnoses", post(ai::diagnose))
+        .route(
+            "/ai/providers",
+            get(ai::providers).post(ai::create_provider),
+        )
+        .route(
+            "/ai/providers/{id}",
+            put(ai::update_provider).delete(ai::delete_provider),
+        )
+        .route("/ai/providers/{id}/test", post(ai::test_provider))
+        .route("/aiops/checks", get(checks::list).post(checks::create))
+        .route("/aiops/checks/results", get(checks::results))
+        .route(
+            "/aiops/checks/{id}",
+            put(checks::update).delete(checks::delete),
+        )
+        .route(
+            "/aiops/external-checks",
+            get(external_checks::list).post(external_checks::create),
+        )
+        .route(
+            "/aiops/external-checks/{id}",
+            put(external_checks::update).delete(external_checks::delete),
+        )
+        .route(
+            "/aiops/external-checks/{id}/run",
+            post(external_checks::run),
+        )
+        .route(
+            "/aiops/external-checks/{id}/history",
+            get(external_checks::history),
+        )
+        .route(
+            "/aiops/network-devices",
+            get(network_devices::list).post(network_devices::create),
+        )
+        .route(
+            "/aiops/network-devices/{id}",
+            get(network_devices::get)
+                .put(network_devices::update)
+                .delete(network_devices::delete),
+        )
+        .route(
+            "/aiops/network-devices/{id}/run",
+            post(network_devices::run),
+        )
+        .route(
+            "/aiops/network-devices/{id}/ports",
+            put(network_devices::watch),
+        )
+        .route(
+            "/aiops/network-devices/{id}/traffic",
+            get(network_devices::traffic),
+        )
         .route("/hosts/{id}/revoke", post(hosts::revoke))
         .route(
             "/enrollment-tokens",
@@ -242,6 +383,29 @@ pub fn api_v1() -> Router<AppState> {
         .route("/service-restarts/{id}/approve", post(restarts::approve))
         .route("/service-restarts/{id}/reject", post(restarts::reject))
         .route("/service-restarts/{id}/cancel", post(restarts::cancel))
+        .route("/runbooks", get(runbooks::list).post(runbooks::create))
+        .route(
+            "/runbooks/{id}",
+            put(runbooks::update).delete(runbooks::delete),
+        )
+        .route("/runbooks/{id}/versions", get(runbooks::versions))
+        .route(
+            "/runbook-runs",
+            get(runbooks::list_runs).post(runbooks::start),
+        )
+        .route("/runbook-runs/{id}", get(runbooks::get_run))
+        .route("/runbook-runs/{id}/approve", post(runbooks::approve))
+        .route("/runbook-runs/{id}/reject", post(runbooks::reject))
+        .route("/runbook-runs/{id}/cancel", post(runbooks::cancel))
+        .route("/approvals", get(policies::waiting))
+        .route("/decisions", get(policies::list_decisions))
+        .route("/policies", get(policies::list).post(policies::create))
+        .route(
+            "/policies/{id}",
+            put(policies::update).delete(policies::delete),
+        )
+        .route("/policies/{id}/approve", post(policies::approve))
+        .route("/policies/{id}/reject", post(policies::reject))
         .route("/alert-kinds", get(alerts::kinds))
         .route(
             "/alert-rules",
@@ -267,6 +431,41 @@ pub fn api_v1() -> Router<AppState> {
                 .put(integrations::update)
                 .delete(integrations::delete),
         )
+        .route("/soc/ingest", post(soc::ingest))
+        .route("/soc/events", get(soc::events))
+        .route("/soc/events/summary", get(soc::events_summary))
+        .route("/soc/events/{id}", get(soc::event))
+        .route(
+            "/soc/incidents",
+            get(incidents::list).post(incidents::create),
+        )
+        .route("/soc/incidents/{id}", get(incidents::get))
+        .route("/soc/incidents/{id}/assignees", get(incidents::assignees))
+        .route("/soc/incidents/{id}/status", post(incidents::set_status))
+        .route("/soc/incidents/{id}/assignee", post(incidents::assign))
+        .route("/soc/incidents/{id}/comments", post(incidents::comment))
+        .route(
+            "/soc/incidents/{id}/triages",
+            get(incidents::triages).post(incidents::triage),
+        )
+        .route(
+            "/soc/mutes",
+            get(incidents::mutes).post(incidents::create_mute),
+        )
+        .route(
+            "/soc/mutes/{id}",
+            axum::routing::delete(incidents::delete_mute),
+        )
+        .route("/soc/sources", get(soc::sources).post(soc::create_source))
+        .route(
+            "/soc/sources/{id}/incident-severity",
+            axum::routing::put(soc::set_incident_severity),
+        )
+        .route(
+            "/soc/sources/{id}",
+            put(soc::update_source).delete(soc::delete_source),
+        )
+        .route("/soc/sources/{id}/token", post(soc::renew_token))
         .route("/integrations/{id}/test", post(integrations::test))
         .route("/integrations/{id}/sync", post(integrations::sync))
         .route("/integrations/{id}/hosts", get(integrations::hosts))
@@ -304,7 +503,10 @@ pub fn api_v1() -> Router<AppState> {
             "/notification-deliveries/{id}/retry",
             post(notifications::retry_delivery),
         )
-        .route("/agents/enroll", post(crate::agent_channel::enroll))
+        .route(
+            "/agents/enroll",
+            post(crate::agent_channel::enroll).layer(before_login!()),
+        )
         .route("/openapi.json", get(crate::openapi::serve))
         // Unknown API paths must return JSON 404, never the SPA index.
         .fallback(health::not_found)
@@ -322,9 +524,13 @@ pub fn router(state: AppState) -> Router {
     if let Some(dir) = state.cfg.server.frontend_dir.clone() {
         let index = dir.join("index.html");
         app = app.fallback_service(
-            ServeDir::new(dir)
-                .precompressed_gzip()
-                .fallback(ServeFile::new(index)),
+            tower::ServiceBuilder::new()
+                .map_response(crate::middleware::name_charset)
+                .service(
+                    ServeDir::new(dir)
+                        .precompressed_gzip()
+                        .fallback(ServeFile::new(index)),
+                ),
         );
     }
     crate::middleware::apply(app.with_state(state.clone()), &state)

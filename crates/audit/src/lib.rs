@@ -118,10 +118,20 @@ impl AuditEvent {
 }
 
 /// Write an audit record. Use a transaction executor to make it atomic with the change.
+///
+/// The record belongs to the customer in whose scope it is written. Work for the
+/// whole platform takes the customer of what was changed, then of the actor;
+/// what is left belongs to the operator of the installation.
 pub async fn record(db: impl PgExecutor<'_>, actor: &Actor, event: &AuditEvent) -> DbResult<()> {
     sqlx::query(
         "INSERT INTO audit_logs (actor_type, actor_id, actor_name, action, target_type, target_id, \
-         outcome, client_ip, request_id, details) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+         outcome, client_ip, request_id, details, tenant_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, \
+         COALESCE(invoker_tenant_id(), CASE $5 \
+             WHEN 'patch_job' THEN (SELECT tenant_id FROM patch_jobs WHERE id = $11) \
+             WHEN 'vulnerability_exception' THEN (SELECT tenant_id FROM vulnerability_exceptions WHERE id = $11) \
+             WHEN 'agent' THEN (SELECT tenant_id FROM agents WHERE id = $11) \
+             WHEN 'user' THEN (SELECT tenant_id FROM users WHERE id = $11) END, \
+           (SELECT tenant_id FROM users WHERE id = $2), '00000000-0000-0000-0000-000000000001'))",
     )
     .bind(actor.kind.as_str())
     .bind(actor.id)
@@ -133,6 +143,12 @@ pub async fn record(db: impl PgExecutor<'_>, actor: &Actor, event: &AuditEvent) 
     .bind(actor.client_ip.map(IpNet::from))
     .bind(actor.request_id.as_deref())
     .bind(&event.details)
+    .bind(
+        event
+            .target_id
+            .as_deref()
+            .and_then(|id| id.parse::<Uuid>().ok()),
+    )
     .execute(db)
     .await?;
     tracing::info!(

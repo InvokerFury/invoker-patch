@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use invoker_config::AppConfig;
+use invoker_database::repo::server_keys;
+use invoker_database::scope;
 
 #[derive(Parser)]
 #[command(name = "invoker-api", version, about = "Invoker Patch API server")]
@@ -30,6 +32,10 @@ enum Command {
         username: String,
         #[arg(long)]
         email: Option<String>,
+        /// Name of the customer the administrator is for; the operator of the
+        /// installation when omitted.
+        #[arg(long)]
+        customer: Option<String>,
     },
     /// Turn two-factor login off for a user who lost the authenticator app
     /// and the recovery codes. Signs the user out everywhere.
@@ -44,9 +50,21 @@ enum Command {
     /// Re-encrypt stored credentials with the current master key. Run after
     /// moving the old key to INVOKER_SECRETS__PREVIOUS_KEYS.
     RotateSecrets,
+    /// After a key was lost for good: let the next start of the API record the
+    /// one that it has, or a new one. After `agent-ca` all hosts must enroll
+    /// again, after `secrets` stored credentials must be entered again.
+    AcceptNewKeys { key: LostKey },
     /// Offline signing of agent releases (run where the release key lives).
     #[command(subcommand)]
     AgentRelease(ReleaseCommand),
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum LostKey {
+    /// `agent.pki_dir`
+    AgentCa,
+    /// The secrets master key
+    Secrets,
 }
 
 #[derive(Subcommand)]
@@ -110,18 +128,28 @@ async fn main() -> anyhow::Result<()> {
             tracing::info!("migrations applied");
             Ok(())
         }
-        Command::CreateAdmin { username, email } => {
+        Command::CreateAdmin {
+            username,
+            email,
+            customer,
+        } => {
             let password = read_password()?;
             let pool = invoker_database::connect(&cfg.database).await?;
             invoker_database::migrate(&pool).await?;
-            let id = invoker_api::bootstrap::create_admin(
-                &pool,
-                &cfg,
-                &username,
-                email.as_deref(),
-                &password,
-            )
-            .await?;
+            invoker_database::check_tenants(&pool).await?;
+            let email = email.as_deref();
+            let id = match customer {
+                Some(c) => {
+                    invoker_api::bootstrap::create_admin_of(
+                        &pool, &cfg, &c, &username, email, &password,
+                    )
+                    .await?
+                }
+                None => {
+                    invoker_api::bootstrap::create_admin(&pool, &cfg, &username, email, &password)
+                        .await?
+                }
+            };
             println!("created administrator {username} ({id})");
             Ok(())
         }
@@ -142,6 +170,16 @@ async fn main() -> anyhow::Result<()> {
             let pool = invoker_database::connect(&cfg.database).await?;
             let rotated = invoker_api::bootstrap::rotate_secrets(&pool, &secrets, &key_id).await?;
             println!("re-encrypted {rotated} credential(s) with key {key_id}");
+            Ok(())
+        }
+        Command::AcceptNewKeys { key } => {
+            let pool = invoker_database::connect(&cfg.database).await?;
+            let kind = match key {
+                LostKey::AgentCa => server_keys::AGENT_CA,
+                LostKey::Secrets => server_keys::SECRETS,
+            };
+            invoker_api::bootstrap::accept_new_key(&pool, kind).await?;
+            println!("The next start of the API records the key of that server.");
             Ok(())
         }
         Command::Serve => serve(cfg).await,
@@ -207,19 +245,23 @@ fn read_password() -> anyhow::Result<String> {
 
 async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
     let metrics = invoker_observability::init_metrics()?;
-    let pool = invoker_database::connect(&cfg.database)
+    let pool = invoker_database::connect_scoped(&cfg.database)
         .await
         .context("connecting to database")?;
-    if cfg.database.run_migrations {
-        invoker_database::migrate(&pool)
+    scope::platform(async {
+        if cfg.database.run_migrations {
+            invoker_database::migrate(&pool)
+                .await
+                .context("running migrations")?;
+        }
+        invoker_database::check_tenants(&pool)
             .await
-            .context("running migrations")?;
-    }
+            .context("checking the separation of customers")
+    })
+    .await?;
     let bind = cfg.server.bind;
     let agent_cfg = cfg.agent.clone();
-    let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
-        .await
-        .context("loading the secrets master key")?;
+    let (secrets, source) = invoker_api::bootstrap::load_secrets(&pool, &cfg.secrets).await?;
     if cfg.auth.require_two_factor && !secrets.is_enabled() {
         bail!("auth.require_two_factor needs a secrets master key (secrets.key_file)");
     }
@@ -242,8 +284,7 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
         .with_secrets(secrets)
         .with_oidc(oidc);
     if agent_cfg.enabled {
-        let ca =
-            invoker_pki::AgentCa::load_or_create(&agent_cfg.pki_dir).context("loading agent CA")?;
+        let ca = invoker_api::bootstrap::load_agent_ca(&pool, &agent_cfg.pki_dir).await?;
         tracing::info!(fingerprint = %ca.fingerprint(), "agent CA loaded");
         state = state.with_agents(invoker_api::state::AgentRuntime::new(ca));
     }
@@ -264,6 +305,13 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
         None
     };
 
+    let events_cfg = &state.cfg.security_events;
+    let syslog =
+        invoker_api::syslog::bind(events_cfg.syslog_udp_bind, events_cfg.syslog_tcp_bind).await?;
+    let syslog_task = syslog.map(|l| {
+        tracing::info!(udp = ?events_cfg.syslog_udp_bind, tcp = ?events_cfg.syslog_tcp_bind, "syslog listener started");
+        tokio::spawn(invoker_api::syslog::serve(l, state.clone(), stop_rx.clone()))
+    });
     let live = tokio::spawn(state.live.clone().run(pool.clone(), stop_rx.clone()));
     let app = invoker_api::router(state);
     let listener = tokio::net::TcpListener::bind(bind)
@@ -286,6 +334,9 @@ async fn serve(cfg: AppConfig) -> anyhow::Result<()> {
     api_task.await??;
     if let Some(t) = agent_task {
         t.await??;
+    }
+    if let Some(t) = syslog_task {
+        t.await?;
     }
     pool.close().await;
     tracing::info!("shutdown complete");

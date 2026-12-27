@@ -111,6 +111,8 @@ pub enum Arg {
     PlusMinutes(u32),
     /// `invoker-agent-exec@<job id>.service`.
     ExecUnit(uuid::Uuid),
+    /// How many lines, for `journalctl --lines`.
+    Lines(invoker_agent_protocol::runbook::LogLines),
     /// `<name>.service`, from a validated service name.
     Service(invoker_agent_protocol::services::ServiceName),
     /// `<name>.socket`, likewise.
@@ -128,6 +130,7 @@ impl Arg {
             ),
             Arg::PlusMinutes(n) => format!("+{n}"),
             Arg::ExecUnit(id) => format!("invoker-agent-exec@{id}.service"),
+            Arg::Lines(n) => format!("--lines={}", u16::from(*n)),
             Arg::Service(s) => format!("{}.service", s.as_str()),
             Arg::Socket(s) => format!("{}.socket", s.as_str()),
         }

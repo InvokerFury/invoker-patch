@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use invoker_agent_protocol::health::{HealthCheck, HealthResult};
 use invoker_agent_protocol::services::ServiceName;
+use tokio::net::TcpStream;
 use tokio::time::Instant;
 
 use crate::exec::{self, Arg};
@@ -28,7 +29,7 @@ async fn look(checks: &[HealthCheck]) -> (Vec<HealthResult>, Vec<u64>) {
     for check in checks {
         let r = match check {
             HealthCheck::Service { name } => service(name).await,
-            HealthCheck::Port { port } => answers(port.get()).await.map(|()| 0),
+            HealthCheck::Port { port } => connect(port.get()).await.map(|_| 0),
         };
         restarts.push(*r.as_ref().unwrap_or(&0));
         out.push(HealthResult {
@@ -84,7 +85,7 @@ fn crashed(
 }
 
 /// `Ok` with systemd's restart counter when the service works.
-async fn service(name: &ServiceName) -> Result<u64, String> {
+pub async fn service(name: &ServiceName) -> Result<u64, String> {
     let args = [
         Arg::Lit("show"),
         Arg::Lit("--property=ActiveState,NRestarts,TriggeredBy"),
@@ -129,7 +130,7 @@ async fn systemctl(args: &[Arg]) -> Result<String, String> {
 
 /// Connects to the address the program listens on, so a program bound to
 /// only one address of the host is found too.
-async fn answers(port: u16) -> Result<(), String> {
+pub async fn connect(port: u16) -> Result<TcpStream, String> {
     let read = |f| std::fs::read_to_string(f).unwrap_or_default();
     let listening: Vec<IpAddr> = [read("/proc/net/tcp"), read("/proc/net/tcp6")]
         .iter()
@@ -143,8 +144,8 @@ async fn answers(port: u16) -> Result<(), String> {
             a => a,
         };
         let to = SocketAddr::new(ip, port);
-        match tokio::time::timeout(CONNECT, tokio::net::TcpStream::connect(to)).await {
-            Ok(Ok(_)) => return Ok(()),
+        match tokio::time::timeout(CONNECT, TcpStream::connect(to)).await {
+            Ok(Ok(s)) => return Ok(s),
             Ok(Err(e)) => last = format!("{to}: {e}"),
             Err(_) => last = format!("{to} does not answer"),
         }
@@ -208,9 +209,9 @@ mod tests {
             .await
             .expect("bind");
         let port = l.local_addr().expect("addr").port();
-        assert_eq!(answers(port).await, Ok(()));
+        assert!(connect(port).await.is_ok());
         drop(l);
-        assert_eq!(answers(port).await, Err("nothing listens".into()));
+        assert_eq!(connect(port).await.expect_err("closed"), "nothing listens");
     }
 
     #[test]

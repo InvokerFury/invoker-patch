@@ -1,0 +1,27 @@
+[package]
+name = "invoker-external-checks"
+description = "Checks of websites, ports, certificates and domains, made by the server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+invoker-egress.workspace = true
+invoker-pki.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-platform-verifier = "0.7"
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+
+[lints]
+workspace = true

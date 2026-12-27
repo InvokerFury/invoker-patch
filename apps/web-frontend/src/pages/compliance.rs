@@ -18,13 +18,13 @@ const PAGE: i64 = 25;
 
 /// Shared filter row: group and environment (scope every figure below).
 #[derive(Clone, Copy)]
-struct Scope {
+pub struct Scope {
     group: RwSignal<String>,
     environment: RwSignal<String>,
 }
 
 impl Scope {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             group: RwSignal::new(String::new()),
             environment: RwSignal::new(String::new()),
@@ -32,7 +32,7 @@ impl Scope {
     }
 
     /// `&group_id=..&environment=..` for the current selection (tracked).
-    fn query(&self) -> String {
+    pub fn query(&self) -> String {
         let mut q = String::new();
         let g = self.group.get();
         if !g.is_empty() {
@@ -47,7 +47,7 @@ impl Scope {
 }
 
 #[component]
-fn ScopeFilters(scope: Scope, #[prop(optional)] labelled: bool) -> impl IntoView {
+pub fn ScopeFilters(scope: Scope, #[prop(optional)] labelled: bool) -> impl IntoView {
     let groups = LocalResource::new(|| async {
         api::get::<Vec<HostGroup>>("/host-groups")
             .await
@@ -233,7 +233,7 @@ pub fn CompliancePage() -> impl IntoView {
     });
 
     view! {
-        <PageHeader title="Compliance"
+        <PageHeader title="Patch compliance"
             subtitle="A host is compliant when it has been assessed and no open finding is past its remediation target.">
             <ScopeFilters scope=scope/>
             <a class="button" href="/reports"><Icon name="report" class="icon sm"/>"Reports"</a>
@@ -400,7 +400,30 @@ const REPORTS: &[(&str, &str, &str, &str)] = &[
         "Patch execution",
         "Patch results per host: status, changes, approver, timing, verification and errors. Dates filter on when the host finished.",
     ),
+    (
+        "pci_dss",
+        "layers",
+        "PCI DSS assessment",
+        "Your judgement of every control, with owner, dates, evidence and open findings. Covers all hosts, without filters.",
+    ),
+    (
+        "iso_27001",
+        "layers",
+        "ISO 27001 assessment",
+        "The same for ISO/IEC 27001:2022, including which controls do not apply and why.",
+    ),
+    (
+        "risks",
+        "alert",
+        "Risk register",
+        "Every open risk with its rating, measures, treatment, plan, owner and review date.",
+    ),
 ];
+
+/// A report about the whole organization.
+fn whole(kind: &str) -> bool {
+    matches!(kind, "pci_dss" | "iso_27001" | "risks")
+}
 
 #[component]
 pub fn ReportsPage() -> impl IntoView {
@@ -448,6 +471,9 @@ pub fn ReportsPage() -> impl IntoView {
     // Only filters shown for the chosen report are sent.
     let href = move |format: &'static str| {
         let mut q = format!("format={format}");
+        if whole(kind.get()) {
+            return format!("/api/v1/reports/{}?{q}", kind.get());
+        }
         let mut add = |k: &str, v: String| {
             if !v.is_empty() {
                 q.push_str(&format!("&{k}={}", api::enc(&v)));
@@ -480,7 +506,7 @@ pub fn ReportsPage() -> impl IntoView {
         <PageHeader title="Reports"
             subtitle="Export as CSV (all rows) or PDF (A4, up to 2,000 rows). Each export is recorded in the audit log."/>
         <div class="report-kinds" role="group" aria-label="Report">
-            {REPORTS.iter().map(|(k, icon, title, text)| view! {
+            {REPORTS.iter().filter(|r| !whole(r.0) || !session.limited()).map(|(k, icon, title, text)| view! {
                 <button type="button" class="report-kind" aria-pressed=move || (kind.get() == *k).to_string()
                     on:click=move |_| { status.set(String::new()); kind.set(*k); }>
                     <Icon name=*icon/>
@@ -492,8 +518,10 @@ pub fn ReportsPage() -> impl IntoView {
             <div class="card-head"><h2>{title}</h2></div>
             <div class="filters">
                 <Show when=move || has("dates")><DateRangePicker from=from to=to/></Show>
-                <label>"Host"<FilterDropdown label="Host" value=host options=host_options/></label>
-                <label>"Operating system"<FilterDropdown label="Operating system" value=os options=os_options/></label>
+                <Show when=move || !whole(kind.get())>
+                    <label>"Host"<FilterDropdown label="Host" value=host options=host_options/></label>
+                    <label>"Operating system"<FilterDropdown label="Operating system" value=os options=os_options/></label>
+                </Show>
                 <Show when=move || has("severity")>
                     <label>"CVE severity"<FilterDropdown label="CVE severity" value=severity options=options(&[
                         ("", "Any severity"), ("critical", "Critical"), ("high", "High"), ("medium", "Medium"), ("low", "Low")])/></label>
@@ -512,7 +540,7 @@ pub fn ReportsPage() -> impl IntoView {
                         ("verification_failed", "Verification failed"),
                         ("health_failed", "Health check failed"), ("timed_out", "Timed out"), ("cancelled", "Cancelled")])/></label>
                 </Show>
-                <ScopeFilters scope=scope labelled=true/>
+                <Show when=move || !whole(kind.get())><ScopeFilters scope=scope labelled=true/></Show>
             </div>
             <div class="page-actions">
                 <a class="button primary" href=move || href("csv") download=""><Icon name="download" class="icon sm"/>"Export CSV"</a>

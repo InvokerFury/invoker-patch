@@ -207,7 +207,7 @@ fn slack(msg: &Message) -> Value {
     if let Some(l) = &msg.link {
         let l = slack_escape(&one_line(l)).replace('|', "%7C");
         blocks.push(json!({"type": "section",
-            "text": {"type": "mrkdwn", "text": format!("<{l}|Open in Invoker Patch>")}}));
+            "text": {"type": "mrkdwn", "text": format!("<{l}|Open in Invoker Unified Platform>")}}));
     }
     // `text` is what notifications and screen readers show; it is mrkdwn,
     // where escaping also disables mentions such as <!channel>.
@@ -251,7 +251,7 @@ fn teams(msg: &Message) -> Value {
         "body": body,
     });
     if let Some(l) = &msg.link {
-        card["actions"] = json!([{"type": "Action.OpenUrl", "title": "Open in Invoker Patch",
+        card["actions"] = json!([{"type": "Action.OpenUrl", "title": "Open in Invoker Unified Platform",
             "url": one_line(l)}]);
     }
     json!({"type": "message", "attachments": [{

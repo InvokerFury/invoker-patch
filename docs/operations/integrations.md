@@ -154,3 +154,7 @@ The worker reads:
 Alerts are point-in-time events: they are shown in the host's history but
 are never counted as open problems, and they are deleted after
 `retention.integration_events_days`.
+
+The same alerts are also stored as [security events](security-events.md), with
+their addresses, user and original, where they can be searched. An alert that is
+older than seven days when it is read is left out there.

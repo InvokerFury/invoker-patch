@@ -3,13 +3,16 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
-use invoker_config::AppConfig;
+use invoker_config::{AppConfig, SecretsConfig};
 use invoker_cve_intelligence::Provider;
 use invoker_cve_intelligence::fetch::Fetcher;
+use invoker_database::repo::server_keys;
+use invoker_secrets::SecretBox;
+use invoker_secrets::source::{self, KeySource};
 use invoker_worker::sync::{NvdOptions, OsvOptions};
 use invoker_worker::{
-    Feed, Syncer, alerting, assess, benchmarks, compliance, health, notify, patch_schedules,
-    patching, reports, retention, sync,
+    Feed, Syncer, alerting, assess, benchmarks, compliance, forecast, health, notify,
+    patch_schedules, patching, reports, resources, retention, sync,
 };
 
 #[derive(Parser)]
@@ -70,17 +73,18 @@ async fn main() -> anyhow::Result<()> {
     } else if invoker_database::pending_migrations(&pool).await? > 0 {
         bail!("the database is not up to date; start the API server or run `invoker-api migrate`");
     }
+    invoker_database::check_tenants(&pool)
+        .await
+        .context("checking the separation of customers")?;
     // Notification, integration and proxy credentials are sealed with the
     // master key. A command that runs once needs it only for the proxy.
     let secrets =
         if matches!(command, Command::Run) || invoker_worker::proxy::needs_key(&pool).await? {
-            let (secrets, source) = invoker_secrets::source::load(&cfg.secrets)
-                .await
-                .context("loading the secrets master key")?;
+            let (secrets, source) = load_secrets(&pool, &cfg.secrets).await?;
             tracing::info!(%source, key_id = secrets.key_id(), "secrets master key loaded");
             secrets
         } else {
-            invoker_secrets::SecretBox::disabled()
+            SecretBox::disabled()
         };
     let secrets = std::sync::Arc::new(secrets);
     invoker_worker::proxy::refresh(&pool, &secrets)
@@ -179,6 +183,10 @@ async fn main() -> anyhow::Result<()> {
                 pool.clone(),
                 stop_rx.clone(),
             ));
+            let runbooks = tokio::spawn(invoker_worker::runbooks::run_loop(
+                pool.clone(),
+                stop_rx.clone(),
+            ));
             let rollout = tokio::spawn(patching::run_loop(pool.clone(), stop_rx.clone()));
             let scans = tokio::spawn(benchmarks::run_loop(pool.clone(), stop_rx.clone()));
             let planner = tokio::spawn(patch_schedules::run_loop(
@@ -191,7 +199,8 @@ async fn main() -> anyhow::Result<()> {
                     pool.clone(),
                     cfg.notifications.clone(),
                     secrets.clone(),
-                )?;
+                )?
+                .private_destinations(cfg.customers.private_destinations);
                 Some(tokio::spawn(notify::run_loop(n, stop_rx.clone())))
             } else {
                 None
@@ -202,7 +211,8 @@ async fn main() -> anyhow::Result<()> {
                     &cfg.notifications,
                     cfg.intel.stale_after_intervals,
                     secrets.clone(),
-                )?;
+                )?
+                .private_destinations(cfg.customers.private_destinations);
                 Some(tokio::spawn(reports::run_loop(m, stop_rx.clone())))
             } else {
                 None
@@ -213,7 +223,21 @@ async fn main() -> anyhow::Result<()> {
                 cfg.notifications.ignored_services.clone(),
                 stop_rx.clone(),
             ));
+            let resources = tokio::spawn(resources::run_loop(
+                pool.clone(),
+                resources::Limits::new(&cfg),
+                stop_rx.clone(),
+            ));
+            let forecasts = tokio::spawn(forecast::run_loop(
+                pool.clone(),
+                cfg.agent.metrics_stale_secs(),
+                stop_rx.clone(),
+            ));
             let snapshots = tokio::spawn(compliance::run_loop(pool.clone(), stop_rx.clone()));
+            let evidence = tokio::spawn(invoker_worker::frameworks::run_loop(
+                pool.clone(),
+                stop_rx.clone(),
+            ));
             let forwarder = tokio::spawn(invoker_worker::audit_forward::run_loop(
                 pool.clone(),
                 stop_rx.clone(),
@@ -223,9 +247,37 @@ async fn main() -> anyhow::Result<()> {
                 secrets.clone(),
                 stop_rx.clone(),
             ));
+            let assistant = tokio::spawn(invoker_worker::ai::run_loop(
+                invoker_worker::ai::Assistant {
+                    pool: pool.clone(),
+                    secrets: secrets.clone(),
+                    limits: invoker_worker::ai::Limits {
+                        offline_after_secs: cfg.agent.offline_after_secs,
+                        metrics_stale_secs: cfg.agent.metrics_stale_secs(),
+                    },
+                    private_destinations: cfg.customers.private_destinations,
+                },
+                stop_rx.clone(),
+            ));
+            let incidents = tokio::spawn(invoker_worker::incidents::run_loop(
+                pool.clone(),
+                stop_rx.clone(),
+            ));
+            let external = tokio::spawn(invoker_worker::external::run_loop(
+                pool.clone(),
+                cfg.customers.private_destinations,
+                stop_rx.clone(),
+            ));
+            let network = tokio::spawn(invoker_worker::network::run_loop(
+                pool.clone(),
+                secrets.clone(),
+                cfg.customers.private_destinations,
+                stop_rx.clone(),
+            ));
             let integrations = tokio::spawn(invoker_worker::integrations::run_loop(
                 pool.clone(),
                 secrets,
+                cfg.customers.private_destinations,
                 stop_rx.clone(),
             ));
             let gauges = tokio::spawn(invoker_worker::fleet_metrics::run_loop(
@@ -247,13 +299,21 @@ async fn main() -> anyhow::Result<()> {
             let _ = assessor.await;
             let _ = exceptions.await;
             let _ = restarts.await;
+            let _ = runbooks.await;
             let _ = rollout.await;
             let _ = planner.await;
             let _ = scans.await;
             let _ = scanner.await;
+            let _ = resources.await;
+            let _ = forecasts.await;
             let _ = snapshots.await;
+            let _ = evidence.await;
             let _ = gauges.await;
+            let _ = external.await;
+            let _ = network.await;
+            let _ = incidents.await;
             let _ = integrations.await;
+            let _ = assistant.await;
             let _ = proxy.await;
             let _ = forwarder.await;
             if let Some(n) = notifier {
@@ -270,6 +330,47 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::CheckConfig => unreachable!(),
     }
+}
+
+/// The master key, which must be the one that the API server recorded. The
+/// worker never decides which one is right, and never creates one.
+async fn load_secrets(
+    pool: &sqlx::PgPool,
+    cfg: &SecretsConfig,
+) -> anyhow::Result<(SecretBox, KeySource)> {
+    let mut known = None;
+    // The API may be starting for the first time, or for the first time since
+    // the upgrade that began to record keys, which leaves an empty entry.
+    for tries in 0..30 {
+        known = server_keys::recorded(pool, server_keys::SECRETS)
+            .await?
+            .filter(|k| !k.is_empty());
+        if known.is_some() || source::is_off(cfg) {
+            break;
+        }
+        if tries == 0 {
+            tracing::info!("waiting for the API server to record its secrets master key");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    if source::would_create(cfg) {
+        bail!("the secrets master key is missing; copy it from the API server or the backup");
+    }
+    let (secrets, from) = source::load(cfg)
+        .await
+        .context("loading the secrets master key")?;
+    match (known, secrets.key_id()) {
+        (None, None) => {}
+        (None, Some(_)) => {
+            bail!("no API server has recorded its secrets master key yet; start it first")
+        }
+        // A key that the server just changed: both are given for a while.
+        (Some(k), Some(id)) if k == id || secrets.has_key(&k) => {}
+        (Some(_), _) => bail!(
+            "the secrets master key is not the one of this database; use the one of the API server"
+        ),
+    }
+    Ok((secrets, from))
 }
 
 async fn shutdown_signal() {

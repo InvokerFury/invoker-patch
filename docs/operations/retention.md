@@ -9,8 +9,23 @@
 | CVE records (`cves`) | Kept | One row per CVE (about 320k with EPSS); updated in place, never deleted when a feed fails |
 | Package inventory (current) | Replaced in place on each changed inventory | Rows only for currently installed packages |
 | Heartbeats | Not stored as rows | Only `agents.last_seen_at` and `health` are updated |
+| Host metrics, every sample (`host_metrics`) | `retention.metrics_days` (default 14, at least 2, 0 = keep) | One partition for each UTC day; the worker drops whole days. The API creates the partitions from yesterday until three days ahead |
+| Host metrics, hourly (`host_metrics_hourly`) | `retention.metrics_hourly_days` (default 180, 0 = keep) | One row per host and hour (about 8,800 a year for each host); worker retention pass |
+| Filesystems by day (`host_filesystem_daily`) | `retention.metrics_hourly_days`, at least 31 days | One row per host, filesystem and UTC day, for the forecast; worker retention pass |
+| Service checks, result of each host (`service_check_results`) | One row per host and check, replaced in place | Deleted with the host or the check |
+| External checks by hour (`external_check_hours`) | `retention.metrics_hourly_days` (default 180, 0 = keep) | One row per website or port and hour; deleted earlier with the check or when it gets another target |
+| Traffic of network ports (`snmp_traffic`) | steps of 10 minutes: `retention.metrics_days` (default 14); by hour: `retention.metrics_hourly_days` (default 180); 0 = keep | One row per port that is up; deleted earlier with the port or device |
+| Host metrics, newest sample (`host_metrics_latest`) | One row per host, replaced in place | Deleted with the host |
 | Fleet package trend (`fleet_package_history`) | `retention.compliance_days` (default 730, 0 = keep) | One row per hour for the whole fleet, written by the worker |
 | Compliance history (`host_compliance_daily`) | `retention.compliance_days` (default 730, 0 = keep) | One row per active host per UTC day, refreshed hourly by the worker (about 365k rows a year for 1,000 hosts) |
+| Questions to the AI, diagnoses and triages (`ai_runs`) | `retention.ai_questions_days` (default 90, 0 = keep) | Question, answer and what was looked up; deleted earlier with the user |
+| Requests to AI providers (`ai_calls`) | 400 days | Figures only: provider, model, tokens, cost. A few rows for each question |
+| Output of runbooks (`runbook_runs.results`) | `retention.runbook_output_days` (default 30, 0 = keep) | At most 16 KB for each of ten steps. The run stays, with which steps worked |
+| Security events (`security_events`) | `retention.security_events_days` (default 30, at least 7, 0 = keep) | One partition for each UTC day; the worker drops whole days. The API creates the partitions from seven days ago until three days ahead. Size: [capacity](capacity.md#security-events) |
+| Incidents (`security_incidents` with events, steps), muted rules (`security_mutes`) | Kept | At most 500 events for each incident. They are the record of what was decided |
+| Evidence for PCI DSS and ISO 27001 (`evidence`) | `retention.evidence_days` after it ended (default 1095, 0 = keep) | At most 1 GB of files for each customer; the figures that the platform collects are about 13 rows a week |
+| Judgements of controls (`framework_controls`, `framework_control_history`), findings (`framework_findings`) | Kept | They are the record of earlier assessments |
+| Risks and their history (`risks`, `risk_controls`, `risk_history`) | Kept | A closed risk shows why it was closed |
 | Integration events (`integration_events`) | `retention.integration_events_days` (default 90, 0 = keep) | Resolved Zabbix problems and Wazuh alerts older than the period |
 
 Export records as CSV before they expire: *Audit log → Export CSV*, or

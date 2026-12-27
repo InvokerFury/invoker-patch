@@ -4,6 +4,155 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-28
+
+Invoker Patch becomes Invoker Unified Platform. New next to patching: monitoring of hosts, services, network devices,
+websites, certificates and domains; security events and incidents; runbooks; compliance with PCI DSS and ISO 27001 with a
+risk register; several customers in one installation; and an AI that explains and suggests, off by default.
+Everything of 0.6.0 stays, and its agents keep working. Seventeen database migrations.
+Read [the upgrade notes](docs/deployment/README.md#from-060-to-070) first.
+
+### Performance
+- Every page was measured with 1,000 hosts and 20 million rows, and most slow ones are 2 to 160 times as fast: the
+  findings of one host, compliance, vulnerabilities, packages, the overview, the audit log and the figures of security
+  events. See `docs/operations/capacity.md#every-page-and-query`.
+- Docker and `install-server.sh` wait up to 15 minutes for the server at an upgrade, so that a large database can be
+  brought up to date without the worker being left out.
+
+### Security
+- The limit of wrong passwords and codes is shared by all API servers of one installation, and a restart no longer resets it.
+- The API and the worker refuse to start when the master key or the agent CA is missing or belongs to another
+  database. Before, they made new ones without a word, and stored credentials and all hosts were lost.
+- **Everybody signs in once more after this upgrade**: the session cookie has a new name that no other host of the domain
+  can set. A new login now also ends the session that the browser had before.
+- The upgrade from 0.6.0 already stops when the key files are missing, not only later starts.
+- Guesses at the same time no longer pass the login limit together, a whole IPv6 network counts as one address, and
+  only a few passwords are checked at once, so that logins cannot use up the memory.
+- New passwords must not be one of 20,000 common ones or a variation of the product's name. Existing passwords stay valid.
+- Changes that a signed-in user is not allowed to make are in the audit log as `access.refused`.
+- Evidence files must be a document, picture, text or archive whose content fits its name.
+- Secrets that start like a mark of the redaction are now removed too, and host names with empty parts are refused.
+- Every answer carries the security headers, also the ones for too large requests and errors.
+- The login pages show the new product name.
+- New document *Security testing*: the product compared with OWASP Top 10:2025, API Security Top 10 and ASVS 5.0, with
+  the test for each line and what is open. Fuzzing for twelve kinds of input. See `docs/security/testing.md`.
+
+### Added
+- Several API servers and workers can serve one installation behind a balancer. See `docs/deployment/several-servers.md`.
+- `invoker-api accept-new-keys agent-ca|secrets`, for the case that a key is lost for good.
+- `tests/failure/run.py` kills a server, a worker and PostgreSQL under load and restores a backup. It runs in CI.
+- While the database cannot be reached, the API answers 503 and says so, instead of 500.
+- The dashboard sums up every module on top, each card linked to its page, and has the panels *Maintenance windows* and
+  *AI insights*. One request, `GET /api/v1/overview`, answers it; a part that the caller may not read is null.
+- *Ask AI* opens beside every page, and on the page of a host starts with a diagnosis of that host.
+- Risk register: asset, threat, rating before and with the measures, treatment, plan, owner and review of every risk, a
+  matrix, and links to the controls that treat it. Accepting a risk needs a reason, a review within a year and a second
+  person. Nothing is deleted, and every decision stays in the history. Report `risks`, also on a schedule. The
+  figures are weekly evidence for the controls about risks. See `docs/operations/risks.md`.
+- PCI DSS 4.0.1 and ISO/IEC 27001:2022: all 63 sections and 116 clauses and controls in our own words, each with
+  status, statement, owner, dates, evidence, findings and history. *Implemented* needs valid evidence, and
+  *not applicable* a second person. Evidence cannot be changed, has a SHA-256 and an end, and can serve many controls.
+  The platform collects figures from its own data every week. Reports `pci_dss` and `iso_27001`, also on a
+  schedule. New permission `frameworks.write` for administrators and security analysts, new setting
+  `retention.evidence_days`. This is no certification. See `docs/operations/frameworks.md`.
+- Network devices: the server reads switches, routers, firewalls and access points over SNMP 2c or 3,
+  and never changes them. It shows whether they answer, and the state, traffic and errors of their ports.
+  Alerts `network.device_down`, and for the ports you watch `network.port_down` and
+  `network.port_errors`. New page *Network devices*. Reading needs `metrics.read`, changing
+  `hosts.write`. Other customers reach public addresses only. See `docs/operations/network-devices.md`.
+- AI triage of a security incident, optional: *Ask the AI* suggests a real attack, a false alarm or
+  harmless activity, with links to the events that show it, or says that a person has to look. It never
+  closes or changes anything. A verdict without an event of the incident does not count, and neither
+  does *harmless* without an earlier incident of the same kind that a person closed. Needs
+  `incidents.write` and `ai.use`. *Ask AI* can now also look up security incidents and events, for
+  people with `security_events.read`. See `docs/operations/incidents.md#ai-triage`.
+- Security incidents: severe security events that belong together open one incident, with the reason why
+  each event is part of it and a priority from 0 to 100 that shows its parts, among them open
+  vulnerabilities of the host. People assign, comment and close it as real attack, false alarm or
+  harmless activity; every step stays on record. A noisy rule can be muted until a date. New page
+  *Incidents*, alert `security.incident`, a setting for each event source, and the permission
+  `incidents.write` for administrators and security analysts. See `docs/operations/incidents.md`.
+- External checks: the server checks websites, TCP ports, SSL certificates and the registration of
+  domains, and raises an alert after two failures in a row, or some days before a certificate or domain
+  ends. Websites and ports show uptime and time to answer. New page *Websites & domains*, alerts
+  `external.unavailable`, `external.certificate` and `external.domain`. Reading needs `metrics.read`,
+  changing `hosts.write`. Other customers reach public addresses only. See
+  `docs/operations/external-checks.md`.
+- Security events: alerts of Wazuh and Suricata, syslog and JSON webhooks are brought into one form,
+  stored once and without known secrets, and can be searched by host, address, user, rule and MITRE
+  ATT&CK technique. New pages *Security events* and *Event sources*, and a tab on each host. A Wazuh
+  integration with an indexer fills them by itself. Syslog is off until a port is set under
+  `[security_events]`, and is for the operator. They are kept for
+  `retention.security_events_days` (30). Permissions `security_events.read` for administrators,
+  security analysts and auditors, `security_sources.write` for administrators. See
+  `docs/operations/security-events.md`.
+- Runbooks: fixed steps that a host carries out, such as reading the log of a service, testing a
+  configuration, or restarting a service and checking that it runs. Eight come with the platform, own ones
+  keep every version. Runs that only read start at once; one that restarts needs a second person or a
+  policy, and policies for restarts apply too. There is no step for a command. Output is cleaned of known
+  secrets and deleted after `retention.runbook_output_days` (30). A diagnosis can suggest a runbook, and
+  read what runbooks printed if an administrator allows it. New page *Runbooks*, alerts
+  `runbook.approval_needed` and `runbook.failed`, and four permissions: `runbooks.read` and `runbooks.run` for
+  administrators, security analysts and patch operators, `runbooks.write` and `runbooks.approve` for
+  administrators. Needs agent 0.7. See `docs/operations/runbooks.md`.
+- Diagnosis of a host: *Diagnose* on a host or an alert lets the AI look at figures, services, package
+  changes, patch jobs and alerts, and shows apart what the records prove, what may be the cause, what is
+  not known and what a person can do. A statement without a record is never shown as a fact. Four new
+  read-only tools, also for *Ask AI*: the last hour compared with what is usual, services with a problem,
+  package changes, and patch jobs and restarts.
+- Ask AI: questions about hosts in your own language, answered by a language model with links to the
+  records it used. Off until an administrator adds a provider (Anthropic, OpenAI, Google Gemini,
+  Ollama or another server with the OpenAI format) and turns it on. It only reads, through a fixed
+  list of tools, and only what the person who asks may see. Known forms of passwords, tokens, email
+  addresses and card numbers are removed first. Limits per month and minute, costs from prices you
+  enter, and the next provider when one fails. New pages *Ask AI* and *AI Settings*. Permissions
+  `ai.use` for administrators, security analysts and patch operators, and `ai.write` for
+  administrators. See `docs/operations/ai.md`.
+- Service checks: a systemd service, process, TCP port, web page or TLS certificate that must
+  work on all hosts, a host group or an environment. Hosts check themselves with every heartbeat;
+  `host.check_failed` is raised after two failures in a row, so a service that was stopped now
+  raises an alert too. New page *Service checks*. Needs agent 0.7. See
+  `docs/operations/service-checks.md`.
+- The *Metrics* tab of a host lists the processes that use the most CPU and memory, by name
+  only, never with their arguments.
+- Approvals: one page for everything that waits for a person, a record of every decision that
+  cannot be changed, and policies. A policy can forbid restarts or patch jobs (a freeze) or
+  approve service restarts outside production, within a daily limit and after a second person
+  approved it. Permissions `policies.read` for the built-in roles and `policies.write` for
+  administrators. See `docs/operations/approvals.md`.
+- Customers: one installation can serve several, each with its own users, hosts, jobs, reports and
+  audit log, kept apart by PostgreSQL. New page *Customers* for the operator to add, rename and
+  pause them. Existing data belongs to the first customer. Permission `tenants.write`, given to
+  administrators. `create-admin --customer`. Channels and integrations of customers reach public
+  addresses only, unless `customers.private_destinations` is set. See `docs/operations/tenants.md`.
+- Host metrics: agents measure CPU, memory, disk, filesystem and network use every minute and
+  the server keeps the history. New page *Infrastructure* and new tab *Metrics* on a host, with
+  charts from one hour to 90 days. Hosts at 80 % and 90 % use are marked. Needs agent 0.7;
+  older agents keep working without it. `agent.metrics_interval_secs = 0` turns it off.
+- Alerts on resources: `host.cpu_high`, `host.memory_high`, `host.disk_full` and
+  `host.disk_filling`. The limits are settings under `[notifications]`. Alert rules without
+  a choice of event kinds send them too.
+- Forecast of when a filesystem will be full, with an 80 % interval, on *Infrastructure* and on
+  the *Metrics* tab. It says so when the history is too short or too uneven for a date.
+- Permission `metrics.read`, given to the four built-in roles. Custom roles need it added.
+- Assessment and plan for the unified platform: `docs/architecture/unified-platform.md`.
+
+### Changed
+- People limited to host groups no longer see how many patch jobs of other hosts use a maintenance window.
+- The product is called **Invoker Unified Platform**; Invoker Patch is its patching module. Packages, services,
+  commands, certificates, the subject `[Invoker Patch]` of messages and the fields sent to a SIEM keep their
+  names, so an upgrade needs no change on hosts, in mail filters or in a SIEM. New two-factor entries carry the new name.
+- The menu is grouped by module: Overview, Infrastructure, AIOps, Security operations, Vulnerabilities & patching,
+  Compliance and Platform. All addresses stay. *Approvals* is now offered to everybody who may see a waiting request.
+- The database refuses a job that changes a host without a decision on record. Upgrade the API and
+  the worker together: an older worker cannot start patch jobs any more.
+- Existing installations with systemd need one command in PostgreSQL before they can have a second
+  customer (`docs/operations/tenants.md`). Nothing is needed for one customer or Docker Compose.
+- `restore.sh` needs the database role `invoker_tenant` and creates it when it may.
+- What hosts say about advisories is stored apart from the vendors' own data, which counts first.
+- An inventory writes the row of its operating system only when that changed. Reports of
+  many hosts no longer wait for each other.
+
 ## [0.6.0] - 2026-12-26
 
 Accepted CVEs, service restarts, health checks after patching, an outbound proxy, the audit

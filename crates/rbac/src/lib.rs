@@ -60,6 +60,7 @@ permissions! {
     AgentsEnroll => "agents.enroll", "Create enrollment tokens and revoke agents";
     AgentsUpdate => "agents.update", "Publish signed agent releases and roll out agent updates";
     InventoryRead => "inventory.read", "View package inventory";
+    MetricsRead => "metrics.read", "View resource metrics of hosts";
     CvesRead => "cves.read", "View CVE intelligence and source status";
     CvesSync => "cves.sync", "Trigger CVE source synchronization";
     VulnerabilitiesRead => "vulnerabilities.read", "View vulnerability assessments";
@@ -71,10 +72,23 @@ permissions! {
     PatchesExecute => "patches.execute", "Execute approved patch jobs";
     RebootAuthorize => "reboot.authorize", "Authorize host reboots";
     MaintenanceWrite => "maintenance.write", "Manage maintenance windows and patch policies";
+    PoliciesRead => "policies.read", "View action policies and the record of decisions";
+    PoliciesWrite => "policies.write", "Create, change and approve action policies";
     NotificationsRead => "notifications.read", "View notifications and delivery history";
     NotificationsWrite => "notifications.write", "Manage channels and alert rules";
     ReportsRead => "reports.read", "View and export reports";
+    FrameworksWrite => "frameworks.write", "Judge controls of security frameworks, and manage evidence for them";
+    TenantsWrite => "tenants.write", "Add, rename and pause the customers of the installation";
+    RunbooksRead => "runbooks.read", "View runbooks, their runs and what they printed";
+    RunbooksWrite => "runbooks.write", "Create, change and delete runbooks";
+    RunbooksRun => "runbooks.run", "Start runbooks that only read, and ask for those that change a host";
+    RunbooksApprove => "runbooks.approve", "Approve runbooks that change a host";
+    SecurityEventsRead => "security_events.read", "Search security events";
+    SecuritySourcesWrite => "security_sources.write", "Manage what sends security events";
+    IncidentsWrite => "incidents.write", "Work on security incidents: assign, comment, close, mute rules";
     IntegrationsWrite => "integrations.write", "Configure external integrations";
+    AiUse => "ai.use", "Ask the AI about what the user may see";
+    AiWrite => "ai.write", "Turn AI on, and manage its providers and limits";
 }
 
 impl fmt::Display for Permission {
@@ -120,6 +134,7 @@ impl BuiltinRole {
             BuiltinRole::SecurityAnalyst => &[
                 HostsRead,
                 InventoryRead,
+                MetricsRead,
                 CvesRead,
                 CvesSync,
                 VulnerabilitiesRead,
@@ -127,30 +142,45 @@ impl BuiltinRole {
                 BenchmarksScan,
                 PatchesRead,
                 PatchesPlan,
+                PoliciesRead,
                 NotificationsRead,
                 ReportsRead,
+                FrameworksWrite,
+                RunbooksRead,
+                RunbooksRun,
+                SecurityEventsRead,
+                IncidentsWrite,
+                AiUse,
             ],
             BuiltinRole::PatchOperator => &[
                 HostsRead,
                 InventoryRead,
+                MetricsRead,
                 CvesRead,
                 VulnerabilitiesRead,
                 BenchmarksScan,
                 PatchesRead,
                 PatchesPlan,
                 PatchesExecute,
+                PoliciesRead,
                 NotificationsRead,
+                RunbooksRead,
+                RunbooksRun,
+                AiUse,
             ],
             BuiltinRole::Auditor => &[
                 UsersRead,
                 RolesRead,
                 AuditRead,
                 SettingsRead,
+                SecurityEventsRead,
                 HostsRead,
                 InventoryRead,
+                MetricsRead,
                 CvesRead,
                 VulnerabilitiesRead,
                 PatchesRead,
+                PoliciesRead,
                 NotificationsRead,
                 ReportsRead,
             ],

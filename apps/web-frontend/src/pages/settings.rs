@@ -126,7 +126,7 @@ pub fn SettingsPage() -> impl IntoView {
                 <p class="muted">"Saved in this browser."</p>
                 <Segmented label="Theme" value=choice options=&[("dark", "Dark"), ("light", "Light")]/>
             </section>
-            {session.can("settings.write").then(|| view! { <ProxyCard/><BrandingCard/> })}
+            {session.can_shared("settings.write").then(|| view! { <ProxyCard/><BrandingCard/> })}
             <section class="card">
                 <div class="card-head"><h2>"Platform"</h2></div>
                 {move || match health.get() {
@@ -185,7 +185,7 @@ pub fn SettingsPage() -> impl IntoView {
 }
 
 /// Reads a picked file as base64 into `out`.
-fn read_base64(file: &web_sys::File, out: RwSignal<Option<String>>) {
+pub(crate) fn read_base64(file: &web_sys::File, out: impl FnOnce(String) + 'static) {
     let Ok(reader) = web_sys::FileReader::new() else {
         return;
     };
@@ -193,7 +193,7 @@ fn read_base64(file: &web_sys::File, out: RwSignal<Option<String>>) {
     let done = Closure::once_into_js(move || {
         let url = source.result().ok().and_then(|r| r.as_string());
         if let Some((_, b64)) = url.as_deref().and_then(|u| u.split_once("base64,")) {
-            out.set(Some(b64.to_owned()));
+            out(b64.to_owned());
         }
     });
     reader.set_onload(Some(done.unchecked_ref()));
@@ -363,7 +363,7 @@ fn BrandingForm(current: Branding) -> impl IntoView {
             if f.type_() != "image/png" || f.size() > 256.0 * 1024.0 {
                 err.set(Some("Choose a PNG file of at most 256 KB.".into()));
             } else {
-                read_base64(&f, logo);
+                read_base64(&f, move |b| logo.set(Some(b)));
             }
         }
         input.set_value("");

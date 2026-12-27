@@ -228,6 +228,7 @@ pub async fn poll(
     }
 
     let mut events = Vec::new();
+    let mut security_events = Vec::new();
     let mut next_cursor = cursor.clone();
     if let (Some(indexer), Some(user), Some(ipw)) = (
         s.indexer(),
@@ -253,7 +254,10 @@ pub async fn poll(
                     {"range": {"rule.level": {"gte": s.min_rule_level}}}
                 ]}},
                 "_source": ["timestamp", "rule.level", "rule.id", "rule.description", "rule.groups",
-                            "rule.mitre.id", "agent.id", "agent.name", "location"]
+                            "rule.mitre.id", "agent.id", "agent.name", "agent.ip", "location", "id", "full_log",
+                            "decoder.name", "data.srcip", "data.src_ip", "data.srcport", "data.src_port", "data.dstip",
+                            "data.dest_ip", "data.dstport", "data.dest_port", "data.srcuser", "data.dstuser",
+                            "data.win.eventdata.targetUserName"]
             });
             if let Some(sa) = &search_after {
                 q["search_after"] = sa.clone();
@@ -267,6 +271,11 @@ pub async fn poll(
                 latest = latest.max(t);
             }
             events.extend(page);
+            if let Some(hits) = resp["hits"]["hits"].as_array() {
+                security_events.extend(hits.iter().filter_map(|h| {
+                    invoker_security_events::wazuh::parse(&h["_source"], h["_id"].as_str())
+                }));
+            }
             if n < ALERT_PAGE || last_sort.is_none() {
                 break;
             }
@@ -278,6 +287,7 @@ pub async fn poll(
     Ok(Snapshot {
         hosts,
         events,
+        security_events,
         events_complete: false,
         cursor: Some(next_cursor),
     })
@@ -359,13 +369,7 @@ pub fn parse_agents(v: &Value) -> Result<(Vec<ExternalHost>, usize), Integration
 }
 
 pub fn severity(level: i64) -> &'static str {
-    match level {
-        13.. => "critical",
-        10..=12 => "high",
-        7..=9 => "medium",
-        4..=6 => "low",
-        _ => "info",
-    }
+    invoker_security_events::wazuh::severity(level).as_str()
 }
 
 /// Alerts of one search page and the sort values of the last hit.

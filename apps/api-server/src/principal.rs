@@ -3,14 +3,16 @@
 //! Permission checks happen here and in handlers, never only in the UI.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, OnceLock};
 
 use axum::extract::{ConnectInfo, FromRequestParts, OriginalUri};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, Method, header};
+use axum::http::{HeaderMap, HeaderValue, Method, header};
 use axum_extra::extract::CookieJar;
 use invoker_audit::{Actor, ActorType};
 use invoker_auth::token::{self, TokenKind};
 use invoker_database::repo::{api_tokens, sessions, users};
+use invoker_database::scope;
 use invoker_rbac::{Permission, PermissionSet};
 use time::Duration;
 use uuid::Uuid;
@@ -18,8 +20,24 @@ use uuid::Uuid;
 use crate::error::ApiError;
 use crate::state::AppState;
 
-pub const SESSION_COOKIE: &str = "invoker_session";
+/// Name of the session cookie. Browsers accept `__Host-` only from this very
+/// host over HTTPS, so another host of the domain cannot plant a session.
+pub const SESSION_COOKIE: &str = "__Host-invoker_session";
+/// The name without HTTPS (`auth.cookie_secure = false`).
+const SESSION_COOKIE_PLAIN: &str = "invoker_session";
 pub const CSRF_HEADER: &str = "x-csrf-token";
+
+pub fn session_cookie(state: &AppState) -> &'static str {
+    if state.cfg.auth.cookie_secure {
+        SESSION_COOKIE
+    } else {
+        SESSION_COOKIE_PLAIN
+    }
+}
+
+/// Where a request notes who sent it, for [`crate::middleware::refusals`].
+#[derive(Clone, Default)]
+pub struct Caller(pub Arc<OnceLock<Principal>>);
 
 #[derive(Clone, Debug)]
 pub enum AuthMethod {
@@ -62,6 +80,18 @@ impl Principal {
         Ok(())
     }
 
+    /// Require `p` for something that all customers of the installation share.
+    /// Only users of the first customer, who run it, may change that.
+    pub fn require_platform(&self, p: Permission) -> Result<(), ApiError> {
+        self.require(p)?;
+        if self.user.tenant_id != scope::DEFAULT_TENANT {
+            return Err(ApiError::Denied(
+                "this setting belongs to the operator of the installation".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Require a permission and get the hosts it is limited to (`None`: all
     /// hosts). The caller must apply the limit to everything it returns or
     /// changes.
@@ -77,6 +107,20 @@ impl Principal {
             Some(allowed) if !allowed.contains(&host) => Err(ApiError::NotFound),
             _ => Ok(()),
         }
+    }
+
+    /// Whoever asked for something does not decide it, unless the
+    /// configuration allows that.
+    pub fn require_second_person(
+        &self,
+        state: &AppState,
+        requested_by: Option<Uuid>,
+        refusal: &str,
+    ) -> Result<(), ApiError> {
+        if requested_by == Some(self.user.id) && !state.cfg.patching.allow_self_approval {
+            return Err(ApiError::Denied(refusal.into()));
+        }
+        Ok(())
     }
 
     /// Whether a group is visible to this user.
@@ -132,6 +176,8 @@ impl RequestContext {
             request_id: parts
                 .headers
                 .get("x-request-id")
+                // Agents send theirs past the layer that replaces others.
+                .filter(|v| is_plain_id(v))
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_owned),
             user_agent: parts
@@ -225,11 +271,16 @@ impl FromRequestParts<AppState> for Principal {
             .map(str::trim);
 
         let principal = if let Some(tok) = bearer {
-            authenticate_token(state, tok, ctx).await?
+            let p = scope::platform(authenticate_token(state, tok, ctx)).await?;
+            note_caller(parts, &p);
+            p
         } else {
             let jar = CookieJar::from_headers(&parts.headers);
-            let cookie = jar.get(SESSION_COOKIE).ok_or(ApiError::Unauthenticated)?;
-            let p = authenticate_session(state, cookie.value(), ctx).await?;
+            let cookie = jar
+                .get(session_cookie(state))
+                .ok_or(ApiError::Unauthenticated)?;
+            let p = scope::platform(authenticate_session(state, cookie.value(), ctx)).await?;
+            note_caller(parts, &p);
             if !is_safe(&parts.method) {
                 let AuthMethod::Session { csrf_token, .. } = &p.method else {
                     return Err(ApiError::Unauthenticated);
@@ -245,6 +296,9 @@ impl FromRequestParts<AppState> for Principal {
             }
             p
         };
+
+        // From here on the request reaches only the data of its customer.
+        scope::enter(principal.user.tenant_id);
 
         // Inside nested routers `parts.uri` is stripped of its prefix; use the original.
         let path = parts
@@ -269,6 +323,12 @@ impl FromRequestParts<AppState> for Principal {
     }
 }
 
+fn note_caller(parts: &Parts, p: &Principal) {
+    if let Some(caller) = parts.extensions.get::<Caller>() {
+        let _ = caller.0.set(p.clone());
+    }
+}
+
 async fn allowed_hosts(
     state: &AppState,
     user: &users::User,
@@ -279,7 +339,15 @@ async fn allowed_hosts(
     Ok(Some(users::allowed_hosts(&state.pool, user.id).await?))
 }
 
-fn is_safe(m: &Method) -> bool {
+/// A request id from outside ends up in logs and audit records.
+pub fn is_plain_id(v: &HeaderValue) -> bool {
+    (1..=64).contains(&v.len())
+        && v.as_bytes()
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(b))
+}
+
+pub fn is_safe(m: &Method) -> bool {
     matches!(*m, Method::GET | Method::HEAD | Method::OPTIONS)
 }
 
@@ -342,7 +410,20 @@ async fn authenticate_token(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::http::HeaderValue;
+
+    #[test]
+    fn odd_request_ids_are_left_out() {
+        let id = |v: &str| {
+            let r = axum::http::Request::builder()
+                .header("x-request-id", v)
+                .body(())
+                .expect("request");
+            RequestContext::from_parts(&r.into_parts().0, 0).request_id
+        };
+        assert_eq!(id("a-1.b_2").as_deref(), Some("a-1.b_2"));
+        assert_eq!(id("x\" outcome=success"), None);
+        assert_eq!(id(&"a".repeat(65)), None);
+    }
 
     #[test]
     fn xff_ignored_without_trusted_hops() {

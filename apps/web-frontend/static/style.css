@@ -193,6 +193,7 @@ table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: .6rem .9rem; border-bottom: 1px solid var(--border); vertical-align: middle; }
 th { font-weight: 600; font-size: .74rem; letter-spacing: .03em; color: var(--muted); background: var(--raised); white-space: nowrap; }
 tbody tr { transition: background var(--t); }
+.table-card tbody tr.marked { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
 .table-card tbody tr:hover { background: color-mix(in srgb, var(--hover) 55%, transparent); }
 tbody tr:last-child > td { border-bottom: 0; }
 .table-card table + .pager { border-top: 1px solid var(--border); }
@@ -509,3 +510,18 @@ table[aria-label="Hosts"] th:first-child, table[aria-label="Hosts"] td:first-chi
 .or { display: flex; align-items: center; gap: .75rem; margin: .5rem 0 0 !important; color: var(--muted); font-size: .8rem; }
 .or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
 .login a.sso { justify-content: center; text-align: center; margin-top: .5rem; }
+
+/* Resource metrics */
+.grid.charts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+.hbars + p { margin-top: .75rem; }
+.legend + .chart { margin-top: .85rem; }
+.plain-list { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; }
+form.card > .toolbar { margin-top: .6rem; }
+form.card > .toolbar button { white-space: normal; text-align: left; }
+
+/* Risk matrix */
+.matrix { table-layout: fixed; min-width: 20rem; }
+.matrix th { white-space: normal; font-weight: 500; }
+.matrix td { height: 2.9rem; text-align: center; border: 2px solid var(--panel); border-radius: 8px; background: color-mix(in srgb, var(--c) 22%, transparent); }
+.matrix button[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cell-low { --c: var(--info); } .cell-medium { --c: var(--warn); } .cell-high { --c: var(--high); } .cell-critical { --c: var(--bad); }

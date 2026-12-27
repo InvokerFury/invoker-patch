@@ -94,7 +94,7 @@ pub async fn get(
     State(state): State<AppState>,
     principal: Principal,
 ) -> ApiResult<Json<ProxyView>> {
-    principal.require(Permission::SettingsWrite)?;
+    principal.require_platform(Permission::SettingsWrite)?;
     Ok(Json(view(proxy::get(&state.pool).await?)))
 }
 
@@ -111,7 +111,7 @@ pub async fn set(
     principal: Principal,
     Json(body): Json<ProxyBody>,
 ) -> ApiResult<Json<ProxyView>> {
-    principal.require(Permission::SettingsWrite)?;
+    principal.require_platform(Permission::SettingsWrite)?;
     let mut tx = state.pool.begin().await?;
     let current = proxy::lock(&mut *tx).await?;
     let new = match text(body.url) {
@@ -210,7 +210,7 @@ pub async fn test(
     State(state): State<AppState>,
     principal: Principal,
 ) -> ApiResult<Json<ProxyTest>> {
-    principal.require(Permission::SettingsWrite)?;
+    principal.require_platform(Permission::SettingsWrite)?;
     apply(&state).await;
     let kev = &state.cfg.intel.kev;
     // cisa.gov itself refuses many cloud addresses.

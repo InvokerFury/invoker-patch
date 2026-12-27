@@ -65,7 +65,7 @@ pub fn ForcedPasswordChange() -> impl IntoView {
     view! {
         <div class="login-wrap">
             <div class="card login">
-                <div class="brand"><BrandMark/><span>"INVOKER "<span class="thin">"PATCH"</span></span></div>
+                <div class="brand"><BrandMark/><span>"INVOKER "<span class="thin">"UNIFIED"</span></span></div>
                 <h1>"Set a new password"</h1>
                 <p class="muted">"Your administrator issued a temporary password. Choose a new one to continue."</p>
                 <PasswordForm on_done=refresh/>

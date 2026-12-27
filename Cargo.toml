@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["fuzz"]
 members = [
     "apps/api-server",
     "apps/linux-agent",
@@ -7,20 +8,28 @@ members = [
     "apps/web-frontend",
     "apps/worker",
     "crates/agent-protocol",
+    "crates/ai",
     "crates/audit",
     "crates/auth",
+    "crates/compliance",
     "crates/config",
     "crates/cve-intelligence",
     "crates/database",
     "crates/egress",
+    "crates/external-checks",
+    "crates/hostile-input",
     "crates/integrations",
     "crates/observability",
     "crates/package-inventory",
     "crates/patch-engine",
     "crates/pki",
+    "crates/policy",
     "crates/rbac",
+    "crates/redact",
     "crates/reporting",
     "crates/secrets",
+    "crates/security-events",
+    "crates/snmp",
     "crates/notification",
     "crates/vulnerability-engine",
 ]
@@ -29,26 +38,34 @@ default-members = [
     "apps/linux-agent",
     "apps/worker",
     "crates/agent-protocol",
+    "crates/ai",
     "crates/audit",
     "crates/auth",
+    "crates/compliance",
     "crates/config",
     "crates/cve-intelligence",
     "crates/database",
     "crates/egress",
+    "crates/external-checks",
+    "crates/hostile-input",
     "crates/integrations",
     "crates/observability",
     "crates/package-inventory",
     "crates/patch-engine",
     "crates/pki",
+    "crates/policy",
     "crates/rbac",
+    "crates/redact",
     "crates/reporting",
     "crates/secrets",
+    "crates/security-events",
+    "crates/snmp",
     "crates/notification",
     "crates/vulnerability-engine",
 ]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.90"
 license = "LicenseRef-Proprietary"
@@ -57,10 +74,13 @@ publish = false
 
 [workspace.dependencies]
 invoker-agent-protocol = { path = "crates/agent-protocol" }
+invoker-ai = { path = "crates/ai" }
 invoker-audit = { path = "crates/audit" }
 invoker-auth = { path = "crates/auth" }
 invoker-config = { path = "crates/config" }
 invoker-reporting = { path = "crates/reporting" }
+invoker-external-checks = { path = "crates/external-checks" }
+invoker-snmp = { path = "crates/snmp" }
 invoker-integrations = { path = "crates/integrations" }
 invoker-cve-intelligence = { path = "crates/cve-intelligence" }
 invoker-database = { path = "crates/database" }
@@ -70,7 +90,11 @@ invoker-observability = { path = "crates/observability" }
 invoker-patch-engine = { path = "crates/patch-engine" }
 invoker-package-inventory = { path = "crates/package-inventory" }
 invoker-pki = { path = "crates/pki" }
+invoker-compliance = { path = "crates/compliance" }
+invoker-policy = { path = "crates/policy" }
 invoker-rbac = { path = "crates/rbac" }
+invoker-redact = { path = "crates/redact" }
+invoker-security-events = { path = "crates/security-events" }
 invoker-secrets = { path = "crates/secrets" }
 invoker-vulnerability-engine = { path = "crates/vulnerability-engine" }
 
@@ -89,6 +113,7 @@ hmac = "0.13"
 http-body-util = "0.1"
 futures-util = { version = "0.3", default-features = false }
 bzip2 = "0.6"
+regex = "1"
 quick-xml = "0.43"
 metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }

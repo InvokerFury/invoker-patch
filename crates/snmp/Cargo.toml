@@ -1,0 +1,19 @@
+[package]
+name = "invoker-snmp"
+description = "Reads network devices over SNMP, never writes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-snmp = "0.20.1"
+invoker-egress.workspace = true
+invoker-external-checks.workspace = true
+serde.workspace = true
+tokio.workspace = true
+utoipa.workspace = true
+
+[lints]
+workspace = true

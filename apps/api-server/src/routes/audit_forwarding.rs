@@ -4,6 +4,7 @@ use axum::Json;
 use axum::extract::State;
 use invoker_audit::forward::{self, Destination, Status};
 use invoker_audit::{Actor, AuditEvent, AuditRecord};
+use invoker_database::scope;
 use invoker_notification::syslog::{self, Syslog};
 use invoker_rbac::Permission;
 use serde::Serialize;
@@ -28,7 +29,7 @@ pub struct ForwardingTest {
 
 /// The destination gets every audit record, so reading them is needed too.
 fn allowed(principal: &Principal) -> ApiResult<()> {
-    principal.require(Permission::SettingsWrite)?;
+    principal.require_platform(Permission::SettingsWrite)?;
     principal.require(Permission::AuditRead)
 }
 
@@ -39,10 +40,14 @@ pub async fn get(
     principal: Principal,
 ) -> ApiResult<Json<ForwardingView>> {
     allowed(&principal)?;
-    Ok(Json(ForwardingView {
-        destination: forward::get(&state.pool).await?,
-        status: forward::status(&state.pool).await?,
-    }))
+    // It covers the records of all customers.
+    scope::platform(async {
+        Ok(Json(ForwardingView {
+            destination: forward::get(&state.pool).await?,
+            status: forward::status(&state.pool).await?,
+        }))
+    })
+    .await
 }
 
 /// The cleaned destination, and the fingerprints of its CA certificates.
@@ -78,9 +83,12 @@ pub async fn set(
             "transport": new.transport, "format": new.format, "framing": new.framing,
             "ca_sha256": ca,
         }));
-    let mut tx = state.pool.begin().await?;
-    forward::change(&mut tx, &new, &principal.actor(), &event).await?;
-    tx.commit().await?;
+    scope::platform(async {
+        let mut tx = state.pool.begin().await?;
+        forward::change(&mut tx, &new, &principal.actor(), &event).await?;
+        ApiResult::Ok(tx.commit().await?)
+    })
+    .await?;
     get(State(state), principal).await
 }
 

@@ -30,6 +30,12 @@ async fn status(pool: &PgPool, host: Uuid) -> String {
     .expect("status")
 }
 
+/// The decision that a restart of nginx on host `$1` needs.
+const APPROVED: &str = "INSERT INTO decisions (action, subject_id, title, risk, outcome, basis, scope, \
+       requester_name, decider_name) \
+     VALUES ('service.restart', $1, 'nginx', 'high', 'approved', 'person', \
+       jsonb_build_object($1::text, '[\"nginx\"]'::jsonb), 'alice', 'bob')";
+
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
 async fn unanswered_restarts_are_closed(pool: PgPool) {
     let (web, db, app) = (
@@ -37,10 +43,13 @@ async fn unanswered_restarts_are_closed(pool: PgPool) {
         host(&pool, "db").await,
         host(&pool, "app").await,
     );
-    let queued = "WITH j AS (INSERT INTO agent_jobs (agent_id, kind, operation, deadline) \
-           VALUES ($1, 'restart_services', '{}', now() + interval '1 hour') RETURNING id) \
+    let queued = "WITH j AS (INSERT INTO agent_jobs (agent_id, kind, operation, deadline, decision_id) \
+           SELECT $1, 'restart_services', '{\"services\": [\"nginx\"]}', now() + interval '1 hour', id \
+           FROM decisions WHERE subject_id = $1 RETURNING id) \
          INSERT INTO service_restarts (agent_id, services, requester_name, status, job_id) \
          SELECT $1, '{nginx}', 'alice', 'queued', id FROM j";
+    exec(&pool, APPROVED, web).await;
+    exec(&pool, APPROVED, db).await;
     exec(&pool, queued, web).await;
     exec(&pool, queued, db).await;
     exec(
@@ -142,12 +151,14 @@ async fn outdated_services_alert_until_restarted(pool: PgPool) {
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
 async fn a_busy_host_is_not_late(pool: PgPool) {
     let web = host(&pool, "web").await;
+    exec(&pool, APPROVED, web).await;
     exec(
         &pool,
         "WITH busy AS (INSERT INTO agent_jobs (agent_id, kind, operation, deadline, status, delivered_at) \
-           VALUES ($1, 'apply', '{}', now(), 'delivered', now() - interval '2 hours')), \
-         j AS (INSERT INTO agent_jobs (agent_id, kind, operation, deadline) \
-           VALUES ($1, 'restart_services', '{}', now() - interval '1 hour') RETURNING id) \
+           VALUES ($1, 'benchmark_scan', '{}', now(), 'delivered', now() - interval '2 hours')), \
+         j AS (INSERT INTO agent_jobs (agent_id, kind, operation, deadline, decision_id) \
+           SELECT $1, 'restart_services', '{\"services\": [\"nginx\"]}', now() - interval '1 hour', id \
+           FROM decisions WHERE subject_id = $1 RETURNING id) \
          INSERT INTO service_restarts (agent_id, services, requester_name, status, job_id) \
          SELECT $1, '{nginx}', 'alice', 'queued', id FROM j",
         web,
@@ -157,7 +168,7 @@ async fn a_busy_host_is_not_late(pool: PgPool) {
     assert_eq!(status(&pool, web).await, "queued");
     exec(
         &pool,
-        "UPDATE agent_jobs SET status = 'completed' WHERE agent_id = $1 AND kind = 'apply'",
+        "UPDATE agent_jobs SET status = 'completed' WHERE agent_id = $1 AND kind = 'benchmark_scan'",
         web,
     )
     .await;

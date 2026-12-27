@@ -260,6 +260,9 @@ pub fn AlertsPage() -> impl IntoView {
                     <div class="page-actions section-title">
                         {(open && can_ack()).then(|| view! { <button type="button" on:click=move |_| ack(id)>"Acknowledge"</button> })}
                         {about.map(|t| view! { <a class="button" href=href>{t}</a> })}
+                        {a.agent_id.clone().filter(|_| session.can("ai.use")).map(|h| view! {
+                            <a class="button" href=format!("/ai?host={h}&alert={id}")><Icon name="sparkle" class="icon sm"/>"Diagnose"</a>
+                        })}
                     </div>
                 }
             })}

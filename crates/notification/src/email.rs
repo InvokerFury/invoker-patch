@@ -2,8 +2,10 @@
 
 use std::time::Duration;
 
+use invoker_egress::Reach;
 use lettre::message::{Mailbox, MessageBuilder, MultiPart, SinglePart, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use serde::{Deserialize, Serialize};
 
@@ -111,12 +113,13 @@ pub(crate) async fn send(
     password: Option<&str>,
     msg: &Message,
     timeout: Duration,
+    reach: Reach,
 ) -> Result<(), SendError> {
     let email = headers(s, &s.to, &msg.subject())?
         .header(ContentType::TEXT_PLAIN)
         .body(msg.text())
         .map_err(build_error)?;
-    transmit(s, password, email, timeout).await
+    transmit(s, password, email, timeout, reach).await
 }
 
 pub(crate) async fn send_mail(
@@ -125,6 +128,7 @@ pub(crate) async fn send_mail(
     to: &[String],
     mail: Mail,
     timeout: Duration,
+    reach: Reach,
 ) -> Result<(), SendError> {
     let kind = ContentType::parse(mail.attachment.content_type).map_err(build_error)?;
     let email = headers(s, to, &mail.subject)?
@@ -137,7 +141,27 @@ pub(crate) async fn send_mail(
                 ),
         )
         .map_err(build_error)?;
-    transmit(s, password, email, timeout).await
+    transmit(s, password, email, timeout, reach).await
+}
+
+/// A mail server with several addresses works when one of them does.
+async fn first_that_answers(
+    addresses: &[std::net::SocketAddr],
+    timeout: Duration,
+) -> Result<std::net::IpAddr, SendError> {
+    if let [only] = addresses {
+        return Ok(only.ip());
+    }
+    let each = timeout / 3;
+    for a in addresses {
+        let connect = tokio::net::TcpStream::connect(a);
+        if matches!(tokio::time::timeout(each, connect).await, Ok(Ok(_))) {
+            return Ok(a.ip());
+        }
+    }
+    Err(SendError::retry(
+        "SMTP error: no address of the server answers",
+    ))
 }
 
 async fn transmit(
@@ -145,18 +169,34 @@ async fn transmit(
     password: Option<&str>,
     email: lettre::Message,
     timeout: Duration,
+    reach: Reach,
 ) -> Result<(), SendError> {
     let host = s.host.trim();
-    let mut transport = match s.tls {
-        TlsMode::Tls => AsyncSmtpTransport::<Tokio1Executor>::relay(host),
-        TlsMode::Starttls => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host),
-        TlsMode::None => Ok(AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(
-            host,
-        )),
-    }
-    .map_err(|e| SendError::permanent(format!("SMTP setup: {e}")))?
-    .port(s.port)
-    .timeout(Some(timeout));
+    // Connect to the address that was checked, not to a second lookup of the
+    // name. The certificate still has to be for the name.
+    let server = match reach {
+        Reach::Anywhere => host.to_owned(),
+        Reach::Public => match invoker_egress::resolve(reach, host, s.port).await {
+            Ok(found) => first_that_answers(&found, timeout).await?.to_string(),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(SendError::permanent(e.to_string()));
+            }
+            Err(e) => return Err(SendError::retry(format!("SMTP error: {e}"))),
+        },
+    };
+    let tls = || {
+        TlsParameters::new(host.to_owned())
+            .map_err(|e| SendError::permanent(format!("SMTP setup: {e}")))
+    };
+    let tls = match s.tls {
+        TlsMode::Tls => Tls::Wrapper(tls()?),
+        TlsMode::Starttls => Tls::Required(tls()?),
+        TlsMode::None => Tls::None,
+    };
+    let mut transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(server)
+        .tls(tls)
+        .port(s.port)
+        .timeout(Some(timeout));
     if let (Some(user), Some(pw)) = (s.username.as_deref().filter(|u| !u.is_empty()), password) {
         transport = transport.credentials(Credentials::new(user.to_owned(), pw.to_owned()));
     }
@@ -190,6 +230,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dead_address_is_passed_over() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let alive = l.local_addr().expect("address");
+        let dead = std::net::SocketAddr::new([127, 0, 0, 2].into(), alive.port());
+        let wait = Duration::from_secs(3);
+        let found = first_that_answers(&[dead, alive], wait).await;
+        assert_eq!(found.expect("address"), alive.ip());
+        assert!(first_that_answers(&[dead, dead], wait).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_customer_cannot_name_a_server_of_the_internal_network() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        for host in ["127.0.0.1", "localhost", "2130706433"] {
+            let mut s = settings();
+            s.host = host.into();
+            s.port = l.local_addr().expect("address").port();
+            s.tls = TlsMode::None;
+            let email = headers(&s, &s.to, "Test")
+                .expect("headers")
+                .body(String::new())
+                .expect("mail");
+            let e = transmit(&s, None, email, Duration::from_secs(5), Reach::Public)
+                .await
+                .expect_err("refused");
+            assert!(
+                !e.retryable && e.message.contains("private network"),
+                "{e:?}"
+            );
+        }
+        let came = tokio::time::timeout(Duration::from_millis(100), l.accept()).await;
+        assert!(came.is_err());
+    }
+
+    #[tokio::test]
     async fn a_server_that_goes_silent_does_not_block() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let l = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -215,7 +294,14 @@ mod tests {
             },
         };
         let to = s.to.clone();
-        let send = send_mail(&s, None, &to, mail, Duration::from_millis(200));
+        let send = send_mail(
+            &s,
+            None,
+            &to,
+            mail,
+            Duration::from_millis(200),
+            Reach::Anywhere,
+        );
         let e = tokio::time::timeout(Duration::from_secs(5), send)
             .await
             .expect("it hangs")

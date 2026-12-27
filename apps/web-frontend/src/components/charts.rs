@@ -168,8 +168,11 @@ pub fn LineChart(
     x: Vec<f64>,
     /// Label per x for the tooltip.
     x_labels: Vec<String>,
+    /// Shorter labels for the axis; `x_labels` when left out.
+    #[prop(optional)]
+    axis_labels: Vec<String>,
     series: Vec<Series>,
-    /// `%` fixes the axis to 0-100.
+    /// Unit of the values. `%` fixes the axis to 0-100.
     #[prop(optional)]
     suffix: &'static str,
     /// Extra tooltip lines per x.
@@ -221,6 +224,10 @@ pub fn LineChart(
                             px(i),
                             py(*v)
                         ));
+                        // A lone point between two gaps still shows, as a dot.
+                        if !down {
+                            d.push_str("h0 ");
+                        }
                         down = true;
                     }
                     None => down = false,
@@ -260,11 +267,16 @@ pub fn LineChart(
             </ul>
         }
     });
+    let short = if axis_labels.is_empty() {
+        &x_labels
+    } else {
+        &axis_labels
+    };
     let (first, last) = (
-        x_labels.first().cloned().unwrap_or_default(),
-        x_labels.last().cloned().unwrap_or_default(),
+        short.first().cloned().unwrap_or_default(),
+        short.last().cloned().unwrap_or_default(),
     );
-    let middle = (n > 6).then(|| (n / 2, x_labels.get(n / 2).cloned().unwrap_or_default()));
+    let middle = (n > 6).then(|| (n / 2, short.get(n / 2).cloned().unwrap_or_default()));
     let data = StoredValue::new((series, x_labels, notes));
     let px = StoredValue::new(px);
     let at = move |i: usize| px.with_value(|f| f(i)) / W * 100.0;
@@ -312,7 +324,7 @@ pub fn LineChart(
                         <ul class="legend">
                             {s.iter().map(|s| {
                                 let v = s.values.get(i).copied().flatten().map(|v| {
-                                    if suffix == "%" { format!("{v:.1}%") } else { thousands(v as i64) }
+                                    if suffix.is_empty() { thousands(v as i64) } else { format!("{v:.1}{suffix}") }
                                 }).unwrap_or_else(|| "no data".into());
                                 view! { <li class=format!("s{}", s.slot)><span class="key line"></span>{s.name}<span class="v">{v}</span></li> }
                             }).collect_view()}

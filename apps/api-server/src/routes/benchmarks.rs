@@ -174,7 +174,7 @@ pub async fn set_schedule(
     Json(body): Json<ScheduleRequest>,
 ) -> ApiResult<axum::http::StatusCode> {
     // Covers every host, so not for users limited to host groups.
-    principal.require(Permission::BenchmarksScan)?;
+    principal.require_platform(Permission::BenchmarksScan)?;
     if let Some(s) = &body.schedule {
         profile(Some(&s.profile))?;
         if !(1..=90).contains(&s.interval_days) {

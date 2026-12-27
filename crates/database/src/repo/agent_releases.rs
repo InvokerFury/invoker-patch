@@ -11,6 +11,7 @@ use sqlx::{FromRow, PgConnection, PgExecutor};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use super::decisions::{self, By, NewDecision};
 use crate::{DbError, DbResult};
 
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
@@ -181,6 +182,7 @@ pub async fn rollout(
     signed: &SignedRelease,
     agent_ids: Option<&[Uuid]>,
     valid_for: Duration,
+    user: (Uuid, &str),
 ) -> DbResult<Rollout> {
     let rows: Vec<(Uuid, String, Option<String>, bool)> = sqlx::query_as(
         "SELECT a.id, a.agent_version, a.architecture, EXISTS ( \
@@ -219,8 +221,36 @@ pub async fn rollout(
             out.busy += 1;
             continue;
         }
-        super::patches::enqueue(&mut *conn, id, None, &op, valid_for).await?;
         out.queued.push(id);
+    }
+    if out.queued.is_empty() {
+        return Ok(out);
+    }
+    let release = release_id.to_string();
+    let decision = decisions::record(
+        &mut *conn,
+        &NewDecision {
+            action: "agent.update",
+            subject: release_id,
+            title: &format!("Agent {} ({})", m.version, m.target),
+            high_risk: false,
+            approved: true,
+            by: By::Direct(user.0, user.1),
+            requested_by: Some(user.0),
+            requester_name: user.1,
+            comment: None,
+            scope: out
+                .queued
+                .iter()
+                .map(|a| (a.to_string(), release.clone().into()))
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+            reboot: false,
+        },
+    )
+    .await?;
+    for id in &out.queued {
+        super::patches::enqueue_approved(&mut *conn, *id, None, &op, valid_for, decision).await?;
     }
     Ok(out)
 }

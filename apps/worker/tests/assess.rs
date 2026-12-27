@@ -10,7 +10,7 @@ use sqlx::types::Uuid;
 async fn host(pool: &PgPool, distro: &str, version: &str, family: &str, kernel: &str) -> Uuid {
     let os: i32 = sqlx::query_scalar(
         "INSERT INTO operating_systems (distro_id, version_id, name, family) VALUES ($1, $2, $1, $3) \
-         ON CONFLICT (distro_id, version_id) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+         ON CONFLICT (tenant_id, distro_id, version_id) DO UPDATE SET name = EXCLUDED.name RETURNING id",
     )
     .bind(distro)
     .bind(version)

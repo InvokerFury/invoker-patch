@@ -6,9 +6,10 @@ use leptos_router::path;
 use crate::api;
 use crate::components::{EmptyState, Shell, ToastHost, Toasts};
 use crate::pages::{
-    account, agent_updates, audit, benchmarks, compliance, dashboard, docker, enrollment,
-    exceptions, hosts, integrations, intel, inventory, login, notifications, patch_schedules,
-    patching, restarts, roles, settings, two_factor, users, vulns,
+    account, agent_updates, ai, aiops, approvals, audit, benchmarks, checks, compliance, customers,
+    dashboard, docker, enrollment, exceptions, external, frameworks, hosts, incidents,
+    integrations, intel, inventory, login, network, notifications, patch_schedules, patching,
+    restarts, risks, roles, runbooks, settings, soc, two_factor, users, vulns,
 };
 use crate::theme;
 use crate::types::{Branding, Me};
@@ -29,6 +30,24 @@ impl Session {
     pub fn can(&self, permission: &str) -> bool {
         self.0
             .with_untracked(|m| m.as_ref().is_some_and(|m| m.can(permission)))
+    }
+
+    /// May change something that all customers of the installation share.
+    pub fn can_shared(&self, permission: &str) -> bool {
+        self.can(permission)
+            && self
+                .0
+                .with_untracked(|m| m.as_ref().is_some_and(|m| m.operator))
+    }
+
+    /// Whether a page that needs `permission` is offered; empty for everyone.
+    /// Of several, divided by `|`, one is enough.
+    pub fn shows(&self, permission: &str) -> bool {
+        match permission {
+            "" => true,
+            "tenants.write" => self.can_shared(permission),
+            p => p.split('|').any(|p| self.can(p)),
+        }
     }
 
     /// Limited to the hosts of some groups: views of the whole fleet are
@@ -104,14 +123,38 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/host-groups") view=hosts::HostGroupsPage/>
                     <Route path=path!("/repositories") view=inventory::RepositoriesPage/>
                     <Route path=path!("/containers") view=docker::ContainersPage/>
+                    <Route path=path!("/ai") view=ai::AskPage/>
+                    <Route path=path!("/ai/settings") view=ai::AiSettingsPage/>
+                    <Route path=path!("/aiops") view=aiops::AiopsPage/>
+                    <Route path=path!("/aiops/external") view=external::ExternalPage/>
+                    <Route path=path!("/aiops/network") view=network::NetworkPage/>
+                    <Route path=path!("/aiops/network/:id") view=network::NetworkDevicePage/>
+                    <Route path=path!("/aiops/checks") view=checks::ChecksPage/>
+                    <Route path=path!("/runbooks") view=runbooks::RunbooksPage/>
+                    <Route path=path!("/runbooks/runs") view=runbooks::RunbookRunsPage/>
+                    <Route path=path!("/soc/incidents") view=incidents::IncidentsPage/>
+                    <Route path=path!("/soc/incidents/:id") view=incidents::IncidentPage/>
+                    <Route path=path!("/soc/mutes") view=incidents::MutesPage/>
+                    <Route path=path!("/soc/events") view=soc::EventsPage/>
+                    <Route path=path!("/soc/sources") view=soc::SourcesPage/>
                     <Route path=path!("/packages") view=inventory::PackagesPage/>
                     <Route path=path!("/benchmarks") view=benchmarks::BenchmarksPage/>
                     <Route path=path!("/compliance") view=compliance::CompliancePage/>
+                    <Route path=path!("/frameworks") view=frameworks::FrameworksPage/>
+                    <Route path=path!("/frameworks/:framework") view=frameworks::FrameworkPage/>
+                    <Route path=path!("/frameworks/:framework/:control") view=frameworks::ControlPage/>
+                    <Route path=path!("/evidence") view=frameworks::EvidencePage/>
+                    <Route path=path!("/findings") view=frameworks::FindingsPage/>
+                    <Route path=path!("/risks") view=risks::RisksPage/>
+                    <Route path=path!("/risks/:id") view=risks::RiskPage/>
                     <Route path=path!("/reports") view=compliance::ReportsPage/>
                     <Route path=path!("/vulnerabilities") view=vulns::VulnerabilitiesPage/>
                     <Route path=path!("/exceptions") view=exceptions::ExceptionsPage/>
                     <Route path=path!("/intel") view=intel::IntelPage/>
                     <Route path=path!("/cves/:id") view=intel::CveDetailPage/>
+                    <Route path=path!("/approvals") view=approvals::ApprovalsPage/>
+                    <Route path=path!("/approvals/decisions") view=approvals::DecisionsPage/>
+                    <Route path=path!("/approvals/policies") view=approvals::PoliciesPage/>
                     <Route path=path!("/service-restarts") view=restarts::ServiceRestartsPage/>
                     <Route path=path!("/patching") view=patching::PatchJobsPage/>
                     <Route path=path!("/patching/:id") view=patching::PatchJobPage/>
@@ -122,6 +165,7 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/notifications/rules") view=notifications::RulesPage/>
                     <Route path=path!("/notifications/deliveries") view=notifications::DeliveriesPage/>
                     <Route path=path!("/enroll") view=enrollment::EnrollmentPage/>
+                    <Route path=path!("/customers") view=customers::CustomersPage/>
                     <Route path=path!("/agent-updates") view=agent_updates::AgentUpdatesPage/>
                     <Route path=path!("/integrations") view=integrations::IntegrationsPage/>
                     <Route path=path!("/users") view=users::UsersPage/>

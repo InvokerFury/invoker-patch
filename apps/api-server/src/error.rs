@@ -111,7 +111,9 @@ impl IntoResponse for ApiError {
                 message: self.to_string(),
             },
         };
+        let code = ErrorCode(self.code());
         let mut resp = (status, Json(body)).into_response();
+        resp.extensions_mut().insert(code);
         if let ApiError::RateLimited(secs) = self
             && let Ok(v) = HeaderValue::from_str(&secs.to_string())
         {
@@ -127,8 +129,29 @@ impl From<DbError> for ApiError {
             DbError::NotFound => ApiError::NotFound,
             DbError::Conflict(c) => ApiError::Conflict(conflict_message(&c)),
             DbError::Constraint(c) => ApiError::Validation(constraint_message(&c)),
+            DbError::Timeout => ApiError::Validation(
+                "the search took too long: choose a shorter period or add a filter".into(),
+            ),
+            DbError::Sqlx(e) if unreachable(&e) => {
+                tracing::error!(error = ?e, "the database cannot be reached");
+                ApiError::Unavailable("the database cannot be reached at the moment".into())
+            }
             other => ApiError::Internal(other.into()),
         }
+    }
+}
+
+/// The database is down, restarting or full of connections: trying again later
+/// can work, unlike after an error in a query.
+fn unreachable(e: &sqlx::Error) -> bool {
+    match e {
+        sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => true,
+        // admin_shutdown, crash_shutdown, cannot_connect_now, too_many_connections
+        sqlx::Error::Database(db) => matches!(
+            db.code().as_deref(),
+            Some("57P01" | "57P02" | "57P03" | "53300")
+        ),
+        _ => false,
     }
 }
 
@@ -147,10 +170,15 @@ impl From<sqlx::Error> for ApiError {
 fn conflict_message(constraint: &str) -> String {
     match constraint {
         "users_username_lower_uq" => "username already exists".into(),
+        "tenants_name_uq" => "a customer with this name already exists".into(),
         "users_email_lower_uq" => "email already in use".into(),
         "roles_name_uq" => "role name already exists".into(),
         "notification_channels_name_key" => "a channel with this name already exists".into(),
         "alert_rules_name_key" => "an alert rule with this name already exists".into(),
+        "action_policies_name_key" => "a policy with this name already exists".into(),
+        "service_checks_name_key" => "a check with this name already exists".into(),
+        "ai_providers_name_key" => "a provider with this name already exists".into(),
+        "security_sources_name_key" => "a source with this name already exists".into(),
         "host_groups_name_key" => "a host group with this name already exists".into(),
         // Repository code may raise a conflict with a full sentence.
         c if c.contains(' ') => c.to_owned(),
@@ -170,5 +198,9 @@ fn constraint_message(constraint: &str) -> String {
         _ => "request violates a data constraint".into(),
     }
 }
+
+/// The code of a refused request, for the log and the audit record.
+#[derive(Clone, Copy)]
+pub struct ErrorCode(pub &'static str);
 
 pub type ApiResult<T> = Result<T, ApiError>;

@@ -95,7 +95,7 @@ async fn validate(state: &AppState, b: ScheduleBody) -> ApiResult<Definition> {
         return bad("name must be 1-100 characters");
     }
     if !invoker_reporting::build::KINDS.contains(&b.kind.as_str()) {
-        return bad("kind must be vulnerabilities, compliance, patches, inventory or benchmark");
+        return bad("unknown kind of report");
     }
     if !matches!(b.format.as_str(), "csv" | "pdf") {
         return bad("format must be csv or pdf");
@@ -111,6 +111,11 @@ async fn validate(state: &AppState, b: ScheduleBody) -> ApiResult<Definition> {
             Err(invoker_database::DbError::NotFound) => return bad("the group does not exist"),
             r => r?,
         };
+    }
+    if invoker_reporting::build::whole(&b.kind)
+        && (scope.group_id.is_some() || scope.environment.is_some())
+    {
+        return bad("this report covers all hosts");
     }
     let severity = b.severity.filter(|s| !s.is_empty());
     if let Some(s) = severity.as_deref() {

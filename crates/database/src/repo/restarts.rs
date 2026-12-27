@@ -9,7 +9,8 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use super::patches::enqueue;
+use super::decisions::{self, By, NewDecision};
+use super::patches::enqueue_approved;
 use crate::{DbError, DbResult, Page, PageRequest};
 
 /// An approval is for now: a host that is offline does not restart its
@@ -62,6 +63,10 @@ pub struct Restart {
     /// `refused` or `failed`) and an optional `detail`.
     #[schema(value_type = Vec<Object>)]
     pub results: Json<serde_json::Value>,
+    /// `medium` or `high`.
+    pub risk: String,
+    /// Why a person must decide although a policy covers the host.
+    pub policy_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, utoipa::IntoParams)]
@@ -72,7 +77,7 @@ pub struct RestartFilter {
 }
 
 const SELECT: &str = "SELECT r.id, r.agent_id, a.hostname, r.services, r.note, r.status, r.requested_by, \
-    r.requester_name, r.requested_at, r.decider_name, r.decided_at, r.finished_at, r.error, r.results \
+    r.requester_name, r.requested_at, r.decider_name, r.decided_at, r.finished_at, r.error, r.results, r.risk, r.policy_note \
     FROM service_restarts r JOIN agents a ON a.id = r.agent_id";
 
 const FILTER: &str = "($1::uuid[] IS NULL OR r.agent_id = ANY($1)) AND ($2::uuid IS NULL OR r.agent_id = $2) \
@@ -160,42 +165,73 @@ pub async fn request(
     services: &[ServiceName],
     note: Option<&str>,
     user: (Uuid, &str),
+    high_risk: bool,
+    policy_note: Option<&str>,
 ) -> DbResult<Uuid> {
     sqlx::query_scalar(
-        "INSERT INTO service_restarts (agent_id, services, note, requested_by, requester_name) \
-         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        "INSERT INTO service_restarts (agent_id, services, note, requested_by, requester_name, risk, policy_note) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
     )
     .bind(agent_id)
     .bind(services.iter().map(ServiceName::as_str).collect::<Vec<_>>())
     .bind(note)
     .bind(user.0)
     .bind(user.1)
+    .bind(if high_risk { "high" } else { "medium" })
+    .bind(policy_note)
     .fetch_one(conn)
     .await
     .map_err(DbError::classify)
 }
 
-async fn decide(
-    conn: &mut PgConnection,
-    id: Uuid,
-    status: &str,
-    user: (Uuid, &str),
-) -> DbResult<()> {
+async fn decide(conn: &mut PgConnection, r: &Restart, approve: bool, by: By<'_>) -> DbResult<Uuid> {
+    let (user, name) = match by {
+        By::Person(id, name) | By::Direct(id, name) => (Some(id), name.to_owned()),
+        By::Policy(_, name) => (None, format!("policy {name}")),
+    };
     sqlx::query(
         "UPDATE service_restarts SET status = $2, decided_by = $3, decider_name = $4, decided_at = now(), \
            finished_at = CASE WHEN $2 = 'queued' THEN NULL ELSE now() END WHERE id = $1",
     )
-    .bind(id)
-    .bind(status)
-    .bind(user.0)
-    .bind(user.1)
-    .execute(conn)
+    .bind(r.id)
+    .bind(if approve { "queued" } else { "rejected" })
+    .bind(user)
+    .bind(name)
+    .execute(&mut *conn)
     .await?;
-    Ok(())
+    decisions::record(
+        conn,
+        &NewDecision {
+            action: "service.restart",
+            subject: r.id,
+            title: &format!("{}: {}", r.hostname, r.services.join(", ")),
+            high_risk: r.risk != "medium",
+            approved: approve,
+            by,
+            requested_by: r.requested_by,
+            requester_name: &r.requester_name,
+            comment: None,
+            scope: serde_json::json!({ r.agent_id.to_string(): r.services }),
+            reboot: false,
+        },
+    )
+    .await
 }
 
-/// Approve and queue the job. The caller holds the lock on the request.
-pub async fn approve(conn: &mut PgConnection, r: &Restart, user: (Uuid, &str)) -> DbResult<Uuid> {
+/// Approve and queue the job, which the host must collect before `until`. The
+/// caller holds the lock on the request.
+pub async fn approve(
+    conn: &mut PgConnection,
+    r: &Restart,
+    by: By<'_>,
+    until: Option<OffsetDateTime>,
+) -> DbResult<Uuid> {
+    let within = until.map_or(COLLECT_WITHIN, |t| {
+        // PostgreSQL takes no nanoseconds in an interval.
+        COLLECT_WITHIN.min(Duration::seconds(
+            (t - OffsetDateTime::now_utc()).whole_seconds(),
+        ))
+    });
     let services = r
         .services
         .iter()
@@ -204,18 +240,18 @@ pub async fn approve(conn: &mut PgConnection, r: &Restart, user: (Uuid, &str)) -
         .collect::<Result<_, _>>()
         .map_err(|e| DbError::Conflict(e.to_string()))?;
     let op = Operation::RestartServices { services };
-    let job = enqueue(&mut *conn, r.agent_id, None, &op, COLLECT_WITHIN).await?;
+    let decision = decide(&mut *conn, r, true, by).await?;
+    let job = enqueue_approved(&mut *conn, r.agent_id, None, &op, within, decision).await?;
     sqlx::query("UPDATE service_restarts SET job_id = $2 WHERE id = $1")
         .bind(r.id)
         .bind(job)
-        .execute(&mut *conn)
+        .execute(conn)
         .await?;
-    decide(conn, r.id, "queued", user).await?;
     Ok(job)
 }
 
-pub async fn reject(conn: &mut PgConnection, id: Uuid, user: (Uuid, &str)) -> DbResult<()> {
-    decide(conn, id, "rejected", user).await
+pub async fn reject(conn: &mut PgConnection, r: &Restart, by: By<'_>) -> DbResult<()> {
+    decide(conn, r, false, by).await.map(drop)
 }
 
 /// Withdraw a request, or an approved one the host has not collected yet.

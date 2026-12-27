@@ -55,7 +55,7 @@ async fn setup(pool: &PgPool, with_key: bool) -> (Harness, axum::Router, Calls) 
     let (api, calls) = mock_telegram().await;
     let mut cfg = (*h.state.cfg).clone();
     cfg.notifications.telegram_api_url = api;
-    let mut state = AppState::new(pool.clone(), cfg, None);
+    let mut state = AppState::new(invoker_database::scope::closed_copy(pool), cfg, None);
     if with_key {
         state = state.with_secrets(
             SecretBox::new(Some(&SecretBox::generate_key().expect("ok")), &[]).expect("ok"),

@@ -108,6 +108,7 @@ const DISK_FILESYSTEMS: &[&str] = &[
     "ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "jfs", "reiserfs", "vfat", "nfs",
     "nfs4", "cifs",
 ];
+const NETWORK_FILESYSTEMS: &[&str] = &["nfs", "nfs4", "cifs"];
 
 /// Decode the octal escapes used in /proc/mounts (`\040` for space).
 fn unescape_mount(s: &str) -> String {
@@ -154,23 +155,57 @@ pub fn parse_mounts(text: &str) -> Vec<(String, String, String)> {
     out
 }
 
-pub fn disks() -> Vec<DiskInfo> {
+/// Devices whose filesystem itself is read-only, from `/proc/self/mountinfo`.
+/// The sandbox of the agent's unit shows every mount as read-only in
+/// `/proc/self/mounts`, so only the options of the filesystem count.
+fn read_only_devices(mountinfo: &str) -> HashSet<&str> {
+    mountinfo
+        .lines()
+        .filter_map(|line| {
+            let mut f = line.split_once(" - ")?.1.split_whitespace().skip(1);
+            let (dev, options) = (f.next()?, f.next()?);
+            options.split(',').any(|o| o == "ro").then_some(dev)
+        })
+        .collect()
+}
+
+/// Local filesystems that can fill up. Asking a network filesystem can hang
+/// for as long as its server is away, and a read-only one is full by design.
+pub fn local_writable() -> Vec<(String, String, rustix::fs::StatVfs, u64)> {
+    let info = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let read_only = read_only_devices(&info);
+    statvfs_where(|dev, fs| !NETWORK_FILESYSTEMS.contains(&fs) && !read_only.contains(dev))
+}
+
+/// (mount point, filesystem, statistics, block size) of the disks for which
+/// `wanted(device, filesystem)` holds.
+fn statvfs_where(
+    wanted: impl Fn(&str, &str) -> bool,
+) -> Vec<(String, String, rustix::fs::StatVfs, u64)> {
     let text = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
     parse_mounts(&text)
         .into_iter()
+        .filter(|(dev, _, fs)| wanted(dev, fs))
         .filter_map(|(_, mount_point, filesystem)| {
             let st = rustix::fs::statvfs(mount_point.as_str()).ok()?;
-            let frsize = if st.f_frsize > 0 {
+            let block = if st.f_frsize > 0 {
                 st.f_frsize
             } else {
                 st.f_bsize
             };
-            Some(DiskInfo {
-                total_bytes: st.f_blocks.saturating_mul(frsize),
-                available_bytes: st.f_bavail.saturating_mul(frsize),
-                mount_point,
-                filesystem,
-            })
+            Some((mount_point, filesystem, st, block))
+        })
+        .collect()
+}
+
+pub fn disks() -> Vec<DiskInfo> {
+    statvfs_where(|_, _| true)
+        .into_iter()
+        .map(|(mount_point, filesystem, st, block)| DiskInfo {
+            total_bytes: st.f_blocks.saturating_mul(block),
+            available_bytes: st.f_bavail.saturating_mul(block),
+            mount_point,
+            filesystem,
         })
         .collect()
 }
@@ -257,6 +292,14 @@ mod tests {
             parse_meminfo("MemTotal: 10 kB\nMemFree: 4 kB\n"),
             (10240, 4096)
         );
+    }
+
+    #[test]
+    fn a_read_only_mount_of_a_writable_filesystem_is_not_read_only() {
+        // What ProtectSystem=strict makes of `/`, and an image that is.
+        let info = "36 35 8:1 / / ro,relatime master:1 - ext4 /dev/sda1 rw,errors=remount-ro\n\
+                    37 36 7:0 / /opt/image rw - ext4 /dev/loop0 ro,norecovery\n";
+        assert_eq!(read_only_devices(info), HashSet::from(["/dev/loop0"]));
     }
 
     #[test]

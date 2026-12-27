@@ -8,6 +8,7 @@
 
 pub mod deb;
 pub mod docker;
+pub mod metrics;
 pub mod os;
 pub mod repos;
 pub mod rpm;
@@ -111,6 +112,7 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
         scanner: Some(crate::benchmark::status()),
         restarts_services: crate::jobs::Runner::from_env() == crate::jobs::Runner::Systemd,
         checks_health: crate::jobs::Runner::from_env() == crate::jobs::Runner::Systemd,
+        runs_steps: crate::jobs::Runner::from_env() == crate::jobs::Runner::Systemd,
     };
     report
         .validate()

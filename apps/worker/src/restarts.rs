@@ -53,7 +53,7 @@ pub async fn tick(pool: &PgPool) -> anyhow::Result<usize> {
 }
 
 /// The agent writes its reasons as "not restarted: nginx".
-fn sentence(s: &str) -> String {
+pub(crate) fn sentence(s: &str) -> String {
     let s = s.trim_end_matches('.');
     let mut c = s.chars();
     c.next().map_or_else(String::new, |f| {

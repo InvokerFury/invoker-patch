@@ -15,18 +15,27 @@ use invoker_auth::token::{self, TokenKind};
 use invoker_config::OidcConfig;
 use invoker_database::DbError;
 use invoker_database::repo::{identities, roles, sessions, users};
+use invoker_database::scope;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
+use crate::hashing;
 use crate::oidc::{Claims, Provider};
 use crate::principal::{Principal, RequestContext};
-use crate::routes::auth::{LoginMethod, confirm_password, start_session};
+use crate::routes::auth::{LoginMethod, confirm_password, previous_session, start_session};
 use crate::state::AppState;
 
-const FLOW_COOKIE: &str = "invoker_sso";
+/// `__Secure-` in front when cookies are secure. `__Host-` would need the path `/`.
+fn flow_cookie_name(state: &AppState) -> &'static str {
+    if state.cfg.auth.cookie_secure {
+        "__Secure-invoker_sso"
+    } else {
+        "invoker_sso"
+    }
+}
 const FLOW_PATH: &str = "/api/v1/auth/oidc";
 const FLOW_SECS: i64 = 600;
 const SEAL_CONTEXT: &str = "oidc-login";
@@ -40,6 +49,10 @@ struct Flow {
     expires: i64,
     /// Set when a signed-in user connects the account: user and session.
     link: Option<(Uuid, Uuid)>,
+    /// Hash of the browser's session. Its strict cookie is not sent when the
+    /// provider sends the browser back.
+    #[serde(default)]
+    previous: Option<String>,
 }
 
 /// Why a login failed, as the login page explains it. The details are in
@@ -76,7 +89,7 @@ fn provider(state: &AppState) -> ApiResult<&Provider> {
 
 fn flow_cookie(state: &AppState, value: String, age: i64) -> Cookie<'static> {
     // Lax: the provider's redirect back to us must carry it.
-    Cookie::build((FLOW_COOKIE, value))
+    Cookie::build((flow_cookie_name(state), value))
         .http_only(true)
         .secure(state.cfg.auth.cookie_secure)
         .same_site(SameSite::Lax)
@@ -103,6 +116,7 @@ async fn begin(
         verifier: random()?,
         expires: OffsetDateTime::now_utc().unix_timestamp() + FLOW_SECS,
         link,
+        previous: previous_session(state, &jar),
     };
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(flow.verifier.as_bytes()));
     let url = provider
@@ -237,7 +251,9 @@ pub async fn callback(
     Query(q): Query<CallbackQuery>,
 ) -> ApiResult<(CookieJar, Redirect)> {
     let provider = provider(&state)?;
-    let sealed = jar.get(FLOW_COOKIE).map(|c| c.value().to_owned());
+    let sealed = jar
+        .get(flow_cookie_name(&state))
+        .map(|c| c.value().to_owned());
     // Used once, whatever happens next.
     let jar = jar.add(flow_cookie(&state, String::new(), 0));
     let flow = sealed
@@ -301,7 +317,7 @@ async fn finish(
         return Ok(jar);
     }
     let user = resolve(state, ctx, cfg, &claims).await?;
-    let (jar, _) = start_session(state, ctx, jar, user, LoginMethod::Sso).await?;
+    let (jar, _) = start_session(state, ctx, jar, user, LoginMethod::Sso, flow.previous).await?;
     Ok(jar)
 }
 
@@ -322,7 +338,8 @@ async fn connect(
     // The session that asked for it must still be signed in.
     let live = sessions::list_active(&state.pool, user).await?;
     let user = users::get(&state.pool, user).await?;
-    if !user.is_active || !live.iter().any(|s| s.id == session) {
+    scope::enter(user.tenant_id);
+    if !user.may_sign_in() || !live.iter().any(|s| s.id == session) {
         return Err(Refused("sso_expired"));
     }
     let mut tx = state.pool.begin().await?;
@@ -349,12 +366,16 @@ async fn resolve(
     cfg: &OidcConfig,
     claims: &Claims,
 ) -> Result<users::User, Refused> {
-    let wanted = role_ids(state, cfg, claims).await?;
     let Some(identity) = identities::find(&state.pool, &cfg.issuer, &claims.subject).await? else {
+        // New accounts belong to the operator of the installation, whose
+        // provider this is; so do the roles that the configuration names.
+        let wanted = scope::tenant(scope::DEFAULT_TENANT, role_ids(state, cfg, claims)).await?;
         return create(state, ctx, cfg, claims, &wanted).await;
     };
     let user = users::get(&state.pool, identity.user_id).await?;
-    if !user.is_active {
+    scope::enter(user.tenant_id);
+    let wanted = role_ids(state, cfg, claims).await?;
+    if !user.may_sign_in() {
         return Err(Refused("sso_disabled"));
     }
     let mut tx = state.pool.begin().await?;
@@ -467,10 +488,7 @@ async fn create(
         .as_deref()
         .map(|n| n.chars().filter(|c| !c.is_control()).take(128).collect());
     let random = token::generate(TokenKind::Csrf).map_err(|e| ApiError::Internal(e.into()))?;
-    let hash = tokio::task::spawn_blocking(move || invoker_auth::password::hash(&random.plaintext))
-        .await
-        .map_err(|e| ApiError::Internal(e.into()))?
-        .map_err(|e| ApiError::Internal(e.into()))?;
+    let hash = hashing::hash(state, random.plaintext).await?;
     let mut tx = state.pool.begin().await?;
     let user = users::create(
         &mut tx,

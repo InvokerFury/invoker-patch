@@ -116,7 +116,8 @@ impl Harness {
             .await
             .expect("admin");
         let ca = invoker_pki::AgentCa::load_or_create(pki.path()).expect("ca");
-        let state = AppState::new(pool.clone(), cfg, None).with_agents(AgentRuntime::new(ca));
+        let state = AppState::new(invoker_database::scope::closed_copy(pool), cfg, None)
+            .with_agents(AgentRuntime::new(ca));
         let app = invoker_api::router(state.clone());
 
         let req = Request::builder()
@@ -254,6 +255,7 @@ pub fn heartbeat() -> Heartbeat {
         load_average: [0.1, 0.2, 0.3],
         health: AgentHealth::default(),
         running_job: None,
+        checks: None,
     }
 }
 
@@ -314,6 +316,7 @@ pub fn report(packages: Vec<Package>, hash: char) -> InventoryReport {
         scanner: None,
         restarts_services: false,
         checks_health: false,
+        runs_steps: false,
         updates: vec![],
         update_status: None,
     }

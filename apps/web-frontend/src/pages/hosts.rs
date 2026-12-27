@@ -14,6 +14,7 @@ use crate::components::{
 };
 use crate::live::{self, every, use_live};
 use crate::pages::integrations::ExternalTab;
+use crate::pages::runbooks::run_href;
 use crate::pages::vulns::{VulnerabilitiesTab, host_risk_cell};
 use crate::pages::{distro_options, short_time};
 use crate::types::{
@@ -455,6 +456,9 @@ pub fn HostDetailPage() -> impl IntoView {
             ("overview", "Overview".into()),
             ("updates", "Updates".into()),
         ];
+        if session.can("metrics.read") {
+            t.push(("metrics", "Metrics".into()));
+        }
         if session.can("vulnerabilities.read") {
             t.push(("vulnerabilities", "Vulnerabilities".into()));
         }
@@ -467,6 +471,9 @@ pub fn HostDetailPage() -> impl IntoView {
         ]);
         if session.can("vulnerabilities.read") {
             t.push(("benchmark", "CIS benchmark".into()));
+        }
+        if session.can("security_events.read") {
+            t.push(("events", "Events".into()));
         }
         t.extend([
             ("system", "System".to_owned()),
@@ -515,8 +522,10 @@ pub fn HostDetailPage() -> impl IntoView {
                 "history" => view! { <ChangesTab id=id/> }.into_any(),
                 "repositories" => view! { <ReposTab id=id detail=detail/> }.into_any(),
                 "services" => view! { <ServicesTab id=id/> }.into_any(),
+                "metrics" => view! { <crate::pages::aiops::MetricsTab id=id/> }.into_any(),
                 "docker" => view! { <crate::pages::docker::DockerTab id=id/> }.into_any(),
                 "benchmark" => view! { <crate::pages::benchmarks::BenchmarkTab id=id/> }.into_any(),
+                "events" => view! { <crate::pages::soc::EventsTab id=id/> }.into_any(),
                 "system" => view! { <FactsTab detail=detail/> }.into_any(),
                 "monitoring" => view! { <ExternalTab id=id/> }.into_any(),
                 _ => view! { <OverviewTab detail=detail tab=tab/> }.into_any(),
@@ -535,6 +544,8 @@ fn HostHeader(h: Host, reload: RwSignal<u32>, tab: RwSignal<String>) -> impl Int
     let active = h.status != "revoked";
     let can_revoke = active && session.can("agents.enroll");
     let can_plan = active && session.can("patches.plan");
+    let can_run = active && session.can("runbooks.run");
+    let can_ask = active && session.can("ai.use");
     let can_assess = active && session.can("hosts.write");
     let post = move |action: &'static str, done: &'static str| {
         spawn_local(async move {
@@ -570,6 +581,10 @@ fn HostHeader(h: Host, reload: RwSignal<u32>, tab: RwSignal<String>) -> impl Int
             </div>
             <div class="page-actions">
                 <button type="button" class="ghost" on:click=move |_| reload.update(|n| *n += 1)><Icon name="refresh" class="icon sm"/>"Refresh"</button>
+                {can_ask.then(|| view! { <a class="button ghost" href=format!("/ai?host={}", id.get_value())>
+                    <Icon name="sparkle" class="icon sm"/>"Diagnose"</a> })}
+                {can_run.then(|| view! { <a class="button ghost" href=run_href(Some(&id.get_value()), None, None)>
+                    <Icon name="play" class="icon sm"/>"Run runbook"</a> })}
                 {can_plan.then(|| view! { <a class="button primary" href=format!("/patching?new=security&hosts={}", id.get_value())>
                     <Icon name="wrench" class="icon sm"/>"Plan patch job"</a> })}
                 {(can_revoke || can_assess).then(|| view! {
@@ -914,6 +929,7 @@ fn ServicesTab(id: String) -> impl IntoView {
         })
     };
     view! {
+        <crate::pages::checks::HostChecks id=host.get_value()/>
         {move || match services.get() {
             Some(Ok(s)) if s.reported_at.is_none() => view! {
                 <section class="card"><EmptyState icon="server" title="No services reported"

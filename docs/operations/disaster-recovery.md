@@ -9,6 +9,10 @@
 | Secrets master key | `secrets.key_file` (default `/var/lib/invoker/secrets/master.key`), unless the key comes from the environment or OpenBao | Stored Telegram, SMTP, Zabbix and Wazuh credentials cannot be opened and must be entered again; authenticator apps must be set up again (recovery codes still work) |
 | Configuration | your config file and environment | Rebuild by hand |
 
+A server does not start without these keys, or with those of another installation, so a forgotten state archive is noticed at
+once. If a key is lost for good, run `invoker-api accept-new-keys agent-ca` or `accept-new-keys secrets` and start the API server,
+which makes a new one. After the first every host must enroll again, after the second every stored credential be entered again.
+
 The CVE intelligence catalogue is in the database, but it can also be
 downloaded again: after a restore the worker resynchronises it.
 
@@ -26,7 +30,8 @@ database dump. Run it daily from a timer and copy the files off the host.
 ## Restoring onto a new host
 
 1. Install the same version (or newer) of Invoker Patch. Do not start it yet.
-2. Create an empty database and restore the dump:
+2. Create an empty database and restore the dump (it needs the role `invoker_tenant`, see
+   [customers](tenants.md#the-database-role); the script creates it or says how):
    `DATABASE_URL=postgres://.../invoker deploy/scripts/restore.sh invoker-<time>.dump`
    (refuses a database that already has tables).
 3. Restore the state files:
@@ -50,6 +55,19 @@ row counts identical, state files byte-identical (`diff -r`), restore into a
 non-empty database refused, restore over existing state refused, an archive with
 files outside `pki/` and `secrets/` refused. Repeat a drill after every major
 upgrade.
+
+The same way is repeated in CI for every change (`tests/failure/run.py --faults`): backup under two servers, restore into
+a second database, every row of every table compared by digest, no start without the keys, start with them.
+
+## When a part fails
+
+Measured on 2026-12-27 with 300 hosts that report every 5 seconds, two API servers and two workers on one machine:
+
+| Killed without warning | What happened |
+|---|---|
+| One of two API servers | No request of the dashboard failed; hosts went on with the other one |
+| One of two workers | The other did the remaining work. What the dead one had just taken waits until its claim ends, at most 10 minutes |
+| PostgreSQL, 8 seconds | Requests got an error, hosts keep their reports and send them again. The dashboard was back 0.4 seconds after PostgreSQL. No running process had to be restarted. One that starts while the database is down ends, and systemd or Docker starts it again |
 
 ## Targets
 

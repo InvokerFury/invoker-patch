@@ -169,6 +169,13 @@ pub async fn update(
 }
 
 pub async fn delete(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
+    // Its security events stay; the name is free again.
+    sqlx::query(
+        "UPDATE security_sources SET deleted_at = now(), enabled = FALSE, updated_at = now() WHERE integration_id = $1",
+    )
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
     let n = sqlx::query("DELETE FROM integrations WHERE id = $1")
         .bind(id)
         .execute(conn)
@@ -194,13 +201,14 @@ pub async fn request_run(pool: &PgPool, id: Uuid) -> DbResult<bool> {
 
 /// Claim one due integration. A `running` claim older than `lease_secs`
 /// (crashed worker) can be taken over.
-pub async fn claim_due(pool: &PgPool, lease_secs: i64) -> DbResult<Option<Uuid>> {
-    Ok(sqlx::query_scalar(
+pub async fn claim_due(pool: &PgPool, lease_secs: i64) -> DbResult<Option<(Uuid, Uuid)>> {
+    Ok(sqlx::query_as(
         "UPDATE integrations SET status = 'running', last_attempt_at = now() WHERE id = ( \
            SELECT id FROM integrations WHERE enabled AND next_run_at <= now() \
+             AND tenant_id IN (SELECT x.id FROM tenants x WHERE x.is_active) \
              AND (status <> 'running' OR last_attempt_at < now() - make_interval(secs => $1)) \
            ORDER BY next_run_at LIMIT 1 FOR UPDATE SKIP LOCKED) \
-         RETURNING id",
+         RETURNING id, tenant_id",
     )
     .bind(lease_secs as f64)
     .fetch_optional(pool)

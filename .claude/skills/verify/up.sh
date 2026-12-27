@@ -74,7 +74,7 @@ BIN="$ROOT/target/debug"
 "$BIN/invoker-api" migrate > "$RUN/migrate.log" 2>&1 || { cat "$RUN/migrate.log" >&2; exit 1; }
 # A patch job needs a second person to approve it, so there are two administrators.
 for u in alice bob; do
-  head -c 18 /dev/urandom | base64 > "$RUN/$u.pw"
+  head -c 12 /dev/urandom | od -An -tx1 | tr -d " \n" > "$RUN/$u.pw"
   "$BIN/invoker-api" create-admin --username "$u" < "$RUN/$u.pw" > "$RUN/create-$u.log" 2>&1 \
     || { cat "$RUN/create-$u.log" >&2; exit 1; }
 done

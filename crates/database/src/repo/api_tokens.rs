@@ -69,6 +69,7 @@ pub async fn touch_valid(db: impl PgExecutor<'_>, token_hash: &str) -> DbResult<
     let sql = format!(
         "UPDATE api_tokens t SET last_used_at = now() FROM users u \
          WHERE t.token_hash = $1 AND u.id = t.user_id AND u.is_active \
+           AND EXISTS (SELECT 1 FROM tenants x WHERE x.id = u.tenant_id AND x.is_active) \
            AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > now()) \
          RETURNING {}",
         COLS.split(", ")

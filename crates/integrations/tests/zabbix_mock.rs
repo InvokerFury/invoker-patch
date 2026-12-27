@@ -1,6 +1,7 @@
 //! A mock Zabbix JSON-RPC endpoint: the token goes in the Bearer header,
 //! apiinfo.version is sent without it, and errors map to the right kind.
 
+use invoker_egress::Reach;
 use std::time::Duration;
 
 use axum::Json;
@@ -76,7 +77,7 @@ async fn polls_hosts_and_problems() {
         host_group_ids: vec!["7".into()],
         poll_interval_secs: 300,
     };
-    let client = Client::new(None, Duration::from_secs(10)).expect("client");
+    let client = Client::new(None, Duration::from_secs(10), Reach::Anywhere).expect("client");
     assert_eq!(
         zabbix::version(&client, &s).await.expect("version"),
         "7.0.12"
@@ -117,7 +118,7 @@ async fn connection_errors_do_not_leak_the_url() {
         host_group_ids: vec![],
         poll_interval_secs: 300,
     });
-    let client = Client::new(None, Duration::from_secs(5)).expect("client");
+    let client = Client::new(None, Duration::from_secs(5), Reach::Anywhere).expect("client");
     let err = poll(&client, &s, Some(TOKEN), &json!({}))
         .await
         .expect_err("refused");
@@ -127,5 +128,12 @@ async fn connection_errors_do_not_leak_the_url() {
 
 #[test]
 fn rejects_invalid_ca() {
-    assert!(Client::new(Some("not a certificate"), Duration::from_secs(5)).is_err());
+    assert!(
+        Client::new(
+            Some("not a certificate"),
+            Duration::from_secs(5),
+            Reach::Anywhere
+        )
+        .is_err()
+    );
 }

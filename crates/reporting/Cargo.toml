@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+invoker-compliance.workspace = true
 invoker-database.workspace = true
 flate2.workspace = true
 pdf-writer = "0.16"

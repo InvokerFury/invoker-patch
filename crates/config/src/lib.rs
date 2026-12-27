@@ -267,6 +267,9 @@ pub struct AgentChannelConfig {
     pub cert_validity_days: i64,
     pub heartbeat_interval_secs: u32,
     pub inventory_interval_secs: u32,
+    /// Seconds between two samples of CPU, memory, disk and network use;
+    /// 0 turns them off, otherwise 15 to 3600.
+    pub metrics_interval_secs: u32,
     /// An agent is shown offline after this long without a heartbeat.
     pub offline_after_secs: i64,
     /// Maximum decompressed request body on the agent channel.
@@ -287,6 +290,15 @@ pub struct AgentChannelConfig {
     pub release_keys: Vec<String>,
 }
 
+impl AgentChannelConfig {
+    /// A newest sample older than this says nothing about a host now.
+    /// Samples travel with heartbeats.
+    pub fn metrics_stale_secs(&self) -> i64 {
+        let interval = self.metrics_interval_secs.max(self.heartbeat_interval_secs);
+        self.offline_after_secs.max(3 * i64::from(interval))
+    }
+}
+
 impl Default for AgentChannelConfig {
     fn default() -> Self {
         Self {
@@ -298,6 +310,7 @@ impl Default for AgentChannelConfig {
             cert_validity_days: 30,
             heartbeat_interval_secs: 60,
             inventory_interval_secs: 3600,
+            metrics_interval_secs: 60,
             offline_after_secs: 300,
             max_body_bytes: 32 * 1024 * 1024,
             max_connections: 4096,
@@ -516,6 +529,22 @@ pub struct RetentionConfig {
     pub compliance_days: u32,
     /// Resolved integration problems and Wazuh alerts. 0 keeps them forever.
     pub integration_events_days: u32,
+    /// Resource metrics of hosts, every sample. 0 keeps them forever,
+    /// otherwise at least 2: charts of a day are drawn from them.
+    pub metrics_days: u32,
+    /// Hourly figures of the same metrics. 0 keeps them forever.
+    pub metrics_hourly_days: u32,
+    /// Questions to the AI and their answers. 0 keeps them forever.
+    pub ai_questions_days: u32,
+    /// What the steps of runbooks printed, such as log lines. 0 keeps it
+    /// forever. The runs themselves are kept.
+    pub runbook_output_days: u32,
+    /// Security events. 0 keeps them forever, otherwise at least 7: events
+    /// that arrive late are stored up to 7 days back.
+    pub security_events_days: u32,
+    /// Evidence for security frameworks, counted from the day it expired. 0
+    /// keeps it forever.
+    pub evidence_days: u32,
     /// Seconds between retention passes.
     pub interval_secs: u32,
 }
@@ -529,6 +558,12 @@ impl Default for RetentionConfig {
             alerts_days: 180,
             compliance_days: 730,
             integration_events_days: 90,
+            metrics_days: 14,
+            metrics_hourly_days: 180,
+            ai_questions_days: 90,
+            runbook_output_days: 30,
+            security_events_days: 30,
+            evidence_days: 1095,
             interval_secs: 6 * 3600,
         }
     }
@@ -696,6 +731,52 @@ impl fmt::Debug for OpenBaoConfig {
     }
 }
 
+/// An address, or nothing for an empty text.
+fn address<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<SocketAddr>, D::Error> {
+    match Option::<String>::deserialize(d)?.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(s) => s
+            .parse()
+            .map(Some)
+            .map_err(|_| serde::de::Error::custom(format!("`{s}` is not an address with a port"))),
+    }
+}
+
+/// Receiving security events. The webhook needs no setting.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SecurityEventsConfig {
+    /// Where the API listens for syslog over UDP, such as `0.0.0.0:5514`. Off
+    /// when not set. Syslog is neither encrypted nor signed: only open it to
+    /// networks that you trust.
+    #[serde(deserialize_with = "address")]
+    pub syslog_udp_bind: Option<SocketAddr>,
+    /// The same over TCP.
+    #[serde(deserialize_with = "address")]
+    pub syslog_tcp_bind: Option<SocketAddr>,
+    /// Events that one source may send, for each API process.
+    pub max_events_per_minute: u32,
+}
+
+impl Default for SecurityEventsConfig {
+    fn default() -> Self {
+        Self {
+            syslog_udp_bind: None,
+            syslog_tcp_bind: None,
+            max_events_per_minute: 6000,
+        }
+    }
+}
+
+/// Customers other than the operator of the installation.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CustomerConfig {
+    /// Let their channels and integrations connect to private addresses. Only
+    /// for customers that may reach the network of this server.
+    pub private_destinations: bool,
+}
+
 /// Notification delivery.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -720,6 +801,15 @@ pub struct NotificationConfig {
     /// Services that never raise `host.service_failed`, by unit name without
     /// `.service`. A trailing `*` matches any ending.
     pub ignored_services: Vec<String>,
+    /// Raise `host.cpu_high` and `host.memory_high` when the mean of 15
+    /// minutes reaches this percentage, and `host.disk_full` when a
+    /// filesystem does. 0 turns an alert off.
+    pub cpu_alert_percent: u32,
+    pub memory_alert_percent: u32,
+    pub disk_alert_percent: u32,
+    /// Raise `host.disk_filling` when a filesystem is expected to be full
+    /// within this many days. 0 turns it off.
+    pub disk_full_alert_days: u32,
 }
 
 impl Default for NotificationConfig {
@@ -734,6 +824,10 @@ impl Default for NotificationConfig {
             send_timeout_secs: 30,
             epss_alert_threshold: 0.5,
             ignored_services: vec!["getty@*".into(), "run-*".into()],
+            cpu_alert_percent: 90,
+            memory_alert_percent: 90,
+            disk_alert_percent: 90,
+            disk_full_alert_days: 7,
         }
     }
 }
@@ -753,6 +847,8 @@ pub struct AppConfig {
     pub patching: PatchingConfig,
     pub secrets: SecretsConfig,
     pub notifications: NotificationConfig,
+    pub customers: CustomerConfig,
+    pub security_events: SecurityEventsConfig,
 }
 
 impl AppConfig {
@@ -791,6 +887,18 @@ impl AppConfig {
             return invalid(
                 "agent.idle_timeout_secs and agent.max_concurrent_inventory must be positive",
             );
+        }
+        if !matches!(self.agent.metrics_interval_secs, 0 | 15..=3600) {
+            return invalid("agent.metrics_interval_secs must be 0 or between 15 and 3600");
+        }
+        if (1..7).contains(&self.retention.security_events_days) {
+            return invalid("retention.security_events_days must be 0 or at least 7");
+        }
+        if self.security_events.max_events_per_minute == 0 {
+            return invalid("security_events.max_events_per_minute must be at least 1");
+        }
+        if self.retention.metrics_days == 1 {
+            return invalid("retention.metrics_days must be 0 or at least 2");
         }
         if self.agent.enabled
             && self.agent.max_concurrent_inventory as u64
@@ -905,6 +1013,20 @@ impl AppConfig {
         }
         if !(n.epss_alert_threshold > 0.0 && n.epss_alert_threshold <= 1.0) {
             return invalid("notifications.epss_alert_threshold must be in (0, 1]");
+        }
+        for percent in [
+            n.cpu_alert_percent,
+            n.memory_alert_percent,
+            n.disk_alert_percent,
+        ] {
+            if !matches!(percent, 0 | 50..=100) {
+                return invalid(
+                    "notifications.cpu_alert_percent, memory_alert_percent and disk_alert_percent must be 0 or between 50 and 100",
+                );
+            }
+        }
+        if n.disk_full_alert_days > 60 {
+            return invalid("notifications.disk_full_alert_days must be at most 60");
         }
         if n.ignored_services.iter().any(|s| {
             let name = s.strip_suffix('*').unwrap_or(s);
@@ -1039,6 +1161,27 @@ impl AppConfig {
 mod tests {
     use super::*;
     use figment::Jail;
+
+    #[test]
+    fn an_empty_syslog_address_is_off() {
+        Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.set_env("INVOKER_DATABASE__URL", "postgres://env/db");
+            jail.create_file(
+                "c.toml",
+                "[security_events]\nsyslog_udp_bind = \"\"\nsyslog_tcp_bind = \"10.0.0.2:5514\"",
+            )?;
+            let cfg = AppConfig::load(Some(Path::new("c.toml"))).expect("load");
+            assert_eq!(cfg.security_events.syslog_udp_bind, None);
+            assert_eq!(
+                cfg.security_events.syslog_tcp_bind,
+                "10.0.0.2:5514".parse().ok()
+            );
+            jail.set_env("INVOKER_SECURITY_EVENTS__SYSLOG_TCP_BIND", "5514");
+            assert!(AppConfig::load(Some(Path::new("c.toml"))).is_err());
+            Ok(())
+        });
+    }
 
     #[test]
     fn env_overrides_file_and_defaults() {

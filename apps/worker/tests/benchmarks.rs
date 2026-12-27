@@ -139,6 +139,7 @@ async fn answer(pool: &PgPool, agent: Uuid, job_id: Uuid, scan: Option<Benchmark
     let r = JobResult {
         restarts: vec![],
         health: vec![],
+        steps: vec![],
         job_id,
         outcome: JobOutcome::Succeeded,
         started_at: 1,

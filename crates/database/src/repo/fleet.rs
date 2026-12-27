@@ -99,12 +99,13 @@ pub struct PackageTrendPoint {
 pub async fn snapshot_packages(pool: &PgPool) -> DbResult<u64> {
     Ok(sqlx::query(
         "INSERT INTO fleet_package_history \
-           (captured_hour, hosts, hosts_reporting, total_packages, outdated_packages, security_updates) \
-         SELECT date_trunc('hour', now(), 'UTC'), count(*), count(*) FILTER (WHERE updates_state = 'ok'), \
-           COALESCE(sum(package_count), 0), COALESCE(sum(update_count), 0), \
-           COALESCE(sum(security_update_count), 0) \
-         FROM agents WHERE status = 'active' \
-         ON CONFLICT (captured_hour) DO UPDATE SET hosts = EXCLUDED.hosts, \
+           (tenant_id, captured_hour, hosts, hosts_reporting, total_packages, outdated_packages, security_updates) \
+         SELECT t.id, date_trunc('hour', now(), 'UTC'), count(a.id), \
+           count(*) FILTER (WHERE a.updates_state = 'ok'), \
+           COALESCE(sum(a.package_count), 0), COALESCE(sum(a.update_count), 0), \
+           COALESCE(sum(a.security_update_count), 0) \
+         FROM tenants t LEFT JOIN agents a ON a.tenant_id = t.id AND a.status = 'active' GROUP BY t.id \
+         ON CONFLICT (tenant_id, captured_hour) DO UPDATE SET hosts = EXCLUDED.hosts, \
            hosts_reporting = EXCLUDED.hosts_reporting, total_packages = EXCLUDED.total_packages, \
            outdated_packages = EXCLUDED.outdated_packages, security_updates = EXCLUDED.security_updates",
     )
@@ -194,15 +195,18 @@ pub async fn packages(
               WHERE u.installed_version IS NOT NULL AND ($5::uuid[] IS NULL OR a.id = ANY($5)) \
                 AND ($1::text IS NULL OR u.name ILIKE $1) \
               GROUP BY u.name), \
-              i AS (SELECT p.name, count(DISTINCT p.agent_id) AS hosts, \
-                count(DISTINCT (p.epoch, p.version, p.release)) AS versions \
+              i AS (SELECT p.name, count(DISTINCT p.agent_id) AS hosts \
               FROM package_inventory p JOIN agents a ON a.id = p.agent_id AND a.status = 'active' \
               WHERE ($1::text IS NULL OR p.name ILIKE $1) AND ($5::uuid[] IS NULL OR a.id = ANY($5)) \
                 AND ($2::text IS NULL OR p.name IN (SELECT name FROM u WHERE $2 = 'outdated' OR security_hosts > 0)) \
-              GROUP BY p.name) \
-         SELECT i.name, i.hosts, i.versions, COALESCE(u.outdated_hosts, 0) AS outdated_hosts, \
-           COALESCE(u.security_hosts, 0) AS security_hosts, count(*) OVER () AS total \
-         FROM i LEFT JOIN u ON u.name = i.name ORDER BY {order} LIMIT $3 OFFSET $4"
+              GROUP BY p.name), \
+              page AS (SELECT i.name, i.hosts, COALESCE(u.outdated_hosts, 0) AS outdated_hosts, \
+                COALESCE(u.security_hosts, 0) AS security_hosts, count(*) OVER () AS total \
+              FROM i LEFT JOIN u ON u.name = i.name ORDER BY {order} LIMIT $3 OFFSET $4) \
+         SELECT page.*, (SELECT count(DISTINCT (p.epoch, p.version, p.release)) FROM package_inventory p \
+             JOIN agents a ON a.id = p.agent_id AND a.status = 'active' \
+             WHERE p.name = page.name AND ($5::uuid[] IS NULL OR a.id = ANY($5))) AS versions \
+         FROM page ORDER BY {order}"
     );
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(&pattern)

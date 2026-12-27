@@ -19,6 +19,7 @@ pub mod http;
 pub mod wazuh;
 pub mod zabbix;
 
+use invoker_security_events::SecurityEvent;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -117,6 +118,9 @@ pub struct ExternalEvent {
 pub struct Snapshot {
     pub hosts: Vec<ExternalHost>,
     pub events: Vec<ExternalEvent>,
+    /// The same alerts with addresses, users and the log line, for the
+    /// search of security events.
+    pub security_events: Vec<SecurityEvent>,
     /// The events are the complete set of currently open problems, so any
     /// stored open event missing from it has been resolved.
     pub events_complete: bool,

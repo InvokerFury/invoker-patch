@@ -115,6 +115,13 @@ impl std::fmt::Debug for AgentCa {
 }
 
 impl AgentCa {
+    /// Whether `dir` has every key, so that [`Self::load_or_create`] creates none.
+    pub fn exists(dir: &Path) -> bool {
+        [CA_KEY, CA_CERT, JOB_KEY]
+            .iter()
+            .all(|f| dir.join(f).exists())
+    }
+
     /// Load the CA and job-signing key from `dir`, creating them on first use.
     pub fn load_or_create(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir).map_err(io_err(dir))?;
@@ -189,6 +196,11 @@ impl AgentCa {
     /// install commands can pin the CA during enrollment.
     pub fn fingerprint(&self) -> String {
         sha256_hex(&self.ca_der)
+    }
+
+    /// Names the CA and the key that signs jobs: hosts trust both.
+    pub fn identity(&self) -> String {
+        format!("{}/{}", self.fingerprint(), self.job_verifying_key_b64())
     }
 
     pub fn job_signing_key(&self) -> &SigningKey {
@@ -330,6 +342,13 @@ pub fn pem_fingerprint(cert_pem: &str) -> Result<String> {
 /// Parse `notAfter` of a PEM certificate (agent uses this to schedule renewal).
 pub fn not_after(cert_pem: &str) -> Result<OffsetDateTime> {
     Ok(validity(cert_pem)?.1)
+}
+
+/// `notAfter` of a DER certificate, as a server presents it.
+pub fn not_after_der(der: &[u8]) -> Result<OffsetDateTime> {
+    let (_, cert) = x509_parser::parse_x509_certificate(der)
+        .map_err(|_| PkiError::BadClientCert("unparseable"))?;
+    Ok(cert.validity().not_after.to_datetime())
 }
 
 /// `(notBefore, notAfter)` of a PEM certificate.

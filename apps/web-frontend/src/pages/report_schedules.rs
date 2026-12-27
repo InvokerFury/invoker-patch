@@ -139,6 +139,7 @@ pub fn ReportSchedules() -> impl IntoView {
         form.set(true);
     };
     let has_period = move || matches!(kind.get().as_str(), "vulnerabilities" | "patches");
+    let whole = move || matches!(kind.get().as_str(), "pci_dss" | "iso_27001" | "risks");
     let has_severity = move || matches!(kind.get().as_str(), "vulnerabilities" | "compliance");
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -165,7 +166,8 @@ pub fn ReportSchedules() -> impl IntoView {
         let f = frequency.get();
         let body = json!({
             "name": name.get().trim(), "enabled": enabled.get(), "kind": kind.get(), "format": format.get(),
-            "group_id": text(group), "environment": text(environment),
+            "group_id": if whole() { Value::Null } else { text(group) },
+            "environment": if whole() { Value::Null } else { text(environment) },
             "severity": if has_severity() { text(severity) } else { Value::Null },
             "period_days": if has_period() { number(period) } else { Value::Null },
             "weekday": if f == "weekly" { number(weekday) } else { Value::Null },
@@ -291,6 +293,9 @@ pub fn ReportSchedules() -> impl IntoView {
                             <option value="vulnerabilities">"Vulnerabilities"</option>
                             <option value="patches">"Patch execution"</option>
                             <option value="benchmark">"CIS benchmarks"</option>
+                            <option value="pci_dss">"PCI DSS assessment"</option>
+                            <option value="iso_27001">"ISO/IEC 27001 assessment"</option>
+                            <option value="risks">"Risk register"</option>
                             <option value="inventory">"Host inventory"</option>
                         </select>
                     </label>
@@ -301,6 +306,7 @@ pub fn ReportSchedules() -> impl IntoView {
                         </select>
                     </label>
                 </div>
+                <Show when=move || !whole()>
                 <div class="form-row">
                     <label>"Host group"
                         <select prop:value=move || { groups.track(); group.get() } on:change=move |e| group.set(event_target_value(&e))>
@@ -314,6 +320,7 @@ pub fn ReportSchedules() -> impl IntoView {
                     <label>"Environment (optional)" <input maxlength="64" placeholder="production" prop:value=move || environment.get()
                         on:input=move |e| environment.set(event_target_value(&e))/></label>
                 </div>
+                </Show>
                 <Show when=has_severity>
                     <label>"CVE severity"
                         <select prop:value=move || severity.get() on:change=move |e| severity.set(event_target_value(&e))>

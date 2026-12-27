@@ -90,6 +90,34 @@ pub fn protected(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Why a runbook never restarts this service, or `None`. A runbook names any
+/// service, so this goes further than [`protected`]: no packages are
+/// installed without a patch job, and no name hides another service.
+pub fn refused_in_runbook(name: &str) -> Option<&'static str> {
+    if let Some(why) = protected(name) {
+        return Some(why);
+    }
+    let updates = [
+        "apt-daily",
+        "dnf-automatic",
+        "dnf5-automatic",
+        "dnf-system-upgrade",
+        "dnf5-offline-transaction",
+        "packagekit",
+        "rpm-ostree",
+        "unattended-upgrades",
+        "yum-cron",
+        "yum-updatesd",
+    ];
+    if updates.iter().any(|u| name.starts_with(u)) {
+        Some("it can install packages: use a patch job")
+    } else if name.starts_with("dbus-org.") {
+        Some("it is another name of a service: use the service's own name")
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RestartResult {
@@ -191,6 +219,16 @@ mod tests {
             "invoker-api",
         ] {
             assert!(protected(name).is_none(), "{name}");
+            assert!(refused_in_runbook(name).is_none(), "{name}");
+        }
+        for name in [
+            "dbus",
+            "apt-daily-upgrade",
+            "dnf-automatic-install",
+            "unattended-upgrades",
+            "dbus-org.freedesktop.login1",
+        ] {
+            assert!(refused_in_runbook(name).is_some(), "{name}");
         }
     }
 }

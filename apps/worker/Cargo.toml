@@ -17,15 +17,20 @@ path = "src/lib.rs"
 
 [dependencies]
 invoker-agent-protocol.workspace = true
+invoker-ai.workspace = true
 invoker-audit.workspace = true
 invoker-config.workspace = true
 invoker-cve-intelligence.workspace = true
 invoker-database.workspace = true
+invoker-egress.workspace = true
+invoker-external-checks.workspace = true
+invoker-snmp.workspace = true
 invoker-integrations.workspace = true
 invoker-notification.workspace = true
 invoker-observability.workspace = true
 invoker-package-inventory.workspace = true
 invoker-patch-engine.workspace = true
+invoker-rbac.workspace = true
 invoker-reporting.workspace = true
 invoker-secrets.workspace = true
 invoker-vulnerability-engine.workspace = true
@@ -47,6 +52,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+async-snmp = { version = "0.20.1", features = ["agent"] }
+invoker-security-events.workspace = true
 flate2.workspace = true
 bzip2.workspace = true
 zip = { workspace = true, features = ["deflate-flate2"] }

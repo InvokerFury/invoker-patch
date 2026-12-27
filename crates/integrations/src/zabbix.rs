@@ -166,6 +166,7 @@ pub async fn poll(
     Ok(Snapshot {
         hosts,
         events,
+        security_events: Vec::new(),
         events_complete: true,
         cursor: None,
     })

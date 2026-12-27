@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 invoker-egress.workspace = true
+invoker-security-events.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true

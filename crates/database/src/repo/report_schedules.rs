@@ -10,6 +10,8 @@ use crate::{DbError, DbResult};
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
 pub struct Schedule {
     pub id: Uuid,
+    #[serde(skip)]
+    pub tenant_id: Uuid,
     pub name: String,
     pub enabled: bool,
     pub kind: String,
@@ -64,7 +66,7 @@ pub struct Definition {
     pub recipients: Vec<String>,
 }
 
-const COLS: &str = "s.id, s.name, s.enabled, s.kind, s.format, s.group_id, s.environment, s.severity, \
+const COLS: &str = "s.id, s.tenant_id, s.name, s.enabled, s.kind, s.format, s.group_id, s.environment, s.severity, \
     s.period_days, s.frequency, s.weekday, s.month_day, s.hour, s.minute, s.timezone, s.channel_id, \
     c.name AS channel_name, s.recipients, s.next_run_at, s.last_run_at, s.last_status, s.last_error, \
     s.attempts";
@@ -178,6 +180,7 @@ pub async fn claim_due(pool: &PgPool, lock_secs: i64) -> DbResult<Option<Schedul
         "WITH claimed AS (UPDATE report_schedules SET attempts = attempts + 1, last_run_at = now(), \
              locked_until = now() + make_interval(secs => $1) \
            WHERE id = (SELECT id FROM report_schedules WHERE enabled AND next_run_at <= now() \
+             AND tenant_id IN (SELECT x.id FROM tenants x WHERE x.is_active) \
              AND (locked_until IS NULL OR locked_until < now()) \
              ORDER BY next_run_at LIMIT 1 FOR UPDATE SKIP LOCKED) \
            RETURNING *) \

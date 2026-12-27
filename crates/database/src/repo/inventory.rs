@@ -129,12 +129,13 @@ pub async fn apply_report(
     super::docker::replace(tx, agent_id, report.docker.as_ref()).await?;
     super::benchmarks::set_scanner(tx, agent_id, report.scanner.as_ref()).await?;
     sqlx::query(
-        "UPDATE agents SET restarts_services = $2, checks_health = $3 \
-         WHERE id = $1 AND (restarts_services, checks_health) <> ($2, $3)",
+        "UPDATE agents SET restarts_services = $2, checks_health = $3, runs_steps = $4 \
+         WHERE id = $1 AND (restarts_services, checks_health, runs_steps) <> ($2, $3, $4)",
     )
     .bind(agent_id)
     .bind(report.restarts_services)
     .bind(report.checks_health)
+    .bind(report.runs_steps)
     .execute(&mut **tx)
     .await?;
 
@@ -437,11 +438,11 @@ async fn replace_updates(
         let kinds: Vec<&str> = adv.values().map(|a| a.kind.as_str()).collect();
         let sev: Vec<Option<&str>> = adv.values().map(|a| a.severity.as_deref()).collect();
         sqlx::query(
-            "INSERT INTO vendor_advisories (id, kind, severity) \
+            "INSERT INTO reported_advisories AS r (id, kind, severity) \
              SELECT * FROM unnest($1::text[], $2::text[], $3::text[]) \
-             ON CONFLICT (id) DO UPDATE SET last_seen_at = now(), \
-               severity = COALESCE(EXCLUDED.severity, vendor_advisories.severity), \
-               kind = CASE WHEN vendor_advisories.kind = 'unknown' THEN EXCLUDED.kind ELSE vendor_advisories.kind END",
+             ON CONFLICT (tenant_id, id) DO UPDATE SET last_seen_at = now(), \
+               severity = COALESCE(EXCLUDED.severity, r.severity), \
+               kind = CASE WHEN r.kind = 'unknown' THEN EXCLUDED.kind ELSE r.kind END",
         )
         .bind(&ids)
         .bind(&kinds)
@@ -500,8 +501,11 @@ pub async fn list_updates(
     let items = sqlx::query_as::<_, AvailableUpdateRow>(
         "SELECT pu.name, pu.arch, pu.version, pu.installed_version, pu.repository, pu.is_security, \
            pu.advisory_ids, pu.first_seen_at, \
-           (SELECT va.severity FROM vendor_advisories va WHERE va.id = ANY(pu.advisory_ids) AND va.severity IS NOT NULL \
-              ORDER BY array_position(ARRAY['critical','important','moderate','low'], va.severity) LIMIT 1) AS severity \
+           (SELECT s.severity FROM unnest(pu.advisory_ids) i CROSS JOIN LATERAL (SELECT COALESCE( \
+                (SELECT va.severity FROM vendor_advisories va WHERE va.id = i), \
+                (SELECT ra.severity FROM reported_advisories ra WHERE ra.id = i)) AS severity) s \
+              WHERE s.severity IS NOT NULL \
+              ORDER BY array_position(ARRAY['critical','important','moderate','low'], s.severity) LIMIT 1) AS severity \
          FROM package_updates pu WHERE pu.agent_id = $1 \
            AND ($2::text IS NULL OR pu.name ILIKE $2) AND (NOT $3 OR pu.is_security) \
          ORDER BY pu.is_security DESC, pu.name, pu.arch LIMIT $4 OFFSET $5",
@@ -612,6 +616,32 @@ pub async fn list_changes(
         limit: page.limit,
         offset: page.offset,
     })
+}
+
+/// Changes since then, the newest `limit` of them, and how many there are.
+pub async fn changes_since(
+    pool: &PgPool,
+    agent_id: Uuid,
+    since: OffsetDateTime,
+    limit: i64,
+) -> DbResult<(Vec<PackageChange>, i64)> {
+    let items = sqlx::query_as(
+        "SELECT id, observed_at, change, name, arch, from_evr, to_evr FROM package_inventory_history \
+         WHERE agent_id = $1 AND observed_at >= $2 ORDER BY observed_at DESC, id DESC LIMIT $3",
+    )
+    .bind(agent_id)
+    .bind(since)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let total = sqlx::query_scalar(
+        "SELECT count(*) FROM package_inventory_history WHERE agent_id = $1 AND observed_at >= $2",
+    )
+    .bind(agent_id)
+    .bind(since)
+    .fetch_one(pool)
+    .await?;
+    Ok((items, total))
 }
 
 #[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]

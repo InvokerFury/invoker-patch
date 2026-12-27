@@ -12,7 +12,7 @@ use invoker_audit::AuditEvent;
 use invoker_database::repo::compliance::Scope;
 use invoker_database::repo::reports::ReportFilter;
 use invoker_rbac::Permission;
-use invoker_reporting::build::{KINDS, PDF_LIMIT, build, short};
+use invoker_reporting::build::{KINDS, PDF_LIMIT, build, short, whole};
 use serde::Deserialize;
 use time::macros::format_description;
 use time::{Date, OffsetDateTime, Time};
@@ -142,7 +142,8 @@ fn filter(kind: &str, q: &ReportQuery) -> ApiResult<ReportFilter> {
 }
 
 /// Export a report. `kind` is `vulnerabilities`, `compliance`, `patches`,
-/// `inventory` or `benchmark`.
+/// `inventory`, `benchmark`, `pci_dss` or `iso_27001`. The last two cover all
+/// hosts, take no filters and are not for users limited to host groups.
 #[utoipa::path(get, path = "/api/v1/reports/{kind}", tag = "reports", params(ReportQuery),
     responses(
         (status = 200, content_type = "text/csv", body = String),
@@ -164,6 +165,12 @@ pub async fn export(
         Some(_) => return Err(ApiError::validation("format must be csv or pdf")),
     };
     let mut f = filter(&kind, &q)?;
+    if whole(&kind) {
+        principal.require(Permission::ReportsRead)?;
+        if !f.is_empty() {
+            return Err(ApiError::validation("this report takes no filters"));
+        }
+    }
     f.scope.allowed = allowed.map(<[_]>::to_vec);
     // The report names the host and the group it was filtered by.
     let host_hidden = |a: Uuid| matches!(&f.scope.allowed, Some(hosts) if !hosts.contains(&a));

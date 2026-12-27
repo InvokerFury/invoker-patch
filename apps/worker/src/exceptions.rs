@@ -65,6 +65,7 @@ pub async fn tick(pool: &PgPool) -> anyhow::Result<u64> {
                 ),
                 details: serde_json::json!({ "exception": e.id, "scope": e.scope_name, "reason": reason }),
                 agent_id: e.agent_id,
+                tenant_id: Some(e.tenant_id),
                 host_ids,
                 cve_id: Some(e.cve_id),
                 kev: e.kev,

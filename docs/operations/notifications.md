@@ -217,6 +217,18 @@ send_timeout_secs = 30
 | `host.services_outdated` | Running services still use files that an update replaced; one alert per host | medium | Problem |
 | `host.service_failed` | A systemd service is in the `failed` state; one alert per service | high | Problem |
 | `host.container_unhealthy` | A Docker container fails its health check or keeps restarting; one alert per container | high | Problem |
+| `host.cpu_high` | The mean processor use of 15 minutes reaches `cpu_alert_percent` | medium | Problem |
+| `host.memory_high` | The mean memory use of 15 minutes reaches `memory_alert_percent` | high | Problem |
+| `host.check_failed` | A [service check](service-checks.md) failed twice in a row; one alert per check and host | of the check | Problem |
+| `host.disk_full` | A filesystem reaches `disk_alert_percent`; one alert per filesystem | high | Problem |
+| `host.disk_filling` | A filesystem is expected to be full within `disk_full_alert_days`; one alert per filesystem. See [host metrics](host-metrics.md#alerts) | medium | Problem |
+| `external.unavailable` | A website or port under [external checks](external-checks.md) failed twice in a row; one alert per check | of the check | Problem |
+| `external.certificate` | A checked certificate ends soon, has ended, is not trusted or cannot be read | of the check | Problem |
+| `external.domain` | A checked domain registration ends soon, has ended or is not known to the registry | of the check | Problem |
+| `network.device_down` | A [network device](network-devices.md) did not answer over SNMP twice in a row; one alert per device | of the device | Problem |
+| `network.port_down` | A watched port of a network device is down or missing | of the device | Problem |
+| `network.port_errors` | Many packets on a watched port of a network device have errors | of the device | Problem |
+| `security.incident` | Security events opened an [incident](incidents.md), or made an open one more severe; one alert per incident, ends when a person closes it | of the incident | Problem |
 | `vulnerability.new` | New findings on a host (since the last scan) | highest among them | Fact |
 | `vulnerability.fix_available` | A fix became available for open findings | highest among them | Fact |
 | `vulnerability.remediated` | Findings confirmed fixed by a new assessment | highest among them | Fact |

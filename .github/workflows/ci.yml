@@ -70,6 +70,19 @@ jobs:
       - name: OpenAPI document generates
         run: cargo run --locked -q -p invoker-api-server -- openapi > openapi.json && test -s openapi.json
 
+  # Two servers behind nginx under load: one server, one worker and PostgreSQL
+  # are killed, then a backup is restored and compared.
+  failure:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nginx libnginx-mod-stream postgresql
+      - run: cargo build --locked -p invoker-api-server -p invoker-worker -p invoker-loadgen
+      - name: Kill parts of the installation, back up and restore
+        run: sudo python3 tests/failure/run.py --faults --agents 100 --bin target/debug
+
   frontend:
     runs-on: ubuntu-24.04
     steps:

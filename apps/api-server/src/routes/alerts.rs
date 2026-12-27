@@ -314,6 +314,7 @@ pub async fn list_alerts(
             &state.pool,
             principal.user.id,
             &alerts::EventFilter {
+                id: None,
                 state: f.state.as_deref(),
                 min_severity: f.min_severity.as_deref(),
                 kind: f.kind.as_deref(),

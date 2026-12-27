@@ -19,7 +19,7 @@ docker compose -f deploy/docker/docker-compose.yml exec -T api \
 ```
 
 To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
-and `INVOKER_VERSION=v0.6.0` in `.env` and start with `up -d --no-build`. To upgrade, change
+and `INVOKER_VERSION=v0.7.0` in `.env` and start with `up -d --no-build`. To upgrade, change
 `INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
@@ -57,6 +57,10 @@ the browser, as in `deploy/nginx/invoker-patch.conf`. The API needs one extra
 database connection for it, which must reach PostgreSQL directly or through a
 pooler in session mode: `LISTEN` does not work with transaction pooling. If
 live updates cannot work, pages refresh on timers instead.
+
+## Several servers
+
+See [several API servers](several-servers.md).
 
 ## Agent channel
 
@@ -173,6 +177,35 @@ start-up (set `database.run_migrations = false` to run `invoker-api migrate` man
 
 Upgrade the server and the worker first, then the agents: a newer server
 accepts older agents, while an older server does not know what newer agents report.
+
+### From 0.6.0 to 0.7.0
+
+**Back up the database and also the folders `pki` and `secrets` first**, see
+[Backup and restore](#backup-and-restore). From 0.7.0 on, the server and the worker do not start when these keys are
+missing or belong to another database. Before, they made new ones, and all hosts were lost.
+
+Upgrade the server and the worker first and together. Seventeen migrations run at start-up. They
+keep all data and took less than a second with a small database; with millions of audit entries and
+findings the new indexes take longer, so plan a few minutes. There is no way back except the backup.
+
+- **Everybody signs in once more**, because the session cookie has a new name. Passwords, API tokens and
+  settings stay valid.
+- **Docker Compose and systemd:** no changes to `docker-compose.yml` or to the units.
+- **Agents:** 0.6.0 agents keep working. Resource metrics, service checks and runbooks need the
+  0.7.0 agent. Use the signed [agent update](../operations/agent-updates.md) or `install-agent.sh --upgrade`.
+- **Roles you made yourself** do not have the new permissions. Give them `metrics.read` for the
+  monitoring pages, and the others where needed.
+- **A second customer** needs a database role that the server may not be able to create itself. On an
+  installation without Docker run this once, before you add the customer. With one customer nothing is needed:
+
+  ```sh
+  sudo -u postgres psql -c 'CREATE ROLE invoker_tenant NOLOGIN' -c 'GRANT invoker_tenant TO invoker'
+  sudo systemctl restart invoker-api invoker-worker
+  ```
+
+- The AI, security events, network devices and external checks stay off or empty until you set them up.
+- Patch jobs, restarts and runbooks go through one record of approvals. Jobs that wait for approval during the
+  upgrade can be approved afterwards.
 
 ### From 0.5.0 to 0.6.0
 

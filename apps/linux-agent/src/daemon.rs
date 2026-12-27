@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use invoker_agent_protocol::jobs::{JobResult, Operation, SignedJob};
+use invoker_agent_protocol::telemetry::{MetricsAck, MetricsReport};
 use invoker_agent_protocol::{
     AgentHealth, Heartbeat, HeartbeatResponse, InventoryReport, RenewRequest, RenewResponse, paths,
 };
@@ -19,6 +20,7 @@ use crate::client::{self, AgentClient, SendError};
 use crate::collect;
 use crate::config::AgentConfigFile;
 use crate::jobs;
+use crate::monitor;
 use crate::state::{State, spool};
 use crate::update;
 
@@ -76,6 +78,12 @@ struct Agent {
     next_heartbeat: Instant,
     next_inventory: Instant,
     next_renew_check: Instant,
+    /// `None` while the server does not want metrics.
+    next_sample: Option<Instant>,
+    metrics: collect::metrics::Recorder,
+    monitor: monitor::Monitor,
+    /// `None` while there are no checks, and once they started.
+    next_checks: Option<Instant>,
     executed: jobs::Executed,
     runner: jobs::Runner,
     /// The job being executed, at most one at a time.
@@ -158,7 +166,12 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         next_heartbeat: now,
         next_inventory: now,
         next_renew_check: now,
+        next_sample: None,
+        metrics: collect::metrics::Recorder::default(),
+        monitor: monitor::Monitor::default(),
+        next_checks: None,
     };
+    agent.schedule_metrics();
 
     agent.check_probation().await;
 
@@ -168,6 +181,8 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
             .next_heartbeat
             .min(agent.next_inventory)
             .min(agent.next_renew_check);
+        let wake = agent.next_sample.map_or(wake, |t| wake.min(t));
+        let wake = agent.next_checks.map_or(wake, |t| wake.min(t));
         let finished = tokio::select! {
             _ = sleep_until(wake) => None,
             r = async {
@@ -183,6 +198,14 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
             agent.job_finished(r).await;
         }
         let now = Instant::now();
+        // First, so that the slower work below does not shift the samples.
+        if agent.next_sample.is_some_and(|t| now >= t) {
+            agent.sample_metrics();
+        }
+        if agent.next_checks.is_some_and(|t| now >= t) {
+            agent.next_checks = None;
+            agent.monitor.start().await;
+        }
         if now >= agent.next_renew_check {
             agent.renew_if_due().await;
         }
@@ -211,6 +234,73 @@ impl Agent {
         Duration::from_secs(self.state.identity.config.inventory_interval_secs.into())
     }
 
+    fn metrics_interval(&self) -> Option<Duration> {
+        match self.state.identity.config.metrics_interval_secs {
+            0 => None,
+            secs => Some(Duration::from_secs(secs.into())),
+        }
+    }
+
+    /// Start, stop or re-time the samples after the settings changed.
+    fn schedule_metrics(&mut self) {
+        match self.metrics_interval() {
+            None => {
+                self.next_sample = None;
+                self.metrics = collect::metrics::Recorder::default();
+            }
+            Some(every) => {
+                let soon = Instant::now() + every;
+                if self.next_sample.is_none() {
+                    self.metrics.record(client::now_unix());
+                }
+                self.next_sample = Some(self.next_sample.map_or(soon, |t| t.min(soon)));
+            }
+        }
+    }
+
+    fn sample_metrics(&mut self) {
+        self.metrics.record(client::now_unix());
+        self.next_sample = self.metrics_interval().map(|every| Instant::now() + every);
+    }
+
+    /// Send the waiting samples. Runs after a heartbeat, on its connection:
+    /// a TLS handshake costs more than the samples.
+    async fn deliver_metrics(&mut self) {
+        let samples = self.metrics.waiting();
+        if samples.is_empty() {
+            return;
+        }
+        let sent = samples.len();
+        let body = match serde_json::to_vec(&MetricsReport { samples })
+            .map_err(anyhow::Error::from)
+            .and_then(|json| client::gzip(&json))
+        {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::error!(error = %e, "encoding metrics failed");
+                return;
+            }
+        };
+        match self
+            .client
+            .post_gzip_json::<MetricsAck>(paths::METRICS, body)
+            .await
+        {
+            Ok(ack) => {
+                if ack.skipped > 0 {
+                    tracing::warn!(skipped = ack.skipped, "server skipped metric samples");
+                }
+                self.metrics.delivered(sent);
+            }
+            Err(SendError::Refused { status, message }) => {
+                tracing::warn!(status, %message, "metrics refused; dropping them");
+                self.metrics.delivered(sent);
+            }
+            // Kept for the next heartbeat.
+            Err(e) => tracing::warn!(error = %e, waiting = sent, "sending metrics failed"),
+        }
+    }
+
     fn note_error(&mut self, what: &str, err: &str) {
         let msg: String = format!("{what}: {err}")
             .chars()
@@ -230,6 +320,7 @@ impl Agent {
             load_average: live.load_average,
             health: self.health.clone(),
             running_job: self.running.as_ref().map(|(id, _)| *id),
+            checks: Some(self.monitor.report().await),
         };
         match self
             .client
@@ -267,7 +358,15 @@ impl Agent {
                     if let Err(e) = self.state.save_identity() {
                         tracing::warn!(error = %e, "could not persist new configuration");
                     }
+                    self.schedule_metrics();
                 }
+                self.monitor.delivered();
+                if let Some(plan) = resp.checks {
+                    tracing::info!(checks = plan.checks.len(), "server changed the checks");
+                    self.monitor.set_plan(plan);
+                    self.monitor.start().await;
+                }
+                self.deliver_metrics().await;
                 if resp.inventory_requested {
                     self.next_inventory = Instant::now();
                 }
@@ -287,6 +386,7 @@ impl Agent {
                 }
                 self.report_service_changes().await;
                 self.next_heartbeat = Instant::now() + self.hb_interval();
+                self.next_checks = self.monitor.before(self.next_heartbeat);
             }
             Err(e) => {
                 self.hb_failures += 1;
@@ -298,6 +398,8 @@ impl Agent {
                 self.note_error("heartbeat", &e.to_string());
                 self.check_probation().await;
                 self.next_heartbeat = Instant::now() + delay;
+                // The next one that arrives has to tell how it is then.
+                self.next_checks = self.monitor.before(self.next_heartbeat);
             }
         }
     }

@@ -156,6 +156,10 @@ fi
 [ "$PURGE$YES" = nono ] || die "--purge and --yes belong to uninstall"
 OLD_METHOD=$(state METHOD)
 OLD_VERSION=$(state VERSION)
+# Seconds until the server must answer. An upgrade first brings the database up to
+# date, which takes minutes when it is large.
+WAIT=240
+[ -z "$OLD_VERSION" ] || WAIT=900
 OLD_DOMAIN=$(state DOMAIN)
 [ -z "$OLD_METHOD" ] || [ "$OLD_METHOD" = "$METHOD" ] \
     || die "this machine already has a $OLD_METHOD installation; remove it first: $0 uninstall --purge --yes"
@@ -347,7 +351,7 @@ ENV
         set_state DOMAIN "$DOMAIN"
     fi
     set_env INVOKER_VERSION "v$VERSION"
-    compose up -d --no-build --quiet-pull --wait --wait-timeout 240 || {
+    compose up -d --no-build --quiet-pull --wait --wait-timeout "$WAIT" || {
         compose ps -a
         compose logs --tail 40
         die "the containers did not become healthy, see the log above"
@@ -414,6 +418,9 @@ local_database() {
 SET password_encryption = 'scram-sha-256';
 SELECT 'CREATE ROLE invoker LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'invoker') \gexec
 ALTER ROLE invoker PASSWORD '$pw';
+-- Keeps the data of customers apart, see docs/operations/tenants.md.
+SELECT 'CREATE ROLE invoker_tenant NOLOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'invoker_tenant') \gexec
+GRANT invoker_tenant TO invoker;
 SELECT 'CREATE DATABASE invoker OWNER invoker' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'invoker') \gexec
 SQL
     url="postgres://invoker:$pw@127.0.0.1:$port/invoker"
@@ -431,7 +438,7 @@ SQL
 }
 
 wait_ready() {
-    for _ in $(seq 60); do
+    for _ in $(seq "$WAIT"); do
         curl -fsS --noproxy '*' -o /dev/null "http://127.0.0.1:$1/health/ready" 2>/dev/null && return 0
         sleep 1
     done

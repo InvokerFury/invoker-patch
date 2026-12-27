@@ -54,12 +54,57 @@ pub const KINDS: &[(&str, &str)] = &[
     ),
     ("host.service_failed", "A systemd service on a host failed"),
     (
+        "host.check_failed",
+        "A service check on a host failed twice in a row",
+    ),
+    (
         "host.services_outdated",
         "Services on a host still use files that an update replaced and need a restart",
     ),
     (
         "host.container_unhealthy",
         "A Docker container fails its health check or keeps restarting",
+    ),
+    (
+        "host.cpu_high",
+        "The processors of a host were almost fully used for 15 minutes",
+    ),
+    (
+        "host.memory_high",
+        "The memory of a host was almost fully used for 15 minutes",
+    ),
+    ("host.disk_full", "A filesystem on a host is almost full"),
+    (
+        "host.disk_filling",
+        "At its present growth, a filesystem on a host will soon be full",
+    ),
+    (
+        "external.unavailable",
+        "A website or port that the server checks did not answer as expected twice in a row",
+    ),
+    (
+        "external.certificate",
+        "The certificate of a checked address ends soon or is not trusted",
+    ),
+    (
+        "external.domain",
+        "The registration of a checked domain ends soon",
+    ),
+    (
+        "network.device_down",
+        "A network device did not answer over SNMP twice in a row",
+    ),
+    (
+        "network.port_down",
+        "A watched port of a network device is down",
+    ),
+    (
+        "network.port_errors",
+        "Many packets on a watched port of a network device have errors",
+    ),
+    (
+        "security.incident",
+        "Security events opened an incident, or made an open one more severe",
     ),
     (
         "patch.approval_needed",
@@ -107,6 +152,14 @@ pub const KINDS: &[(&str, &str)] = &[
         "service_restart.failed",
         "A requested restart of services failed on a host",
     ),
+    (
+        "runbook.approval_needed",
+        "Someone asks to run a runbook that changes a host and waits for approval",
+    ),
+    (
+        "runbook.failed",
+        "A runbook that changes a host failed or got no answer",
+    ),
     ("report.failed", "A scheduled report could not be sent"),
 ];
 
@@ -143,21 +196,31 @@ pub struct NewEvent {
     pub kev: bool,
     /// Host criticality; looked up from `agent_id` when `None`.
     pub criticality: Option<String>,
+    /// The customer it is for, when neither the host nor the patch job says
+    /// so. Without any it goes to the operator of the installation.
+    pub tenant_id: Option<Uuid>,
     /// A fact rather than an ongoing problem (a patch job finished, fixes
     /// became available): stored already resolved, so it is sent once,
     /// never deduplicated, escalated or followed by a recovery.
     pub informational: bool,
 }
 
-fn clip(s: &str, max: usize) -> String {
+/// At most `max` bytes, the mark included: a database without an encoding
+/// counts bytes, not characters.
+pub(crate) fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_owned();
     }
-    let mut end = max.saturating_sub(1);
+    let mut end = max.saturating_sub('…'.len_utf8());
     while !s.is_char_boundary(end) {
         end -= 1;
     }
     format!("{}…", &s[..end])
+}
+
+/// A title as it is stored, to compare it with that of an open event.
+pub fn stored_title(title: &str) -> String {
+    clip(title, 300)
 }
 
 /// What [`emit`] did.
@@ -188,11 +251,13 @@ pub async fn emit(conn: &mut PgConnection, e: &NewEvent) -> DbResult<Emitted> {
     }
     let row: (i64, bool) = sqlx::query_as(
         "INSERT INTO alert_events (kind, severity, dedup_key, title, summary, details, agent_id, cve_id, \
-           patch_job_id, kev, criticality, state, resolved_at, host_ids) \
+           patch_job_id, kev, criticality, state, resolved_at, host_ids, tenant_id) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, \
            COALESCE($11, (SELECT criticality FROM agents WHERE id = $7)), \
-           CASE WHEN $12 THEN 'resolved' ELSE 'open' END, CASE WHEN $12 THEN now() END, $13) \
-         ON CONFLICT (dedup_key) WHERE state <> 'resolved' AND recovery_of IS NULL \
+           CASE WHEN $12 THEN 'resolved' ELSE 'open' END, CASE WHEN $12 THEN now() END, $13, \
+           COALESCE((SELECT tenant_id FROM agents WHERE id = $7), (SELECT tenant_id FROM patch_jobs WHERE id = $9), \
+             $14, invoker_tenant_id(), '00000000-0000-0000-0000-000000000001')) \
+         ON CONFLICT (tenant_id, dedup_key) WHERE state <> 'resolved' AND recovery_of IS NULL \
          DO UPDATE SET occurrences = alert_events.occurrences + 1, last_seen_at = now() \
          RETURNING id, (xmax = 0)",
     )
@@ -209,6 +274,7 @@ pub async fn emit(conn: &mut PgConnection, e: &NewEvent) -> DbResult<Emitted> {
     .bind(&e.criticality)
     .bind(e.informational)
     .bind(&e.host_ids)
+    .bind(e.tenant_id)
     .fetch_one(conn)
     .await
     .map_err(DbError::classify)?;
@@ -249,8 +315,9 @@ pub async fn resolve(
     };
     let rec: i64 = sqlx::query_scalar(
         "INSERT INTO alert_events (kind, severity, dedup_key, title, summary, details, agent_id, cve_id, \
-           patch_job_id, kev, criticality, state, recovery_of, resolved_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'resolved', $12, now()) RETURNING id",
+           patch_job_id, kev, criticality, state, recovery_of, resolved_at, tenant_id) \
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'resolved', id, now(), tenant_id \
+         FROM alert_events WHERE id = $12 RETURNING id",
     )
     .bind(&recovery.kind)
     .bind(severity)
@@ -291,7 +358,7 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
          SELECT DISTINCT ON (e.id, c.id) e.id, r.id, c.id, \
            CASE WHEN COALESCE(r.muted_until > now(), FALSE) THEN 'suppressed' ELSE 'pending' END \
          FROM alert_events e \
-         JOIN alert_rules r ON r.enabled \
+         JOIN alert_rules r ON r.enabled AND r.tenant_id = e.tenant_id \
            AND (cardinality(r.event_kinds) = 0 OR e.kind = ANY(r.event_kinds)) \
            AND {} >= {} \
            AND (cardinality(r.criticalities) = 0 OR e.criticality = ANY(r.criticalities) OR EXISTS (SELECT 1 FROM agents ag \
@@ -302,7 +369,8 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
            AND (cardinality(r.environments) = 0 OR EXISTS (SELECT 1 FROM agents ag \
                 WHERE (ag.id = e.agent_id OR ag.id = ANY(e.host_ids)) AND ag.environment = ANY(r.environments))) \
            AND (NOT r.kev_only OR e.kev) \
-         JOIN notification_channels c ON c.id = ANY(r.channel_ids) AND c.enabled \
+         JOIN notification_channels c ON c.id = ANY(r.channel_ids) AND c.enabled AND c.tenant_id = e.tenant_id \
+         JOIN tenants x ON x.id = e.tenant_id AND x.is_active \
          WHERE e.id = ANY($1) AND e.recovery_of IS NULL \
          ORDER BY e.id, c.id, COALESCE(r.muted_until > now(), FALSE) \
          ON CONFLICT DO NOTHING",
@@ -323,6 +391,7 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
            AND d.status IN ('pending', 'sending', 'sent', 'failed') \
          JOIN alert_rules r ON r.id = d.rule_id AND r.notify_recovery \
          JOIN notification_channels c ON c.id = d.channel_id AND c.enabled \
+         JOIN tenants x ON x.id = e.tenant_id AND x.is_active \
          WHERE e.id = ANY($1) AND e.recovery_of IS NOT NULL \
          ORDER BY e.id, d.channel_id \
          ON CONFLICT DO NOTHING",
@@ -353,7 +422,8 @@ pub async fn escalate_due(pool: &PgPool) -> DbResult<Vec<i64>> {
          JOIN alert_rules r ON r.id = d.rule_id AND r.enabled AND r.escalate_after_minutes IS NOT NULL \
            AND NOT COALESCE(r.muted_until > now(), FALSE) \
          CROSS JOIN LATERAL unnest(r.escalation_channel_ids) AS ch \
-         JOIN notification_channels c ON c.id = ch AND c.enabled \
+         JOIN notification_channels c ON c.id = ch AND c.enabled AND c.tenant_id = e.tenant_id \
+         JOIN tenants x ON x.id = e.tenant_id AND x.is_active \
          WHERE e.state = 'open' AND e.recovery_of IS NULL \
            AND e.created_at + make_interval(mins => r.escalate_after_minutes) < now() \
          ORDER BY e.id, ch \
@@ -380,6 +450,7 @@ pub async fn escalate_due(pool: &PgPool) -> DbResult<Vec<i64>> {
 #[derive(Debug, Clone, FromRow)]
 pub struct Claimed {
     pub id: i64,
+    pub tenant_id: Uuid,
     pub attempts: i32,
     pub purpose: String,
     pub event_id: i64,
@@ -413,11 +484,13 @@ pub async fn claim_due(pool: &PgPool, limit: i64, lock_secs: i64) -> DbResult<Ve
            UPDATE notification_deliveries d SET status = 'sending', attempts = d.attempts + 1, \
              locked_until = now() + make_interval(secs => $2) \
            WHERE d.id IN (SELECT id FROM notification_deliveries \
-             WHERE (status IN ('pending', 'failed') AND next_attempt_at <= now()) \
-                OR (status = 'sending' AND locked_until < now()) \
+             WHERE ((status IN ('pending', 'failed') AND next_attempt_at <= now()) \
+                OR (status = 'sending' AND locked_until < now())) \
+               AND channel_id IN (SELECT p.id FROM notification_channels p \
+                 JOIN tenants x ON x.id = p.tenant_id AND x.is_active) \
              ORDER BY next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED) \
            RETURNING d.id, d.attempts, d.purpose, d.event_id, d.channel_id) \
-         SELECT c.id, c.attempts, c.purpose, e.id AS event_id, e.kind, e.dedup_key, e.severity, e.title, e.summary, \
+         SELECT c.id, e.tenant_id, c.attempts, c.purpose, e.id AS event_id, e.kind, e.dedup_key, e.severity, e.title, e.summary, \
            e.agent_id, a.hostname, e.cve_id, e.patch_job_id, e.kev, e.occurrences, e.recovery_of, \
            EXISTS (SELECT 1 FROM alert_events r WHERE r.recovery_of = e.id) AS over, \
            e.created_at AS event_created_at, ch.id AS channel_id, ch.name AS channel_name, \
@@ -635,6 +708,8 @@ pub struct AlertEvent {
 
 #[derive(Debug, Default, Clone)]
 pub struct EventFilter<'a> {
+    pub id: Option<i64>,
+    /// A state, or `unresolved` for open and acknowledged ones.
     pub state: Option<&'a str>,
     pub min_severity: Option<&'a str>,
     pub kind: Option<&'a str>,
@@ -655,14 +730,15 @@ pub async fn list_events(
 ) -> DbResult<Page<AlertEvent>> {
     let page = page.clamped();
     let filter = format!(
-        "($1::text IS NULL OR e.state = $1) \
+        "($1::text IS NULL OR e.state = $1 OR ($1 = 'unresolved' AND e.state <> 'resolved')) \
          AND ($2::text IS NULL OR {} >= {}) \
          AND ($3::text IS NULL OR e.kind = $3) \
          AND ($4::uuid IS NULL OR e.agent_id = $4) \
          AND ($5::text IS NULL OR split_part(e.kind, '.', 1) = $5) \
          AND ($6::text IS NULL OR e.title ILIKE $6 OR e.summary ILIKE $6 OR e.cve_id ILIKE $6) \
          AND ($7::bool IS NULL OR $7 <> EXISTS (SELECT 1 FROM alert_reads r \
-              WHERE r.alert_id = e.id AND r.user_id = $8))",
+              WHERE r.alert_id = e.id AND r.user_id = $8)) \
+         AND ($9::bigint IS NULL OR e.id = $9)",
         rank("e.severity"),
         rank("$2::text")
     );
@@ -682,6 +758,7 @@ pub async fn list_events(
     .bind(&pattern)
     .bind(f.unread)
     .bind(user)
+    .bind(f.id)
     .fetch_one(pool)
     .await?;
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -698,7 +775,7 @@ pub async fn list_events(
            EXISTS (SELECT 1 FROM alert_reads r WHERE r.alert_id = e.id AND r.user_id = $8) AS read \
          FROM alert_events e LEFT JOIN agents a ON a.id = e.agent_id \
          LEFT JOIN users u ON u.id = e.acknowledged_by \
-         WHERE {filter} ORDER BY e.created_at DESC, e.id DESC LIMIT $9 OFFSET $10"
+         WHERE {filter} ORDER BY e.created_at DESC, e.id DESC LIMIT $10 OFFSET $11"
     )))
     .bind(f.state)
     .bind(f.min_severity)
@@ -708,6 +785,7 @@ pub async fn list_events(
     .bind(&pattern)
     .bind(f.unread)
     .bind(user)
+    .bind(f.id)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
@@ -718,6 +796,17 @@ pub async fn list_events(
         limit: page.limit,
         offset: page.offset,
     })
+}
+
+/// Whether there is such an alert, and about this host.
+pub async fn is_about(pool: &PgPool, id: i64, agent_id: Uuid) -> DbResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM alert_events WHERE id = $1 AND agent_id = $2)",
+    )
+    .bind(id)
+    .bind(agent_id)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Alert counts for the notification center.
@@ -818,13 +907,16 @@ pub struct OpenProblem {
     pub id: i64,
     pub agent_id: Option<Uuid>,
     pub dedup_key: String,
+    pub severity: String,
+    pub title: String,
+    pub summary: String,
     pub details: Json<serde_json::Value>,
 }
 
 /// Unresolved problem events of one kind.
 pub async fn open_problems(conn: &mut PgConnection, kind: &str) -> DbResult<Vec<OpenProblem>> {
     Ok(sqlx::query_as(
-        "SELECT id, agent_id, dedup_key, details FROM alert_events \
+        "SELECT id, agent_id, dedup_key, severity, title, summary, details FROM alert_events \
          WHERE kind = $1 AND state <> 'resolved' AND recovery_of IS NULL ORDER BY id",
     )
     .bind(kind)

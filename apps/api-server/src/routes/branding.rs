@@ -44,7 +44,7 @@ impl From<Branding> for BrandingBody {
 const CACHED_FOR: Duration = Duration::from_secs(10);
 
 /// Control characters, and invisible ones that reorder text.
-fn unprintable(c: char) -> bool {
+pub(super) fn unprintable(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
@@ -75,7 +75,7 @@ pub async fn set(
     principal: Principal,
     Json(body): Json<BrandingBody>,
 ) -> ApiResult<Json<BrandingBody>> {
-    principal.require(Permission::SettingsWrite)?;
+    principal.require_platform(Permission::SettingsWrite)?;
     let organization = body
         .organization
         .map(|o| o.trim().to_owned())
