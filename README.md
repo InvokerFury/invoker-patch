@@ -2,11 +2,11 @@
 
 <img src="docs/images/logo.svg" width="88" alt="">
 
-# Invoker Patch
+# Invoker Unified Platform
 
-**Linux patch management and vulnerability intelligence, written in Rust.**
+**Patching, monitoring, security operations and compliance for Linux servers, written in Rust.**
 
-See which servers are exposed, why, and fix them with approved, verified patching.
+Invoker Patch, Invoker AIOps and Invoker SOC AI in one place: see what is exposed, broken or attacked, why, and fix it with approved, verified steps.
 
 [![CI](https://github.com/InvokerFury/invoker-patch/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/InvokerFury/invoker-patch/actions/workflows/ci.yml)
 ![Version](https://img.shields.io/badge/version-0.6.0-2563eb)
@@ -23,7 +23,7 @@ See which servers are exposed, why, and fix them with approved, verified patchin
 [Documentation](#documentation) ·
 [Changelog](CHANGELOG.md)
 
-<img src="docs/images/dashboard.png" alt="Dashboard with host counts, update status, operating systems and package trends">
+<img src="docs/images/dashboard.png" alt="Dashboard with a card for every module, host counts and update status">
 
 </div>
 
@@ -31,6 +31,7 @@ See which servers are exposed, why, and fix them with approved, verified patchin
 
 | | |
 |---|---|
+| 🧭 **One overview** | The state of every module on the first page, by role, and Ask AI beside every page. |
 | 🖥️ **Host inventory** | A small Rust agent reports packages, repositories, pending updates, services, Docker containers and reboot state over mTLS. |
 | 📈 **Host metrics** | CPU, memory, disk and network use of every host with history, hosts that run short first. |
 | 🚦 **Service checks** | Services, processes, ports, web pages and TLS certificates, checked by each host itself. A service that stops raises an alert. |
@@ -157,7 +158,7 @@ flowchart LR
     A1[invoker-agent]
     A2[invoker-agent]
   end
-  subgraph server[Invoker Patch server]
+  subgraph server[Invoker server]
     API[invoker-api<br/>REST API and dashboard]
     W[invoker-worker<br/>feeds, assessment, rollouts, alerts]
     DB[(PostgreSQL)]

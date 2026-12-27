@@ -25,6 +25,7 @@ pub mod integrations;
 pub mod inventory;
 pub mod metrics;
 pub mod network_devices;
+pub mod overview;
 pub mod patch_runs;
 pub mod patch_schedules;
 pub mod patches;

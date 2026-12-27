@@ -233,7 +233,7 @@ pub fn CompliancePage() -> impl IntoView {
     });
 
     view! {
-        <PageHeader title="Compliance"
+        <PageHeader title="Patch compliance"
             subtitle="A host is compliant when it has been assessed and no open finding is past its remediation target.">
             <ScopeFilters scope=scope/>
             <a class="button" href="/reports"><Icon name="report" class="icon sm"/>"Reports"</a>

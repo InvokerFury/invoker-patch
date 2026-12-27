@@ -211,7 +211,7 @@ pub fn AiopsPage() -> impl IntoView {
         }
     });
     view! {
-        <PageHeader title="Infrastructure" subtitle="CPU, memory and disk use as the agents measure it.">
+        <PageHeader title="Resource usage" subtitle="CPU, memory and disk use as the agents measure it.">
             <ScopeFilters scope=scope/>
         </PageHeader>
         {move || match overview.get() {

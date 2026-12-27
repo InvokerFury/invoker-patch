@@ -322,7 +322,7 @@ pub async fn test_channel(
             severity: "info".into(),
             title: "Test notification".into(),
             summary: format!(
-                "This channel is set up correctly. Sent by {} from Invoker Patch.",
+                "This channel is set up correctly. Sent by {} from Invoker Unified Platform.",
                 principal.user.username
             ),
             hostname: None,

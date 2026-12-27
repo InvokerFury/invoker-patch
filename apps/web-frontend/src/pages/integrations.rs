@@ -390,7 +390,7 @@ pub fn IntegrationsPage() -> impl IntoView {
 
     view! {
         <PageHeader title="Integrations"
-            subtitle="All optional. Invoker Patch works the same without them and never changes anything in the connected systems.">
+            subtitle="All optional. Invoker Unified Platform works the same without them and never changes anything in the connected systems.">
             <Show when=can_write>
                 <button type="button" on:click=move |_| add("zabbix")><Icon name="plus" class="icon sm"/>"Add integration"</button>
             </Show>
@@ -411,7 +411,7 @@ pub fn IntegrationsPage() -> impl IntoView {
                 }
             }}
             {info_card("chart", "Grafana", "Server setting", "Hosts, vulnerabilities, compliance and jobs as Prometheus metrics, with an example dashboard and alert rules.",
-                "Point Prometheus at /metrics on the API and the worker. Invoker Patch cannot tell whether something reads them.")}
+                "Point Prometheus at /metrics on the API and the worker. Invoker Unified Platform cannot tell whether something reads them.")}
         </div>
         <h2 class="section-title">"Notifications and secrets"</h2>
         <div class="link-cards">

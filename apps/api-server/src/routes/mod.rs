@@ -29,6 +29,7 @@ pub mod intel;
 pub mod network_devices;
 pub mod notifications;
 pub mod oidc;
+pub mod overview;
 pub mod patch_schedules;
 pub mod patches;
 pub mod policies;
@@ -249,6 +250,7 @@ pub fn api_v1() -> Router<AppState> {
             post(report_schedules::run_now),
         )
         .route("/hosts", get(hosts::list))
+        .route("/overview", get(overview::overview))
         .route("/hosts/summary", get(hosts::summary))
         .route("/hosts/{id}", get(hosts::get))
         .route("/hosts/{id}/packages", get(hosts::packages))

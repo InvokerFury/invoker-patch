@@ -2796,3 +2796,60 @@ pub struct RiskDetail {
     pub history: Vec<RiskStep>,
     pub may_approve: bool,
 }
+
+/// Incidents that are not closed.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct OpenIncidents {
+    pub open: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub unassigned: i64,
+}
+
+/// Things that are watched, and how many have a problem.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Watched {
+    pub total: i64,
+    pub failing: i64,
+    pub unknown: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Monitoring {
+    pub hosts: MetricsOverview,
+    pub filling: i64,
+    pub service_checks: Watched,
+    pub external_checks: Option<Watched>,
+    pub network_devices: Option<Watched>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct OpenRisks {
+    pub open: i64,
+    pub critical: i64,
+    pub high: i64,
+    pub overdue: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct NextWindow {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub open: bool,
+    pub at: Option<String>,
+    pub jobs: i64,
+}
+
+/// How every part of the platform is. A part is empty when the user may not
+/// read it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PlatformOverview {
+    pub monitoring: Option<Monitoring>,
+    pub incidents: Option<OpenIncidents>,
+    pub vulnerabilities: Option<VulnSummary>,
+    pub frameworks: Option<Vec<FrameworkOverview>>,
+    pub risks: Option<OpenRisks>,
+    pub approvals: Option<i64>,
+    pub windows: Option<Vec<NextWindow>>,
+}

@@ -1,6 +1,6 @@
 # Product
 
-What Invoker Patch is for, and the rules a change must not break. The feature
+What Invoker Unified Platform is for, and the rules a change must not break. The feature
 list is in the [README](../README.md).
 
 ## Purpose
@@ -8,9 +8,10 @@ list is in the [README](../README.md).
 Show which Linux servers are exposed, why, and fix them with approved and
 verified patching.
 
-The product is growing into one platform with two more modules: **AIOps**, which
-watches the same servers and helps to find and fix operational problems, and
-**SOC AI**, which does the same for security events. What exists, what is missing
+**Invoker Patch** does this. Two more modules work on the same servers:
+**Invoker AIOps** watches them and helps to find and fix operational problems, and
+**Invoker SOC AI** does the same for security events. Together they are Invoker
+Unified Platform. What exists, what is missing
 and the order of work are in the
 [plan](architecture/unified-platform.md).
 

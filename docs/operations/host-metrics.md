@@ -1,7 +1,7 @@
 # Host metrics
 
 Agents of version 0.7 and later measure the resource use of their host. The
-dashboard shows it under *AIOps → Infrastructure* and on the *Metrics* tab of a
+dashboard shows it under *Infrastructure → Resource usage* and on the *Metrics* tab of a
 host. The permission is `metrics.read`; users limited to host groups see only
 their hosts.
 

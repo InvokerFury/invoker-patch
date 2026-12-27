@@ -678,8 +678,8 @@ pub async fn list_windows(
     State(state): State<AppState>,
     principal: Principal,
 ) -> ApiResult<Json<Vec<patches::MaintenanceWindow>>> {
-    principal.require_hosts(Permission::PatchesRead)?;
-    Ok(Json(patches::list_windows(&state.pool).await?))
+    let allowed = principal.require_hosts(Permission::PatchesRead)?;
+    Ok(Json(patches::list_windows(&state.pool, allowed).await?))
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]

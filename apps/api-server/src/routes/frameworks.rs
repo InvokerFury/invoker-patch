@@ -173,11 +173,15 @@ pub async fn overview(
     principal: Principal,
 ) -> ApiResult<Json<Vec<Overview>>> {
     principal.require(Permission::ReportsRead)?;
+    Ok(Json(counts(&state).await?))
+}
+
+pub(crate) async fn counts(state: &AppState) -> ApiResult<Vec<Overview>> {
     let mut all = vec![];
     for f in Framework::ALL {
         all.push(count(f, &repo::controls(&state.pool, f, None).await?));
     }
-    Ok(Json(all))
+    Ok(all)
 }
 
 /// Every control of a framework, in the order of the standard.

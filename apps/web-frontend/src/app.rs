@@ -41,11 +41,12 @@ impl Session {
     }
 
     /// Whether a page that needs `permission` is offered; empty for everyone.
+    /// Of several, divided by `|`, one is enough.
     pub fn shows(&self, permission: &str) -> bool {
         match permission {
             "" => true,
             "tenants.write" => self.can_shared(permission),
-            p => self.can(p),
+            p => p.split('|').any(|p| self.can(p)),
         }
     }
 

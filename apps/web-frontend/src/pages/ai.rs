@@ -3,8 +3,9 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::hooks::{use_navigate, use_query_map};
+use leptos_router::hooks::{use_location, use_navigate, use_query_map};
 use serde_json::{Value, json};
+use wasm_bindgen::JsCast;
 
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
@@ -33,6 +34,42 @@ const EXAMPLES: &[&str] = &[
     "Which hosts have vulnerabilities that are known to be exploited?",
     "Which filesystems are nearly full?",
 ];
+
+/// Questions that fit the open page, if the AI can look them up.
+fn examples(path: &str) -> &'static [&'static str] {
+    let on = |p: &str| path == p || path.starts_with(p) && path[p.len()..].starts_with('/');
+    if on("/soc") {
+        &[
+            "Which open security incidents are the most urgent, and why?",
+            "What do the security events of today have in common?",
+        ]
+    } else if on("/vulnerabilities") || on("/cves") || on("/intel") || on("/exceptions") {
+        &[
+            "Which hosts have vulnerabilities that are known to be exploited?",
+            "Which hosts have the most critical vulnerabilities?",
+        ]
+    } else if on("/aiops") {
+        &[
+            "Which hosts are short of CPU, memory or disk space?",
+            "Which service checks fail, and since when?",
+        ]
+    } else if on("/patching") || on("/packages") || on("/patch-schedules") {
+        &[
+            "Which hosts had package changes this week?",
+            "Which hosts need attention first, and why?",
+        ]
+    } else if on("/notifications") {
+        &["Which open alerts belong together?"]
+    } else {
+        EXAMPLES
+    }
+}
+
+/// The host whose page is open.
+fn host_in(path: &str) -> Option<String> {
+    let id = path.strip_prefix("/hosts/")?;
+    (!id.is_empty() && !id.contains('/')).then(|| id.to_owned())
+}
 
 fn kind_label(kind: &str) -> &'static str {
     KINDS
@@ -297,6 +334,88 @@ fn question_card(q: AiQuestion, can_run: bool) -> impl IntoView {
 
 #[component]
 pub fn AskPage() -> impl IntoView {
+    // `?host=` and `?alert=` come from the button "Diagnose".
+    let query = use_query_map();
+    let host = Memo::new(move |_| query.with(|q| q.get("host")).filter(|h| !h.is_empty()));
+    let alert = Memo::new(move |_| {
+        query
+            .with(|q| q.get("alert"))
+            .and_then(|a| a.parse::<i64>().ok())
+    });
+    let navigate = use_navigate();
+    view! {
+        <PageHeader title="Ask AI" subtitle="Ask about your hosts in your own language. The AI only reads, and only what you may see. It cannot change anything."/>
+        <Assistant host=host alert=alert text=RwSignal::new(String::new())
+            on_general=Callback::new(move |()| navigate("/ai", Default::default()))/>
+    }
+}
+
+/// The assistant beside the open page. On the page of a host it starts with
+/// that host. The page itself is never sent: the AI looks things up.
+#[component]
+pub fn AssistantPanel() -> impl IntoView {
+    let open = RwSignal::new(false);
+    let path = use_location().pathname;
+    // Kept while the panel is closed.
+    let text = RwSignal::new(String::new());
+    let general = RwSignal::new(false);
+    Effect::new(move || {
+        path.track();
+        general.set(false);
+        open.set(false);
+    });
+    // What was written about one host is not about the next one.
+    let page_host = Memo::new(move |_| path.with(|p| host_in(p)));
+    Effect::new(move |before: Option<Option<String>>| {
+        let now = page_host.get();
+        if before.is_some_and(|b| b != now) {
+            text.set(String::new());
+        }
+        now
+    });
+    // A record can be on the open page itself, where only the tab changes.
+    let followed = move |e: leptos::ev::MouseEvent| {
+        let link = e
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .and_then(|t| t.closest("a[href]").ok().flatten());
+        if link.is_some() {
+            open.set(false);
+        }
+    };
+    let host = Memo::new(move |_| page_host.get().filter(|_| !general.get()));
+    let alert = Memo::new(|_| None::<i64>);
+    view! {
+        <button type="button" class="icon-btn" aria-label="Ask AI" title="Ask AI" aria-haspopup="dialog"
+            on:click=move |_| open.set(true)><Icon name="sparkle"/></button>
+        <DetailPanel open=open title="Ask AI">
+            <div on:click=followed>
+            <p class="muted small">"The AI only reads, and only what you may see. It cannot change anything."</p>
+            <Assistant host=host alert=alert text=text stay=true limit=3
+                on_general=Callback::new(move |()| general.set(true))/>
+            <p><a href="/ai">"All your questions"</a></p>
+            </div>
+        </DetailPanel>
+    }
+}
+
+/// The form to ask, and the last questions of the user.
+#[component]
+fn Assistant(
+    /// Diagnose this host instead of asking freely.
+    host: Memo<Option<String>>,
+    alert: Memo<Option<i64>>,
+    text: RwSignal<String>,
+    /// Keep the host after a diagnosis was asked for.
+    #[prop(optional)]
+    stay: bool,
+    /// Questions to list.
+    #[prop(default = usize::MAX)]
+    limit: usize,
+    /// Leave the host and ask freely.
+    on_general: Callback<()>,
+) -> impl IntoView {
+    let path = use_location().pathname;
     let session = use_session();
     let toasts = use_toasts();
     let can_run = session.can("runbooks.run");
@@ -314,14 +433,6 @@ pub fn AskPage() -> impl IntoView {
         if open {
             reload.update(|n| *n += 1);
         }
-    });
-    // `?host=` and `?alert=` come from the button "Diagnose".
-    let query = use_query_map();
-    let host = Memo::new(move |_| query.with(|q| q.get("host")).filter(|h| !h.is_empty()));
-    let alert = Memo::new(move |_| {
-        query
-            .with(|q| q.get("alert"))
-            .and_then(|a| a.parse::<i64>().ok())
     });
     let detail = LocalResource::new(move || {
         let id = host.get();
@@ -344,8 +455,6 @@ pub fn AskPage() -> impl IntoView {
             _ => String::new(),
         })
     });
-    let navigate = use_navigate();
-    let text = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -362,13 +471,12 @@ pub fn AskPage() -> impl IntoView {
             ),
             None => ("/ai/questions", json!({ "question": question })),
         };
-        let navigate = navigate.clone();
         spawn_local(async move {
             match api::post::<AiQuestion, _>(path, &body).await {
                 Ok(_) => {
                     text.set(String::new());
-                    if host.is_some() {
-                        navigate("/ai", Default::default());
+                    if host.is_some() && !stay {
+                        on_general.run(());
                     }
                     reload.update(|n| *n += 1);
                 }
@@ -383,7 +491,6 @@ pub fn AskPage() -> impl IntoView {
             .then(|| view! { <a class="button" href="/ai/settings">"AI settings"</a> })
     };
     view! {
-        <PageHeader title="Ask AI" subtitle="Ask about your hosts in your own language. The AI only reads, and only what you may see. It cannot change anything."/>
         {move || match status.get() {
             None => loading_block(),
             Some(Err(e)) => error_box(&e),
@@ -398,14 +505,14 @@ pub fn AskPage() -> impl IntoView {
                 </EmptyState>
             }.into_any(),
             Some(Ok(s)) => view! {
-                <form class="card" on:submit=submit.clone()>
+                <form class="card" on:submit=submit>
                     {move || match (host.get(), failed.get()) {
                         (None, _) => view! {
                             <label>"Your question"
                                 <textarea required maxlength="2000" rows="3" prop:value=move || text.get()
                                     on:input=move |e| text.set(event_target_value(&e))></textarea></label>
                             <div class="toolbar">
-                                {EXAMPLES.iter().map(|x| view! {
+                                {examples(&path.get_untracked()).iter().map(|x| view! {
                                     <button type="button" class="ghost small" on:click=move |_| text.set((*x).to_owned())>{*x}</button>
                                 }).collect_view()}
                             </div>
@@ -431,7 +538,7 @@ pub fn AskPage() -> impl IntoView {
                         s.destinations.join(" or "))}</p>
                     <div class="page-actions">
                         <button type="submit" disabled=move || busy.get() || (host.get().is_some() && failed.get().is_some())><Icon name="send" class="icon sm"/>{move || if host.get().is_some() { "Diagnose" } else { "Ask" }}</button>
-                        {move || host.get().map(|_| view! { <a class="button ghost" href="/ai">"Ask something else"</a> })}
+                        {move || host.get().map(|_| view! { <button type="button" class="ghost" on:click=move |_| on_general.run(())>"Ask something else"</button> })}
                     </div>
                 </form>
             }.into_any(),
@@ -442,7 +549,7 @@ pub fn AskPage() -> impl IntoView {
             Some(Ok(l)) if l.is_empty() => ().into_any(),
             Some(Ok(l)) => view! {
                 <h2 class="section-title">"Your questions"</h2>
-                {l.into_iter().map(|q| question_card(q, can_run)).collect_view()}
+                {l.into_iter().take(limit).map(|q| question_card(q, can_run)).collect_view()}
             }.into_any(),
         }}
     }

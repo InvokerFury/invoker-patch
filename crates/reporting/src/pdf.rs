@@ -259,7 +259,7 @@ pub fn to_pdf(report: &Report, generated: &str, brand: &Brand) -> Vec<u8> {
     let count = pages.len();
     for (i, p) in pages.iter_mut().enumerate() {
         p.line(MARGIN, MARGIN + 10.0, PAGE_W - MARGIN, MARGIN + 10.0, 0.75);
-        let mut left = format!("Invoker Patch - generated {generated}");
+        let mut left = format!("Invoker Unified Platform - generated {generated}");
         if let Some(o) = &brand.organization {
             left.insert_str(0, &format!("{o} - "));
         }
@@ -336,7 +336,7 @@ pub fn to_pdf(report: &Report, generated: &str, brand: &Brand) -> Vec<u8> {
     }
     pdf.document_info(info)
         .title(TextStr(&ascii(&report.title)))
-        .producer(TextStr("Invoker Patch"));
+        .producer(TextStr("Invoker Unified Platform"));
     pdf.finish()
 }
 
@@ -417,7 +417,8 @@ mod tests {
             let text = String::from_utf8_lossy(&bytes).into_owned();
             (
                 text.matches("(Example Corp)").count(),
-                text.matches("(Example Corp - Invoker Patch").count(),
+                text.matches("(Example Corp - Invoker Unified Platform")
+                    .count(),
                 text.matches("/Logo Do").count(),
                 text.matches("/SMask").count(),
             )

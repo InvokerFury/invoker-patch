@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Cara memakai Invoker Patch sehari-hari, halaman demi halaman. Panduan ini
+Cara memakai Invoker Unified Platform sehari-hari, halaman demi halaman. Panduan ini
 dimulai setelah instalasi. Kalau server belum ada, mulai dari
 [tutorial instalasi](../deployment/install.id.md).
 
@@ -78,20 +78,23 @@ Lakukan sekali, dengan urutan ini.
 
 ## 3. Mengenal dashboard
 
-![Dashboard dengan jumlah host, status update dan tren](../images/dashboard.png)
+![Dashboard dengan kartu untuk setiap modul, jumlah host dan status update](../images/dashboard.png)
 
 | Menu | Halaman |
 |---|---|
-| Overview | Dashboard |
-| Assets | Hosts, Repositories, Packages, Containers |
-| AIOps | Infrastructure, Ask AI, Service checks, Websites & domains, Network devices, Runbooks |
+| Overview | Dashboard, Approvals, Notifications |
+| Infrastructure | Resource usage, Hosts, Containers, Service checks, Websites & domains, Network devices |
+| AIOps | Ask AI, Runbooks |
 | Security operations | Incidents, Security events, Event sources |
-| Security | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence |
-| Operations | Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Approvals, Compliance, PCI DSS & ISO 27001, CIS Benchmarks, Reports |
-| System | Notifications, Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
+| Vulnerabilities & patching | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence, Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Packages, Repositories |
+| Compliance | Patch compliance, PCI DSS & ISO 27001 (termasuk Evidence, Findings), Risk register, CIS Benchmarks, Reports |
+| Platform | Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
+
+Kartu di bagian atas dashboard merangkum semua modul: host yang kekurangan resource, check yang gagal, insiden terbuka, kerentanan critical, permintaan yang menunggu persetujuan, PCI DSS, ISO 27001, dan risiko. Klik kartunya untuk membuka halamannya. *Not available* berarti belum ada yang dipasang atau diukur di sana, jadi bukan berarti tidak ada masalah.
 
 - Anda hanya melihat halaman dan tombol yang diizinkan oleh role Anda.
 - **Ctrl K** mencari host, paket, CVE dan patch job.
+- Ikon **✦** di bagian atas membuka *Ask AI* di samping halaman yang sedang Anda buka. Di halaman sebuah host, AI langsung mendiagnosis host itu.
 - **Live** di bagian atas berarti halaman diperbarui sendiri. **Timed** berarti halaman dimuat ulang secara berkala.
 - Ikon matahari atau bulan mengganti tema gelap dan terang.
 - **Customize** di dashboard mengatur panel yang tampil, hanya untuk browser Anda.
@@ -136,7 +139,7 @@ Klik nama host untuk membukanya.
 
 ![Pemakaian resource semua host](../images/guide/infrastructure.png)
 
-**Infrastructure** di menu *AIOps* menampilkan pemakaian CPU, memori dan disk semua host, yang bermasalah lebih dulu. Host berstatus *Critical* mulai 90 % dan *Warning* mulai 80 %; untuk CPU dipakai rata-rata 15 menit. Klik host untuk melihat grafiknya, dari satu jam sampai 90 hari, serta filesystem, disk dan antarmuka jaringannya.
+**Resource usage** di menu *Infrastructure* menampilkan pemakaian CPU, memori dan disk semua host, yang bermasalah lebih dulu. Host berstatus *Critical* mulai 90 % dan *Warning* mulai 80 %; untuk CPU dipakai rata-rata 15 menit. Klik host untuk melihat grafiknya, dari satu jam sampai 90 hari, serta filesystem, disk dan antarmuka jaringannya.
 
 **Filesystems that will be full** menampilkan filesystem yang diperkirakan penuh dalam 90 hari, beserta rentang tanggal kemungkinannya. Host perlu riwayat 8 hari penuh lebih dulu. Alert muncul saat CPU atau memori bertahan di 90 % selama 15 menit, saat filesystem mencapai 90 %, dan saat filesystem diperkirakan penuh dalam 7 hari. Administrator dapat mengubah batas ini; lihat [host metrics](../operations/host-metrics.md).
 
@@ -148,7 +151,7 @@ Klik nama host untuk membukanya.
 
 Service check menentukan apa yang harus berfungsi, dan mengirim alert kalau tidak. Tanpa check, hanya service yang crash yang mengirim alert, bukan service yang dihentikan.
 
-1. Buka **AIOps > Service checks > Add check**.
+1. Buka **Infrastructure > Service checks > Add check**.
 2. Isi nama dan pilih yang diperiksa: service, proses, port, halaman web atau sertifikat TLS.
 3. Pilih grup host atau environment, atau kosongkan keduanya untuk semua host. Klik **Save**.
 
@@ -160,7 +163,7 @@ Host mengambil check itu dalam satu sampai dua menit. Alert muncul setelah dua k
 
 Di sini server Invoker sendiri yang memeriksa apa yang dilihat pengguna Anda dari luar: website, port, sertifikat SSL, dan pendaftaran domain.
 
-1. Buka **AIOps > Websites & domains > Add check**.
+1. Buka **Infrastructure > Websites & domains > Add check**.
 2. Pilih yang diperiksa, lalu isi nama dan alamatnya. Untuk domain, isi sesuai pendaftarannya, misalnya `example.co.id`, tanpa `www`.
 3. Untuk sertifikat atau domain, tentukan berapa hari sebelum berakhir alert dikirim. Klik **Save**.
 
@@ -173,7 +176,7 @@ Hasil pertama muncul dalam satu menit. Alert muncul setelah dua kali gagal bertu
 Server Invoker membaca switch, router, firewall, dan access point lewat SNMP. Tidak ada yang diubah di perangkat.
 
 1. Di perangkat, aktifkan SNMP dengan login yang hanya bisa membaca, dan izinkan alamat server Invoker.
-2. Buka **AIOps > Network devices > Add device**. Isi nama, alamat, dan login. Pakai versi 3 jika perangkat mendukungnya. Klik **Save**.
+2. Buka **Infrastructure > Network devices > Add device**. Isi nama, alamat, dan login. Pakai versi 3 jika perangkat mendukungnya. Klik **Save**.
 3. Buka perangkat itu dan klik **Watch** pada port yang penting, misalnya uplink. **Watch all ports that are up** memilih semuanya sekaligus.
 
 Alert muncul jika perangkat tidak menjawab dua kali berturut-turut, dan jika port yang dipantau mati atau punya banyak error. Port lain tidak mengirim alert. **Traffic** menampilkan trafik sebuah port sampai 30 hari ke belakang; perlu dua kali pembacaan dulu. Perangkat tidak menjawab? Lihat [Network devices](../operations/network-devices.md#no-answer).
@@ -184,7 +187,7 @@ Alert muncul jika perangkat tidak menjawab dua kali berturut-turut, dan jika por
 
 Tanyakan apa saja tentang host Anda dalam bahasa Anda sendiri. AI hanya membaca, dan hanya data yang boleh Anda lihat. Fitur ini mati sampai administrator mengaktifkannya:
 
-1. Buka **System > AI Settings > Add provider**. Pilih penyedia, isi nama model dan API key, lalu klik **Save** dan **Test**.
+1. Buka **Platform > AI Settings > Add provider**. Pilih penyedia, isi nama model dan API key, lalu klik **Save** dan **Test**.
 2. Klik **Turn on and limits**, centang **AI is on**, dan tentukan batas token dan biaya.
 
 Setelah itu buka **AIOps > Ask AI**, tulis pertanyaan, lalu klik **Ask**. Jawaban muncul dalam beberapa detik sampai beberapa menit, lengkap dengan link ke data yang menjadi dasarnya. Periksa jawaban penting di sana, karena AI bisa salah.

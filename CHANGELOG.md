@@ -9,6 +9,9 @@ installation. One record of approvals, with policies. Service checks. Network de
 The first part of Invoker SOC AI: security events and incidents, with an optional triage by the AI. Compliance with PCI DSS and ISO 27001, and a risk register. Fifteen database migrations.
 
 ### Added
+- The dashboard sums up every module on top, each card linked to its page, and has the panels *Maintenance windows* and
+  *AI insights*. One request, `GET /api/v1/overview`, answers it; a part that the caller may not read is null.
+- *Ask AI* opens beside every page, and on the page of a host starts with a diagnosis of that host.
 - Risk register: asset, threat, rating before and with the measures, treatment, plan, owner and review of every risk, a
   matrix, and links to the controls that treat it. Accepting a risk needs a reason, a review within a year and a second
   person. Nothing is deleted, and every decision stays in the history. Report `risks`, also on a schedule. The
@@ -102,6 +105,12 @@ The first part of Invoker SOC AI: security events and incidents, with an optiona
 - Assessment and plan for the unified platform: `docs/architecture/unified-platform.md`.
 
 ### Changed
+- People limited to host groups no longer see how many patch jobs of other hosts use a maintenance window.
+- The product is called **Invoker Unified Platform**; Invoker Patch is its patching module. Packages, services,
+  commands, certificates, the subject `[Invoker Patch]` of messages and the fields sent to a SIEM keep their
+  names, so an upgrade needs no change on hosts, in mail filters or in a SIEM. New two-factor entries carry the new name.
+- The menu is grouped by module: Overview, Infrastructure, AIOps, Security operations, Vulnerabilities & patching,
+  Compliance and Platform. All addresses stay. *Approvals* is now offered to everybody who may see a waiting request.
 - The database refuses a job that changes a host without a decision on record. Upgrade the API and
   the worker together: an older worker cannot start patch jobs any more.
 - Existing installations with systemd need one command in PostgreSQL before they can have a second

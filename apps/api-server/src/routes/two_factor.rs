@@ -16,7 +16,7 @@ use crate::principal::Principal;
 use crate::routes::auth::confirm_password;
 use crate::state::AppState;
 
-const ISSUER: &str = "Invoker Patch";
+const ISSUER: &str = "Invoker Unified Platform";
 
 /// Context a TOTP secret is sealed with.
 pub fn seal_context(user: Uuid) -> String {

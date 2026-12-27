@@ -204,7 +204,7 @@ impl Mailer {
             text.push_str(&format!("\n{}/reports\n", self.public_url));
         }
         text.push_str(
-            "\n-- \nInvoker Patch. Manage scheduled reports in the dashboard under Reports.\n",
+            "\n-- \nInvoker Unified Platform. Manage scheduled reports in the dashboard under Reports.\n",
         );
 
         let rows = report.rows.len();
