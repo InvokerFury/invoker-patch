@@ -589,14 +589,14 @@ pub async fn diagnose(
     }
     let said = b.question.as_deref().map(str::trim);
     let question = said.filter(|q| !q.is_empty()).unwrap_or(NOTHING_SAID);
-    let subject = Subject {
+    let subject = Subject::Host {
         host: b.host_id,
         alert: b.alert_id,
     };
     queue(&state, &principal, question, Some(subject)).await
 }
 
-async fn queue(
+pub(super) async fn queue(
     state: &AppState,
     principal: &Principal,
     question: &str,
@@ -625,6 +625,11 @@ async fn queue(
     }
     let permissions: Vec<&str> = principal.permissions.iter().map(|p| p.code()).collect();
     let user = &principal.user;
+    let (host, alert, incident) = match subject {
+        Some(Subject::Host { host, alert }) => (Some(host), alert, None),
+        Some(Subject::Incident(i)) => (None, None, Some(i)),
+        None => (None, None, None),
+    };
     let id = repo::ask(
         &mut tx,
         user.id,
@@ -641,7 +646,7 @@ async fn queue(
             .target("ai_question", id.to_string())
             .details(serde_json::json!({
                 "characters": question.chars().count(),
-                "host": subject.map(|s| s.host), "alert": subject.and_then(|s| s.alert),
+                "host": host, "alert": alert, "incident": incident,
             })),
     )
     .await?;
@@ -652,7 +657,7 @@ async fn queue(
 
 /// Without the answer when the person, or their API token, may no longer see
 /// what it is based on.
-fn visible(principal: &Principal, mut q: AiQuestion) -> AiQuestion {
+pub(super) fn visible(principal: &Principal, mut q: AiQuestion) -> AiQuestion {
     let tools_allowed = q.steps.iter().filter(|s| s.outcome == "ok").all(|s| {
         tools::find(&s.tool).is_some_and(|t| principal.permissions.contains(t.permission))
     });
@@ -669,6 +674,7 @@ fn visible(principal: &Principal, mut q: AiQuestion) -> AiQuestion {
         q.hidden = true;
         q.answer = None;
         q.diagnosis = None;
+        q.triage = None;
         q.agent_id = None;
         q.hostname = None;
         q.evidence.0.clear();

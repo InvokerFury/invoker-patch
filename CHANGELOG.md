@@ -6,9 +6,15 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
 installation. One record of approvals, with policies. Service checks. Questions to an AI, off by default. Runbooks.
-The first part of Invoker SOC AI: security events and incidents. Eleven database migrations.
+The first part of Invoker SOC AI: security events and incidents, with an optional triage by the AI. Twelve database migrations.
 
 ### Added
+- AI triage of a security incident, optional: *Ask the AI* suggests a real attack, a false alarm or
+  harmless activity, with links to the events that show it, or says that a person has to look. It never
+  closes or changes anything. A verdict without an event of the incident does not count, and neither
+  does *harmless* without an earlier incident of the same kind that a person closed. Needs
+  `incidents.write` and `ai.use`. *Ask AI* can now also look up security incidents and events, for
+  people with `security_events.read`. See `docs/operations/incidents.md#ai-triage`.
 - Security incidents: severe security events that belong together open one incident, with the reason why
   each event is part of it and a priority from 0 to 100 that shows its parts, among them open
   vulnerabilities of the host. People assign, comment and close it as real attack, false alarm or

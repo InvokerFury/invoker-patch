@@ -420,3 +420,114 @@ async fn with_token(h: &Harness, uri: &str, bearer: &str) -> Value {
     let b = r.into_body().collect().await.expect("body").to_bytes();
     serde_json::from_slice(&b).expect("json")
 }
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_triage_is_shown_with_its_incident(pool: PgPool) {
+    let (h, _) = harness(&pool).await;
+    sqlx::raw_sql(
+        "INSERT INTO agents (machine_id, hostname, agent_version) VALUES (md5('a'), 'web-a', '1'); \
+         INSERT INTO security_incidents (number, title, severity, priority, host, agent_id, keys, events, first_event_at, \
+           last_event_at) SELECT 1, 'Logins', 'high', 50, hostname, id, ARRAY['k'], 1, now(), now() FROM agents;",
+    )
+    .execute(&pool)
+    .await
+    .expect("incident");
+    let id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM security_incidents")
+        .fetch_one(&pool)
+        .await
+        .expect("incident");
+    let uri = format!("/api/v1/soc/incidents/{id}/triages");
+    let said = |q: &str| Some(json!({ "question": q }));
+    // Off, like everything else of the AI.
+    let (s, _) = h.admin("POST", &uri, said("")).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    h.admin("PUT", SETTINGS, turned(true)).await;
+    h.admin("POST", PROVIDERS, Some(provider("https://llm.example.com")))
+        .await;
+    let missing = format!("/api/v1/soc/incidents/{}/triages", uuid::Uuid::new_v4());
+    for (method, body) in [("POST", said("")), ("GET", None)] {
+        let (s, _) = h.admin(method, &missing, body).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{method}");
+    }
+    let (s, q) = h
+        .admin("POST", &uri, said(" password=hunter2hunter2 "))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{q}");
+    assert_eq!(
+        (&q["kind"], &q["incident_id"]),
+        (&json!("triage"), &json!(id))
+    );
+    assert!(!q.to_string().contains("hunter2"), "{q}");
+    // One at a time, and not among the questions of the person.
+    let (s, v) = h.admin("POST", &uri, said("")).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    let (_, v) = h.admin("GET", QUESTIONS, None).await;
+    assert_eq!(v, json!([]));
+
+    // Based on vulnerabilities: whoever may not see these gets no content.
+    sqlx::query(
+        "UPDATE ai_runs SET status = 'answered', answer = 'zzsecret', triage = '{\"events\": 1, \"verdict\": \"needs_person\", \
+           \"leaning\": null, \"why\": null, \"confidence\": \"low\", \"facts\": [], \"against\": \"zzsecret\", \
+           \"unknown\": [], \"advice\": [], \"unproven\": []}', \
+           steps = '[{\"tool\": \"host_vulnerabilities\", \"input\": {}, \"outcome\": \"ok\", \"records\": 1}]'",
+    )
+    .execute(&pool)
+    .await
+    .expect("answer");
+    let (_, v) = h.admin("GET", &uri, None).await;
+    assert_eq!(
+        (&v[0]["triage"]["against"], &v[0]["hidden"]),
+        (&json!("zzsecret"), &json!(false))
+    );
+    let token = json!({"name": "t", "permissions": ["security_events.read"]});
+    let (_, t) = h.admin("POST", "/api/v1/auth/tokens", Some(token)).await;
+    let bearer = format!("Bearer {}", t["secret"].as_str().expect("secret"));
+    let v = with_token(&h, &uri, &bearer).await;
+    assert_eq!(v[0]["hidden"], json!(true));
+    assert!(!v.to_string().contains("zzsecret"), "{v}");
+
+    // A closed incident is decided.
+    let close = json!({"status": "closed", "verdict": "benign", "note": "Our own scan"});
+    let (s, _) = h
+        .admin(
+            "POST",
+            &format!("/api/v1/soc/incidents/{id}/status"),
+            Some(close),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = h.admin("POST", &uri, said("")).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    // Asking needs both rights, reading neither.
+    for right in ["incidents.write", "ai.use"] {
+        let without = "WITH r AS (DELETE FROM role_permissions WHERE permission_code = $1 RETURNING 1) SELECT count(*) FROM r";
+        let gone: i64 = sqlx::query_scalar(without)
+            .bind(right)
+            .fetch_one(&pool)
+            .await
+            .expect("right");
+        assert!(gone > 0);
+        let (s, _) = h.admin("POST", &uri, said("")).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{right}");
+        let (s, _) = h.admin("GET", &uri, None).await;
+        assert_eq!(s, StatusCode::OK, "{right}");
+        sqlx::query(
+            "INSERT INTO role_permissions SELECT id, $1 FROM roles WHERE name = 'administrator'",
+        )
+        .bind(right)
+        .execute(&pool)
+        .await
+        .expect("right");
+    }
+
+    // Limited to host groups, and this host is in none of them.
+    sqlx::query("UPDATE users SET restricted_to_groups = true")
+        .execute(&pool)
+        .await
+        .expect("limit");
+    for (method, body) in [("POST", said("")), ("GET", None)] {
+        let (s, _) = h.admin(method, &uri, body).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{method}");
+    }
+}

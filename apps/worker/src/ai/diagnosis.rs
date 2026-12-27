@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use invoker_agent_protocol::services::ServiceName;
 use invoker_ai::provider::{ToolCall, ToolResult, Turn};
 use invoker_ai::redact;
-use invoker_ai::tools::{Confidence, Diagnosis, MAX_ADVICE, MAX_CAUSES, MAX_FACTS};
+use invoker_ai::tools::{Advice, Confidence, Diagnosis, Fact, MAX_ADVICE, MAX_CAUSES, MAX_FACTS};
 use invoker_database::repo::ai::{
     AiAdvice, AiCause, AiDiagnosis, AiEvidence, AiRunbook, AiStatement, Run, progress,
 };
@@ -81,6 +81,20 @@ pub async fn opening(
         // It can be older than the newest ones above.
         first.push(("alerts", json!({ "host_id": host, "alert_id": id })));
     }
+    let gone = "You may not see this host, or it no longer exists.";
+    Ok(looked_up(run, tools, task, first)
+        .await?
+        .ok_or_else(|| gone.into()))
+}
+
+/// The task, and the results of the first calls as if the model had made
+/// them. `None` when the very first one fails.
+pub async fn looked_up(
+    run: &Run,
+    tools: &mut Toolbox<'_>,
+    task: String,
+    first: Vec<(&'static str, Value)>,
+) -> anyhow::Result<Option<(Vec<Turn>, usize)>> {
     let mut calls = vec![];
     let mut results = vec![];
     let mut size = 0;
@@ -88,9 +102,7 @@ pub async fn opening(
         let (content, is_error) = tools.call(name, &input).await;
         progress(tools.pool, run.id, &tools.steps).await?;
         if i == 0 && is_error {
-            return Ok(Err(
-                "You may not see this host, or it no longer exists.".into()
-            ));
+            return Ok(None);
         }
         size += content.len();
         let id = format!("first_{}", i + 1);
@@ -114,19 +126,7 @@ pub async fn opening(
         raw: Value::Null,
     };
     let turns = vec![Turn::User(task), looked_up, Turn::Tools(results)];
-    Ok(Ok((turns, size)))
-}
-
-/// Why a diagnosis goes back to the model, if it does.
-pub fn objection(a: &Answered) -> Option<String> {
-    let unproven = &a.diagnosis.as_ref()?.unproven;
-    (!unproven.is_empty()).then(|| {
-        format!(
-            "These facts name no record that you got: {}. Name the records that show them, move them to `causes`, or \
-             leave them out. Then call the tool again with the whole diagnosis.",
-            json!(unproven)
-        )
-    })
+    Ok(Some((turns, size)))
 }
 
 /// Check what the model says. `Err` goes back to it.
@@ -140,72 +140,118 @@ pub fn finished(
     if d.summary.trim().is_empty() {
         return Err("The summary is empty.".into());
     }
-    let mut named = BTreeSet::new();
-    // A text and its references, those in the text too.
-    let mut read = |text: &str, refs: Vec<String>| {
+    let mut r = Reader::new(evidence);
+    let mut out = AiDiagnosis::default();
+    (out.facts, out.unproven) = r.facts(d.facts);
+    for c in d.causes.into_iter().take(MAX_CAUSES) {
+        let (text, refs) = r.read(&c.text, c.refs);
+        if text.is_empty() {
+            continue;
+        }
+        out.causes.push(AiCause {
+            text,
+            confidence: level(allowed(c.confidence, refs.len())).into(),
+            refs,
+            against: r.optional(&c.against),
+        });
+    }
+    out.advice = r.advice(d.advice, runbooks);
+    out.unknown = r.unknown(&d.unknown);
+    let text = r.read(&d.summary, vec![]).0;
+    Ok(Answered {
+        text,
+        diagnosis: Some(out),
+        triage: None,
+        evidence: only(evidence, &r.named),
+    })
+}
+
+/// No more confidence than the number of records behind it allows.
+pub fn allowed(said: Confidence, records: usize) -> Confidence {
+    said.min(match records {
+        0 => Confidence::Low,
+        1 => Confidence::Medium,
+        _ => Confidence::High,
+    })
+}
+
+pub fn level(c: Confidence) -> &'static str {
+    match c {
+        Confidence::Low => "low",
+        Confidence::Medium => "medium",
+        Confidence::High => "high",
+    }
+}
+
+/// Reads the texts of a model and keeps only references to records that it
+/// got.
+pub struct Reader<'a> {
+    evidence: &'a [AiEvidence],
+    /// All that were named.
+    pub named: BTreeSet<String>,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(evidence: &'a [AiEvidence]) -> Self {
+        Self {
+            evidence,
+            named: BTreeSet::new(),
+        }
+    }
+
+    /// A text and its references, those in the text too.
+    pub fn read(&mut self, text: &str, refs: Vec<String>) -> (String, Vec<String>) {
         let mut own: BTreeSet<String> = refs
             .into_iter()
-            .filter(|r| evidence.iter().any(|e| e.reference == *r))
+            .filter(|r| self.evidence.iter().any(|e| e.reference == *r))
             .collect();
-        let text = mark(text, MAX_TEXT, evidence, &mut own);
-        named.extend(own.iter().cloned());
+        let text = mark(text, MAX_TEXT, self.evidence, &mut own);
+        self.named.extend(own.iter().cloned());
         // R2 before R10, as in the list of records.
         let mut refs: Vec<String> = own.into_iter().collect();
         refs.sort_by_key(|r| r[1..].parse::<u32>().unwrap_or(u32::MAX));
         (text, refs)
-    };
-    let some = |s: String| (!s.trim().is_empty()).then_some(s);
-    let mut out = AiDiagnosis::default();
-    for f in d.facts.into_iter().take(MAX_FACTS) {
-        let (text, refs) = read(&f.text, f.refs);
-        match (text.is_empty(), refs.is_empty()) {
-            (true, _) => {}
-            (false, true) => out.unproven.push(text),
-            (false, false) => out.facts.push(AiStatement { text, refs }),
-        }
     }
-    for c in d.causes.into_iter().take(MAX_CAUSES) {
-        let (text, refs) = read(&c.text, c.refs);
-        if text.is_empty() {
-            continue;
-        }
-        let most = match refs.len() {
-            0 => Confidence::Low,
-            1 => Confidence::Medium,
-            _ => Confidence::High,
-        };
-        out.causes.push(AiCause {
-            text,
-            confidence: match c.confidence.min(most) {
-                Confidence::Low => "low",
-                Confidence::Medium => "medium",
-                Confidence::High => "high",
+
+    pub fn optional(&mut self, text: &str) -> Option<String> {
+        Some(self.read(text, vec![]).0).filter(|t| !t.is_empty())
+    }
+
+    /// Those with a record, and the texts of those without.
+    pub fn facts(&mut self, all: Vec<Fact>) -> (Vec<AiStatement>, Vec<String>) {
+        let (mut facts, mut unproven) = (vec![], vec![]);
+        for f in all.into_iter().take(MAX_FACTS) {
+            let (text, refs) = self.read(&f.text, f.refs);
+            match (text.is_empty(), refs.is_empty()) {
+                (true, _) => {}
+                (false, true) => unproven.push(text),
+                (false, false) => facts.push(AiStatement { text, refs }),
             }
-            .into(),
-            refs,
-            against: some(read(&c.against, vec![]).0),
-        });
-    }
-    for a in d.advice.into_iter().take(MAX_ADVICE) {
-        let (text, refs) = read(&a.text, a.refs);
-        if !text.is_empty() {
-            out.advice.push(AiAdvice {
-                text,
-                side_effects: some(read(&a.side_effects, vec![]).0),
-                refs,
-                runbook: runbook(&a.runbook, &a.service, runbooks),
-            });
         }
+        (facts, unproven)
     }
-    out.unknown = (d.unknown.iter().take(MAX_ADVICE))
-        .filter_map(|u| some(read(u, vec![]).0))
-        .collect();
-    let (text, _) = read(&d.summary, vec![]);
-    Ok(Answered {
-        text,
-        diagnosis: Some(out),
-        evidence: only(evidence, &named),
-    })
+
+    pub fn advice(&mut self, all: Vec<Advice>, runbooks: &[Runbook]) -> Vec<AiAdvice> {
+        let mut out = vec![];
+        for a in all.into_iter().take(MAX_ADVICE) {
+            let (text, refs) = self.read(&a.text, a.refs);
+            if !text.is_empty() {
+                out.push(AiAdvice {
+                    text,
+                    side_effects: self.optional(&a.side_effects),
+                    refs,
+                    runbook: runbook(&a.runbook, &a.service, runbooks),
+                });
+            }
+        }
+        out
+    }
+
+    pub fn unknown(&mut self, all: &[String]) -> Vec<String> {
+        (all.iter().take(MAX_ADVICE))
+            .filter_map(|u| self.optional(u))
+            .collect()
+    }
 }
 
 /// A runbook that the model was shown, with a service if it needs one, and
@@ -255,7 +301,7 @@ mod tests {
         let Ok(a) = finished(&said, &evidence, &[]) else {
             panic!("must fit");
         };
-        let why = objection(&a).expect("goes back");
+        let why = super::super::objection(&a).expect("goes back");
         assert!(why.contains("Made up") && !why.contains("Shown"), "{why}");
         assert!(!a.text.contains("hunter2"), "{}", a.text);
         let d = a.diagnosis.expect("diagnosis");

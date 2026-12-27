@@ -4,10 +4,10 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::components::A;
-use leptos_router::hooks::{use_navigate, use_params_map};
+use leptos_router::hooks::{use_navigate, use_params_map, use_query_map};
 use serde_json::{Value, json};
 
-use crate::api;
+use crate::api::{self, ApiError};
 use crate::app::{ErrorBanner, use_session};
 use crate::components::{
     ConfirmDialog, DataTable, DetailPanel, EmptyState, FilterCheck, FilterDropdown, Icon,
@@ -15,9 +15,11 @@ use crate::components::{
     table_rows, thousands, use_shell, use_toasts,
 };
 use crate::live::every;
+use crate::pages::ai::triage;
 use crate::pages::short_time;
 use crate::types::{
-    Incident, IncidentAssignee, IncidentDetail, IncidentEvidence, IncidentMute, IncidentMutes, Page,
+    AiQuestion, AiStatus, Incident, IncidentAssignee, IncidentDetail, IncidentEvidence,
+    IncidentMute, IncidentMutes, Page,
 };
 
 const PAGE: i64 = 25;
@@ -53,7 +55,7 @@ const VERDICTS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-fn verdict_name(v: &str) -> &str {
+pub fn verdict_name(v: &str) -> &str {
     VERDICTS.iter().find(|(k, ..)| *k == v).map_or(v, |v| v.1)
 }
 
@@ -232,6 +234,14 @@ pub fn IncidentPage() -> impl IntoView {
                 .set(Some(format!("Incident #{}", d.incident.number)));
         }
     });
+    // The incident that was loaded once. A later reload can fail without
+    // taking away what somebody writes to the AI.
+    let seen = RwSignal::new(String::new());
+    Effect::new(move || {
+        if let Some(Ok(d)) = detail.get() {
+            seen.set(d.incident.id);
+        }
+    });
     let busy = RwSignal::new(false);
     let err = RwSignal::new(None::<String>);
     let closing = RwSignal::new(false);
@@ -321,6 +331,23 @@ pub fn IncidentPage() -> impl IntoView {
             .map(|d| d.incident.status)
             .unwrap_or_default()
     });
+    // `?event=` comes from a reference of the AI.
+    let query = use_query_map();
+    let marked = Memo::new(move |_| query.with(|q| q.get("event").unwrap_or_default()));
+    let scrolled = StoredValue::new(String::new());
+    Effect::new(move || {
+        let event = marked.get();
+        if detail.with(|d| !matches!(d, Some(Ok(_)))) || scrolled.with_value(|s| *s == event) {
+            return;
+        }
+        scrolled.set_value(event.clone());
+        // After the rows are there.
+        request_animation_frame(move || {
+            if let Some(row) = document().get_element_by_id(&event_row(&event)) {
+                row.scroll_into_view();
+            }
+        });
+    });
     let title = Signal::derive(move || match detail.get() {
         Some(Ok(d)) => format!("#{} {}", d.incident.number, d.incident.title),
         _ => "Incident".to_owned(),
@@ -352,6 +379,9 @@ pub fn IncidentPage() -> impl IntoView {
             </Show>
         </PageHeader>
         <ErrorBanner err=err/>
+        <Show when=move || id.with(|i| !i.is_empty() && *i == seen.get())>
+            <Triage incident=id detail=detail/>
+        </Show>
         {move || match detail.get() {
             None => loading_block(),
             Some(Err(e)) if e.status == 404 => view! {
@@ -432,8 +462,9 @@ pub fn IncidentPage() -> impl IntoView {
                             let row = e.clone();
                             let dash = || "—".to_owned();
                             let label = format!("Mute the rule of {}", e.title);
+                            let own = e.event_id.clone();
                             view! {
-                                <tr>
+                                <tr id=event_row(&e.event_id) class:marked=move || marked.with(|m| *m == own)>
                                     <td class="nowrap">{e.occurred_at.get(..19).map(|t| t.replace('T', " "))}</td>
                                     <td>{severity_badge(Some(&e.severity))}</td>
                                     <td class="desc"><div class="clip2">{e.title}</div>
@@ -494,6 +525,174 @@ pub fn IncidentPage() -> impl IntoView {
         <DetailPanel open=mute_open title="Mute rule">
             {move || mute_open.get().then(|| muting.get()).flatten().map(|e| view! {
                 <MuteForm event=e on_saved=move |()| { mute_open.set(false); toasts.ok("Muted."); }/>
+            })}
+        </DetailPanel>
+    }
+}
+
+fn event_row(id: &str) -> String {
+    format!("event-{id}")
+}
+
+type Loaded = Option<Result<IncidentDetail, ApiError>>;
+
+/// What the AI suggests, for whoever may see it, and the form that asks it.
+#[component]
+fn Triage(incident: Memo<String>, detail: Memo<Loaded>) -> impl IntoView {
+    let session = use_session();
+    let toasts = use_toasts();
+    let can_run = session.can("runbooks.run");
+    let may_ask = session.can("incidents.write") && session.can("ai.use");
+    let reload = RwSignal::new(0u32);
+    let list = LocalResource::new(move || {
+        reload.track();
+        let url = format!("/soc/incidents/{}/triages", api::enc(&incident.get()));
+        async move { api::get::<Vec<AiQuestion>>(&url).await }
+    });
+    // Drawn again only when something changed. A failed reload keeps what
+    // was there, says so, and is tried again.
+    let good = RwSignal::new((String::new(), Vec::<AiQuestion>::new()));
+    Effect::new(move || {
+        if let Some(Ok(l)) = list.get() {
+            let new = (incident.get_untracked(), l);
+            if good.with_untracked(|g| *g != new) {
+                good.set(new);
+            }
+        }
+    });
+    let shown = Memo::new(move |_| {
+        good.with(|(i, l)| incident.with(|now| i == now).then(|| l.clone()))
+            .unwrap_or_default()
+    });
+    let failed = Memo::new(move |_| matches!(list.get(), Some(Err(_))));
+    let open = Memo::new(move |_| {
+        shown.with(|l| {
+            l.iter()
+                .any(|q| matches!(q.status.as_str(), "waiting" | "running"))
+        })
+    });
+    every(3, move || {
+        if open.get_untracked() || failed.get_untracked() {
+            reload.update(|n| *n += 1);
+        }
+    });
+    let ai = LocalResource::new(move || async move {
+        if !may_ask {
+            return None;
+        }
+        api::get::<AiStatus>("/ai/status").await.ok()
+    });
+    let ready = Memo::new(move |_| ai.get().flatten().is_some_and(|s| s.ready));
+    let closed = Memo::new(move |_| {
+        detail.with(|d| matches!(d, Some(Ok(d)) if d.incident.status == "closed"))
+    });
+    let events = Memo::new(move |_| {
+        detail.with(|d| match d {
+            Some(Ok(d)) => d.incident.events,
+            _ => 0,
+        })
+    });
+    let host = Memo::new(move |_| {
+        detail.with(|d| match d {
+            Some(Ok(d)) => d.incident.agent_id.clone(),
+            _ => None,
+        })
+    });
+    let asking = RwSignal::new(false);
+    let text = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let err = RwSignal::new(None::<String>);
+    // Nothing written for one incident may be sent for another.
+    Effect::new(move || {
+        incident.track();
+        asking.set(false);
+        text.set(String::new());
+        err.set(None);
+    });
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        err.set(None);
+        let path = format!(
+            "/soc/incidents/{}/triages",
+            api::enc(&incident.get_untracked())
+        );
+        let body = json!({ "question": text.get_untracked().trim() });
+        spawn_local(async move {
+            match api::post::<AiQuestion, _>(&path, &body).await {
+                Ok(_) => {
+                    asking.set(false);
+                    text.set(String::new());
+                    toasts.ok("The AI looks at the incident.");
+                }
+                Err(e) => err.set(Some(e.message)),
+            }
+            busy.set(false);
+            reload.update(|n| *n += 1);
+        });
+    };
+    let can_ask = move || ready.get() && !closed.get();
+    let any = move || shown.with(|l| !l.is_empty());
+    view! {
+        <Show when=move || any() || can_ask()>
+            <section class="card">
+                <div class="card-head"><h2>"AI triage"</h2>
+                    <Show when=move || can_ask() && !open.get()>
+                        <button type="button" class="ghost small" on:click=move |_| asking.set(true)>
+                            <Icon name="sparkle" class="icon sm"/>{move || if any() { "Ask again" } else { "Ask the AI" }}</button>
+                    </Show>
+                </div>
+                <Show when=move || failed.get()>
+                    <p class="muted small" role="status">"The newest state could not be loaded. Trying again."</p>
+                </Show>
+                <Show when=move || !any()>
+                    <p class="muted">"The AI can suggest what this probably is, and name the events that show it. You decide."</p>
+                </Show>
+                {move || {
+                    let mut l = shown.get().into_iter();
+                    let newest = l.next()?;
+                    let earlier: Vec<AiQuestion> = l.collect();
+                    let host = host.get();
+                    let one = move |q: &AiQuestion| {
+                        let then = q.triage.as_ref().and_then(|t| t.events);
+                        view! {
+                            <p class="muted small">{format!("{} asked ", q.requester_name)}{ago(Some(&q.created_at))}{format!(": {}", q.question)}</p>
+                            {then.map(|n| view! { <Show when=move || { events.get() > n }>
+                                <div class="notice">"Events joined after this triage. It does not know them."</div>
+                            </Show> })}
+                            {triage(q, host.as_deref(), can_run)}
+                        }
+                    };
+                    let count = earlier.len();
+                    Some(view! {
+                        {one(&newest)}
+                        {(count > 0).then(|| view! {
+                            <details class="table-view">
+                                <summary>{format!("Earlier triages ({count})")}</summary>
+                                {earlier.iter().map(&one).collect_view()}
+                            </details>
+                        })}
+                    })
+                }}
+            </section>
+        </Show>
+        <DetailPanel open=asking title="Ask the AI about this incident">
+            {move || asking.get().then(|| view! {
+                <ErrorBanner err=err/>
+                <form class="form-grid" on:submit=submit>
+                    <p>"The AI looks at the events of this incident, earlier ones like it, and the host. It suggests a verdict or says that a person has to look. It cannot close the incident or change anything."</p>
+                    <label>"What do you know about it? (optional)"
+                        <textarea rows="3" maxlength="2000" placeholder="For example: is this the scan that we planned for tonight?" prop:value=move || text.get()
+                            on:input=move |e| text.set(event_target_value(&e))></textarea></label>
+                    <p class="muted small">"The result comes in the language that you write in. Everybody who sees the incident sees your text."</p>
+                    <p class="muted small">{move || format!(
+                        "Your text and what is looked up, such as host names, addresses, user names and titles of events, are sent to {}. Passwords, tokens, email addresses and card numbers are removed first, as far as they can be recognised.",
+                        ai.get().flatten().map(|s| s.destinations.join(" or ")).unwrap_or_default())}</p>
+                    <div><button type="submit" disabled=move || busy.get()><Icon name="send" class="icon sm"/>"Ask"</button></div>
+                </form>
             })}
         </DetailPanel>
     }

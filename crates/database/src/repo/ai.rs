@@ -569,11 +569,45 @@ pub struct AiDiagnosis {
     pub unproven: Vec<String>,
 }
 
+/// What the AI makes of a security incident. Its summary is the answer. Only
+/// a person decides what the incident is.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct AiTriage {
+    /// Events that the incident had when it was looked up. Later ones are
+    /// not part of this.
+    pub events: Option<i64>,
+    /// `true_positive`, `false_positive`, `benign`, or `needs_person`.
+    pub verdict: String,
+    /// What the model said, when the platform does not accept it as a
+    /// suggestion. Then `verdict` is `needs_person`.
+    pub leaning: Option<String>,
+    /// Why not: `no_event` (no event of the incident shows it),
+    /// `low_confidence`, or `only_reported` (it would be harmless, but only
+    /// reports that an attacker could have written say so).
+    pub why: Option<String>,
+    /// `low`, `medium` or `high`: no more than the records allow.
+    pub confidence: String,
+    /// Each names at least one record.
+    pub facts: Vec<AiStatement>,
+    /// What speaks against the verdict.
+    pub against: Option<String>,
+    pub unknown: Vec<String>,
+    pub advice: Vec<AiAdvice>,
+    /// Said as a fact by the model, but no record shows it.
+    pub unproven: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
 pub struct AiQuestion {
     pub id: Uuid,
-    /// `question` or `diagnosis`.
+    /// `question`, `diagnosis` or `triage`.
     pub kind: String,
+    /// The security incident that a triage is about.
+    pub incident_id: Option<Uuid>,
+    #[schema(value_type = Option<AiTriage>)]
+    pub triage: Option<Json<AiTriage>>,
+    /// Who asked.
+    pub requester_name: String,
     /// The host that a diagnosis is about; null when it no longer exists.
     pub agent_id: Option<Uuid>,
     pub hostname: Option<String>,
@@ -607,13 +641,13 @@ pub struct AiQuestion {
     pub finished_at: Option<OffsetDateTime>,
 }
 
-const QUESTION: &str = "SELECT id, kind, agent_id, (SELECT a.hostname FROM agents a WHERE a.id = agent_id) AS hostname, question, status, answer, diagnosis, evidence, steps, error, host_ids, provider_name, model, \
+const QUESTION: &str = "SELECT id, kind, incident_id, triage, requester_name, agent_id, (SELECT a.hostname FROM agents a WHERE a.id = agent_id) AS hostname, question, status, answer, diagnosis, evidence, steps, error, host_ids, provider_name, model, \
     created_at, finished_at FROM ai_runs";
 
-/// The newest questions of one person.
+/// The newest questions of one person. A triage is shown with its incident.
 pub async fn questions(pool: &PgPool, user: Uuid, limit: i64) -> DbResult<Vec<AiQuestion>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{QUESTION} WHERE user_id = $1 ORDER BY created_at DESC, id LIMIT $2"
+        "{QUESTION} WHERE user_id = $1 AND kind <> 'triage' ORDER BY created_at DESC, id LIMIT $2"
     )))
     .bind(user)
     .bind(limit)
@@ -633,14 +667,27 @@ pub async fn question<'e>(db: impl PgExecutor<'e>, id: Uuid, user: Uuid) -> DbRe
     .ok_or(DbError::NotFound)
 }
 
-/// What a diagnosis is about.
-#[derive(Debug, Clone, Copy)]
-pub struct Subject {
-    pub host: Uuid,
-    pub alert: Option<i64>,
+/// The newest triages of one incident, whoever asked for them.
+pub async fn triages(pool: &PgPool, incident: Uuid, limit: i64) -> DbResult<Vec<AiQuestion>> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{QUESTION} WHERE incident_id = $1 ORDER BY created_at DESC, id LIMIT $2"
+    )))
+    .bind(incident)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
 }
 
-/// Queue a question, or a diagnosis when there is a `subject`. Call [`lock_settings`] before, in the same transaction.
+/// What a run is about, if it is not a question.
+#[derive(Debug, Clone, Copy)]
+pub enum Subject {
+    /// A diagnosis.
+    Host { host: Uuid, alert: Option<i64> },
+    /// A triage of a security incident.
+    Incident(Uuid),
+}
+
+/// Queue a question, or what `subject` says. Call [`lock_settings`] before, in the same transaction.
 pub async fn ask(
     conn: &mut PgConnection,
     user: Uuid,
@@ -662,17 +709,36 @@ pub async fn ask(
             "other questions are still being answered; wait for them first".into(),
         ));
     }
+    let (kind, host, alert, incident) = match subject {
+        None => ("question", None, None, None),
+        Some(Subject::Host { host, alert }) => ("diagnosis", Some(host), alert, None),
+        Some(Subject::Incident(i)) => ("triage", None, None, Some(i)),
+    };
+    if let Some(i) = incident {
+        let open: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM ai_runs WHERE incident_id = $1 AND status IN ('waiting', 'running'))",
+        )
+        .bind(i)
+        .fetch_one(&mut *conn)
+        .await?;
+        if open {
+            return Err(DbError::Conflict(
+                "the AI is already looking at this incident".into(),
+            ));
+        }
+    }
     sqlx::query_scalar(
-        "INSERT INTO ai_runs (user_id, requester_name, permissions, question, kind, agent_id, alert_id) \
-         VALUES ($1, $2, $3, $4, CASE WHEN $5::uuid IS NULL THEN 'question' ELSE 'diagnosis' END, $5, $6) \
-         RETURNING id",
+        "INSERT INTO ai_runs (user_id, requester_name, permissions, question, kind, agent_id, alert_id, incident_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
     )
     .bind(user)
     .bind(requester)
     .bind(permissions)
     .bind(question)
-    .bind(subject.map(|s| s.host))
-    .bind(subject.and_then(|s| s.alert))
+    .bind(kind)
+    .bind(host)
+    .bind(alert)
+    .bind(incident)
     .fetch_one(conn)
     .await
     .map_err(DbError::classify)
@@ -686,10 +752,11 @@ pub struct Run {
     pub requester_name: String,
     pub permissions: Vec<String>,
     pub question: String,
-    /// `question` or `diagnosis`.
+    /// `question`, `diagnosis` or `triage`.
     pub kind: String,
     pub agent_id: Option<Uuid>,
     pub alert_id: Option<i64>,
+    pub incident_id: Option<Uuid>,
 }
 
 /// Take the oldest question whose customer has a free place.
@@ -705,7 +772,7 @@ pub async fn claim(pool: &PgPool) -> DbResult<Option<Run>> {
            WHERE r.status = 'waiting' \
              AND (SELECT count(*) FROM ai_runs o WHERE o.tenant_id = r.tenant_id AND o.status = 'running') < $1 \
            ORDER BY r.created_at, r.id LIMIT 1) \
-         RETURNING id, tenant_id, user_id, requester_name, permissions, question, kind, agent_id, alert_id",
+         RETURNING id, tenant_id, user_id, requester_name, permissions, question, kind, agent_id, alert_id, incident_id",
     )
     .bind(MAX_RUNNING_TENANT)
     .fetch_optional(&mut *tx)
@@ -727,6 +794,7 @@ pub async fn progress(pool: &PgPool, id: Uuid, steps: &[AiStep]) -> DbResult<()>
 pub struct Finished<'a> {
     pub result: Result<(&'a str, &'a [AiEvidence]), &'a str>,
     pub diagnosis: Option<&'a AiDiagnosis>,
+    pub triage: Option<&'a AiTriage>,
     pub steps: &'a [AiStep],
     pub host_ids: &'a [Uuid],
     pub provider_name: Option<&'a str>,
@@ -741,7 +809,7 @@ pub async fn finish(conn: &mut PgConnection, id: Uuid, f: &Finished<'_>) -> DbRe
     };
     Ok(sqlx::query(
         "UPDATE ai_runs SET status = CASE WHEN $2::text IS NULL THEN 'failed' ELSE 'answered' END, \
-           answer = $2, evidence = $3, error = $4, steps = $5, provider_name = $6, model = $7, host_ids = $8, diagnosis = $9, \
+           answer = $2, evidence = $3, error = $4, steps = $5, provider_name = $6, model = $7, host_ids = $8, diagnosis = $9, triage = $10, \
            finished_at = now() \
          WHERE id = $1 AND status = 'running'",
     )
@@ -754,6 +822,7 @@ pub async fn finish(conn: &mut PgConnection, id: Uuid, f: &Finished<'_>) -> DbRe
     .bind(f.model)
     .bind(f.host_ids)
     .bind(f.diagnosis.map(Json))
+    .bind(f.triage.map(Json))
     .execute(conn)
     .await?
     .rows_affected()

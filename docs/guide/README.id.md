@@ -285,6 +285,8 @@ Event parah yang saling berkaitan menjadi satu insiden. **Event sources > Open i
 2. Pilih orang di **Assigned to**, lalu klik **Investigate**. Tulis temuan Anda sebagai komentar.
 3. Klik **Close**, pilih *Real attack* (serangan nyata), *False alarm* (alarm palsu) atau *Harmless activity* (aktivitas wajar), dan tulis apa yang Anda temukan.
 
+Kalau AI diaktifkan, **Ask the AI** menyarankan apa sebenarnya insiden itu dan menautkan event buktinya. **Needs a person** berarti datanya belum cukup untuk memutuskan. AI tidak pernah menutup insiden.
+
 Kalau sebuah rule hanya mengganggu, klik **Mute rule** di samping event-nya, sebisa mungkin untuk satu host dan waktu yang singkat. Invoker tidak memblokir apa pun sendiri. Rincian: [Security incidents](../operations/incidents.md).
 
 ## 7. Menerima risiko CVE

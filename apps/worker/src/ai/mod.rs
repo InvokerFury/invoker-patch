@@ -11,6 +11,7 @@
 mod diagnosis;
 pub mod gateway;
 pub mod tools;
+mod triage;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,11 +19,12 @@ use std::time::Duration;
 use invoker_ai::provider::{Stop, ToolDef, ToolResult, Turn};
 use invoker_ai::redact;
 use invoker_ai::tools::{
-    ANSWER, ANSWER_DESCRIPTION, Answer, DIAGNOSIS, DIAGNOSIS_DESCRIPTION, TOOLS, answer_schema,
-    diagnosis_schema,
+    ANSWER, ANSWER_DESCRIPTION, Answer, DIAGNOSIS, DIAGNOSIS_DESCRIPTION, TOOLS, TRIAGE,
+    TRIAGE_DESCRIPTION, answer_schema, diagnosis_schema, triage_schema,
 };
 use invoker_audit::{Actor, ActorType, AuditEvent, Outcome};
-use invoker_database::repo::ai::{self as repo, AiDiagnosis, AiEvidence, Run};
+use invoker_database::repo::ai::{self as repo, AiDiagnosis, AiEvidence, AiTriage, Run};
+use invoker_database::repo::incidents;
 use invoker_database::scope;
 use invoker_secrets::SecretBox;
 use sqlx::PgPool;
@@ -122,6 +124,7 @@ pub async fn run_loop(a: Assistant, mut stop: watch::Receiver<bool>) {
 struct Answered {
     text: String,
     diagnosis: Option<AiDiagnosis>,
+    triage: Option<AiTriage>,
     evidence: Vec<AiEvidence>,
 }
 
@@ -137,6 +140,7 @@ impl Assistant {
         let failed = repo::Finished {
             result: Err(INTERNAL),
             diagnosis: None,
+            triage: None,
             steps: &[],
             host_ids: &[],
             provider_name: None,
@@ -163,6 +167,9 @@ impl Assistant {
             evidence: vec![],
             steps: vec![],
             hosts: Default::default(),
+            events: Default::default(),
+            decided: Default::default(),
+            events_then: None,
             runbooks: vec![],
         };
         let talk = converse(&run, &mut gateway, &mut tools);
@@ -182,6 +189,7 @@ impl Assistant {
                 Err(e) => Err(e.as_str()),
             },
             diagnosis: result.as_ref().ok().and_then(|a| a.diagnosis.as_ref()),
+            triage: result.as_ref().ok().and_then(|a| a.triage.as_ref()),
             steps: &tools.steps,
             host_ids: &host_ids,
             provider_name: used.map(|(n, _)| n.as_str()),
@@ -189,6 +197,12 @@ impl Assistant {
         };
         let mut tx = self.pool.begin().await?;
         if repo::finish(&mut tx, run.id, &finished).await? {
+            if let (Some(incident), Some(t)) = (run.incident_id, finished.triage) {
+                // The verdict only: what is behind it, not everybody who sees
+                // the incident may see.
+                let text = triage::step_text(t, &run.requester_name);
+                incidents::step(&mut tx, incident, None, "triage", &text).await?;
+            }
             let actor = Actor {
                 kind: ActorType::User,
                 id: Some(run.user_id),
@@ -208,7 +222,8 @@ impl Assistant {
                         Outcome::Failure
                     })
                     .details(serde_json::json!({
-                        "kind": run.kind, "host": run.agent_id, "provider": finished.provider_name, "model": finished.model,
+                        "kind": run.kind, "host": run.agent_id, "incident": run.incident_id,
+                        "verdict": finished.triage.map(|t| &t.verdict), "provider": finished.provider_name, "model": finished.model,
                         "tools": tools.steps, "error": result.as_ref().err(),
                     })),
             )
@@ -221,8 +236,35 @@ impl Assistant {
     }
 }
 
+/// What a run is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Task {
+    Question,
+    Diagnosis,
+    Triage,
+}
+
+impl Task {
+    fn of(run: &Run) -> Self {
+        match run.kind.as_str() {
+            "diagnosis" => Self::Diagnosis,
+            "triage" => Self::Triage,
+            _ => Self::Question,
+        }
+    }
+
+    /// The tool that ends the run: name, description and input.
+    fn end(self) -> (&'static str, &'static str, serde_json::Value) {
+        match self {
+            Self::Question => (ANSWER, ANSWER_DESCRIPTION, answer_schema()),
+            Self::Diagnosis => (DIAGNOSIS, DIAGNOSIS_DESCRIPTION, diagnosis_schema()),
+            Self::Triage => (TRIAGE, TRIAGE_DESCRIPTION, triage_schema()),
+        }
+    }
+}
+
 /// The tools of the platform, and the one that ends the run.
-fn tool_defs(diagnosis: bool) -> Vec<ToolDef> {
+fn tool_defs(task: Task) -> Vec<ToolDef> {
     let mut defs: Vec<ToolDef> = TOOLS
         .iter()
         .map(|t| ToolDef {
@@ -231,16 +273,40 @@ fn tool_defs(diagnosis: bool) -> Vec<ToolDef> {
             schema: t.input_schema(),
         })
         .collect();
-    let (name, description, schema) = match diagnosis {
-        true => (DIAGNOSIS, DIAGNOSIS_DESCRIPTION, diagnosis_schema()),
-        false => (ANSWER, ANSWER_DESCRIPTION, answer_schema()),
-    };
+    let (name, description, schema) = task.end();
     defs.push(ToolDef {
         name: name.into(),
         description: description.into(),
         schema,
     });
     defs
+}
+
+/// Why a result goes back to the model once, if it does.
+fn objection(a: &Answered) -> Option<String> {
+    let unproven = match (&a.diagnosis, &a.triage) {
+        (Some(d), _) => &d.unproven,
+        (_, Some(t)) => &t.unproven,
+        _ => return None,
+    };
+    if !unproven.is_empty() {
+        let instead = if a.triage.is_some() {
+            "move them to `unknown`"
+        } else {
+            "move them to `causes`"
+        };
+        return Some(format!(
+            "These facts name no record that you got: {}. Name the records that show them, {instead}, or \
+             leave them out. Then call the tool again with the whole result.",
+            serde_json::json!(unproven)
+        ));
+    }
+    let why = a.triage.as_ref()?.why.as_deref()?;
+    (why == "no_event").then(|| {
+        "No fact names an event of this incident. Name the events that show your verdict, with the refs from \
+         `incident_events`, or choose `unclear`. Then call the tool again with the whole result."
+            .into()
+    })
 }
 
 /// The answer to a question, or what is wrong with it.
@@ -258,14 +324,15 @@ async fn converse(
     gateway: &mut Gateway<'_>,
     tools: &mut Toolbox<'_>,
 ) -> anyhow::Result<Result<Answered, String>> {
-    let about = run.kind == "diagnosis";
-    let end = if about { DIAGNOSIS } else { ANSWER };
-    let system = if about {
-        format!("{SYSTEM}{}", diagnosis::SYSTEM)
-    } else {
-        format!("{SYSTEM}{QUESTION}")
+    let task = Task::of(run);
+    let end = task.end().0;
+    let how = match task {
+        Task::Question => QUESTION,
+        Task::Diagnosis => diagnosis::SYSTEM,
+        Task::Triage => triage::SYSTEM,
     };
-    let defs = tool_defs(about);
+    let system = format!("{SYSTEM}{how}");
+    let defs = tool_defs(task);
     let now = OffsetDateTime::now_utc();
     let now = format!(
         "It is {} {:02}:{:02} UTC.",
@@ -273,22 +340,21 @@ async fn converse(
         now.hour(),
         now.minute()
     );
-    let mut turns = vec![];
-    // Text that the tools have returned.
-    let mut read = 0;
-    if about {
-        match diagnosis::opening(run, tools, &now).await? {
-            Ok((first, size)) => {
-                turns = first;
-                read = size;
-            }
-            Err(why) => return Ok(Err(why)),
+    let first = match task {
+        Task::Question => {
+            let question = redact::text(&run.question).0;
+            let turn = Turn::User(format!("{now}\n\nQuestion:\n{question}"));
+            Ok((vec![turn], 0))
         }
-    } else {
-        let question = redact::text(&run.question).0;
-        turns.push(Turn::User(format!("{now}\n\nQuestion:\n{question}")));
-    }
-    // A diagnosis that went back once, to be used if no better one comes.
+        Task::Diagnosis => diagnosis::opening(run, tools, &now).await?,
+        Task::Triage => triage::opening(run, tools, &now).await?,
+    };
+    // The conversation, and the text that the tools have returned.
+    let (mut turns, mut read) = match first {
+        Ok(f) => f,
+        Err(why) => return Ok(Err(why)),
+    };
+    // A result that went back once, to be used if no better one comes.
     let mut kept = None;
     for round in 1..=MAX_ROUNDS {
         if !tools.may_ask().await? {
@@ -313,13 +379,15 @@ async fn converse(
         let mut results = vec![];
         for (i, call) in reply.calls.iter().enumerate() {
             let (content, is_error) = if call.name == end {
-                let done = if about {
-                    diagnosis::finished(&call.input, &tools.evidence, &tools.runbooks)
-                } else {
-                    finished(&call.input, &tools.evidence)
+                let done = match task {
+                    Task::Question => finished(&call.input, &tools.evidence),
+                    Task::Diagnosis => {
+                        diagnosis::finished(&call.input, &tools.evidence, &tools.runbooks)
+                    }
+                    Task::Triage => triage::finished(&call.input, tools),
                 };
                 match done {
-                    Ok(a) => match diagnosis::objection(&a) {
+                    Ok(a) => match objection(&a) {
                         Some(why) if kept.is_none() && round < MAX_ROUNDS => {
                             kept = Some(a);
                             (why, true)
@@ -401,6 +469,7 @@ fn checked(a: Answer, evidence: &[AiEvidence]) -> Answered {
     Answered {
         text,
         diagnosis: None,
+        triage: None,
         evidence: only(evidence, &named),
     }
 }

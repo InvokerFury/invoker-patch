@@ -657,6 +657,9 @@ pub struct Earlier {
     pub number: i32,
     pub title: String,
     pub verdict: Option<String>,
+    /// It had every rule that this one has. Otherwise only some of them, or
+    /// the same outside address.
+    pub same_rules: bool,
     #[serde(with = "time::serde::rfc3339::option")]
     #[schema(value_type = Option<String>)]
     pub closed_at: Option<OffsetDateTime>,
@@ -703,13 +706,18 @@ pub async fn get(pool: &PgPool, id: Uuid, allowed: Option<&[Uuid]>) -> DbResult<
     .fetch_all(pool)
     .await?;
     let earlier = sqlx::query_as(
-        "SELECT o.id, o.number, o.title, o.verdict, o.closed_at FROM security_incidents o \
+        "SELECT o.id, o.number, o.title, o.verdict, o.closed_at, \
+           cardinality(i.keys) < $3 AND NOT EXISTS (SELECT 1 FROM unnest(i.keys) k \
+             WHERE k LIKE 'rule:%' AND k <> ALL(o.keys)) AS same_rules \
+         FROM security_incidents o \
            JOIN security_incidents i ON i.id = $1 \
          WHERE o.tenant_id = i.tenant_id AND o.id <> i.id AND o.status = 'closed' AND o.keys && i.keys \
            AND ($2::uuid[] IS NULL OR o.agent_id = ANY($2)) ORDER BY o.closed_at DESC LIMIT 5",
     )
     .bind(id)
     .bind(allowed)
+    // With all places taken, a rule can be missing.
+    .bind(MAX_KEYS as i32)
     .fetch_all(pool)
     .await?;
     Ok(IncidentDetail {
@@ -719,6 +727,85 @@ pub async fn get(pool: &PgPool, id: Uuid, allowed: Option<&[Uuid]>) -> DbResult<
         steps,
         earlier,
     })
+}
+
+/// Events of an incident that differ only in their time.
+#[derive(Clone, Debug, FromRow)]
+pub struct EventGroup {
+    /// The first of them.
+    pub event_id: Uuid,
+    pub events: i64,
+    pub first_at: OffsetDateTime,
+    pub last_at: OffsetDateTime,
+    pub source_name: String,
+    pub severity: String,
+    pub title: String,
+    pub host: Option<String>,
+    pub source_ip: Option<String>,
+    pub username: Option<String>,
+    pub outcome: Option<String>,
+    pub rule_id: Option<String>,
+    pub techniques: Vec<String>,
+}
+
+/// The evidence of an incident in groups, the most severe first, and among
+/// these what succeeded. Also how many groups there are.
+pub async fn event_groups(pool: &PgPool, id: Uuid, limit: i64) -> DbResult<(Vec<EventGroup>, i64)> {
+    let groups = sqlx::query_as(
+        "SELECT (array_agg(event_id ORDER BY occurred_at, event_id))[1] AS event_id, count(*) AS events, \
+           min(occurred_at) AS first_at, max(occurred_at) AS last_at, source_name, severity, title, host, \
+           host(source_ip) AS source_ip, username, outcome, rule_id, techniques \
+         FROM security_incident_events WHERE incident_id = $1 \
+         GROUP BY source_name, severity, title, host, source_ip, username, outcome, rule_id, techniques \
+         ORDER BY array_position(ARRAY['critical', 'high', 'medium', 'low'], severity) NULLS LAST, \
+           COALESCE(outcome IN ('success', 'allowed'), false) DESC, count(*) DESC, min(occurred_at), 1 LIMIT $2",
+    )
+    .bind(id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    let total = sqlx::query_scalar(
+        "SELECT count(*) FROM (SELECT DISTINCT source_name, severity, title, host, source_ip, username, outcome, \
+           rule_id, techniques FROM security_incident_events WHERE incident_id = $1) g",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+    Ok((groups, total))
+}
+
+/// Figures about the kept events of an incident.
+#[derive(Clone, Debug, FromRow)]
+pub struct Figures {
+    pub kept: i64,
+    /// Or allowed.
+    pub succeeded: i64,
+    /// Or blocked.
+    pub failed: i64,
+    pub users: i64,
+    pub addresses: i64,
+    pub rules: i64,
+}
+
+pub async fn figures(pool: &PgPool, id: Uuid) -> DbResult<Figures> {
+    Ok(sqlx::query_as(
+        "SELECT count(*) AS kept, count(*) FILTER (WHERE outcome IN ('success', 'allowed')) AS succeeded, \
+           count(*) FILTER (WHERE outcome IN ('failure', 'blocked')) AS failed, count(DISTINCT username) AS users, \
+           count(DISTINCT source_ip) AS addresses, count(DISTINCT COALESCE(rule_id, title)) AS rules \
+         FROM security_incident_events WHERE incident_id = $1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// The host of an incident, if it is enrolled.
+pub async fn host_of(pool: &PgPool, id: Uuid) -> DbResult<Option<Uuid>> {
+    sqlx::query_scalar("SELECT agent_id FROM security_incidents WHERE id = $1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(DbError::NotFound)
 }
 
 // ---------------------------------------------------------------- deciding

@@ -35,7 +35,8 @@ goes on when a provider fails.
 ## What is sent
 
 To the provider that answers: the question, and the records looked up for it, such as
-host names, addresses, versions, measurements, checks, alerts and CVEs. Never sent:
+host names, addresses, versions, measurements, checks, alerts, CVEs, and of security
+events the title, addresses and user name. Never sent:
 credentials of the platform, and arguments of processes.
 
 Before that, text is searched for passwords, tokens, keys, email addresses and card
@@ -61,6 +62,8 @@ What a provider does with the data is a matter of your contract with it.
 | Patch jobs and restarts on a host | `patches.read` |
 | Runbooks that a person could run | `runbooks.read` |
 | Runs of runbooks on a host: which steps worked, and what they printed if you allow it | `runbooks.read` |
+| Security incidents, one with its figures, its events, and earlier ones like it | `security_events.read` |
+| Security events by host, address, user and severity: their main fields, not as received | `security_events.read` |
 
 The person needs the permission at the moment of use. Limits to host groups apply. With
 an API token, the permissions of the token count.
@@ -96,6 +99,10 @@ containers with a problem, package changes, patch jobs and restarts of the last 
 - A step can suggest a runbook. *Prepare* opens the form with host, runbook and service filled in. You check and
   send it, and a restart still needs its approval. The AI cannot do either.
 - Nothing is changed on the host by a diagnosis.
+
+## Triage of an incident
+
+*Ask the AI* on a [security incident](incidents.md#ai-triage) suggests whether it is a real attack.
 
 ## Limits and costs
 
@@ -134,7 +141,7 @@ Metrics of the worker: `invoker_ai_requests_total` by outcome and
 
 ## Records
 
-A question is visible only to the person who asked it. Its answer is hidden from them, and
+A question is visible only to the person who asked it, a triage to those who see its incident. Its answer is hidden from them, and
 from their API tokens, when they may no longer see everything it is based on. The audit log has the question's
 length, not its text (`ai.ask`), and for each run the tools used and refused, the model and
 the result (`ai.run`). Changes of settings and providers are recorded without the key.

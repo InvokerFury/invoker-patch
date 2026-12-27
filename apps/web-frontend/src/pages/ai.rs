@@ -13,10 +13,11 @@ use crate::components::{
     capital, error_box, loading_block, table_rows, thousands, use_toasts,
 };
 use crate::live::every;
+use crate::pages::incidents::verdict_name;
 use crate::pages::runbooks::run_href;
 use crate::types::{
-    AiDiagnosis, AiEvidence, AiProvider, AiQuestion, AiSettings, AiStatus, AiStep, AiTest, AiTool,
-    AiUse, HostDetail,
+    AiAdvice, AiDiagnosis, AiEvidence, AiProvider, AiQuestion, AiSettings, AiStatement, AiStatus,
+    AiStep, AiTest, AiTool, AiUse, HostDetail,
 };
 
 const KINDS: &[(&str, &str)] = &[
@@ -119,6 +120,46 @@ fn is_inside(path: &str) -> bool {
     path.starts_with('/') && !path.starts_with("//")
 }
 
+fn facts(facts: &[AiStatement], evidence: &[AiEvidence]) -> impl IntoView + use<> {
+    view! {
+        {(!facts.is_empty()).then(|| view! {
+            <h3>"What the records show"</h3>
+            <ul>{facts.iter().map(|f| view! { <li>{f.text.clone()}{ref_tags(&f.refs, evidence)}</li> }).collect_view()}</ul>
+        })}
+    }
+}
+
+/// What is not known, what a person can do, and what nothing shows.
+fn next_steps(
+    unknown: &[String],
+    advice: &[AiAdvice],
+    unproven: &[String],
+    evidence: &[AiEvidence],
+    host: Option<&str>,
+    can_run: bool,
+) -> impl IntoView + use<> {
+    view! {
+        {(!unknown.is_empty()).then(|| view! {
+            <h3>"What is not known"</h3>
+            <ul>{unknown.iter().map(|u| view! { <li>{u.clone()}</li> }).collect_view()}</ul>
+        })}
+        {(!advice.is_empty()).then(|| view! {
+            <h3>"What you can do"</h3>
+            <ol>{advice.iter().map(|a| view! { <li>{a.text.clone()}{ref_tags(&a.refs, evidence)}
+                {a.side_effects.clone().map(|e| view! { <div class="muted small">{format!("Side effects: {e}")}</div> })}
+                {a.runbook.clone().filter(|_| can_run).map(|r| view! { <div>
+                    <a class="button ghost small" href=run_href(host, Some(&r.id), r.service.as_deref())><Icon name="play" class="icon sm"/>{match &r.service {
+                        Some(s) => format!("Prepare {}: {s}", r.name),
+                        None => format!("Prepare {}", r.name),
+                    }}</a></div> })}</li> }).collect_view()}</ol>
+        })}
+        {(!unproven.is_empty()).then(|| view! {
+            <div class="notice warn">"The AI also said this, but named no record that shows it:"
+                <ul>{unproven.iter().map(|u| view! { <li>{u.clone()}</li> }).collect_view()}</ul></div>
+        })}
+    }
+}
+
 /// What is known, what is assumed and what to do, each under its own title.
 fn diagnosis(
     d: AiDiagnosis,
@@ -129,10 +170,7 @@ fn diagnosis(
     let nothing = d.facts.is_empty() && d.causes.is_empty() && !evidence.is_empty();
     view! {
         {nothing.then(|| view! { <div class="notice">"No record shows a problem or its cause."</div> })}
-        {(!d.facts.is_empty()).then(|| view! {
-            <h3>"What the records show"</h3>
-            <ul>{d.facts.iter().map(|f| view! { <li>{f.text.clone()}{ref_tags(&f.refs, evidence)}</li> }).collect_view()}</ul>
-        })}
+        {facts(&d.facts, evidence)}
         {(!d.causes.is_empty()).then(|| view! {
             <h3>"Possible causes"</h3>
             <p class="muted small">"Assumptions of the AI, the most likely first. The more records speak for one, the more confidence it can have."</p>
@@ -142,37 +180,12 @@ fn diagnosis(
                     {c.against.clone().map(|a| view! { <div class="muted small">{format!("Against it: {a}")}</div> })}</li> }
             }).collect_view()}</ol>
         })}
-        {(!d.unknown.is_empty()).then(|| view! {
-            <h3>"What is not known"</h3>
-            <ul>{d.unknown.iter().map(|u| view! { <li>{u.clone()}</li> }).collect_view()}</ul>
-        })}
-        {(!d.advice.is_empty()).then(|| view! {
-            <h3>"What you can do"</h3>
-            <ol>{d.advice.iter().map(|a| view! { <li>{a.text.clone()}{ref_tags(&a.refs, evidence)}
-                {a.side_effects.clone().map(|e| view! { <div class="muted small">{format!("Side effects: {e}")}</div> })}
-                {a.runbook.clone().filter(|_| can_run).map(|r| view! { <div>
-                    <a class="button ghost small" href=run_href(host, Some(&r.id), r.service.as_deref())><Icon name="play" class="icon sm"/>{match &r.service {
-                        Some(s) => format!("Prepare {}: {s}", r.name),
-                        None => format!("Prepare {}", r.name),
-                    }}</a></div> })}</li> }).collect_view()}</ol>
-        })}
-        {(!d.unproven.is_empty()).then(|| view! {
-            <div class="notice warn">"The AI also said this, but named no record that shows it:"
-                <ul>{d.unproven.iter().map(|u| view! { <li>{u.clone()}</li> }).collect_view()}</ul></div>
-        })}
+        {next_steps(&d.unknown, &d.advice, &d.unproven, evidence, host, can_run)}
     }
 }
 
-fn question_card(q: AiQuestion, can_run: bool) -> impl IntoView {
-    let title = match (q.kind.as_str(), &q.hostname) {
-        ("diagnosis", Some(h)) => format!("Diagnosis of {h}"),
-        ("diagnosis", None) if q.hidden => "Diagnosis".into(),
-        ("diagnosis", None) => "Diagnosis of a host that was removed".into(),
-        _ => q.question.clone(),
-    };
-    let asked = (q.kind == "diagnosis").then(|| q.question.clone());
-    let open = matches!(q.status.as_str(), "waiting" | "running");
-    let unsupported = q.status == "answered" && !q.hidden && q.evidence.is_empty();
+/// The records behind an answer, what was looked up, and who wrote it.
+fn sources(q: &AiQuestion) -> impl IntoView + use<> {
     let by = q
         .provider_name
         .clone()
@@ -181,24 +194,6 @@ fn question_card(q: AiQuestion, can_run: bool) -> impl IntoView {
         .map(|(p, m)| format!("{p}, {m}"));
     let steps = q.steps.clone();
     view! {
-        <article class="card">
-            <div class="card-head">
-                <h2 class="pre-wrap">{title}</h2>
-                <span class="muted small">{ago(Some(&q.created_at))}</span>
-            </div>
-            {asked.map(|a| view! { <p class="muted pre-wrap">{a}</p> })}
-            {open.then(|| view! {
-                <p role="status" class="muted">{if q.status == "waiting" { "Waiting for its turn." } else { "Looking it up. This can take a few minutes." }}</p>
-            })}
-            {q.error.clone().map(|e| view! { <div class="notice warn">{format!("No answer. {e}")}</div> })}
-            {q.hidden.then(|| view! {
-                <div class="notice">"You may no longer see everything that this answer is based on, so it is hidden."</div>
-            })}
-            {unsupported.then(|| view! {
-                <div class="notice warn">"This answer names no record. Check it before you rely on it."</div>
-            })}
-            {q.answer.clone().map(|a| view! { <p class="pre-wrap">{a}</p> })}
-            {q.diagnosis.clone().map(|d| diagnosis(d, &q.evidence, q.agent_id.as_deref(), can_run))}
             {(!q.evidence.is_empty()).then(|| view! {
                 <h3>"Records behind it"</h3>
                 <ul class="plain-list">
@@ -217,6 +212,85 @@ fn question_card(q: AiQuestion, can_run: bool) -> impl IntoView {
                 </details>
             })}
             {by.map(|b| view! { <p class="muted small">{format!("Written by AI ({b}). It can be wrong.")}</p> })}
+    }
+}
+
+/// What the AI makes of a security incident. The verdict comes first, and
+/// that it is only a suggestion.
+pub fn triage(q: &AiQuestion, host: Option<&str>, can_run: bool) -> impl IntoView + use<> {
+    let answered = q.triage.clone().map(|t| {
+        let leaning = t.leaning.as_deref().map(|l| verdict_name(l).to_lowercase());
+        let head = match t.verdict.as_str() {
+            "needs_person" => badge("badge warn", "Needs a person"),
+            v => badge("badge info", format!("Suggests: {}", verdict_name(v))),
+        };
+        // Only what it leans to has a confidence.
+        let sure = (t.verdict != "needs_person")
+            .then(|| badge("badge", format!("{} confidence", capital(&t.confidence))));
+        let why = leaning.map(|l| {
+            let because = match t.why.as_deref() {
+                Some("no_event") => "it named no event of this incident that shows it",
+                Some("only_reported") => {
+                    "only the events and the host say so. Whoever controls the host could have written that. \
+                     It would need an earlier incident like this that a person closed the same way"
+                }
+                _ => "it is not sure enough",
+            };
+            view! { <div class="notice warn">{format!("The AI leans towards {l}, but {because}.")}</div> }
+        });
+        view! {
+            <p>{head}" "{sure}</p>
+            {why}
+            {q.answer.clone().map(|a| view! { <p class="pre-wrap">{a}</p> })}
+            {facts(&t.facts, &q.evidence)}
+            {t.against.clone().map(|a| view! { <h3>"What speaks against it"</h3><p class="pre-wrap">{a}</p> })}
+            {next_steps(&t.unknown, &t.advice, &t.unproven, &q.evidence, host, can_run)}
+        }
+    });
+    view! {
+        {state(q)}
+        {answered}
+        {sources(q)}
+    }
+}
+
+/// Whether it is still open, failed or hidden.
+fn state(q: &AiQuestion) -> impl IntoView + use<> {
+    let open = matches!(q.status.as_str(), "waiting" | "running");
+    view! {
+            {open.then(|| view! {
+                <p role="status" class="muted">{if q.status == "waiting" { "Waiting for its turn." } else { "Looking it up. This can take a few minutes." }}</p>
+            })}
+            {q.error.clone().map(|e| view! { <div class="notice warn">{format!("No answer. {e}")}</div> })}
+            {(q.hidden && q.status == "answered").then(|| view! {
+                <div class="notice">"You may not see everything that this answer is based on, so it is hidden."</div>
+            })}
+    }
+}
+
+fn question_card(q: AiQuestion, can_run: bool) -> impl IntoView {
+    let title = match (q.kind.as_str(), &q.hostname) {
+        ("diagnosis", Some(h)) => format!("Diagnosis of {h}"),
+        ("diagnosis", None) if q.hidden => "Diagnosis".into(),
+        ("diagnosis", None) => "Diagnosis of a host that was removed".into(),
+        _ => q.question.clone(),
+    };
+    let asked = (q.kind == "diagnosis").then(|| q.question.clone());
+    let unsupported = q.status == "answered" && !q.hidden && q.evidence.is_empty();
+    view! {
+        <article class="card">
+            <div class="card-head">
+                <h2 class="pre-wrap">{title}</h2>
+                <span class="muted small">{ago(Some(&q.created_at))}</span>
+            </div>
+            {asked.map(|a| view! { <p class="muted pre-wrap">{a}</p> })}
+            {state(&q)}
+            {unsupported.then(|| view! {
+                <div class="notice warn">"This answer names no record. Check it before you rely on it."</div>
+            })}
+            {q.answer.clone().map(|a| view! { <p class="pre-wrap">{a}</p> })}
+            {q.diagnosis.clone().map(|d| diagnosis(d, &q.evidence, q.agent_id.as_deref(), can_run))}
+            {sources(&q)}
         </article>
     }
 }
