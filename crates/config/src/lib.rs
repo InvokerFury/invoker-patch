@@ -542,6 +542,9 @@ pub struct RetentionConfig {
     /// Security events. 0 keeps them forever, otherwise at least 7: events
     /// that arrive late are stored up to 7 days back.
     pub security_events_days: u32,
+    /// Evidence for security frameworks, counted from the day it expired. 0
+    /// keeps it forever.
+    pub evidence_days: u32,
     /// Seconds between retention passes.
     pub interval_secs: u32,
 }
@@ -560,6 +563,7 @@ impl Default for RetentionConfig {
             ai_questions_days: 90,
             runbook_output_days: 30,
             security_events_days: 30,
+            evidence_days: 1095,
             interval_secs: 6 * 3600,
         }
     }

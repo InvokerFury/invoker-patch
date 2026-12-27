@@ -233,6 +233,10 @@ async fn main() -> anyhow::Result<()> {
                 stop_rx.clone(),
             ));
             let snapshots = tokio::spawn(compliance::run_loop(pool.clone(), stop_rx.clone()));
+            let evidence = tokio::spawn(invoker_worker::frameworks::run_loop(
+                pool.clone(),
+                stop_rx.clone(),
+            ));
             let forwarder = tokio::spawn(invoker_worker::audit_forward::run_loop(
                 pool.clone(),
                 stop_rx.clone(),
@@ -302,6 +306,7 @@ async fn main() -> anyhow::Result<()> {
             let _ = resources.await;
             let _ = forecasts.await;
             let _ = snapshots.await;
+            let _ = evidence.await;
             let _ = gauges.await;
             let _ = external.await;
             let _ = network.await;

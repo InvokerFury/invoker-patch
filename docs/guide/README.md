@@ -86,7 +86,7 @@ Do this once, in this order.
 | AIOps | Infrastructure, Ask AI, Service checks, Websites & domains, Network devices, Runbooks |
 | Security operations | Incidents, Security events, Event sources |
 | Security | Vulnerabilities (with Accepted CVEs), CVE Intelligence |
-| Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
+| Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Approvals, Compliance, PCI DSS & ISO 27001, CIS Benchmarks, Reports |
 | System | Notifications, Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
 
 - You see only the pages and buttons your role allows.
@@ -434,11 +434,24 @@ If nobody approves, nothing is installed, and the next run replaces the job. An 
 
 **Reports** exports the data:
 
-1. Choose the report: vulnerabilities, compliance, CIS benchmarks, host inventory or patch execution.
+1. Choose the report: vulnerabilities, compliance, CIS benchmarks, PCI DSS, ISO 27001, host inventory or patch execution.
 2. Set the dates, group, environment or severity.
 3. Click **Export CSV** (all rows, for Excel) or **Export PDF** (up to 2,000 rows, for people).
 
 To send one regularly, click **New schedule** under *Scheduled reports*. It needs an email channel. **Send now** tests it.
+
+### PCI DSS and ISO 27001
+
+![Page of one framework with the status of its controls](../images/guide/frameworks.png)
+
+**Compliance > PCI DSS & ISO 27001** helps you prepare for an assessment. It is **not a certification**, and you need the text of the standard next to it.
+
+1. Open a framework and then a control.
+2. Add evidence: a file, a link or a note, and the last day on which it counts. Figures that Invoker measured itself are already there; **Collect now** refreshes them.
+3. Judge the control. **Implemented** needs valid evidence. **Not applicable** needs a reason and a second person who agrees.
+4. Is something missing? Click **Add finding** and give it an owner and a due date.
+
+When the evidence of a control ends, the control needs a review again. Export the result under **Reports**: *PCI DSS assessment* or *ISO 27001 assessment*. Never upload card numbers or passwords. More: [PCI DSS and ISO 27001](../operations/frameworks.md).
 
 ## 13. CIS benchmarks
 

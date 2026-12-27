@@ -82,6 +82,7 @@ so the number of series does not grow with the fleet.
 | `invoker_patch_schedule_runs_total` | worker | `status` (`planned`, `skipped`, `failed`, `error`) |
 | `invoker_patch_dispatched_total`, `invoker_patch_verified_total`, `invoker_patch_tick_errors_total` | worker | `result` |
 | `invoker_notifications_sent_total`, `invoker_notifications_failed_total`, `invoker_notification_deliveries` | worker | `channel`, `status` |
+| `invoker_evidence_collected_total`, `invoker_evidence_failures_total` | worker | |
 | `invoker_compliance_snapshots_total`, `invoker_retention_deleted_rows_total` | worker | |
 
 ## Example stack

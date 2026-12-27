@@ -7,9 +7,9 @@ use crate::api;
 use crate::components::{EmptyState, Shell, ToastHost, Toasts};
 use crate::pages::{
     account, agent_updates, ai, aiops, approvals, audit, benchmarks, checks, compliance, customers,
-    dashboard, docker, enrollment, exceptions, external, hosts, incidents, integrations, intel,
-    inventory, login, network, notifications, patch_schedules, patching, restarts, roles, runbooks,
-    settings, soc, two_factor, users, vulns,
+    dashboard, docker, enrollment, exceptions, external, frameworks, hosts, incidents,
+    integrations, intel, inventory, login, network, notifications, patch_schedules, patching,
+    restarts, roles, runbooks, settings, soc, two_factor, users, vulns,
 };
 use crate::theme;
 use crate::types::{Branding, Me};
@@ -139,6 +139,11 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/packages") view=inventory::PackagesPage/>
                     <Route path=path!("/benchmarks") view=benchmarks::BenchmarksPage/>
                     <Route path=path!("/compliance") view=compliance::CompliancePage/>
+                    <Route path=path!("/frameworks") view=frameworks::FrameworksPage/>
+                    <Route path=path!("/frameworks/:framework") view=frameworks::FrameworkPage/>
+                    <Route path=path!("/frameworks/:framework/:control") view=frameworks::ControlPage/>
+                    <Route path=path!("/evidence") view=frameworks::EvidencePage/>
+                    <Route path=path!("/findings") view=frameworks::FindingsPage/>
                     <Route path=path!("/reports") view=compliance::ReportsPage/>
                     <Route path=path!("/vulnerabilities") view=vulns::VulnerabilitiesPage/>
                     <Route path=path!("/exceptions") view=exceptions::ExceptionsPage/>

@@ -77,6 +77,7 @@ permissions! {
     NotificationsRead => "notifications.read", "View notifications and delivery history";
     NotificationsWrite => "notifications.write", "Manage channels and alert rules";
     ReportsRead => "reports.read", "View and export reports";
+    FrameworksWrite => "frameworks.write", "Judge controls of security frameworks, and manage evidence for them";
     TenantsWrite => "tenants.write", "Add, rename and pause the customers of the installation";
     RunbooksRead => "runbooks.read", "View runbooks, their runs and what they printed";
     RunbooksWrite => "runbooks.write", "Create, change and delete runbooks";
@@ -144,6 +145,7 @@ impl BuiltinRole {
                 PoliciesRead,
                 NotificationsRead,
                 ReportsRead,
+                FrameworksWrite,
                 RunbooksRead,
                 RunbooksRun,
                 SecurityEventsRead,

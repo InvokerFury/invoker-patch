@@ -39,7 +39,7 @@ figures for metrics.
 | AIOps | `/aiops` (Infrastructure) |
 | Assets | `/hosts`, `/hosts/{id}?tab=`, `/host-groups`, `/containers`, `/repositories`, `/packages` |
 | Security | `/vulnerabilities`, `/exceptions`, `/intel`, `/cves/{id}` |
-| Operations | `/patching`, `/patching/{id}`, `/patch-schedules`, `/service-restarts`, `/maintenance-windows`, `/compliance`, `/benchmarks`, `/reports` |
+| Operations | `/patching`, `/patching/{id}`, `/patch-schedules`, `/service-restarts`, `/maintenance-windows`, `/compliance`, `/frameworks`, `/frameworks/{framework}`, `/frameworks/{framework}/{control}`, `/evidence`, `/findings`, `/benchmarks`, `/reports` |
 | System | `/notifications` (alerts, channels, rules, deliveries), `/enroll`, `/agent-updates`, `/integrations`, `/users`, `/roles`, `/audit`, `/account`, `/settings` |
 
 ## Breakpoints

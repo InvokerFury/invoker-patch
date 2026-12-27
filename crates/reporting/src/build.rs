@@ -1,6 +1,8 @@
 //! Builds the reports from the database, for exports and scheduled emails.
 
+use invoker_compliance::Framework;
 use invoker_database::repo::compliance;
+use invoker_database::repo::frameworks;
 use invoker_database::repo::reports::{self, ReportFilter};
 use invoker_database::{DbError, DbResult};
 use sqlx::PgPool;
@@ -18,7 +20,15 @@ pub const KINDS: &[&str] = &[
     "patches",
     "inventory",
     "benchmark",
+    "pci_dss",
+    "iso_27001",
 ];
+/// The framework that a kind of report is about. Such a report covers the whole
+/// customer and takes no filters.
+pub fn framework(kind: &str) -> Option<Framework> {
+    Framework::ALL.into_iter().find(|f| f.id() == kind)
+}
+
 /// Rows in a PDF.
 pub const PDF_LIMIT: i64 = 2_000;
 
@@ -122,6 +132,76 @@ async fn freshness_line(pool: &PgPool, stale_after_intervals: i32) -> DbResult<S
     })
 }
 
+fn words(status: &str) -> String {
+    let mut s = status.replace('_', " ");
+    if let Some(first) = s.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    s
+}
+
+/// The assessment of a framework. For ISO/IEC 27001 this is also the
+/// statement of applicability.
+async fn assessment(pool: &PgPool, f: Framework) -> DbResult<Report> {
+    let controls = frameworks::controls(pool, f, None).await?;
+    let of = |s: &str| controls.iter().filter(|c| c.counts_as == s).count();
+    let day = |d: Option<time::Date>| d.map(|d| d.to_string()).unwrap_or_default();
+    Ok(Report {
+        title: format!("{} assessment", f.edition()),
+        context: vec![
+            format!("Generated {}", short(OffsetDateTime::now_utc())),
+            "An own assessment with evidence, not a certification: only a qualified assessor decides \
+             whether the requirements are met. Titles of controls are descriptions by Invoker."
+                .into(),
+        ],
+        summary: ["implemented", "partial", "not_implemented", "not_applicable", "needs_review", "not_assessed"]
+            .into_iter()
+            .map(|s| (words(s), of(s).to_string()))
+            .collect(),
+        columns: vec![
+            Column::new("Control", 0.6),
+            Column::new("About", 2.4),
+            Column::new("Status", 1.0),
+            Column::new("Why this status", 1.4),
+            Column::new("Statement", 2.4),
+            Column::new("Plan", 1.4),
+            Column::new("Owner", 0.9),
+            Column::new("Judged by", 0.9),
+            Column::new("Judged on", 0.8),
+            Column::new("Agreed by", 0.9),
+            Column::new("Tested on", 0.8),
+            Column::new("Review on", 0.8),
+            Column::new("Valid evidence", 0.7),
+            Column::new("Expired evidence", 0.7),
+            Column::new("Open findings", 0.7),
+        ],
+        rows: controls
+            .iter()
+            .map(|c| {
+                let j = c.judgement.as_ref();
+                vec![
+                    c.control.number.into(),
+                    c.control.title.into(),
+                    words(c.counts_as),
+                    c.because.unwrap_or_default().into(),
+                    j.map(|j| j.statement.clone()).unwrap_or_default(),
+                    j.map(|j| j.plan.clone()).unwrap_or_default(),
+                    j.map(|j| opt(&j.owner_name)).unwrap_or_default(),
+                    j.map(|j| j.judge_name.clone()).unwrap_or_default(),
+                    day(j.map(|j| j.judged_at.date())),
+                    j.map(|j| opt(&j.approver_name)).unwrap_or_default(),
+                    day(j.and_then(|j| j.tested_on)),
+                    day(j.and_then(|j| j.review_on)),
+                    c.evidence.valid.to_string(),
+                    c.evidence.expired.to_string(),
+                    c.open_findings.to_string(),
+                ]
+            })
+            .collect(),
+        omitted_rows: 0,
+    })
+}
+
 /// Build a report with at most `limit` rows. Unknown kinds are `NotFound`.
 pub async fn build(
     pool: &PgPool,
@@ -131,6 +211,9 @@ pub async fn build(
     limit: i64,
     pdf: bool,
 ) -> DbResult<Report> {
+    if let Some(f) = framework(kind) {
+        return assessment(pool, f).await;
+    }
     let ts = stamp(pdf);
     let now = OffsetDateTime::now_utc();
     let mut context = vec![

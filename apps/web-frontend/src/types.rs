@@ -2600,3 +2600,137 @@ pub struct PortTraffic {
     pub errors: f64,
     pub discards: f64,
 }
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FrameworkOverview {
+    pub id: String,
+    pub controls: i64,
+    pub implemented: i64,
+    pub partial: i64,
+    pub not_implemented: i64,
+    pub not_applicable: i64,
+    pub needs_review: i64,
+    pub not_assessed: i64,
+    pub ready_percent: Option<f64>,
+    pub overdue_reviews: i64,
+    pub open_findings: i64,
+    pub without_valid_evidence: i64,
+    pub evidence_ending: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Judgement {
+    pub status: String,
+    pub statement: String,
+    pub plan: String,
+    pub owner_id: Option<String>,
+    pub owner_name: Option<String>,
+    pub tested_on: Option<String>,
+    pub review_on: Option<String>,
+    pub judge_name: String,
+    pub judged_at: String,
+    pub approver_name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+pub struct EvidenceCount {
+    pub valid: i64,
+    pub unreviewed: i64,
+    pub expired: i64,
+    pub ending: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ControlState {
+    pub number: String,
+    pub title: String,
+    pub collectors: Vec<String>,
+    pub judgement: Option<Judgement>,
+    pub evidence: EvidenceCount,
+    pub open_findings: i64,
+    pub counts_as: String,
+    pub because: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ControlDetail {
+    #[serde(flatten)]
+    pub state: ControlState,
+    pub history: Vec<ControlStep>,
+    pub may_approve: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ControlStep {
+    pub at: String,
+    pub status: String,
+    pub statement: String,
+    pub actor_name: String,
+    pub approved: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ControlChange {
+    pub control: String,
+    pub before: String,
+    pub now: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ControlOwner {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ControlFinding {
+    pub id: String,
+    pub framework: String,
+    pub control: String,
+    pub title: String,
+    pub severity: String,
+    pub plan: String,
+    pub owner_id: Option<String>,
+    pub owner_name: Option<String>,
+    pub due_on: Option<String>,
+    pub overdue: bool,
+    pub creator_name: String,
+    pub created_at: String,
+    pub resolution: Option<String>,
+    pub resolver_name: Option<String>,
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct EvidenceFact {
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ControlLink {
+    pub framework: String,
+    pub control: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ControlEvidence {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    pub collector: Option<String>,
+    pub note: String,
+    pub link: Option<String>,
+    pub facts: Option<Vec<EvidenceFact>>,
+    pub file_name: Option<String>,
+    pub file_bytes: Option<i64>,
+    pub digest: String,
+    pub collected_at: String,
+    pub expires_on: String,
+    pub expired: bool,
+    pub restricted: bool,
+    pub creator_name: String,
+    pub review: Option<String>,
+    pub reviewer_name: Option<String>,
+    pub controls: Vec<ControlLink>,
+}

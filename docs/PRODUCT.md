@@ -60,6 +60,7 @@ who need evidence.
   [operations/network-devices.md](operations/network-devices.md)
 - Security events: [operations/security-events.md](operations/security-events.md)
 - Security incidents: [operations/incidents.md](operations/incidents.md)
+- PCI DSS and ISO 27001: [operations/frameworks.md](operations/frameworks.md)
 - Runbooks: [operations/runbooks.md](operations/runbooks.md)
 - Approvals and policies: [operations/approvals.md](operations/approvals.md)
 - Several customers in one installation: [operations/tenants.md](operations/tenants.md)

@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use invoker_config::RetentionConfig;
 use invoker_database::repo::{
-    ai, alerts, compliance, cves, external_checks, fleet, forecast, integrations, inventory,
-    metrics as host_metrics, network_devices, runbooks, security_events, vulns,
+    ai, alerts, compliance, cves, external_checks, fleet, forecast, frameworks, integrations,
+    inventory, metrics as host_metrics, network_devices, runbooks, security_events, vulns,
 };
 use sqlx::PgPool;
 use tokio::sync::watch;
@@ -48,6 +48,8 @@ pub struct Purged {
     pub runbook_outputs: u64,
     /// Days of security events, each dropped as one table.
     pub security_event_days: u64,
+    /// Evidence for security frameworks.
+    pub evidence: u64,
 }
 
 /// One retention pass. A period of 0 days keeps that data forever.
@@ -107,6 +109,9 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
         p.security_event_days =
             security_events::drop_older_than(pool, cfg.security_events_days).await?;
     }
+    if cfg.evidence_days > 0 {
+        p.evidence = frameworks::purge(pool, cfg.evidence_days).await?;
+    }
     p.ai_calls = ai::purge_calls_older_than(pool, AI_CALLS_DAYS).await?;
     for (table, n) in [
         ("audit_logs", p.audit),
@@ -116,6 +121,7 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
         ("alert_events", p.alerts),
         ("host_compliance_daily", p.compliance),
         ("fleet_package_history", p.package_trend),
+        ("evidence", p.evidence),
         ("integration_events", p.integration_events),
         ("host_metrics_hourly", p.metrics_hourly),
         ("host_filesystem_daily", p.filesystem_days),

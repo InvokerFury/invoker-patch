@@ -82,6 +82,8 @@ impl Route {
             .replace("{provider}", "cisa_kev")
             .replace("{kind}", "vulnerabilities")
             .replace("{external_id}", "ext-1")
+            .replace("{framework}", "pci_dss")
+            .replace("{control}", "6.3")
             .replace("{target_id}", target)
             .replace("{id}", id)
     }
@@ -1113,6 +1115,13 @@ async fn rest_of_a_customer(h: &Harness, pool: &PgPool) {
          SELECT u.id, 'zzhidden', '{}', 'zzhidden', 'triage', i.id FROM users u, (SELECT id FROM security_incidents LIMIT 1) i LIMIT 1",
         "INSERT INTO ai_calls (run_id, provider_id, provider_name, model, purpose, input_tokens, output_tokens) \
          SELECT r.id, p.id, 'zzhidden', 'zzhidden', 'question', 1, 1 FROM ai_runs r, ai_providers p",
+        "INSERT INTO framework_controls (framework, version, control, status, statement, plan, owner_id, judge_name) \
+         SELECT 'pci_dss', '4.0.1', '6.3', 'partial', 'zzhidden', 'zzhidden', id, 'zzhidden' FROM users",
+        "INSERT INTO framework_findings (framework, version, control, title, severity, plan, creator_name) \
+         VALUES ('pci_dss', '4.0.1', '6.3', 'zzhidden', 'high', 'zzhidden', 'zzhidden')",
+        "WITH e AS (INSERT INTO evidence (title, kind, note, file_name, file, digest, collected_at, expires_on, creator_name) \
+           VALUES ('zzhidden', 'external', 'zzhidden', 'zzhidden', 'zzhidden', repeat('a', 64), now(), current_date + 9, 'zzhidden') RETURNING id) \
+         INSERT INTO evidence_controls (evidence_id, framework, version, control) SELECT id, 'pci_dss', '4.0.1', '6.3' FROM e",
         "INSERT INTO host_filesystem_daily (agent_id, mount_point, day, sampled_at, used_bytes, available_bytes) SELECT id, '/zzhidden', current_date, now(), 1, 1 FROM agents",
     ] {
         sqlx::query(sql)
