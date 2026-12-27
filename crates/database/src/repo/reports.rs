@@ -25,6 +25,27 @@ pub struct ReportFilter {
     pub status: Option<String>,
 }
 
+impl ReportFilter {
+    /// Nothing is left out.
+    pub fn is_empty(&self) -> bool {
+        let s = &self.scope;
+        s.group_id.is_none()
+            && s.agent_id.is_none()
+            && s.allowed.is_none()
+            && self.from.is_none()
+            && self.to.is_none()
+            && [
+                &s.environment,
+                &s.os_distro,
+                &self.severity,
+                &self.cve_id,
+                &self.status,
+            ]
+            .iter()
+            .all(|v| v.is_none())
+    }
+}
+
 #[derive(Debug, Clone, FromRow)]
 pub struct VulnRow {
     pub hostname: String,

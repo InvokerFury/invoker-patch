@@ -87,7 +87,7 @@ Lakukan sekali, dengan urutan ini.
 | AIOps | Infrastructure, Ask AI, Service checks, Websites & domains, Network devices, Runbooks |
 | Security operations | Incidents, Security events, Event sources |
 | Security | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence |
-| Operations | Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
+| Operations | Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Approvals, Compliance, PCI DSS & ISO 27001, CIS Benchmarks, Reports |
 | System | Notifications, Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
 
 - Anda hanya melihat halaman dan tombol yang diizinkan oleh role Anda.
@@ -435,11 +435,24 @@ Kalau tidak ada yang menyetujui, tidak ada yang dipasang, dan job itu diganti pa
 
 **Reports** mengekspor datanya:
 
-1. Pilih laporannya: kerentanan, compliance, CIS benchmark, inventaris host atau hasil patch.
+1. Pilih laporannya: kerentanan, compliance, CIS benchmark, PCI DSS, ISO 27001, inventaris host atau hasil patch.
 2. Tentukan tanggal, grup, environment atau severity.
 3. Klik **Export CSV** (semua baris, untuk Excel) atau **Export PDF** (sampai 2.000 baris, untuk dibaca).
 
 Untuk mengirim laporan secara rutin, klik **New schedule** di bagian *Scheduled reports*. Ini butuh channel email. **Send now** untuk mencobanya.
+
+### PCI DSS dan ISO 27001
+
+![Halaman satu standar dengan status setiap kontrol](../images/guide/frameworks.png)
+
+**Compliance > PCI DSS & ISO 27001** membantu Anda menyiapkan asesmen. Ini **bukan sertifikasi**, dan Anda tetap memerlukan teks standarnya.
+
+1. Buka salah satu standar, lalu sebuah kontrol.
+2. Tambahkan bukti: file, tautan atau catatan, dan tanggal terakhir bukti itu berlaku. Angka yang diukur Invoker sendiri sudah ada di sana; **Collect now** memperbaruinya.
+3. Nilai kontrol itu. **Implemented** membutuhkan bukti yang masih berlaku. **Not applicable** membutuhkan alasan dan persetujuan orang kedua.
+4. Ada yang kurang? Klik **Add finding**, lalu tentukan penanggung jawab dan tenggatnya.
+
+Kalau bukti sebuah kontrol habis masa berlakunya, kontrol itu perlu ditinjau lagi. Hasilnya diekspor di **Reports**: *PCI DSS assessment* atau *ISO 27001 assessment*. Jangan pernah mengunggah nomor kartu atau kata sandi. Selengkapnya: [PCI DSS and ISO 27001](../operations/frameworks.md).
 
 ## 13. CIS benchmark
 

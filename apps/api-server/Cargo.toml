@@ -41,6 +41,8 @@ invoker-vulnerability-engine.workspace = true
 
 anyhow.workspace = true
 base64.workspace = true
+invoker-compliance.workspace = true
+invoker-redact.workspace = true
 axum.workspace = true
 axum-extra.workspace = true
 clap.workspace = true

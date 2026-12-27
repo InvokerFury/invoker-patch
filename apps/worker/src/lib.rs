@@ -20,6 +20,7 @@ pub mod exceptions;
 pub mod external;
 pub mod fleet_metrics;
 pub mod forecast;
+pub mod frameworks;
 pub mod health;
 pub mod incidents;
 pub mod integrations;

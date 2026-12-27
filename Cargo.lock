@@ -1931,6 +1931,7 @@ dependencies = [
  "invoker-ai",
  "invoker-audit",
  "invoker-auth",
+ "invoker-compliance",
  "invoker-config",
  "invoker-cve-intelligence",
  "invoker-database",
@@ -1944,6 +1945,7 @@ dependencies = [
  "invoker-pki",
  "invoker-policy",
  "invoker-rbac",
+ "invoker-redact",
  "invoker-reporting",
  "invoker-secrets",
  "invoker-security-events",
@@ -2003,6 +2005,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "invoker-compliance"
+version = "0.6.0"
+dependencies = [
+ "serde",
+ "utoipa",
+]
+
+[[package]]
 name = "invoker-config"
 version = "0.6.0"
 dependencies = [
@@ -2038,6 +2048,7 @@ version = "0.6.0"
 dependencies = [
  "hex",
  "invoker-agent-protocol",
+ "invoker-compliance",
  "invoker-config",
  "invoker-egress",
  "invoker-integrations",
@@ -2236,6 +2247,7 @@ name = "invoker-reporting"
 version = "0.6.0"
 dependencies = [
  "flate2",
+ "invoker-compliance",
  "invoker-database",
  "pdf-writer",
  "png",

@@ -23,6 +23,8 @@
 | Output of runbooks (`runbook_runs.results`) | `retention.runbook_output_days` (default 30, 0 = keep) | At most 16 KB for each of ten steps. The run stays, with which steps worked |
 | Security events (`security_events`) | `retention.security_events_days` (default 30, at least 7, 0 = keep) | One partition for each UTC day; the worker drops whole days. The API creates the partitions from seven days ago until three days ahead. Size: [capacity](capacity.md#security-events) |
 | Incidents (`security_incidents` with events, steps), muted rules (`security_mutes`) | Kept | At most 500 events for each incident. They are the record of what was decided |
+| Evidence for PCI DSS and ISO 27001 (`evidence`) | `retention.evidence_days` after it ended (default 1095, 0 = keep) | At most 1 GB of files for each customer; the figures that the platform collects are about 13 rows a week |
+| Judgements of controls (`framework_controls`, `framework_control_history`), findings (`framework_findings`) | Kept | They are the record of earlier assessments |
 | Integration events (`integration_events`) | `retention.integration_events_days` (default 90, 0 = keep) | Resolved Zabbix problems and Wazuh alerts older than the period |
 
 Export records as CSV before they expire: *Audit log → Export CSV*, or

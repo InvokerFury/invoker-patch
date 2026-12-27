@@ -6,9 +6,15 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 The first part of Invoker AIOps: resource metrics of hosts. Several customers in one
 installation. One record of approvals, with policies. Service checks. Network devices. Questions to an AI, off by default. Runbooks.
-The first part of Invoker SOC AI: security events and incidents, with an optional triage by the AI. Thirteen database migrations.
+The first part of Invoker SOC AI: security events and incidents, with an optional triage by the AI. Compliance with PCI DSS and ISO 27001. Fourteen database migrations.
 
 ### Added
+- PCI DSS 4.0.1 and ISO/IEC 27001:2022: all 63 sections and 116 clauses and controls in our own words, each with
+  status, statement, owner, dates, evidence, findings and history. *Implemented* needs valid evidence, and
+  *not applicable* a second person. Evidence cannot be changed, has a SHA-256 and an end, and can serve many controls.
+  The platform collects figures from its own data every week. Reports `pci_dss` and `iso_27001`, also on a
+  schedule. New permission `frameworks.write` for administrators and security analysts, new setting
+  `retention.evidence_days`. This is no certification. See `docs/operations/frameworks.md`.
 - Network devices: the server reads switches, routers, firewalls and access points over SNMP 2c or 3,
   and never changes them. It shows whether they answer, and the state, traffic and errors of their ports.
   Alerts `network.device_down`, and for the ports you watch `network.port_down` and

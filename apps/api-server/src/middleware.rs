@@ -59,13 +59,17 @@ pub fn apply(router: Router, state: &AppState) -> Router {
         .layer(layers)
 }
 
-/// The only route that takes a large body: a signed agent release upload
+/// A route that takes a large body: a signed agent release upload
 /// (base64 binary up to [`invoker_agent_protocol::release::MAX_BINARY_BYTES`]).
 pub const RELEASE_UPLOAD_PATH: &str = "/api/v1/agent-releases";
 pub const RELEASE_UPLOAD_MAX_BYTES: usize =
     (invoker_agent_protocol::release::MAX_BINARY_BYTES as usize) / 3 * 4 + 1024 * 1024;
 
-/// Request body limit: `server.max_body_bytes`, except for release uploads.
+/// Evidence may come with a file (base64).
+pub const EVIDENCE_PATH: &str = "/api/v1/compliance/evidence";
+pub const EVIDENCE_MAX_BYTES: usize = crate::routes::frameworks::FILE_MAX_BYTES / 3 * 4 + 64 * 1024;
+
+/// Request body limit: `server.max_body_bytes`, except for uploads.
 /// Declared sizes are refused up front; streamed bodies stop at the limit.
 async fn body_limit(
     axum::extract::State(max): axum::extract::State<usize>,
@@ -73,12 +77,12 @@ async fn body_limit(
     next: Next,
 ) -> Response {
     use axum::response::IntoResponse;
-    let limit =
-        if req.method() == axum::http::Method::POST && req.uri().path() == RELEASE_UPLOAD_PATH {
-            RELEASE_UPLOAD_MAX_BYTES
-        } else {
-            max
-        };
+    let post = req.method() == axum::http::Method::POST;
+    let limit = match req.uri().path() {
+        RELEASE_UPLOAD_PATH if post => RELEASE_UPLOAD_MAX_BYTES,
+        EVIDENCE_PATH if post => EVIDENCE_MAX_BYTES,
+        _ => max,
+    };
     let declared = req
         .headers()
         .get(header::CONTENT_LENGTH)

@@ -19,6 +19,7 @@ pub mod events;
 pub mod exceptions;
 pub mod external_checks;
 pub mod fleet;
+pub mod frameworks;
 pub mod groups;
 pub mod health;
 pub mod hosts;
@@ -180,6 +181,48 @@ pub fn api_v1() -> Router<AppState> {
         .route("/compliance/history", get(compliance::history))
         .route("/compliance/violations", get(compliance::violations))
         .route("/compliance/policy", get(compliance::policy))
+        .route("/compliance/frameworks", get(frameworks::overview))
+        .route(
+            "/compliance/frameworks/{framework}/controls",
+            get(frameworks::controls),
+        )
+        .route(
+            "/compliance/frameworks/{framework}/controls/{control}",
+            get(frameworks::control).put(frameworks::judge),
+        )
+        .route(
+            "/compliance/frameworks/{framework}/controls/{control}/approve",
+            post(frameworks::approve),
+        )
+        .route(
+            "/compliance/frameworks/{framework}/changes",
+            get(frameworks::changes),
+        )
+        .route("/compliance/owners", get(frameworks::owners))
+        .route(
+            "/compliance/findings",
+            get(frameworks::findings).post(frameworks::add_finding),
+        )
+        .route(
+            "/compliance/findings/{id}",
+            axum::routing::put(frameworks::update_finding),
+        )
+        .route(
+            "/compliance/evidence",
+            get(frameworks::evidence)
+                .post(frameworks::add_evidence)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::middleware::EVIDENCE_MAX_BYTES,
+                )),
+        )
+        .route("/compliance/evidence/collect", post(frameworks::collect))
+        .route(
+            "/compliance/evidence/{id}",
+            axum::routing::put(frameworks::link).delete(frameworks::delete_evidence),
+        )
+        .route("/compliance/evidence/{id}/file", get(frameworks::file))
+        .route("/compliance/evidence/{id}/check", get(frameworks::check))
+        .route("/compliance/evidence/{id}/review", post(frameworks::review))
         .route("/fleet/overview", get(fleet::overview))
         .route("/fleet/package-trend", get(fleet::package_trend))
         .route("/packages", get(fleet::packages))
