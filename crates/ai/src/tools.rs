@@ -90,6 +90,10 @@ fn host_id() -> Value {
     json!({ "type": "string", "description": "The host_id that find_hosts returned" })
 }
 
+fn incident_id() -> Value {
+    json!({ "type": "string", "description": "The incident_id that incidents returned" })
+}
+
 fn limit() -> Value {
     json!({ "type": "integer", "minimum": 1, "maximum": MAX_RECORDS })
 }
@@ -381,6 +385,143 @@ pub const TOOLS: &[Tool] = &[
             ])
         },
     ),
+    reads(
+        "incidents",
+        "Security incidents: severe security events that belong together as one case. Open ones first, by priority from \
+         0 to 100. A closed one has the verdict of a person: true_positive (a real attack), false_positive (a false \
+         alarm) or benign (it happened and was allowed).",
+        Permission::SecurityEventsRead,
+        || {
+            object(
+                json!({
+                    "host_id": host_id(),
+                    "status": { "type": "string", "enum": ["open", "new", "investigating", "contained", "closed"] },
+                    "limit": limit(),
+                }),
+                &[],
+            )
+        },
+        || record(INCIDENT),
+    ),
+    reads(
+        "incident",
+        "One security incident: what its priority is made of, and figures about its events. The figures count the \
+         events that are kept with it, at most 500. Succeeded includes allowed, failed includes blocked.",
+        Permission::SecurityEventsRead,
+        || object(json!({ "incident_id": incident_id() }), &["incident_id"]),
+        || {
+            let more = [
+                ("priority_reasons", "array"),
+                ("events_kept", "integer"),
+                ("events_succeeded", "integer"),
+                ("events_failed", "integer"),
+                ("different_users", "integer"),
+                ("different_addresses", "integer"),
+                ("different_rules", "integer"),
+            ];
+            record(&[INCIDENT, &more].concat())
+        },
+    ),
+    reads(
+        "incident_events",
+        "The security events of one incident, the most severe first. A record stands for all events that differ only \
+         in their time, with their number. `outcome` is success, failure, allowed or blocked; null means that its \
+         source does not say.",
+        Permission::SecurityEventsRead,
+        || {
+            object(
+                json!({ "incident_id": incident_id(), "limit": limit() }),
+                &["incident_id"],
+            )
+        },
+        || {
+            record(&[
+                ("ref", "string"),
+                ("events", "integer"),
+                ("first_at", "string"),
+                ("last_at", "string"),
+                ("source", "string"),
+                ("severity", "string"),
+                ("title", "string"),
+                ("hostname", "string"),
+                ("source_ip", "string"),
+                ("user", "string"),
+                ("outcome", "string"),
+                ("rule", "string"),
+                ("mitre_techniques", "array"),
+            ])
+        },
+    ),
+    reads(
+        "earlier_incidents",
+        "Closed incidents on the same host that share a rule or an outside address with this one, the newest first, \
+         with the verdict that a person gave. `same_rules` is true when the earlier one had every rule that this one \
+         has. Only then do they show the same kind of activity.",
+        Permission::SecurityEventsRead,
+        || object(json!({ "incident_id": incident_id() }), &["incident_id"]),
+        || {
+            record(&[
+                ("ref", "string"),
+                ("incident_id", "string"),
+                ("number", "integer"),
+                ("title", "string"),
+                ("verdict", "string"),
+                ("same_rules", "boolean"),
+                ("closed_at", "string"),
+            ])
+        },
+    ),
+    reads(
+        "security_events",
+        "Security events that a security product, firewall or host reported, the newest first, also those that belong \
+         to no incident. Filter by host, address, user or severity.",
+        Permission::SecurityEventsRead,
+        || {
+            object(
+                json!({
+                    "host_id": host_id(),
+                    "ip": { "type": "string", "description": "Source or destination address" },
+                    "user": { "type": "string", "description": "The whole name, as written in the event" },
+                    "min_severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+                    "days": days(),
+                    "limit": limit(),
+                }),
+                &[],
+            )
+        },
+        || {
+            record(&[
+                ("ref", "string"),
+                ("at", "string"),
+                ("source", "string"),
+                ("severity", "string"),
+                ("category", "string"),
+                ("title", "string"),
+                ("hostname", "string"),
+                ("source_ip", "string"),
+                ("destination_ip", "string"),
+                ("destination_port", "integer"),
+                ("user", "string"),
+                ("outcome", "string"),
+            ])
+        },
+    ),
+];
+
+const INCIDENT: &[(&str, &str)] = &[
+    ("ref", "string"),
+    ("incident_id", "string"),
+    ("number", "integer"),
+    ("title", "string"),
+    ("severity", "string"),
+    ("status", "string"),
+    ("verdict", "string"),
+    ("priority", "integer"),
+    ("host_id", "string"),
+    ("hostname", "string"),
+    ("events", "integer"),
+    ("first_event_at", "string"),
+    ("last_event_at", "string"),
 ];
 
 /// The model ends its work with this tool, so that the answer has a form
@@ -408,25 +549,52 @@ pub const MAX_FACTS: usize = 12;
 pub const MAX_CAUSES: usize = 5;
 pub const MAX_ADVICE: usize = 8;
 
+fn refs(what: &str) -> Value {
+    json!({ "type": "array", "items": { "type": "string" }, "description": what })
+}
+
+fn list(items: Value, what: &str) -> Value {
+    json!({ "type": "array", "items": items, "description": what })
+}
+
+fn text(what: &str) -> Value {
+    json!({ "type": "string", "description": what })
+}
+
+fn facts_schema() -> Value {
+    list(
+        object(
+            json!({
+                "text": text("One statement that the records show, with its time and figures"),
+                "refs": refs("The refs of the records that show it, like R3. At least one"),
+            }),
+            &["text", "refs"],
+        ),
+        "What the records show. No conclusions here",
+    )
+}
+
+fn advice_schema() -> Value {
+    list(
+        object(
+            json!({
+                "text": text("One step for a person, the first one to do first. Prefer steps that only look"),
+                "side_effects": text("What this step can break or interrupt. Empty if it only looks"),
+                "refs": refs("Refs of the records that are the reason for it"),
+                "runbook": text("The exact name of a runbook from the tool `runbooks` that does this step. Empty if none does"),
+                "service": text("The service that the runbook needs, without .service. Empty if it needs none"),
+            }),
+            &["text", "side_effects", "refs", "runbook", "service"],
+        ),
+        "What a person could do next",
+    )
+}
+
 pub fn diagnosis_schema() -> Value {
-    let refs =
-        |what: &str| json!({ "type": "array", "items": { "type": "string" }, "description": what });
-    let list =
-        |items: Value, what: &str| json!({ "type": "array", "items": items, "description": what });
-    let text = |what: &str| json!({ "type": "string", "description": what });
     object(
         json!({
             "summary": text("One to three sentences: is there a problem, which one, and since when"),
-            "facts": list(
-                object(
-                    json!({
-                        "text": text("One statement that the records show, with its time and figures"),
-                        "refs": refs("The refs of the records that show it, like R3. At least one"),
-                    }),
-                    &["text", "refs"],
-                ),
-                "What the records show. No conclusions here",
-            ),
+            "facts": facts_schema(),
             "causes": list(
                 object(
                     json!({
@@ -443,21 +611,44 @@ pub fn diagnosis_schema() -> Value {
                 json!({ "type": "string" }),
                 "What could not be found out and would decide between the causes, such as the log of a service",
             ),
-            "advice": list(
-                object(
-                    json!({
-                        "text": text("One step for a person, the first one to do first. Prefer steps that only look"),
-                        "side_effects": text("What this step can break or interrupt. Empty if it only looks"),
-                        "refs": refs("Refs of the records that are the reason for it"),
-                        "runbook": text("The exact name of a runbook from the tool `runbooks` that does this step. Empty if none does"),
-                        "service": text("The service that the runbook needs, without .service. Empty if it needs none"),
-                    }),
-                    &["text", "side_effects", "refs", "runbook", "service"],
-                ),
-                "What a person could do next",
-            ),
+            "advice": advice_schema(),
         }),
         &["summary", "facts", "causes", "unknown", "advice"],
+    )
+}
+
+/// The model ends the triage of a security incident with this tool.
+pub const TRIAGE: &str = "triage";
+pub const TRIAGE_DESCRIPTION: &str = "Give the triage of the incident. Call it exactly once, alone, when you have looked up what you need. \
+     All texts are plain text in the language that was asked for.";
+
+pub fn triage_schema() -> Value {
+    object(
+        json!({
+            "verdict": {
+                "type": "string", "enum": ["true_positive", "false_positive", "benign", "unclear"],
+                "description": "true_positive: a real attack, also one that failed. false_positive: it did not happen, or not like that. \
+                    benign: it happened, and it was allowed. unclear: the records do not decide it",
+            },
+            "confidence": { "type": "string", "enum": ["low", "medium", "high"] },
+            "summary": text("One to three sentences: what happened, whether it succeeded, and why you chose this verdict"),
+            "facts": facts_schema(),
+            "against": text("What speaks against the verdict. Empty if nothing"),
+            "unknown": list(
+                json!({ "type": "string" }),
+                "What could not be found out and would decide it, such as whether somebody planned a scan",
+            ),
+            "advice": advice_schema(),
+        }),
+        &[
+            "verdict",
+            "confidence",
+            "summary",
+            "facts",
+            "against",
+            "unknown",
+            "advice",
+        ],
     )
 }
 
@@ -534,6 +725,39 @@ pub struct HostLimit {
     pub limit: Option<u8>,
 }
 
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Incidents {
+    pub host_id: Option<Uuid>,
+    pub status: Option<String>,
+    pub limit: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OneIncident {
+    pub incident_id: Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IncidentEvents {
+    pub incident_id: Uuid,
+    pub limit: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecurityEvents {
+    pub host_id: Option<Uuid>,
+    /// Checked when it is used.
+    pub ip: Option<String>,
+    pub user: Option<String>,
+    pub min_severity: Option<String>,
+    pub days: Option<u8>,
+    pub limit: Option<u8>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoInput {}
@@ -594,6 +818,27 @@ pub struct Diagnosis {
     pub advice: Vec<Advice>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    TruePositive,
+    FalsePositive,
+    Benign,
+    Unclear,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Triage {
+    pub verdict: Verdict,
+    pub confidence: Confidence,
+    pub summary: String,
+    pub facts: Vec<Fact>,
+    pub against: String,
+    pub unknown: Vec<String>,
+    pub advice: Vec<Advice>,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Answer {
@@ -615,6 +860,11 @@ pub enum Call {
     HostActions(HostDays),
     Runbooks,
     RunbookRuns(HostLimit),
+    Incidents(Incidents),
+    Incident(OneIncident),
+    IncidentEvents(IncidentEvents),
+    EarlierIncidents(OneIncident),
+    SecurityEvents(SecurityEvents),
 }
 
 fn typed<T: serde::de::DeserializeOwned>(input: &Value) -> Result<T, String> {
@@ -650,14 +900,19 @@ impl Call {
                 Self::Runbooks
             }
             "runbook_runs" => Self::RunbookRuns(typed(input)?),
+            "incidents" => Self::Incidents(typed(input)?),
+            "incident" => Self::Incident(typed(input)?),
+            "incident_events" => Self::IncidentEvents(typed(input)?),
+            "earlier_incidents" => Self::EarlierIncidents(typed(input)?),
+            "security_events" => Self::SecurityEvents(typed(input)?),
             _ => return Err("there is no such tool".into()),
         };
         let schema = tool.input_schema();
         let p = &schema["properties"];
-        for key in ["period", "state", "min_severity"] {
+        for key in ["period", "state", "status", "min_severity"] {
             one_of(key, input[key].as_str(), &p[key])?;
         }
-        for key in ["search", "environment"] {
+        for key in ["search", "environment", "ip", "user"] {
             if input[key].as_str().is_some_and(|s| s.chars().count() > 100) {
                 return Err(format!("{key} is too long"));
             }
@@ -739,6 +994,9 @@ mod tests {
             ("package_changes", json!({"host_id": id, "days": 0})),
             ("host_actions", json!({"host_id": id, "days": 31})),
             (DIAGNOSIS, json!({})),
+            (TRIAGE, json!({"verdict": "benign"})),
+            ("incident", json!({"incident_id": id, "status": "closed"})),
+            ("security_events", json!({"sql": "SELECT 1"})),
             ("runbooks", json!({"run": "Recover a service"})),
             (
                 "host_metrics",
@@ -750,7 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn a_diagnosis_has_the_form_of_its_schema() {
+    fn results_have_the_form_of_their_schema() {
         fn fill(s: &Value) -> Value {
             match s["type"].as_str() {
                 Some("object") => {
@@ -765,6 +1023,8 @@ mod tests {
         let full = fill(&diagnosis_schema());
         let d: Diagnosis = serde_json::from_value(full).expect("fits");
         assert_eq!((d.facts.len(), d.causes.len(), d.advice.len()), (1, 1, 1));
+        let t: Triage = serde_json::from_value(fill(&triage_schema())).expect("fits");
+        assert_eq!((t.verdict, t.facts.len()), (Verdict::TruePositive, 1));
     }
 
     #[test]

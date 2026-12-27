@@ -2299,8 +2299,26 @@ pub struct AiDiagnosis {
     pub unproven: Vec<String>,
 }
 
+/// What the AI makes of a security incident.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AiTriage {
+    /// Events of the incident when it was looked up.
+    pub events: Option<i64>,
+    pub verdict: String,
+    pub leaning: Option<String>,
+    pub why: Option<String>,
+    pub confidence: String,
+    pub facts: Vec<AiStatement>,
+    pub against: Option<String>,
+    pub unknown: Vec<String>,
+    pub advice: Vec<AiAdvice>,
+    pub unproven: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct AiQuestion {
+    pub triage: Option<AiTriage>,
+    pub requester_name: String,
     /// The host of a diagnosis.
     pub agent_id: Option<String>,
     pub id: String,

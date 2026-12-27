@@ -284,6 +284,8 @@ Severe events that belong together become one incident. **Event sources > Open i
 2. Choose a person under **Assigned to**, then click **Investigate**. Write what you find as a comment.
 3. Click **Close**, choose *Real attack*, *False alarm* or *Harmless activity*, and say what you found.
 
+If AI is turned on, **Ask the AI** suggests what the incident is and links the events that show it. **Needs a person** means that the records do not decide it. The AI never closes an incident.
+
 If a rule only makes noise, click **Mute rule** next to the event, for one host and a short time if possible. Invoker blocks nothing by itself. More: [Security incidents](../operations/incidents.md).
 
 ## 7. Accept a CVE

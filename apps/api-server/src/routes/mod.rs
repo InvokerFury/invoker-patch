@@ -373,6 +373,10 @@ pub fn api_v1() -> Router<AppState> {
         .route("/soc/incidents/{id}/assignee", post(incidents::assign))
         .route("/soc/incidents/{id}/comments", post(incidents::comment))
         .route(
+            "/soc/incidents/{id}/triages",
+            get(incidents::triages).post(incidents::triage),
+        )
+        .route(
             "/soc/mutes",
             get(incidents::mutes).post(incidents::create_mute),
         )

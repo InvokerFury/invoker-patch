@@ -6,6 +6,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use invoker_audit::AuditEvent;
+use invoker_database::repo::ai::{AiQuestion, Subject, triages as triages_of};
 use invoker_database::repo::incidents::{
     self as repo, Assignee, Incident, IncidentDetail, IncidentFilter, Mute,
 };
@@ -16,6 +17,7 @@ use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
 use crate::principal::Principal;
+use crate::routes::ai;
 use crate::state::AppState;
 
 const STATUSES: [&str; 4] = ["new", "investigating", "contained", "closed"];
@@ -327,6 +329,62 @@ pub async fn comment(
     .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ------------------------------------------------------------------ triage
+
+/// Triages that the page of an incident shows.
+const TRIAGES: i64 = 5;
+/// The question of a triage when the person says nothing.
+const NOTHING_SAID: &str = "Is this a real attack, and did it succeed?";
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TriageBody {
+    /// What the person knows about it, at most 2000 characters. The result
+    /// comes in the language of this text, and whoever sees the incident
+    /// sees it.
+    pub question: Option<String>,
+}
+
+/// Ask the AI what an open incident probably is. The result comes later: read
+/// the triages until the status of this one is `answered` or `failed`. It is
+/// a suggestion and changes nothing. Needs `incidents.write` and `ai.use`.
+#[utoipa::path(post, path = "/api/v1/soc/incidents/{id}/triages", tag = "incidents", request_body = TriageBody,
+    responses((status = 201, body = AiQuestion), (status = 403), (status = 404), (status = 409), (status = 422)))]
+pub async fn triage(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Json(b): Json<TriageBody>,
+) -> ApiResult<(StatusCode, Json<AiQuestion>)> {
+    let allowed = may_work(&principal)?;
+    principal.require_hosts(Permission::AiUse)?;
+    if repo::get(&state.pool, id, allowed).await?.incident.status == "closed" {
+        return Err(ApiError::Conflict("the incident is closed".into()));
+    }
+    let said = b.question.as_deref().map(str::trim);
+    let question = said.filter(|q| !q.is_empty()).unwrap_or(NOTHING_SAID);
+    ai::queue(&state, &principal, question, Some(Subject::Incident(id))).await
+}
+
+/// The newest triages of an incident. One that is based on more than the
+/// person may see comes without its content.
+#[utoipa::path(get, path = "/api/v1/soc/incidents/{id}/triages", tag = "incidents",
+    responses((status = 200, body = [AiQuestion]), (status = 403), (status = 404)))]
+pub async fn triages(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<AiQuestion>>> {
+    let allowed = principal.require_hosts(Permission::SecurityEventsRead)?;
+    repo::get(&state.pool, id, allowed).await?;
+    let all = triages_of(&state.pool, id, TRIAGES).await?;
+    Ok(Json(
+        all.into_iter()
+            .map(|q| ai::visible(&principal, q))
+            .collect(),
+    ))
 }
 
 // ------------------------------------------------------------------- mutes

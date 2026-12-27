@@ -1108,6 +1108,8 @@ async fn rest_of_a_customer(h: &Harness, pool: &PgPool) {
         "INSERT INTO ai_providers (id, name, settings) VALUES (gen_random_uuid(), 'zzhidden', '{\"kind\": \"ollama\", \"model\": \"zzhidden\", \"url\": \"https://zzhidden.example\"}')",
         "INSERT INTO ai_runs (user_id, requester_name, permissions, question, kind, agent_id) \
          SELECT u.id, 'zzhidden', '{}', 'zzhidden', 'diagnosis', a.id FROM users u, agents a",
+        "INSERT INTO ai_runs (user_id, requester_name, permissions, question, kind, incident_id) \
+         SELECT u.id, 'zzhidden', '{}', 'zzhidden', 'triage', i.id FROM users u, (SELECT id FROM security_incidents LIMIT 1) i LIMIT 1",
         "INSERT INTO ai_calls (run_id, provider_id, provider_name, model, purpose, input_tokens, output_tokens) \
          SELECT r.id, p.id, 'zzhidden', 'zzhidden', 'question', 1, 1 FROM ai_runs r, ai_providers p",
         "INSERT INTO host_filesystem_daily (agent_id, mount_point, day, sampled_at, used_bytes, available_bytes) SELECT id, '/zzhidden', current_date, now(), 1, 1 FROM agents",

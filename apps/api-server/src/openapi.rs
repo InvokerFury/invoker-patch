@@ -105,6 +105,7 @@ use crate::routes;
         routes::soc::ingest, routes::soc::events, routes::soc::events_summary, routes::soc::event,
         routes::incidents::list, routes::incidents::get, routes::incidents::create, routes::incidents::set_status,
         routes::incidents::assignees, routes::incidents::assign, routes::incidents::comment,
+        routes::incidents::triage, routes::incidents::triages,
         routes::incidents::mutes, routes::incidents::create_mute, routes::incidents::delete_mute,
         routes::soc::sources, routes::soc::create_source, routes::soc::update_source,
         routes::soc::delete_source, routes::soc::set_incident_severity, routes::soc::renew_token,
