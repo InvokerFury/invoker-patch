@@ -18,6 +18,7 @@ pub mod fleet;
 pub mod forecast;
 pub mod groups;
 pub mod identities;
+pub mod incidents;
 pub mod integrations;
 pub mod inventory;
 pub mod metrics;

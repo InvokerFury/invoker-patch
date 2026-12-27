@@ -139,6 +139,13 @@ const NAV: &[(&str, &[NavItem])] = &[
         "SECURITY OPERATIONS",
         &[
             item(
+                "/soc/incidents",
+                "alert",
+                "Incidents",
+                "security_events.read",
+                &["/soc/mutes"],
+            ),
+            item(
                 "/soc/events",
                 "shield",
                 "Security events",

@@ -22,6 +22,7 @@ pub mod fleet;
 pub mod groups;
 pub mod health;
 pub mod hosts;
+pub mod incidents;
 pub mod integrations;
 pub mod intel;
 pub mod notifications;
@@ -362,7 +363,28 @@ pub fn api_v1() -> Router<AppState> {
         .route("/soc/events", get(soc::events))
         .route("/soc/events/summary", get(soc::events_summary))
         .route("/soc/events/{id}", get(soc::event))
+        .route(
+            "/soc/incidents",
+            get(incidents::list).post(incidents::create),
+        )
+        .route("/soc/incidents/{id}", get(incidents::get))
+        .route("/soc/incidents/{id}/assignees", get(incidents::assignees))
+        .route("/soc/incidents/{id}/status", post(incidents::set_status))
+        .route("/soc/incidents/{id}/assignee", post(incidents::assign))
+        .route("/soc/incidents/{id}/comments", post(incidents::comment))
+        .route(
+            "/soc/mutes",
+            get(incidents::mutes).post(incidents::create_mute),
+        )
+        .route(
+            "/soc/mutes/{id}",
+            axum::routing::delete(incidents::delete_mute),
+        )
         .route("/soc/sources", get(soc::sources).post(soc::create_source))
+        .route(
+            "/soc/sources/{id}/incident-severity",
+            axum::routing::put(soc::set_incident_severity),
+        )
         .route(
             "/soc/sources/{id}",
             put(soc::update_source).delete(soc::delete_source),

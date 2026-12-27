@@ -15,6 +15,7 @@ use crate::components::{
 };
 use crate::live::every;
 use crate::pages::aiops::{Periods, periods};
+use crate::pages::incidents::OpenIncident;
 use crate::pages::short_time;
 use crate::types::{
     EventCount, EventSource, EventSourceWithToken, EventSources, EventSummary, SecurityEvent,
@@ -439,6 +440,7 @@ fn Detail(id: String, filters: Filters, open: RwSignal<bool>) -> impl IntoView {
                     {d.confidence.map(|c| view! { <dt>"Confidence"</dt><dd>{c}"%, as the source says"</dd> })}
                     {value("correlation_id", "Correlation", d.correlation_id, String::new())}
                 </dl>
+                <OpenIncident event=id.get_value()/>
                 <h3 class="section-title">"As received"</h3>
                 <p class="muted small">"Written by the source or by whoever caused the event. Secrets in known forms are hidden."</p>
                 <pre class="log" tabindex="0">{pretty(&d.raw)}</pre>
@@ -502,6 +504,53 @@ fn kind_name(s: &EventSource) -> &'static str {
         (_, Some("suricata")) => "Webhook, Suricata EVE",
         _ => "Webhook, JSON",
     }
+}
+
+const INCIDENTS: &[(&str, &str)] = &[
+    ("low", "Low and above"),
+    ("medium", "Medium and above"),
+    ("high", "High and critical"),
+    ("critical", "Critical only"),
+    ("off", "None"),
+];
+
+/// Which events of a source open incidents. Saved when it is changed.
+#[component]
+fn IncidentLevel(source: EventSource, editable: bool, reload: RwSignal<u32>) -> impl IntoView {
+    let toasts = use_toasts();
+    let level = RwSignal::new(source.incident_severity.clone());
+    let text = move || {
+        level.with(|l| {
+            INCIDENTS
+                .iter()
+                .find(|(k, _)| k == l)
+                .map_or("", |(_, n)| *n)
+        })
+    };
+    if !editable {
+        return text.into_any();
+    }
+    let s = StoredValue::new(source);
+    let change = move |e| {
+        let v = event_target_value(&e);
+        level.set(v.clone());
+        spawn_local(async move {
+            let (id, name) = s.with_value(|s| (s.id.clone(), s.name.clone()));
+            let path = format!("/soc/sources/{}/incident-severity", api::enc(&id));
+            let body = json!({ "incident_severity": v });
+            match api::send::<EventSource, _>("PUT", &path, Some(&body)).await {
+                Ok(_) => toasts.ok(format!("Saved for {name}.")),
+                Err(e) => toasts.error(e.message),
+            }
+            reload.update(|n| *n += 1);
+        });
+    };
+    view! {
+        <select aria-label=format!("Events of {} that open incidents", s.with_value(|s| s.name.clone())) on:change=change>
+            {INCIDENTS.iter().map(|(k, l)| view! { <option value=*k selected=move || level.get() == *k>{*l}</option> }).collect_view()}
+        </select>
+    }
+    .into_any()
 }
 
 /// What is known about a source, never more: silence can also mean that
@@ -638,17 +687,20 @@ pub fn SourcesPage() -> impl IntoView {
         <DataTable label="Event sources">
             <thead><tr>
                 <th scope="col">"Source"</th><th scope="col">"State"</th><th scope="col" class="hide-sm">"Last event"</th>
+                <th scope="col" class="hide-sm">"Open incidents"</th>
                 <th scope="col" class="num hide-md">"Stored"</th><th scope="col" class="num hide-md">"Repeated"</th>
                 <th scope="col" class="num hide-md">"Refused"</th><th scope="col"><span class="sr-only">"Actions"</span></th>
             </tr></thead>
             <tbody>
-                {move || table_rows(loaded.get().map(|r| r.map(|s| s.sources)), 7,
+                {move || table_rows(loaded.get().map(|r| r.map(|s| s.sources)), 8,
                     "Nothing is connected yet. Add a webhook or a syslog source, or add Wazuh under Integrations.", move |s| {
                     let row = StoredValue::new(s.clone());
                     let on = listening.get_untracked().is_some_and(|(u, t)| u.or(t).is_some());
                     let choose = move |dialog: RwSignal<bool>| { target.set(Some(row.get_value())); dialog.set(true); };
                     let own = s.kind != "integration";
-                    let editable = can_write && own && (s.kind != "syslog" || session.can_shared("security_sources.write"));
+                    let shared = s.kind != "syslog" || session.can_shared("security_sources.write");
+                    let level = view! { <IncidentLevel source=s.clone() editable=can_write reload=reload/> };
+                    let editable = can_write && own && shared;
                     view! {
                         <tr>
                             <td class="desc"><a href=format!("/soc/events?source={}", s.id)><strong>{s.name.clone()}</strong></a>
@@ -657,6 +709,7 @@ pub fn SourcesPage() -> impl IntoView {
                             <td>{source_state(&s, on)}
                                 {s.last_error.clone().map(|e| view! { <div class="muted small desc">{capital(&e)}" · "{ago(s.last_error_at.as_deref())}</div> })}</td>
                             <td class="hide-sm">{ago(s.last_event_at.as_deref())}</td>
+                            <td class="hide-sm">{level}</td>
                             <td class="num hide-md">{thousands(s.stored)}</td>
                             <td class="num hide-md">{thousands(s.duplicates)}</td>
                             <td class="num hide-md">{thousands(s.refused)}</td>

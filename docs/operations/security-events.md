@@ -1,9 +1,9 @@
 # Security events
 
 Security products, firewalls and servers report what they see. Invoker SOC AI
-collects these events, brings them into one form and makes them searchable. This is
-the base for detection rules and incidents, which do not exist yet: **an event raises
-no alert by itself.** Find events under *Security operations → Security events*, on the
+collects these events, brings them into one form and makes them searchable. Severe ones
+open [incidents](incidents.md), which raise alerts; the others only wait to be searched.
+Find events under *Security operations → Security events*, on the
 *Events* tab of a host, and what sends them under *Event sources*.
 
 ## Connect a source
@@ -45,7 +45,7 @@ without both, an event that is sent twice is stored twice.
 | `title` (or `message`) | Required |
 | `time` | RFC 3339 or seconds since 1970 |
 | `id` | Of the event at its source. Recognises repeats. Only a hash of it is stored; do not use card numbers |
-| `severity` | `info`, `low`, `medium`, `high`, `critical`, or 0 to 100. `info` when omitted |
+| `severity` | `info`, `low`, `medium`, `high`, `critical`, or 0 to 100. `info` when omitted. From `high` on it opens an [incident](incidents.md), unless the source says otherwise |
 | `category` | `authentication`, `privilege`, `network`, `web`, `malware`, `file`, `process`, `configuration`, `system`, `other` |
 | `outcome` | `success`, `failure`, `allowed`, `blocked` |
 | `host`, `username`, `source_ip`, `source_port`, `destination_ip`, `destination_port` | Who and where |

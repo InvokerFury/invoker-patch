@@ -166,6 +166,10 @@ pub struct SourceBody {
     pub format: Option<String>,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Events of this severity or a higher one open an incident: `low`,
+    /// `medium`, `high`, `critical` or `off`. When omitted it stays, and is
+    /// `high` for a new source.
+    pub incident_severity: Option<String>,
     /// Addresses or networks that send syslog, such as `10.0.0.5` or `10.1.0.0/16`.
     #[serde(default)]
     pub senders: Vec<String>,
@@ -262,6 +266,13 @@ impl SourceBody {
                 "the name must have 1 to 100 printable characters",
             ));
         }
+        if self
+            .incident_severity
+            .as_deref()
+            .is_some_and(|s| !INCIDENT_SEVERITIES.contains(&s))
+        {
+            return Err(bad_incident_severity());
+        }
         match self.kind.as_str() {
             "webhook" => {
                 if !matches!(self.format.as_deref(), Some("json" | "wazuh" | "suricata")) {
@@ -310,10 +321,17 @@ impl SourceBody {
             kind: &self.kind,
             format: self.format.as_deref(),
             enabled: self.enabled,
+            incident_severity: self.incident_severity.as_deref(),
             senders: &self.senders,
             utc_offset_minutes: self.utc_offset_minutes,
         }
     }
+}
+
+const INCIDENT_SEVERITIES: [&str; 5] = ["low", "medium", "high", "critical", "off"];
+
+fn bad_incident_severity() -> ApiError {
+    ApiError::validation("incident_severity must be low, medium, high, critical or off")
 }
 
 fn source_event(action: &'static str, s: &SecuritySource) -> AuditEvent {
@@ -321,7 +339,7 @@ fn source_event(action: &'static str, s: &SecuritySource) -> AuditEvent {
         .target("event_source", s.id.to_string())
         .details(serde_json::json!({
             "name": s.name, "kind": s.kind, "format": s.format, "enabled": s.enabled, "senders": s.senders,
-            "utc_offset_minutes": s.utc_offset_minutes,
+            "utc_offset_minutes": s.utc_offset_minutes, "incident_severity": s.incident_severity,
         }))
 }
 
@@ -385,6 +403,40 @@ pub async fn update_source(
     }
     repo::update_source(&mut tx, id, &b.input()).await?;
     let source = repo::source(&mut tx, id).await?;
+    invoker_audit::record(
+        &mut *tx,
+        &principal.actor(),
+        &source_event("event_source.update", &source),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(source))
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IncidentSeverityBody {
+    /// `low`, `medium`, `high`, `critical` or `off`.
+    pub incident_severity: String,
+}
+
+/// Choose which events of a source open incidents, also for the source of an
+/// integration.
+#[utoipa::path(put, path = "/api/v1/soc/sources/{id}/incident-severity", tag = "security events",
+    request_body = IncidentSeverityBody,
+    responses((status = 200, body = SecuritySource), (status = 403), (status = 404), (status = 422)))]
+pub async fn set_incident_severity(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Json(b): Json<IncidentSeverityBody>,
+) -> ApiResult<Json<SecuritySource>> {
+    principal.require(Permission::SecuritySourcesWrite)?;
+    if !INCIDENT_SEVERITIES.contains(&b.incident_severity.as_str()) {
+        return Err(bad_incident_severity());
+    }
+    let mut tx = state.pool.begin().await?;
+    let source = repo::set_incident_severity(&mut tx, id, &b.incident_severity).await?;
     invoker_audit::record(
         &mut *tx,
         &principal.actor(),

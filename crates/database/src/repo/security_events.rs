@@ -32,6 +32,9 @@ pub struct SecuritySource {
     /// `json`, `wazuh` or `suricata`, for a webhook.
     pub format: Option<String>,
     pub enabled: bool,
+    /// Events of this severity or a higher one open an incident: `low`,
+    /// `medium`, `high`, `critical` or `off`.
+    pub incident_severity: String,
     /// Networks that send syslog.
     pub senders: Vec<String>,
     /// For syslog times without an offset.
@@ -50,7 +53,7 @@ pub struct SecuritySource {
     pub created_at: OffsetDateTime,
 }
 
-const SOURCE_COLUMNS: &str = "id, name, kind, format, enabled, senders::text[] AS senders, utc_offset_minutes, \
+const SOURCE_COLUMNS: &str = "id, name, kind, format, enabled, incident_severity, senders::text[] AS senders, utc_offset_minutes, \
      integration_id, stored, duplicates, refused, last_event_at, last_error, last_error_at, created_at";
 
 pub async fn sources(pool: &PgPool) -> DbResult<Vec<SecuritySource>> {
@@ -74,11 +77,31 @@ pub async fn source(conn: &mut PgConnection, id: Uuid) -> DbResult<SecuritySourc
     .ok_or(DbError::NotFound)
 }
 
+/// From which severity on the events of a source open incidents. Unlike the
+/// rest, a person sets this for the source of an integration too.
+pub async fn set_incident_severity(
+    conn: &mut PgConnection,
+    id: Uuid,
+    severity: &str,
+) -> DbResult<SecuritySource> {
+    sqlx::query_as(AssertSqlSafe(format!(
+        "UPDATE security_sources SET incident_severity = $2, updated_at = now() \
+         WHERE id = $1 AND deleted_at IS NULL RETURNING {SOURCE_COLUMNS}"
+    )))
+    .bind(id)
+    .bind(severity)
+    .fetch_optional(conn)
+    .await?
+    .ok_or(DbError::NotFound)
+}
+
 pub struct SourceInput<'a> {
     pub name: &'a str,
     pub kind: &'a str,
     pub format: Option<&'a str>,
     pub enabled: bool,
+    /// `None`: as it is, or `high` for a new source.
+    pub incident_severity: Option<&'a str>,
     pub senders: &'a [String],
     pub utc_offset_minutes: i32,
 }
@@ -91,8 +114,9 @@ pub async fn create_source(
 ) -> DbResult<Uuid> {
     check_senders(conn, None, s.senders).await?;
     sqlx::query_scalar(
-        "INSERT INTO security_sources (name, kind, format, enabled, senders, utc_offset_minutes, token_hash, created_by) \
-         VALUES ($1, $2, $3, $4, $5::text[]::cidr[], $6, $7, $8) RETURNING id",
+        "INSERT INTO security_sources (name, kind, format, enabled, senders, utc_offset_minutes, token_hash, created_by, \
+           incident_severity) \
+         VALUES ($1, $2, $3, $4, $5::text[]::cidr[], $6, $7, $8, COALESCE($9, 'high')) RETURNING id",
     )
     .bind(s.name)
     .bind(s.kind)
@@ -102,6 +126,7 @@ pub async fn create_source(
     .bind(s.utc_offset_minutes)
     .bind(token_hash)
     .bind(user)
+    .bind(s.incident_severity)
     .fetch_one(conn)
     .await
     .map_err(DbError::classify)
@@ -112,7 +137,7 @@ pub async fn update_source(conn: &mut PgConnection, id: Uuid, s: &SourceInput<'_
     check_senders(conn, Some(id), s.senders).await?;
     sqlx::query(
         "UPDATE security_sources SET name = $2, format = $3, enabled = $4, senders = $5::text[]::cidr[], \
-           utc_offset_minutes = $6, updated_at = now() WHERE id = $1",
+           utc_offset_minutes = $6, incident_severity = COALESCE($7, incident_severity), updated_at = now() WHERE id = $1",
     )
     .bind(id)
     .bind(s.name)
@@ -120,6 +145,7 @@ pub async fn update_source(conn: &mut PgConnection, id: Uuid, s: &SourceInput<'_
     .bind(s.enabled)
     .bind(s.senders)
     .bind(s.utc_offset_minutes)
+    .bind(s.incident_severity)
     .execute(conn)
     .await
     .map_err(DbError::classify)?;
@@ -295,7 +321,7 @@ fn event_id(at: OffsetDateTime) -> Uuid {
 }
 
 /// The time in an id made by [`event_id`], to the millisecond.
-fn time_of(id: Uuid) -> Option<OffsetDateTime> {
+pub(crate) fn time_of(id: Uuid) -> Option<OffsetDateTime> {
     let (secs, nanos) = id.get_timestamp()?.to_unix();
     let secs = i64::try_from(secs).ok()?;
     let at = OffsetDateTime::from_unix_timestamp(secs).ok()?;
@@ -419,8 +445,8 @@ pub async fn store(
     let stored = if rows.is_empty() {
         0
     } else {
-        sqlx::query(
-            "INSERT INTO security_events (id, source_id, fingerprint, occurred_at, time_adjusted, agent_id, host, \
+        sqlx::query_scalar::<_, i64>(
+            "WITH new AS (INSERT INTO security_events (id, source_id, fingerprint, occurred_at, time_adjusted, agent_id, host, \
                source_ip, source_port, destination_ip, destination_port, username, category, severity, outcome, \
                title, rule_id, techniques, confidence, correlation_id, raw) \
              SELECT id, $1, fingerprint, occurred_at, time_adjusted, agent_id, host, \
@@ -430,13 +456,18 @@ pub async fn store(
                agent_id uuid, host text, source_ip inet, source_port integer, destination_ip inet, \
                destination_port integer, username text, category text, severity text, outcome text, title text, \
                rule_id text, techniques text[], confidence smallint, correlation_id text, raw text) \
-             ON CONFLICT DO NOTHING",
+             ON CONFLICT DO NOTHING RETURNING id, severity), \
+             queued AS (INSERT INTO security_incident_queue (tenant_id, event_id) \
+               SELECT s.tenant_id, n.id FROM new n JOIN security_sources s ON s.id = $1 \
+               WHERE array_position($3, n.severity) >= array_position($3, s.incident_severity)) \
+             SELECT count(*) FROM new",
         )
         .bind(source)
         .bind(Json(&rows))
-        .execute(&mut *conn)
-        .await?
-        .rows_affected()
+        .bind(["info", "low", "medium", "high", "critical"])
+        .fetch_one(&mut *conn)
+        .await
+        .map(i64::unsigned_abs)?
     };
     let result = Stored {
         stored,

@@ -284,6 +284,7 @@ pub const RESTRICTED_PERMISSIONS: &[&str] = &[
     "reboot.authorize",
     "reports.read",
     "security_events.read",
+    "incidents.write",
     "ai.use",
 ];
 

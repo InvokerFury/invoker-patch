@@ -85,7 +85,7 @@ Lakukan sekali, dengan urutan ini.
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
 | AIOps | Infrastructure, Ask AI, Service checks, Websites & domains, Runbooks |
-| Security operations | Security events, Event sources |
+| Security operations | Incidents, Security events, Event sources |
 | Security | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
 | System | Notifications, Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
@@ -273,7 +273,19 @@ Alert dari Wazuh, Suricata, firewall dan program Anda sendiri dalam satu daftar.
 2. Buka **Security events**. Pilih periode, cari teks, atau saring menurut tingkat, kategori dan sumber.
 3. **Details** menampilkan semua isi sebuah event. **Find events with this** mencari alamat, pengguna atau rule yang sama.
 
-Isi event adalah klaim dari sumbernya, dan event belum memicu alert. Untuk firewall lewat syslog, port harus dibuka dulu di konfigurasi server. Rincian: [Security events](../operations/security-events.md).
+Isi event adalah klaim dari sumbernya. Event yang parah membuka insiden, lihat di bawah. Untuk firewall lewat syslog, port harus dibuka dulu di konfigurasi server. Rincian: [Security events](../operations/security-events.md).
+
+### Insiden keamanan
+
+![Insiden dengan ringkasan, prioritas, event dan catatan](../images/guide/incident.png)
+
+Event parah yang saling berkaitan menjadi satu insiden. **Event sources > Open incidents** menentukan mulai dari tingkat apa.
+
+1. Buka **Security operations > Incidents**. Yang paling mendesak ada di atas. Buka salah satu: **Priority** menjelaskan mengapa insiden itu mendesak, dan setiap event menyebutkan mengapa ia ada di sana.
+2. Pilih orang di **Assigned to**, lalu klik **Investigate**. Tulis temuan Anda sebagai komentar.
+3. Klik **Close**, pilih *Real attack* (serangan nyata), *False alarm* (alarm palsu) atau *Harmless activity* (aktivitas wajar), dan tulis apa yang Anda temukan.
+
+Kalau sebuah rule hanya mengganggu, klik **Mute rule** di samping event-nya, sebisa mungkin untuk satu host dan waktu yang singkat. Invoker tidak memblokir apa pun sendiri. Rincian: [Security incidents](../operations/incidents.md).
 
 ## 7. Menerima risiko CVE
 
