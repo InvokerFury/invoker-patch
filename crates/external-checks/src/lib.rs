@@ -50,7 +50,8 @@ pub enum Target {
     Domain { domain: String, days: u16 },
 }
 
-fn host_name(s: &str) -> Result<String, String> {
+/// A host name or IP address that a person entered, in its usual form.
+pub fn host_name(s: &str) -> Result<String, String> {
     let bad = || format!("{s:?} is not a host name or IP address");
     let s = s.trim();
     // The parser of addresses leaves out line ends and tabs.

@@ -26,6 +26,7 @@ members = [
     "crates/reporting",
     "crates/secrets",
     "crates/security-events",
+    "crates/snmp",
     "crates/notification",
     "crates/vulnerability-engine",
 ]
@@ -53,6 +54,7 @@ default-members = [
     "crates/reporting",
     "crates/secrets",
     "crates/security-events",
+    "crates/snmp",
     "crates/notification",
     "crates/vulnerability-engine",
 ]
@@ -73,6 +75,7 @@ invoker-auth = { path = "crates/auth" }
 invoker-config = { path = "crates/config" }
 invoker-reporting = { path = "crates/reporting" }
 invoker-external-checks = { path = "crates/external-checks" }
+invoker-snmp = { path = "crates/snmp" }
 invoker-integrations = { path = "crates/integrations" }
 invoker-cve-intelligence = { path = "crates/cve-intelligence" }
 invoker-database = { path = "crates/database" }

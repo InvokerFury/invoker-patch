@@ -84,7 +84,7 @@ Lakukan sekali, dengan urutan ini.
 |---|---|
 | Overview | Dashboard |
 | Assets | Hosts, Repositories, Packages, Containers |
-| AIOps | Infrastructure, Ask AI, Service checks, Websites & domains, Runbooks |
+| AIOps | Infrastructure, Ask AI, Service checks, Websites & domains, Network devices, Runbooks |
 | Security operations | Incidents, Security events, Event sources |
 | Security | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence |
 | Operations | Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Approvals, Compliance, CIS Benchmarks, Reports |
@@ -165,6 +165,18 @@ Di sini server Invoker sendiri yang memeriksa apa yang dilihat pengguna Anda dar
 3. Untuk sertifikat atau domain, tentukan berapa hari sebelum berakhir alert dikirim. Klik **Save**.
 
 Hasil pertama muncul dalam satu menit. Alert muncul setelah dua kali gagal berturut-turut dan selesai sendiri. **History** menampilkan uptime dan waktu respons website atau port. *Unknown* berarti registry domain tidak menjawab atau tidak memberi tanggal berakhir; status ini tidak mengirim alert. Selengkapnya: [External checks](../operations/external-checks.md).
+
+### Network devices
+
+![Sebuah switch dengan port-portnya](../images/guide/network-devices.png)
+
+Server Invoker membaca switch, router, firewall, dan access point lewat SNMP. Tidak ada yang diubah di perangkat.
+
+1. Di perangkat, aktifkan SNMP dengan login yang hanya bisa membaca, dan izinkan alamat server Invoker.
+2. Buka **AIOps > Network devices > Add device**. Isi nama, alamat, dan login. Pakai versi 3 jika perangkat mendukungnya. Klik **Save**.
+3. Buka perangkat itu dan klik **Watch** pada port yang penting, misalnya uplink. **Watch all ports that are up** memilih semuanya sekaligus.
+
+Alert muncul jika perangkat tidak menjawab dua kali berturut-turut, dan jika port yang dipantau mati atau punya banyak error. Port lain tidak mengirim alert. **Traffic** menampilkan trafik sebuah port sampai 30 hari ke belakang; perlu dua kali pembacaan dulu. Perangkat tidak menjawab? Lihat [Network devices](../operations/network-devices.md#no-answer).
 
 ### Ask AI
 
@@ -471,6 +483,7 @@ Buka **Alert rules > New rule**. Rule yang baik untuk memulai:
 | Tugas penyetuju | Patch: approval needed, Exception: approval needed, Service restart: approval needed | Info |
 | Service yang berhenti | Host: check failed, Host: service failed | Low |
 | Website, SSL, dan domain | External: unavailable, External: certificate, External: domain | Low |
+| Perangkat jaringan | Network: device down, Network: port down, Network: port errors | Low |
 | Masalah saat patch | Patch: failed, Patch: health failed, Patch: schedule missed | Medium |
 
 Pilihan yang dikosongkan berarti semuanya. *Also send recoveries* memberi tahu kalau masalah sudah selesai. *Escalate* memberi tahu channel lain kalau tidak ada yang menanggapi.

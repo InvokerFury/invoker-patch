@@ -93,7 +93,7 @@ pub async fn rotate_secrets(
     secrets: &invoker_secrets::SecretBox,
     key_id: &str,
 ) -> anyhow::Result<usize> {
-    use invoker_database::repo::{ai, channels, integrations, proxy, two_factor};
+    use invoker_database::repo::{ai, channels, integrations, network_devices, proxy, two_factor};
     let stale = channels::sealed_with_other_key(pool, key_id).await?;
     let mut tx = pool.begin().await?;
     let mut n = 0;
@@ -142,6 +142,18 @@ pub async fn rotate_secrets(
             .seal(&ctx, &plain)
             .map_err(|e| anyhow::anyhow!("AI provider {id}: {e}"))?;
         if ai::replace_sealed(&mut *tx, id, &sealed, &resealed).await? {
+            n += 1;
+        }
+    }
+    for (id, sealed) in network_devices::sealed_with_other_key(pool, key_id).await? {
+        let ctx = invoker_snmp::secret_context(id);
+        let plain = secrets
+            .open(&ctx, &sealed)
+            .map_err(|e| anyhow::anyhow!("network device {id}: {e}"))?;
+        let resealed = secrets
+            .seal(&ctx, &plain)
+            .map_err(|e| anyhow::anyhow!("network device {id}: {e}"))?;
+        if network_devices::replace_sealed(&mut *tx, id, &sealed, &resealed).await? {
             n += 1;
         }
     }

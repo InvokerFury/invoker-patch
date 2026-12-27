@@ -91,6 +91,18 @@ pub const KINDS: &[(&str, &str)] = &[
         "The registration of a checked domain ends soon",
     ),
     (
+        "network.device_down",
+        "A network device did not answer over SNMP twice in a row",
+    ),
+    (
+        "network.port_down",
+        "A watched port of a network device is down",
+    ),
+    (
+        "network.port_errors",
+        "Many packets on a watched port of a network device have errors",
+    ),
+    (
         "security.incident",
         "Security events opened an incident, or made an open one more severe",
     ),

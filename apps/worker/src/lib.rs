@@ -23,6 +23,7 @@ pub mod forecast;
 pub mod health;
 pub mod incidents;
 pub mod integrations;
+pub mod network;
 pub mod notify;
 pub mod patch_schedules;
 pub mod patching;

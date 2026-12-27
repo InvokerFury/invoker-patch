@@ -132,6 +132,13 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "metrics.read",
                 &[],
             ),
+            item(
+                "/aiops/network",
+                "network",
+                "Network devices",
+                "metrics.read",
+                &[],
+            ),
             item("/runbooks", "play", "Runbooks", "runbooks.read", &[]),
         ],
     ),
@@ -430,7 +437,7 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
                     .filter(|i| session.shows(i.needs))
                     // These are not about the hosts of a user.
                     .filter(|i| {
-                        !matches!(i.href, "/soc/sources" | "/aiops/external") || !session.limited()
+                        !matches!(i.href, "/soc/sources" | "/aiops/external" | "/aiops/network") || !session.limited()
                     })
                     .collect::<Vec<_>>()
             };

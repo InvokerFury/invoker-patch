@@ -225,6 +225,9 @@ send_timeout_secs = 30
 | `external.unavailable` | A website or port under [external checks](external-checks.md) failed twice in a row; one alert per check | of the check | Problem |
 | `external.certificate` | A checked certificate ends soon, has ended, is not trusted or cannot be read | of the check | Problem |
 | `external.domain` | A checked domain registration ends soon, has ended or is not known to the registry | of the check | Problem |
+| `network.device_down` | A [network device](network-devices.md) did not answer over SNMP twice in a row; one alert per device | of the device | Problem |
+| `network.port_down` | A watched port of a network device is down or missing | of the device | Problem |
+| `network.port_errors` | Many packets on a watched port of a network device have errors | of the device | Problem |
 | `security.incident` | Security events opened an [incident](incidents.md), or made an open one more severe; one alert per incident, ends when a person closes it | of the incident | Problem |
 | `vulnerability.new` | New findings on a host (since the last scan) | highest among them | Fact |
 | `vulnerability.fix_available` | A fix became available for open findings | highest among them | Fact |
