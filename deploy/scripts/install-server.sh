@@ -156,6 +156,10 @@ fi
 [ "$PURGE$YES" = nono ] || die "--purge and --yes belong to uninstall"
 OLD_METHOD=$(state METHOD)
 OLD_VERSION=$(state VERSION)
+# Seconds until the server must answer. An upgrade first brings the database up to
+# date, which takes minutes when it is large.
+WAIT=240
+[ -z "$OLD_VERSION" ] || WAIT=900
 OLD_DOMAIN=$(state DOMAIN)
 [ -z "$OLD_METHOD" ] || [ "$OLD_METHOD" = "$METHOD" ] \
     || die "this machine already has a $OLD_METHOD installation; remove it first: $0 uninstall --purge --yes"
@@ -347,7 +351,7 @@ ENV
         set_state DOMAIN "$DOMAIN"
     fi
     set_env INVOKER_VERSION "v$VERSION"
-    compose up -d --no-build --quiet-pull --wait --wait-timeout 240 || {
+    compose up -d --no-build --quiet-pull --wait --wait-timeout "$WAIT" || {
         compose ps -a
         compose logs --tail 40
         die "the containers did not become healthy, see the log above"
@@ -434,7 +438,7 @@ SQL
 }
 
 wait_ready() {
-    for _ in $(seq 60); do
+    for _ in $(seq "$WAIT"); do
         curl -fsS --noproxy '*' -o /dev/null "http://127.0.0.1:$1/health/ready" 2>/dev/null && return 0
         sleep 1
     done

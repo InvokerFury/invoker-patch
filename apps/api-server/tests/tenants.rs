@@ -6,6 +6,7 @@ mod common;
 use axum::http::StatusCode;
 use common::{Harness, agent_post, client, json_req, login, nonce, pkg, report};
 use invoker_agent_protocol::{AdvisoryRef, AvailableUpdate, EnrollResponse, UpdateStatus, paths};
+use invoker_database::scope;
 use invoker_secrets::SecretBox;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -344,4 +345,24 @@ async fn a_login_ends_the_session_of_another_customer(pool: PgPool) {
     assert_eq!(s, StatusCode::OK, "{v}");
     let (s, _) = h.admin("GET", "/api/v1/auth/me", None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+/// With one plan for all values, PostgreSQL reads whole tables for a query
+/// whose filter is set, while the reports of hosts are faster with it. See
+/// docs/operations/capacity.md.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn requests_of_people_are_planned_for_their_values(pool: PgPool) {
+    async fn mode(pool: &PgPool) -> String {
+        sqlx::query_scalar("SHOW plan_cache_mode")
+            .fetch_one(pool)
+            .await
+            .expect("mode")
+    }
+    assert_eq!(mode(&scope::open_copy(&pool)).await, "force_custom_plan");
+    // The same connection serves both in turn.
+    let api = scope::closed_copy(&pool);
+    for _ in 0..2 {
+        assert_eq!(scope::request(mode(&api)).await, "force_custom_plan");
+        assert_eq!(scope::host(mode(&api)).await, "auto");
+    }
 }

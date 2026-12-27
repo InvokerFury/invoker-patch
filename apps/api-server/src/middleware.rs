@@ -129,6 +129,11 @@ pub async fn tenant_scope(req: Request, next: Next) -> Response {
     invoker_database::scope::request(next.run(req)).await
 }
 
+/// The same for the channel of the hosts.
+pub async fn host_scope(req: Request, next: Next) -> Response {
+    invoker_database::scope::host(next.run(req)).await
+}
+
 /// For routes that run before the caller is known, or without one.
 pub async fn platform_scope(req: Request, next: Next) -> Response {
     invoker_database::scope::platform(next.run(req)).await

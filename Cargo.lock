@@ -1845,7 +1845,7 @@ checksum = "71dd52191aae121e8611f1e8dc3e324dd0dd1dee1e6dd91d10ee07a3cfb4d9d8"
 
 [[package]]
 name = "invoker-agent"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1880,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-agent-protocol"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -1896,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-ai"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "invoker-egress",
@@ -1914,7 +1914,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-api-server"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1976,7 +1976,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-audit"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "invoker-database",
  "serde",
@@ -1990,7 +1990,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-auth"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -2006,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-compliance"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "utoipa",
@@ -2014,7 +2014,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-config"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "figment",
  "serde",
@@ -2023,7 +2023,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-cve-intelligence"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bzip2",
  "flate2",
@@ -2044,7 +2044,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-database"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "hex",
  "invoker-agent-protocol",
@@ -2072,7 +2072,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-egress"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "ipnet",
@@ -2085,7 +2085,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-external-checks"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "invoker-egress",
  "invoker-pki",
@@ -2103,7 +2103,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-hostile-input"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "invoker-agent-protocol",
  "invoker-ai",
@@ -2121,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-integrations"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "invoker-egress",
@@ -2139,7 +2139,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-loadgen"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2160,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-notification"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "hex",
@@ -2184,7 +2184,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-observability"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "invoker-config",
@@ -2197,7 +2197,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-package-inventory"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2206,7 +2206,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-patch-engine"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "invoker-agent-protocol",
  "invoker-package-inventory",
@@ -2217,7 +2217,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-pki"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -2235,7 +2235,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-policy"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "time",
@@ -2244,7 +2244,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-rbac"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2254,7 +2254,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-redact"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "regex",
  "serde_json",
@@ -2262,7 +2262,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-reporting"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "flate2",
  "invoker-compliance",
@@ -2277,7 +2277,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-secrets"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -2296,7 +2296,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-security-events"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "invoker-redact",
  "regex",
@@ -2309,7 +2309,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-snmp"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "async-snmp",
  "invoker-egress",
@@ -2321,7 +2321,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-vulnerability-engine"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "invoker-package-inventory",
  "serde",
@@ -2330,7 +2330,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-web"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "console_error_panic_hook",
  "futures",
@@ -2347,7 +2347,7 @@ dependencies = [
 
 [[package]]
 name = "invoker-worker"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-snmp",

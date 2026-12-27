@@ -4,6 +4,9 @@
 //! one restored without its files, would so get keys of its own: hosts that
 //! enrolled there could not reach the others, and stored credentials would not
 //! open. The record makes such a server stop instead.
+//!
+//! An empty fingerprint stands for keys that were used before there was a
+//! record: the first server that has any is right.
 
 use sqlx::{PgConnection, PgPool};
 
@@ -40,15 +43,17 @@ pub async fn agree(
     match recorded(pool, kind).await? {
         Some(k) if k == fingerprint => Ok(true),
         // The key was changed on purpose and the old one is still at hand.
-        Some(k) if has(&k) => {
+        Some(k) if k.is_empty() || has(&k) => {
             sqlx::query(
-                "UPDATE server_keys SET fingerprint = $2, updated_at = now() WHERE kind = $1",
+                "UPDATE server_keys SET fingerprint = $2, updated_at = now() \
+                 WHERE kind = $1 AND fingerprint = $3",
             )
             .bind(kind)
             .bind(fingerprint)
+            .bind(&k)
             .execute(pool)
             .await?;
-            Ok(true)
+            Ok(recorded(pool, kind).await?.as_deref() == Some(fingerprint))
         }
         _ => Ok(false),
     }

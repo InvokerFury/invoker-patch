@@ -290,6 +290,55 @@ On one machine a second server makes nothing faster: the four cores are the limi
 inventories in at once. The work is split evenly. A second server is for a failure or for a second machine, not for speed on the
 same one. Repeat it with `tests/failure/run.py --servers 1 --agents 1000 --seconds 40`.
 
+## Every page and query
+
+Action: every read of the dashboard API with its filters, 191 requests, and the queries of the worker.
+Limit: a page of the dashboard within half a second, reports and searches through millions of rows
+within two. Measured on 2026-12-28 on one machine with 4 cores and PostgreSQL 16, each request five
+times (typical value), as an administrator. The database had 1,000 hosts and about 20 million
+rows: 300,000 open and 300,000 resolved findings, 800,000 packages, 1.5 million audit entries,
+200,000 alerts, 400,000 deliveries, 2 million security events and 90 days of metrics.
+
+| Request | Before | After |
+|---|---|---|
+| Findings of one host | 1.6 s | 0.03 s |
+| Findings of one host as CSV | 8.3 s | 0.05 s |
+| Compliance summary | 2.0 s, at times 17.7 s | 0.59 s |
+| Compliance report | 2.4 s | 0.94 s |
+| Vulnerabilities, summary | 1.0 s | 0.44 s |
+| Vulnerabilities, list with a filter | 0.93 to 1.1 s | 0.36 to 0.47 s |
+| Vulnerabilities, list without a filter | 0.33 s | 0.47 s |
+| Packages | 1.5 s | 0.50 s |
+| Overview | 1.0 s | 0.52 s |
+| Audit log | 0.56 s | 0.29 s |
+| Notification deliveries, channels | 0.40 s, 0.23 s | 0.17 s, 0.08 s |
+| Metrics of the fleet, 90 days | 1.4 s | 0.77 s |
+| Figures of security events, 24 hours and 6 days | 0.63 s, 3.9 s | 0.37 s, 1.5 s |
+
+What was slow, and what changed:
+
+1. **PostgreSQL switched to a general plan after the fifth call of a query.** Such a plan does not know
+   the customer or the filter, and read whole tables. Requests of people and the worker now plan each query for its values. Reports of hosts keep
+   the general plan: with 1,000 hosts that enroll at once, planning each time made a first inventory take 0.8 s instead of 0.06 s.
+2. **The check of the customer read the parent table first** for findings' evidence, transactions of patch jobs and
+   incidents. It now looks up only the rows that are asked for.
+3. Missing indexes: the newest entries of the audit log, alerts and deliveries, dead deliveries of a channel, and jobs
+   that a host has not answered. The worker read all jobs ever made every few seconds for the last one.
+4. Four summaries read the same rows several times and now do so once.
+
+The answers before and after were compared and are the same. Still over the limit: the compliance summary (0.59 s), the
+overview (0.52 s), and a word that is rare in 2 million events (1.3 s). A CSV export of 100,000 rows takes about 3 s.
+All hosts belonged to one customer.
+
+The agent channel is as fast as before: 1,000 hosts that enroll at once and send heartbeat and metrics every 15 seconds,
+two runs each in turn, no errors:
+
+| | Before | After |
+|---|---|---|
+| Heartbeat, typical / 99th percentile | 6.1 to 6.7 / 63 to 77 ms | 7.4 to 7.5 / 35 to 75 ms |
+| First inventory, typical / 99th percentile | 58 to 77 / 765 to 1,106 ms | 61 to 66 / 111 to 896 ms |
+| CPU of the API | 14.7 to 15.8 s | 14.8 to 15.5 s |
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

@@ -538,7 +538,7 @@ pub fn agent_router(state: AppState) -> Router {
                 .layer(RequestDecompressionLayer::new())
                 .layer(RequestBodyLimitLayer::new(max_body)),
         )
-        .layer(axum::middleware::from_fn(crate::middleware::tenant_scope))
+        .layer(axum::middleware::from_fn(crate::middleware::host_scope))
 }
 
 /// Build the rustls server config: our server cert, client certs required

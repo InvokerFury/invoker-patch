@@ -209,3 +209,39 @@ async fn a_server_with_other_keys_does_not_start(pool: PgPool) {
             .expect("audit");
     assert_eq!(logged, 1);
 }
+
+/// The same at the upgrade from a version that did not record its keys.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn keys_from_before_the_record_are_missed_too(pool: PgPool) {
+    sqlx::query(
+        "INSERT INTO server_keys (kind, fingerprint) VALUES ('agent_ca', ''), ('secrets', '')",
+    )
+    .execute(&pool)
+    .await
+    .expect("used before");
+    let dir = tempfile::tempdir().expect("tmp");
+    let cfg = SecretsConfig {
+        key_file: dir.path().join("master.key"),
+        ..SecretsConfig::default()
+    };
+    let e = load_agent_ca(&pool, dir.path()).await.expect_err("no CA");
+    assert!(e.to_string().contains("missing"), "{e}");
+    let e = load_secrets(&pool, &cfg).await.expect_err("no key");
+    assert!(e.to_string().contains("missing"), "{e}");
+
+    // With its files the server starts, and from then on only with these.
+    let ca = invoker_pki::AgentCa::load_or_create(dir.path()).expect("CA");
+    load_agent_ca(&pool, dir.path()).await.expect("known now");
+    let known = server_keys::recorded(&pool, server_keys::AGENT_CA).await;
+    assert_eq!(known.expect("record"), Some(ca.identity().to_string()));
+    let other = tempfile::tempdir().expect("tmp");
+    invoker_pki::AgentCa::load_or_create(other.path()).expect("other CA");
+    let e = load_agent_ca(&pool, other.path()).await.expect_err("other");
+    assert!(e.to_string().contains("not the one"), "{e}");
+
+    // Lost for good.
+    accept_new_key(&pool, server_keys::SECRETS)
+        .await
+        .expect("accept");
+    load_secrets(&pool, &cfg).await.expect("a new key");
+}

@@ -106,49 +106,58 @@ pub async fn summary(pool: &PgPool, s: &Scope) -> DbResult<ComplianceSummary> {
         "WITH h AS (SELECT a.id, a.criticality, a.reboot_required, \
                       COALESCE(a.assessment_state = 'ok', false) AS assessed \
                     FROM {HOSTS} WHERE {SCOPE}), \
-              o AS (SELECT v.* FROM vulnerability_assessments v JOIN h ON h.id = v.agent_id \
-                    WHERE v.resolved_at IS NULL AND v.exception_id IS NULL), \
-              per_host AS (SELECT h.id, h.assessed, \
-                    count(o.id) FILTER (WHERE o.sla_due_at < now()) AS overdue \
-                    FROM h LEFT JOIN o ON o.agent_id = h.id GROUP BY h.id, h.assessed), \
-              r AS (SELECT v.* FROM vulnerability_assessments v JOIN h ON h.id = v.agent_id \
+              found AS (SELECT v.agent_id, count(*) AS open, count(k.id) AS kev, \
+                    count(*) FILTER (WHERE v.risk_level = 'critical') AS critical, \
+                    count(*) FILTER (WHERE v.risk_level = 'high') AS high, \
+                    count(*) FILTER (WHERE v.risk_level = 'medium') AS medium, \
+                    count(*) FILTER (WHERE v.risk_level = 'low') AS low, \
+                    count(*) FILTER (WHERE v.sla_due_at < now()) AS overdue, \
+                    count(*) FILTER (WHERE v.sla_due_at < now() AND v.risk_level = 'critical') AS overdue_critical, \
+                    count(*) FILTER (WHERE v.sla_due_at < now() AND v.risk_level = 'high') AS overdue_high, \
+                    count(*) FILTER (WHERE v.sla_due_at < now() AND v.risk_level = 'medium') AS overdue_medium, \
+                    count(*) FILTER (WHERE v.sla_due_at < now() AND v.risk_level = 'low') AS overdue_low, \
+                    count(*) FILTER (WHERE v.first_detected_at > now() - interval '7 days') AS age_7, \
+                    count(*) FILTER (WHERE v.first_detected_at > now() - interval '30 days') AS age_30, \
+                    count(*) FILTER (WHERE v.first_detected_at > now() - interval '90 days') AS age_90, \
+                    bool_or(v.risk_level IN ('high', 'critical') AND v.fix_available) AS unpatched \
+                    FROM vulnerability_assessments v JOIN h ON h.id = v.agent_id \
+                    LEFT JOIN (SELECT id FROM cves WHERE kev) k ON k.id = v.cve_id \
+                    WHERE v.resolved_at IS NULL AND v.exception_id IS NULL GROUP BY v.agent_id), \
+              o AS (SELECT count(*) AS hosts, count(*) FILTER (WHERE h.assessed) AS assessed, \
+                    count(*) FILTER (WHERE h.assessed AND COALESCE(f.overdue, 0) = 0) AS compliant, \
+                    count(*) FILTER (WHERE h.reboot_required) AS reboot_pending, \
+                    count(*) FILTER (WHERE h.criticality IN ('high', 'critical') AND f.unpatched) AS unpatched, \
+                    COALESCE(sum(f.open), 0)::bigint AS open, COALESCE(sum(f.kev), 0)::bigint AS kev, \
+                    COALESCE(sum(f.critical), 0)::bigint AS critical, COALESCE(sum(f.high), 0)::bigint AS high, \
+                    COALESCE(sum(f.medium), 0)::bigint AS medium, COALESCE(sum(f.low), 0)::bigint AS low, \
+                    COALESCE(sum(f.overdue), 0)::bigint AS overdue, \
+                    COALESCE(sum(f.overdue_critical), 0)::bigint AS overdue_critical, \
+                    COALESCE(sum(f.overdue_high), 0)::bigint AS overdue_high, \
+                    COALESCE(sum(f.overdue_medium), 0)::bigint AS overdue_medium, \
+                    COALESCE(sum(f.overdue_low), 0)::bigint AS overdue_low, \
+                    COALESCE(sum(f.age_7), 0)::bigint AS age_7, COALESCE(sum(f.age_30), 0)::bigint AS age_30, \
+                    COALESCE(sum(f.age_90), 0)::bigint AS age_90 \
+                    FROM h LEFT JOIN found f ON f.agent_id = h.id), \
+              r AS (SELECT count(*) FILTER (WHERE v.resolved_at > now() - interval '30 days') AS month, \
+                    count(*) FILTER (WHERE v.resolved_at > now() - interval '30 days' AND (v.sla_due_at IS NULL \
+                      OR v.exception_id IS NOT NULL OR v.resolved_at <= v.sla_due_at)) AS in_time, \
+                    round((avg(extract(epoch FROM v.resolved_at - v.first_detected_at)) / 86400)::numeric, 1)::float8 AS days \
+                    FROM vulnerability_assessments v JOIN h ON h.id = v.agent_id \
                     WHERE v.resolved_at > now() - interval '90 days'), \
               t AS (SELECT pt.status FROM patch_job_targets pt JOIN h ON h.id = pt.agent_id \
                     WHERE pt.finished_at > now() - interval '30 days') \
          SELECT \
-           (SELECT count(*) FROM h) AS hosts, \
-           (SELECT count(*) FROM h WHERE assessed) AS hosts_assessed, \
-           (SELECT count(*) FROM per_host WHERE assessed AND overdue = 0) AS hosts_compliant, \
-           (SELECT round(100.0 * count(*) FILTER (WHERE overdue = 0) / NULLIF(count(*), 0), 1)::float8 \
-              FROM per_host WHERE assessed) AS compliance_percent, \
-           (SELECT count(*) FROM o) AS open_findings, \
+           o.hosts, o.assessed AS hosts_assessed, o.compliant AS hosts_compliant, \
+           round(100.0 * o.compliant / NULLIF(o.assessed, 0), 1)::float8 AS compliance_percent, \
+           o.open AS open_findings, \
            (SELECT count(*) FROM vulnerability_assessments v JOIN h ON h.id = v.agent_id \
               WHERE v.resolved_at IS NULL AND v.exception_id IS NOT NULL) AS accepted_findings, \
-           (SELECT count(*) FROM o JOIN cves c ON c.id = o.cve_id WHERE c.kev) AS kev_open, \
-           (SELECT count(*) FROM o WHERE risk_level = 'critical') AS open_critical, \
-           (SELECT count(*) FROM o WHERE risk_level = 'high') AS open_high, \
-           (SELECT count(*) FROM o WHERE risk_level = 'medium') AS open_medium, \
-           (SELECT count(*) FROM o WHERE risk_level = 'low') AS open_low, \
-           (SELECT count(*) FROM o WHERE sla_due_at < now()) AS overdue, \
-           (SELECT count(*) FROM o WHERE sla_due_at < now() AND risk_level = 'critical') AS overdue_critical, \
-           (SELECT count(*) FROM o WHERE sla_due_at < now() AND risk_level = 'high') AS overdue_high, \
-           (SELECT count(*) FROM o WHERE sla_due_at < now() AND risk_level = 'medium') AS overdue_medium, \
-           (SELECT count(*) FROM o WHERE sla_due_at < now() AND risk_level = 'low') AS overdue_low, \
-           (SELECT count(*) FROM o WHERE first_detected_at > now() - interval '7 days') AS age_0_7, \
-           (SELECT count(*) FROM o WHERE first_detected_at <= now() - interval '7 days' \
-              AND first_detected_at > now() - interval '30 days') AS age_8_30, \
-           (SELECT count(*) FROM o WHERE first_detected_at <= now() - interval '30 days' \
-              AND first_detected_at > now() - interval '90 days') AS age_31_90, \
-           (SELECT count(*) FROM o WHERE first_detected_at <= now() - interval '90 days') AS age_over_90, \
-           (SELECT count(*) FROM h WHERE h.criticality IN ('high', 'critical') AND EXISTS ( \
-              SELECT 1 FROM o WHERE o.agent_id = h.id AND o.risk_level IN ('high', 'critical') \
-              AND o.fix_available)) AS unpatched_critical_assets, \
-           (SELECT count(*) FROM h WHERE reboot_required) AS reboot_pending, \
-           (SELECT count(*) FROM r WHERE resolved_at > now() - interval '30 days') AS remediated_30d, \
-           (SELECT count(*) FROM r WHERE resolved_at > now() - interval '30 days' \
-              AND (sla_due_at IS NULL OR exception_id IS NOT NULL OR resolved_at <= sla_due_at)) AS remediated_within_sla_30d, \
-           (SELECT round((avg(extract(epoch FROM resolved_at - first_detected_at)) / 86400)::numeric, 1)::float8 \
-              FROM r) AS mean_days_to_remediate_90d, \
+           o.kev AS kev_open, o.critical AS open_critical, o.high AS open_high, o.medium AS open_medium, o.low AS open_low, \
+           o.overdue, o.overdue_critical, o.overdue_high, o.overdue_medium, o.overdue_low, \
+           o.age_7 AS age_0_7, o.age_30 - o.age_7 AS age_8_30, o.age_90 - o.age_30 AS age_31_90, \
+           o.open - o.age_90 AS age_over_90, \
+           o.unpatched AS unpatched_critical_assets, o.reboot_pending, \
+           r.month AS remediated_30d, r.in_time AS remediated_within_sla_30d, r.days AS mean_days_to_remediate_90d, \
            (SELECT count(*) FROM t) AS patch_targets_30d, \
            (SELECT count(*) FROM t WHERE status = 'verified') AS patch_targets_succeeded_30d, \
            (SELECT count(*) FROM t WHERE status IN ('failed', 'timed_out', 'verification_failed', 'health_failed', 'plan_failed')) \
@@ -159,7 +168,8 @@ pub async fn summary(pool: &PgPool, s: &Scope) -> DbResult<ComplianceSummary> {
            (SELECT count(DISTINCT j.id) FROM patch_jobs j JOIN patch_job_targets pt ON pt.job_id = j.id \
               JOIN h ON h.id = pt.agent_id \
               WHERE j.status IN ('failed', 'completed_with_failures') \
-              AND j.finished_at > now() - interval '30 days') AS patch_jobs_failed_30d"
+              AND j.finished_at > now() - interval '30 days') AS patch_jobs_failed_30d \
+         FROM o CROSS JOIN r"
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(s.group_id)
