@@ -2,7 +2,7 @@
 
 [Bahasa Indonesia](README.id.md)
 
-How to use Invoker Patch every day, page by page. It starts after the
+How to use Invoker Unified Platform every day, page by page. It starts after the
 installation; if there is no server yet, begin with the
 [installation tutorial](../deployment/install.md).
 
@@ -77,20 +77,23 @@ Do this once, in this order.
 
 ## 3. Find your way around
 
-![Dashboard with host counts, update status and trends](../images/dashboard.png)
+![Dashboard with a card for every module, host counts and update status](../images/dashboard.png)
 
 | Menu | Pages |
 |---|---|
-| Overview | Dashboard |
-| Assets | Hosts, Repositories, Packages, Containers |
-| AIOps | Infrastructure, Ask AI, Service checks, Websites & domains, Network devices, Runbooks |
+| Overview | Dashboard, Approvals, Notifications |
+| Infrastructure | Resource usage, Hosts, Containers, Service checks, Websites & domains, Network devices |
+| AIOps | Ask AI, Runbooks |
 | Security operations | Incidents, Security events, Event sources |
-| Security | Vulnerabilities (with Accepted CVEs), CVE Intelligence |
-| Operations | Patch Jobs (with Service restarts, Schedules, Maintenance windows), Approvals, Compliance, PCI DSS & ISO 27001, CIS Benchmarks, Reports |
-| System | Notifications, Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
+| Vulnerabilities & patching | Vulnerabilities (with Accepted CVEs), CVE Intelligence, Patch Jobs (with Service restarts, Schedules, Maintenance windows), Packages, Repositories |
+| Compliance | Patch compliance, PCI DSS & ISO 27001 (with Evidence, Findings), Risk register, CIS Benchmarks, Reports |
+| Platform | Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
+
+The cards on top of the dashboard sum up every module: hosts short of resources, failing checks, open incidents, critical vulnerabilities, requests that wait for approval, PCI DSS, ISO 27001 and risks. Click a card to open the page behind it. *Not available* means that nothing is set up or measured there yet, which is not the same as no problem.
 
 - You see only the pages and buttons your role allows.
 - **Ctrl K** searches hosts, packages, CVEs and patch jobs.
+- The **✦** icon in the top bar opens *Ask AI* beside the page you are on. On the page of a host it diagnoses that host.
 - **Live** in the top bar means that pages update by themselves. **Timed** means that they refresh on a timer.
 - The sun or moon icon switches between the dark and the light theme.
 - **Customize** on the dashboard chooses its panels, for your browser only.
@@ -135,7 +138,7 @@ Click a host name to open it.
 
 ![Resource use of all hosts](../images/guide/infrastructure.png)
 
-**Infrastructure** in the *AIOps* menu shows the CPU, memory and disk use of all hosts, those with a problem first. A host is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. Click a host for its charts, from one hour to 90 days, and its filesystems, disks and network interfaces.
+**Resource usage** in the *Infrastructure* menu shows the CPU, memory and disk use of all hosts, those with a problem first. A host is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. Click a host for its charts, from one hour to 90 days, and its filesystems, disks and network interfaces.
 
 **Filesystems that will be full** lists what is expected to run out of space within 90 days, with the dates between which that will probably happen. A host needs 8 full days of history first. An alert is raised when CPU or memory stays at 90 % for 15 minutes, when a filesystem reaches 90 %, and when one is expected to be full within 7 days. The administrator can change these limits; see [host metrics](../operations/host-metrics.md).
 
@@ -147,7 +150,7 @@ Click a host name to open it.
 
 A service check says what must work, and raises an alert when it does not. Without one, only services that crash raise an alert, not services that were stopped.
 
-1. Open **AIOps > Service checks > Add check**.
+1. Open **Infrastructure > Service checks > Add check**.
 2. Enter a name and choose what to check: a service, a process, a port, a web page or a TLS certificate.
 3. Choose a host group or an environment, or leave both empty for all hosts. Click **Save**.
 
@@ -159,7 +162,7 @@ Hosts take the check over within a minute or two. The alert comes after two fail
 
 Here the Invoker server itself checks what your users see from outside: websites, ports, SSL certificates and domain registrations.
 
-1. Open **AIOps > Websites & domains > Add check**.
+1. Open **Infrastructure > Websites & domains > Add check**.
 2. Choose what to check, and enter a name and the address. For a domain, enter it as registered, such as `example.com`, without `www`.
 3. For a certificate or domain, choose how many days before the end you want the alert. Click **Save**.
 
@@ -172,7 +175,7 @@ The first result comes within a minute. The alert comes after two failures in a 
 The Invoker server reads switches, routers, firewalls and access points over SNMP. It changes nothing on them.
 
 1. On the device, turn on SNMP with a login that can only read, and allow the address of the Invoker server.
-2. Open **AIOps > Network devices > Add device**. Enter a name, the address and the login. Use version 3 if the device has it. Click **Save**.
+2. Open **Infrastructure > Network devices > Add device**. Enter a name, the address and the login. Use version 3 if the device has it. Click **Save**.
 3. Open the device and click **Watch** for the ports that matter, such as uplinks. **Watch all ports that are up** chooses all of them at once.
 
 You get an alert when the device does not answer twice in a row, and when a watched port goes down or has many errors. Other ports raise no alert. **Traffic** shows what went through a port, up to 30 days back; it needs two readings. No answer? See [Network devices](../operations/network-devices.md#no-answer).
@@ -183,7 +186,7 @@ You get an alert when the device does not answer twice in a row, and when a watc
 
 Ask about your hosts in your own language. The AI only reads, and only what you may see. It is off until an administrator turns it on:
 
-1. Open **System > AI Settings > Add provider**. Choose the provider, enter the model and the API key, then **Save** and **Test**.
+1. Open **Platform > AI Settings > Add provider**. Choose the provider, enter the model and the API key, then **Save** and **Test**.
 2. Click **Turn on and limits**, tick **AI is on** and set the limits for tokens and costs.
 
 Then open **AIOps > Ask AI**, write a question and click **Ask**. The answer comes after some seconds up to a few minutes, with links to the records behind it. Check important answers there: an AI can be wrong.

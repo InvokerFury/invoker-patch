@@ -152,7 +152,7 @@ impl Message {
             out.push_str(&format!("\n{}\n", one_line(l)));
         }
         out.push_str(
-            "\n-- \nInvoker Patch. Manage alert rules in the dashboard under Notifications.\n",
+            "\n-- \nInvoker Unified Platform. Manage alert rules in the dashboard under Notifications.\n",
         );
         out
     }
@@ -173,7 +173,7 @@ impl Message {
         }
         if let Some(l) = &self.link {
             out.push_str(&format!(
-                "\n\n<a href=\"{}\">Open in Invoker Patch</a>",
+                "\n\n<a href=\"{}\">Open in Invoker Unified Platform</a>",
                 html_escape(&one_line(l))
             ));
         }

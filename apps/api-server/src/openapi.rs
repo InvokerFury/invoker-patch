@@ -8,7 +8,7 @@ use crate::routes;
 
 #[derive(OpenApi)]
 #[openapi(
-    info(title = "Invoker Patch API", description = "Linux patch and vulnerability management"),
+    info(title = "Invoker Unified Platform API", description = "Linux patch management, monitoring, security operations and compliance"),
     paths(
         routes::health::live, routes::health::ready,
         routes::auth::login, routes::auth::logout, routes::auth::me, routes::auth::change_password,
@@ -35,6 +35,7 @@ use crate::routes;
         routes::intel::list, routes::intel::get, routes::intel::changes,
         routes::fleet::overview, routes::fleet::package_trend, routes::fleet::packages,
         routes::fleet::package_hosts, routes::fleet::repositories, routes::fleet::containers,
+        routes::overview::overview,
         routes::aiops::overview, routes::aiops::hosts, routes::aiops::trend, routes::aiops::host,
         routes::aiops::host_forecasts, routes::aiops::forecasts,
         routes::checks::list, routes::checks::create, routes::checks::update, routes::checks::delete,
@@ -128,6 +129,7 @@ use crate::routes;
         (name = "roles", description = "Roles and permissions"),
         (name = "settings", description = "Platform settings"),
         (name = "audit", description = "Audit trail"),
+        (name = "overview", description = "How every part of the platform is, in one answer"),
         (name = "hosts", description = "Hosts, package inventory and enrollment tokens"),
         (name = "ai", description = "Questions to the AI, its providers and limits"),
         (name = "aiops", description = "Resource metrics of hosts, their history, service checks, external checks and network devices"),

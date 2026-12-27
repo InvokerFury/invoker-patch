@@ -2,7 +2,7 @@
 
 The server reads switches, routers, firewalls, access points and other devices over
 SNMP: whether they answer, the state of their ports, and the traffic and errors of
-these. Find them under *AIOps → Network devices*. It only reads and never changes
+these. Find them under *Infrastructure → Network devices*. It only reads and never changes
 anything on a device.
 
 ## Add a device

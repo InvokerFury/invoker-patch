@@ -24,7 +24,7 @@ pub const ASSIGNED: &str = "(c.enabled AND c.tenant_id = a.tenant_id \
 pub const STATES: &[&str] = &["failing", "waiting", "stale", "unsupported", "ok"];
 
 /// State of the check on a host; `{stale}` is a parameter with seconds.
-fn state(stale: &str) -> String {
+pub(super) fn state(stale: &str) -> String {
     format!(
         "CASE WHEN NOT a.runs_checks THEN 'unsupported' WHEN r.check_id IS NULL THEN 'waiting' \
            WHEN a.checks_at IS NULL OR a.checks_at < now() - make_interval(secs => {stale}) THEN 'stale' \

@@ -10,12 +10,13 @@ goes on when a provider fails.
 
 ## Set it up
 
-1. *System → AI Settings → Add provider*. Choose the provider, enter the model and the
+1. *Platform → AI Settings → Add provider*. Choose the provider, enter the model and the
    API key, and the prices if costs should be shown or limited.
 2. *Test* sends one short request that holds nothing of yours. It works while AI is off.
    When the model is not known, it lists those that the provider offers.
 3. *Turn on and limits*: set the limits and turn AI on.
-4. *AIOps → Ask AI*.
+4. *AIOps → Ask AI*, or the ✦ icon in the top bar, which opens it beside any page. On the page of
+   a host it diagnoses that host. The content of the page is not sent.
 
 | Provider | Address | Key |
 |---|---|---|

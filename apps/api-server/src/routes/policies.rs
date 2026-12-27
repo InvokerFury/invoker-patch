@@ -30,6 +30,20 @@ pub struct WaitingItem {
     pub can_decide: bool,
 }
 
+/// What the caller may see of the requests that wait, if anything.
+pub(crate) fn waiting_filter(principal: &Principal) -> Option<WaitingFilter<'_>> {
+    let has = |p| principal.permissions.contains(p);
+    let f = WaitingFilter {
+        patches: has(Permission::PatchesRead),
+        exceptions: has(Permission::VulnerabilitiesRead),
+        runbooks: has(Permission::RunbooksRead),
+        policies: principal.require(Permission::PoliciesRead).is_ok(),
+        hosts: principal.allowed_hosts.as_deref(),
+        groups: &principal.user.host_group_ids,
+    };
+    (f.patches || f.exceptions || f.runbooks).then_some(f)
+}
+
 /// Requests that wait for a person, oldest first, as far as the caller may
 /// see them.
 #[utoipa::path(get, path = "/api/v1/approvals", tag = "policies", params(PageRequest),
@@ -40,27 +54,9 @@ pub async fn waiting(
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<WaitingItem>>> {
     let has = |p| principal.permissions.contains(p);
-    let (patches, exceptions, runbooks) = (
-        has(Permission::PatchesRead),
-        has(Permission::VulnerabilitiesRead),
-        has(Permission::RunbooksRead),
-    );
-    if !patches && !exceptions && !runbooks {
-        principal.require_hosts(Permission::PatchesRead)?;
-    }
-    let found = decisions::waiting(
-        &state.pool,
-        WaitingFilter {
-            patches,
-            exceptions,
-            runbooks,
-            policies: principal.require(Permission::PoliciesRead).is_ok(),
-            hosts: principal.allowed_hosts.as_deref(),
-            groups: &principal.user.host_group_ids,
-        },
-        page,
-    )
-    .await?;
+    let filter = waiting_filter(&principal)
+        .ok_or_else(|| ApiError::Forbidden(Permission::PatchesRead.to_string()))?;
+    let found = decisions::waiting(&state.pool, filter, page).await?;
     let items = found.items.into_iter().map(|request| {
         let needed = match request.action.as_str() {
             "exception.accept" => Permission::VulnerabilitiesTriage,

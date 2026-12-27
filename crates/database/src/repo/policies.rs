@@ -1,7 +1,6 @@
 //! Policies that say how an action is approved. The rules themselves are in
 //! `invoker_policy`; this module stores policies and collects the facts.
 
-use invoker_patch_engine::Window;
 use invoker_policy::{Host, Mode, Rule};
 use serde::Serialize;
 use sqlx::{FromRow, PgConnection, PgPool};
@@ -186,14 +185,10 @@ pub async fn active(conn: &mut PgConnection, action: &str) -> DbResult<Vec<Rule>
             None => (true, None),
             Some(w) => {
                 let w = window_rule(&mut *conn, w).await?;
-                let closes_at = Window {
-                    days: w.days_of_week.iter().map(|d| *d as u8).collect(),
-                    start: w.start_time,
-                    duration_minutes: w.duration_minutes.into(),
-                    utc_offset_minutes: w.utc_offset_minutes,
-                }
-                .open_until(OffsetDateTime::now_utc())
-                .filter(|_| w.enabled);
+                let closes_at = w
+                    .window()
+                    .open_until(OffsetDateTime::now_utc())
+                    .filter(|_| w.enabled);
                 (closes_at.is_some(), closes_at)
             }
         };

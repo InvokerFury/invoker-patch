@@ -15,7 +15,7 @@ use invoker_audit::{Actor, AuditEvent, Outcome};
 use invoker_database::repo::patch_runs::{self, Checking, RunState};
 use invoker_database::repo::patches;
 use invoker_package_inventory::{Package, PackageFormat};
-use invoker_patch_engine::{Decision, Installed, Verification, Window, next_step, verify_plan};
+use invoker_patch_engine::{Decision, Installed, Verification, next_step, verify_plan};
 use sqlx::PgPool;
 use sqlx::types::Json;
 use time::{Duration, OffsetDateTime};
@@ -133,12 +133,7 @@ async fn window_state(
             Some("Waiting: the job's maintenance window is disabled.".into()),
         ));
     }
-    let w = Window {
-        days: rule.days_of_week.iter().map(|d| *d as u8).collect(),
-        start: rule.start_time,
-        duration_minutes: rule.duration_minutes.into(),
-        utc_offset_minutes: rule.utc_offset_minutes,
-    };
+    let w = rule.window();
     match w.open_until(now) {
         Some(until) => Ok((true, Some(until), None)),
         None => {

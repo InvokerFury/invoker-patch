@@ -10,6 +10,7 @@ use super::overlay::{Menu, Toasts, use_toasts};
 use super::ui::{EmptyState, ago, error_box, humanize, thousands};
 use crate::app::{Session, use_session};
 use crate::live::{self, Live, every, use_live};
+use crate::pages::ai::AssistantPanel;
 use crate::types::{
     AlertEvent, AlertOverview, CveRow, FleetPackage, FleetSummary, FleetVulnerability, Host,
     JobSummary, Page, PatchJob, severity_class,
@@ -91,19 +92,31 @@ const fn item(
 }
 
 const NAV: &[(&str, &[NavItem])] = &[
-    ("OVERVIEW", &[item("/", "dashboard", "Dashboard", "", &[])]),
     (
-        "ASSETS",
+        "OVERVIEW",
         &[
-            item("/hosts", "server", "Hosts", "hosts.read", &["/host-groups"]),
+            item("/", "dashboard", "Dashboard", "", &[]),
             item(
-                "/repositories",
-                "repo",
-                "Repositories",
-                "inventory.read",
+                "/approvals",
+                "check-circle",
+                "Approvals",
+                "patches.read|vulnerabilities.read|runbooks.read",
                 &[],
             ),
-            item("/packages", "package", "Packages", "inventory.read", &[]),
+            item(
+                "/notifications",
+                "bell",
+                "Notifications",
+                "notifications.read",
+                &[],
+            ),
+        ],
+    ),
+    (
+        "INFRASTRUCTURE",
+        &[
+            item("/aiops", "activity", "Resource usage", "metrics.read", &[]),
+            item("/hosts", "server", "Hosts", "hosts.read", &["/host-groups"]),
             item(
                 "/containers",
                 "container",
@@ -111,16 +124,9 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "inventory.read",
                 &[],
             ),
-        ],
-    ),
-    (
-        "AIOPS",
-        &[
-            item("/aiops", "activity", "Infrastructure", "metrics.read", &[]),
-            item("/ai", "sparkle", "Ask AI", "ai.use", &[]),
             item(
                 "/aiops/checks",
-                "check-circle",
+                "wifi",
                 "Service checks",
                 "metrics.read",
                 &[],
@@ -139,6 +145,12 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "metrics.read",
                 &[],
             ),
+        ],
+    ),
+    (
+        "AIOPS",
+        &[
+            item("/ai", "sparkle", "Ask AI", "ai.use", &[]),
             item("/runbooks", "play", "Runbooks", "runbooks.read", &[]),
         ],
     ),
@@ -169,7 +181,7 @@ const NAV: &[(&str, &[NavItem])] = &[
         ],
     ),
     (
-        "SECURITY",
+        "VULNERABILITIES & PATCHING",
         &[
             item(
                 "/vulnerabilities",
@@ -178,18 +190,7 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "vulnerabilities.read",
                 &["/exceptions"],
             ),
-            item(
-                "/intel",
-                "globe",
-                "CVE Intelligence",
-                "cves.read",
-                &["/cves"],
-            ),
-        ],
-    ),
-    (
-        "OPERATIONS",
-        &[
+            item("/intel", "bug", "CVE Intelligence", "cves.read", &["/cves"]),
             item(
                 "/patching",
                 "wrench",
@@ -201,17 +202,23 @@ const NAV: &[(&str, &[NavItem])] = &[
                     "/service-restarts",
                 ],
             ),
+            item("/packages", "package", "Packages", "inventory.read", &[]),
             item(
-                "/approvals",
-                "check-circle",
-                "Approvals",
-                "patches.read",
+                "/repositories",
+                "repo",
+                "Repositories",
+                "inventory.read",
                 &[],
             ),
+        ],
+    ),
+    (
+        "COMPLIANCE",
+        &[
             item(
                 "/compliance",
                 "shield-check",
-                "Compliance",
+                "Patch compliance",
                 "reports.read",
                 &[],
             ),
@@ -220,8 +227,9 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "layers",
                 "PCI DSS & ISO 27001",
                 "reports.read",
-                &["/evidence", "/findings", "/risks"],
+                &["/evidence", "/findings"],
             ),
+            item("/risks", "flame", "Risk register", "reports.read", &[]),
             item(
                 "/benchmarks",
                 "list-checks",
@@ -233,15 +241,8 @@ const NAV: &[(&str, &[NavItem])] = &[
         ],
     ),
     (
-        "SYSTEM",
+        "PLATFORM",
         &[
-            item(
-                "/notifications",
-                "bell",
-                "Notifications",
-                "notifications.read",
-                &[],
-            ),
             item(
                 "/enroll",
                 "plus-server",
@@ -444,7 +445,7 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
                     .filter(|i| session.shows(i.needs))
                     // These are not about the hosts of a user.
                     .filter(|i| {
-                        !matches!(i.href, "/soc/sources" | "/aiops/external" | "/aiops/network" | "/frameworks") || !session.limited()
+                        !matches!(i.href, "/soc/sources" | "/aiops/external" | "/aiops/network" | "/frameworks" | "/risks") || !session.limited()
                     })
                     .collect::<Vec<_>>()
             };
@@ -471,8 +472,8 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
         .collect_view();
     view! {
         <aside class="sidebar">
-            <a class="brand" href="/" aria-label="Invoker Patch dashboard">
-                <BrandMark/><span class="word">"INVOKER " <span class="thin">"PATCH"</span><BrandOrg/></span>
+            <a class="brand" href="/" aria-label="Invoker Unified Platform, dashboard">
+                <BrandMark/><span class="word">"INVOKER " <span class="thin">"UNIFIED"</span><BrandOrg/></span>
             </a>
             <button type="button" class="collapse"
                 aria-label=move || if collapsed.get() { "Expand sidebar" } else { "Collapse sidebar" }
@@ -517,6 +518,7 @@ fn TopNavbar(nav_open: RwSignal<bool>) -> impl IntoView {
                 title=move || if live.connected.get() { "Pages update as soon as something changes" } else { "No live connection. Pages refresh on a timer." }>
                 {move || if live.connected.get() { "Live" } else { "Timed" }}
             </span>
+            <Show when=move || session.can("ai.use")><AssistantPanel/></Show>
             <Show when=move || session.can("notifications.read")><NotificationDropdown/></Show>
             <button type="button" class="icon-btn" on:click=toggle
                 aria-label=move || if mode.get() == "dark" { "Use light theme" } else { "Use dark theme" }
@@ -562,8 +564,8 @@ fn Breadcrumbs() -> impl IntoView {
         let title = trail.with(|t| t.last().map(|(l, _)| l.clone()));
         if let Some(d) = web_sys::window().and_then(|w| w.document()) {
             d.set_title(&match title {
-                Some(t) => format!("{t} · Invoker Patch"),
-                None => "Invoker Patch".into(),
+                Some(t) => format!("{t} · Invoker Unified Platform"),
+                None => "Invoker Unified Platform".into(),
             });
         }
     });

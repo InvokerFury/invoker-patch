@@ -278,7 +278,7 @@ async fn branding(pool: PgPool) {
 
     let r = get(&h, "/api/v1/reports/compliance?format=pdf").await;
     let text = String::from_utf8_lossy(&r.body).into_owned();
-    assert!(text.contains("Example Corp - Invoker Patch") && text.contains("/Logo Do"));
+    assert!(text.contains("Example Corp - Invoker Unified Platform") && text.contains("/Logo Do"));
 
     let (s, r) = h
         .admin("PUT", URI, Some(json!({"organization": "", "logo": null})))

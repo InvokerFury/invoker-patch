@@ -5,6 +5,7 @@
 //! the API after [`lock`]ing the job row; this module performs the changes.
 
 use invoker_agent_protocol::jobs::{JobOutcome, JobResult, Operation, Plan};
+use invoker_patch_engine::Window;
 use serde::Serialize;
 use sqlx::types::Json;
 use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
@@ -42,22 +43,35 @@ pub struct WindowInput<'a> {
     pub enabled: bool,
 }
 
-const WINDOW_COLS: &str = "w.id, w.name, w.description, w.days_of_week, \
-    to_char(w.start_time, 'HH24:MI') AS start_time, w.duration_minutes, w.utc_offset_minutes, w.enabled, \
-    (SELECT count(*) FROM patch_jobs j WHERE j.maintenance_window_id = w.id \
-       AND j.status IN ('planning', 'awaiting_approval', 'approved', 'running')) AS jobs_using";
+/// Open patch jobs that use the window `w` and that `allowed` may see.
+fn jobs_using(allowed: &str) -> String {
+    format!(
+        "(SELECT count(*) FROM patch_jobs j WHERE j.maintenance_window_id = w.id \
+           AND j.status IN ('planning', 'awaiting_approval', 'approved', 'running') AND {})",
+        visible(allowed)
+    )
+}
 
-pub async fn list_windows(pool: &PgPool) -> DbResult<Vec<MaintenanceWindow>> {
+const WINDOW_COLS: &str = "w.id, w.name, w.description, w.days_of_week, \
+    to_char(w.start_time, 'HH24:MI') AS start_time, w.duration_minutes, w.utc_offset_minutes, w.enabled";
+
+pub async fn list_windows(
+    pool: &PgPool,
+    allowed: Option<&[Uuid]>,
+) -> DbResult<Vec<MaintenanceWindow>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {WINDOW_COLS} FROM maintenance_windows w ORDER BY w.name"
+        "SELECT {WINDOW_COLS}, {} AS jobs_using FROM maintenance_windows w ORDER BY w.name",
+        jobs_using("$1")
     )))
+    .bind(allowed)
     .fetch_all(pool)
     .await?)
 }
 
 pub async fn get_window<'e>(db: impl PgExecutor<'e>, id: Uuid) -> DbResult<MaintenanceWindow> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {WINDOW_COLS} FROM maintenance_windows w WHERE w.id = $1"
+        "SELECT {WINDOW_COLS}, {} AS jobs_using FROM maintenance_windows w WHERE w.id = $1",
+        jobs_using("NULL::uuid[]")
     )))
     .bind(id)
     .fetch_optional(db)
@@ -185,6 +199,82 @@ pub struct WindowRule {
     pub duration_minutes: i32,
     pub utc_offset_minutes: i32,
     pub enabled: bool,
+}
+
+impl WindowRule {
+    pub fn window(&self) -> Window {
+        Window {
+            days: self.days_of_week.iter().map(|d| *d as u8).collect(),
+            start: self.start_time,
+            duration_minutes: self.duration_minutes.into(),
+            utc_offset_minutes: self.utc_offset_minutes,
+        }
+    }
+}
+
+/// When a window is open next, that it is open now, or that it is off while
+/// jobs wait for it.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct NextWindow {
+    pub id: Uuid,
+    pub name: String,
+    pub enabled: bool,
+    pub open: bool,
+    /// When it closes if it is open, otherwise when it opens. Empty when it
+    /// is off.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub at: Option<OffsetDateTime>,
+    /// Patch jobs that are not finished and use it, as far as the user may
+    /// see them.
+    pub jobs: i64,
+}
+
+/// Windows that are off and hold up jobs, then those that are open or open
+/// next, the first ones first.
+pub async fn next_windows(
+    pool: &PgPool,
+    allowed: Option<&[Uuid]>,
+    now: OffsetDateTime,
+    limit: usize,
+) -> DbResult<Vec<NextWindow>> {
+    #[derive(FromRow)]
+    struct Row {
+        id: Uuid,
+        name: String,
+        jobs: i64,
+        #[sqlx(flatten)]
+        rule: WindowRule,
+    }
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT * FROM (SELECT w.id, w.name, w.days_of_week, w.start_time, w.duration_minutes, \
+           w.utc_offset_minutes, w.enabled, {} AS jobs FROM maintenance_windows w) x WHERE enabled OR jobs > 0",
+        jobs_using("$1")
+    )))
+    .bind(allowed)
+    .fetch_all(pool)
+    .await?;
+    let mut all: Vec<NextWindow> = rows
+        .into_iter()
+        .map(|r| {
+            let w = r.rule.window();
+            let enabled = r.rule.enabled;
+            let until = w.open_until(now).filter(|_| enabled);
+            NextWindow {
+                id: r.id,
+                name: r.name,
+                enabled,
+                open: until.is_some(),
+                at: until.or_else(|| w.next_start(now).filter(|_| enabled)),
+                jobs: r.jobs,
+            }
+        })
+        .collect();
+    all.sort_by(|a, b| {
+        (a.enabled, !a.open, a.at, &a.name).cmp(&(b.enabled, !b.open, b.at, &b.name))
+    });
+    all.truncate(limit);
+    Ok(all)
 }
 
 pub async fn window_rule<'e>(db: impl PgExecutor<'e>, id: Uuid) -> DbResult<WindowRule> {
