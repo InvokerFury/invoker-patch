@@ -36,6 +36,10 @@ pub struct AppState {
     pub event_slots: Arc<tokio::sync::Semaphore>,
     /// Bounds searches in security events, which can take seconds each.
     pub search_slots: Arc<tokio::sync::Semaphore>,
+    /// Bounds password hashes at the same time, see [`crate::hashing`].
+    pub hash_slots: Arc<tokio::sync::Semaphore>,
+    /// Refused changes of a user that still go to the audit log.
+    pub refusal_limiter: Arc<RateLimiter>,
     /// The public answer with the organization's name and logo.
     pub branding: Arc<tokio::sync::Mutex<Option<(Instant, axum::body::Bytes)>>>,
 }
@@ -48,6 +52,10 @@ const EVENT_SLOTS: usize = 4;
 
 /// Searches in security events at the same time, of all users.
 const SEARCH_SLOTS: usize = 4;
+
+/// Refused changes of one user that are audited in [`REFUSALS_WINDOW`].
+const REFUSALS: u32 = 20;
+const REFUSALS_WINDOW: Duration = Duration::from_secs(600);
 
 /// Agent-channel state: CA, replay cache and enrollment rate limiter.
 pub struct AgentRuntime {
@@ -79,7 +87,10 @@ impl AppState {
         let window = Duration::from_secs(cfg.auth.login_window_secs);
         let limiter = RateLimiter::new(cfg.auth.login_max_attempts, window);
         let ip_limiter = RateLimiter::new(cfg.auth.login_max_attempts.saturating_mul(4), window);
+        let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         Self {
+            hash_slots: Arc::new(tokio::sync::Semaphore::new(cores.max(2))),
+            refusal_limiter: Arc::new(RateLimiter::new(REFUSALS, REFUSALS_WINDOW)),
             event_limiter: Arc::new(EventLimiter::new(cfg.security_events.max_events_per_minute)),
             event_slots: Arc::new(tokio::sync::Semaphore::new(EVENT_SLOTS)),
             search_slots: Arc::new(tokio::sync::Semaphore::new(SEARCH_SLOTS)),

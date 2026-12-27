@@ -553,7 +553,7 @@ Single sign-on with OpenID Connect and mandatory two-factor login are set up on 
 
 **My Account** holds your own settings:
 
-- **Password**: at least 12 characters. A change signs out your other sessions.
+- **Password**: at least 12 characters, no common password and no variation of the product's name. A change signs out your other sessions.
 - **Two-factor login**: click **Set up**, scan the code with an authenticator app, enter the code, and keep the recovery codes in a safe place away from this computer.
 - **Active sessions**: where you are signed in. **End** closes one.
 - **API tokens**: for scripts, see [API](#20-api).

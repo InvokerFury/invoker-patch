@@ -2102,6 +2102,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "invoker-hostile-input"
+version = "0.6.0"
+dependencies = [
+ "invoker-agent-protocol",
+ "invoker-ai",
+ "invoker-cve-intelligence",
+ "invoker-egress",
+ "invoker-external-checks",
+ "invoker-integrations",
+ "invoker-package-inventory",
+ "invoker-redact",
+ "invoker-reporting",
+ "invoker-security-events",
+ "serde_json",
+ "time",
+]
+
+[[package]]
 name = "invoker-integrations"
 version = "0.6.0"
 dependencies = [

@@ -8,6 +8,20 @@ The first part of Invoker AIOps: resource metrics of hosts. Several customers in
 installation. One record of approvals, with policies. Service checks. Network devices. Questions to an AI, off by default. Runbooks.
 The first part of Invoker SOC AI: security events and incidents, with an optional triage by the AI. Compliance with PCI DSS and ISO 27001, and a risk register. Fifteen database migrations.
 
+### Security
+- **Everybody signs in once more after this upgrade**: the session cookie has a new name that no other host of the domain
+  can set. A new login now also ends the session that the browser had before.
+- Guesses at the same time no longer pass the login limit together, a whole IPv6 network counts as one address, and
+  only a few passwords are checked at once, so that logins cannot use up the memory.
+- New passwords must not be one of 20,000 common ones or a variation of the product's name. Existing passwords stay valid.
+- Changes that a signed-in user is not allowed to make are in the audit log as `access.refused`.
+- Evidence files must be a document, picture, text or archive whose content fits its name.
+- Secrets that start like a mark of the redaction are now removed too, and host names with empty parts are refused.
+- Every answer carries the security headers, also the ones for too large requests and errors.
+- The login pages show the new product name.
+- New document *Security testing*: the product compared with OWASP Top 10:2025, API Security Top 10 and ASVS 5.0, with
+  the test for each line and what is open. Fuzzing for twelve kinds of input. See `docs/security/testing.md`.
+
 ### Added
 - The dashboard sums up every module on top, each card linked to its page, and has the panels *Maintenance windows* and
   *AI insights*. One request, `GET /api/v1/overview`, answers it; a part that the caller may not read is null.

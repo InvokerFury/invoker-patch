@@ -1,0 +1,22 @@
+[package]
+name = "invoker-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Needs a nightly compiler, so it is not part of the workspace.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+invoker-hostile-input = { path = "../crates/hostile-input" }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "readers"
+path = "fuzz_targets/readers.rs"
+test = false
+doc = false
+bench = false

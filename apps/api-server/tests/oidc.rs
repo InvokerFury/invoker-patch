@@ -156,6 +156,8 @@ impl Browser {
         let cookies: Vec<String> = self
             .cookies
             .iter()
+            // The strict cookie is not sent when another site leads here.
+            .filter(|(k, _)| k != "invoker_session" || !uri.contains("/oidc/callback"))
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
         let req = Request::builder()
@@ -340,6 +342,18 @@ async fn accounts_are_created_and_roles_follow_the_groups(pool: PgPool) {
         .await
         .expect("disable");
     assert_eq!(jane.sso(&idp).await, "/?login_error=sso_disabled");
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_new_single_sign_on_replaces_the_session(pool: PgPool) {
+    let (idp, mut jane) = setup(&pool, |_| ()).await;
+    *idp.claims.lock().expect("lock") = person(&["ops"]);
+    assert_eq!(jane.sso(&idp).await, "/");
+    let mut before = jane.clone();
+    assert_eq!(before.me().await["user"]["username"], "jane.doe");
+    assert_eq!(jane.sso(&idp).await, "/");
+    assert_eq!(jane.me().await["user"]["username"], "jane.doe");
+    assert_eq!(before.me().await["error"]["code"], "unauthenticated");
 }
 
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]

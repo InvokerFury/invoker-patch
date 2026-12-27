@@ -42,11 +42,11 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         (
             "secret",
-            r#"(?i)(?P<keep>(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)["']?\s*[:=]\s*)(?:"[^"]*"?|'[^']*'?|[^\s"',;&]+)"#,
+            r#"(?i)(?P<keep>(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?)["']?\s*[:=]\s*)(?:\[[a-z ]+ removed\][a-z0-9_][^\s"',;&]*|"[^"]*"?(?:[a-z0-9_][^\s"',;&]*)?|'[^']*'?(?:[a-z0-9_][^\s"',;&]*)?|[^\s"',;&]+)"#,
         ),
         (
             "secret",
-            r#"(?i)(?P<keep>--?(?:password|passwd|passphrase|pass|secret|token|api-?key)\s+)(?:"[^"]*"?|'[^']*'?|[^\s"']+)"#,
+            r#"(?i)(?P<keep>--?(?:password|passwd|passphrase|pass|secret|token|api-?key)\s+)(?:\[[a-z ]+ removed\][a-z0-9_][^\s"',;&]*|"[^"]*"?(?:[a-z0-9_][^\s"',;&]*)?|'[^']*'?(?:[a-z0-9_][^\s"',;&]*)?|[^\s"']+)"#,
         ),
         (
             "email address",
@@ -154,10 +154,13 @@ fn clean(s: &str, addresses: bool, cards: bool) -> (String, usize) {
                 return c[0].to_owned();
             }
             // Text can pass here twice.
-            if RULES
-                .iter()
-                .any(|r| c[0][keep.len()..].starts_with(&format!("[{}", r.label)))
-            {
+            // Only a whole mark with nothing after it counts: a secret can
+            // also start with `[token`.
+            let (from, to) = (c.get_match().start() + keep.len(), c.get_match().end());
+            if RULES.iter().any(|r| {
+                let mark = format!("[{} removed]", r.label);
+                out[from..].starts_with(&mark) && to <= from + mark.len()
+            }) {
                 return c[0].to_owned();
             }
             n += 1;
@@ -365,6 +368,21 @@ mod tests {
         let (once, n) = text("password=hunter2 token: x Authorization: Basic abc a@b.example");
         assert_eq!(n, 4);
         assert_eq!(text(&once), (once.clone(), 0));
+    }
+
+    #[test]
+    fn a_secret_cannot_pass_as_removed() {
+        for s in [
+            "password=[tokenhunter2",
+            "token: [secret-hunter2 x",
+            "password=[token removed]hunter2",
+            "password='a'hunter2 b",
+            "--token \"a\"hunter2",
+        ] {
+            let (out, n) = text(s);
+            assert_eq!(n, 1, "{out}");
+            assert!(!out.contains("hunter2"), "{out}");
+        }
     }
 
     #[test]

@@ -372,12 +372,7 @@ impl Provider {
         };
         let url = self.settings.endpoint(&path).map_err(Error::Connect)?;
         let v = self.send(self.http.post(url).json(&body)).await?;
-        match self.settings.kind {
-            Kind::Anthropic => read_anthropic(v),
-            Kind::Openai => read_responses(v),
-            Kind::Gemini => read_gemini(v),
-            Kind::Ollama | Kind::OpenaiCompatible => read_chat(v),
-        }
+        read_reply(self.settings.kind, v)
     }
 
     /// Names of the models that the provider offers to this key.
@@ -761,6 +756,16 @@ fn reply(
         usage,
         raw,
     })
+}
+
+/// Read the answer of a provider. Nothing in it is trusted.
+pub fn read_reply(kind: Kind, v: Value) -> Result<Reply, Error> {
+    match kind {
+        Kind::Anthropic => read_anthropic(v),
+        Kind::Openai => read_responses(v),
+        Kind::Gemini => read_gemini(v),
+        Kind::Ollama | Kind::OpenaiCompatible => read_chat(v),
+    }
 }
 
 fn read_anthropic(v: Value) -> Result<Reply, Error> {

@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use invoker_audit::{Actor, ActorType, AuditEvent};
-use invoker_auth::{PasswordPolicy, password};
+use invoker_auth::PasswordPolicy;
 use invoker_database::repo::{roles, tenants, users};
 use invoker_database::scope;
 use invoker_rbac::Permission;
@@ -14,6 +14,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
+use crate::hashing;
 use crate::principal::Principal;
 use crate::routes::branding::unprintable;
 use crate::routes::users::validate_email;
@@ -85,10 +86,7 @@ pub async fn create(
         .check(&req.admin.password, username)
         .map_err(|v| ApiError::validation(v.to_string()))?;
     let pw = req.admin.password.clone();
-    let hash = tokio::task::spawn_blocking(move || password::hash(&pw))
-        .await
-        .map_err(|e| ApiError::Internal(e.into()))?
-        .map_err(|e| ApiError::Internal(e.into()))?;
+    let hash = hashing::hash(&state, pw).await?;
 
     scope::platform(async {
         let mut tx = state.pool.begin().await?;

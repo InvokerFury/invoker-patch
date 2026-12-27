@@ -625,6 +625,31 @@ fn link_text(link: Option<&str>) -> ApiResult<Option<String>> {
     Ok(Some(l))
 }
 
+/// Endings of evidence files and how their content begins. Text has no such
+/// mark: it is UTF-8 without NUL. Web pages and programs are not evidence.
+const FILE_TYPES: &[(&[&str], &[u8])] = &[
+    (&["pdf"], b"%PDF-"),
+    (&["png"], b"\x89PNG\r\n\x1a\n"),
+    (&["jpg", "jpeg"], b"\xff\xd8\xff"),
+    (&["docx", "xlsx", "pptx", "odt", "ods", "odp", "zip"], b"PK"),
+    (
+        &["txt", "csv", "log", "json", "xml", "md", "yaml", "yml"],
+        b"",
+    ),
+];
+
+fn is_what_it_says(name: &str, bytes: &[u8]) -> bool {
+    let end = name.rsplit_once('.').map_or("", |(_, e)| e);
+    FILE_TYPES
+        .iter()
+        .find(|(ends, _)| ends.iter().any(|e| end.eq_ignore_ascii_case(e)))
+        .is_some_and(|(_, start)| {
+            bytes.starts_with(start)
+                && (!start.is_empty()
+                    || std::str::from_utf8(bytes).is_ok_and(|t| !t.contains('\0')))
+        })
+}
+
 /// Add evidence: a note with a link, a file, or both. The content cannot be
 /// changed afterwards.
 #[utoipa::path(post, path = "/api/v1/compliance/evidence", tag = "frameworks", request_body = EvidenceBody,
@@ -655,6 +680,17 @@ pub async fn add_evidence(
                 .map_err(|_| ApiError::validation("the file is not base64"))?;
             if bytes.is_empty() || bytes.len() > FILE_MAX_BYTES {
                 return Err(ApiError::validation("the file must have 1 byte to 10 MB"));
+            }
+            if !is_what_it_says(&name, &bytes) {
+                return Err(ApiError::validation(format!(
+                    "the file must be one of {} and contain what its name says",
+                    FILE_TYPES
+                        .iter()
+                        .flat_map(|(ends, _)| *ends)
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
             }
             Some((name, bytes))
         }
@@ -885,4 +921,35 @@ pub async fn review(
     .await?;
     tx.commit().await?;
     Ok(Json(repo::one(&state.pool, id, true).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_what_it_says;
+
+    #[test]
+    fn a_file_is_what_its_name_says() {
+        for (name, bytes) in [
+            ("scan.PDF", &b"%PDF-1.7"[..]),
+            ("a.b.png", b"\x89PNG\r\n\x1a\nx"),
+            ("photo.jpeg", b"\xff\xd8\xff\xe0"),
+            ("list.xlsx", b"PK\x03\x04"),
+            ("notes.txt", "Besprechung für Juli".as_bytes()),
+        ] {
+            assert!(is_what_it_says(name, bytes), "{name}");
+        }
+        for (name, bytes) in [
+            ("scan.pdf", &b"MZ\x90"[..]),
+            ("page.html", b"<script>"),
+            ("logo.svg", b"<svg>"),
+            ("run.sh", b"#!/bin/sh"),
+            ("scan.pdf.exe", b"%PDF-1.7"),
+            ("notes.txt", b"a\0b"),
+            ("notes.txt", b"\xff\xfe"),
+            ("pdf", b"%PDF-1.7"),
+            ("", b""),
+        ] {
+            assert!(!is_what_it_says(name, bytes), "{name}");
+        }
+    }
 }

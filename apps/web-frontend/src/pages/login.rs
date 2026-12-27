@@ -61,8 +61,8 @@ pub fn LoginPage() -> impl IntoView {
     view! {
         <div class="login-wrap">
             <form class="card login" on:submit=submit>
-                <h1 class="brand"><BrandMark/><span class="word">"INVOKER "<span class="thin">"PATCH"</span><BrandOrg/></span></h1>
-                <p class="muted">"Linux patch and vulnerability management"</p>
+                <h1 class="brand"><BrandMark/><span class="word">"INVOKER "<span class="thin">"UNIFIED"</span><BrandOrg/></span></h1>
+                <p class="muted">"Invoker Unified Platform"</p>
                 <ErrorBanner err=err/>
                 <label for="username">"Username"</label>
                 <input id="username" autocomplete="username" required

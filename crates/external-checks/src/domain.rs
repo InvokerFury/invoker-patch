@@ -204,7 +204,7 @@ impl Registries {
             _ => (server, 43),
         };
         let text = whois(self.reach, host, port, domain).await?;
-        Ok(field(&text, is_end).find_map(read_date))
+        Ok(end_in_whois(&text))
     }
 }
 
@@ -241,6 +241,11 @@ async fn whois(reach: Reach, host: &str, port: u16, query: &str) -> Result<Strin
         Err(_) => Err("no answer in time".into()),
         Ok(r) => r.map_err(|e| crate::io_reason(&e)),
     }
+}
+
+/// The end date in the WHOIS answer of a registry.
+pub fn end_in_whois(text: &str) -> Option<OffsetDateTime> {
+    field(text, is_end).find_map(read_date)
 }
 
 /// Values of the lines `key: value` whose key is wanted.

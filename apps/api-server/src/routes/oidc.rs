@@ -22,12 +22,20 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
+use crate::hashing;
 use crate::oidc::{Claims, Provider};
 use crate::principal::{Principal, RequestContext};
-use crate::routes::auth::{LoginMethod, confirm_password, start_session};
+use crate::routes::auth::{LoginMethod, confirm_password, previous_session, start_session};
 use crate::state::AppState;
 
-const FLOW_COOKIE: &str = "invoker_sso";
+/// `__Secure-` in front when cookies are secure. `__Host-` would need the path `/`.
+fn flow_cookie_name(state: &AppState) -> &'static str {
+    if state.cfg.auth.cookie_secure {
+        "__Secure-invoker_sso"
+    } else {
+        "invoker_sso"
+    }
+}
 const FLOW_PATH: &str = "/api/v1/auth/oidc";
 const FLOW_SECS: i64 = 600;
 const SEAL_CONTEXT: &str = "oidc-login";
@@ -41,6 +49,10 @@ struct Flow {
     expires: i64,
     /// Set when a signed-in user connects the account: user and session.
     link: Option<(Uuid, Uuid)>,
+    /// Hash of the browser's session. Its strict cookie is not sent when the
+    /// provider sends the browser back.
+    #[serde(default)]
+    previous: Option<String>,
 }
 
 /// Why a login failed, as the login page explains it. The details are in
@@ -77,7 +89,7 @@ fn provider(state: &AppState) -> ApiResult<&Provider> {
 
 fn flow_cookie(state: &AppState, value: String, age: i64) -> Cookie<'static> {
     // Lax: the provider's redirect back to us must carry it.
-    Cookie::build((FLOW_COOKIE, value))
+    Cookie::build((flow_cookie_name(state), value))
         .http_only(true)
         .secure(state.cfg.auth.cookie_secure)
         .same_site(SameSite::Lax)
@@ -104,6 +116,7 @@ async fn begin(
         verifier: random()?,
         expires: OffsetDateTime::now_utc().unix_timestamp() + FLOW_SECS,
         link,
+        previous: previous_session(state, &jar),
     };
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(flow.verifier.as_bytes()));
     let url = provider
@@ -238,7 +251,9 @@ pub async fn callback(
     Query(q): Query<CallbackQuery>,
 ) -> ApiResult<(CookieJar, Redirect)> {
     let provider = provider(&state)?;
-    let sealed = jar.get(FLOW_COOKIE).map(|c| c.value().to_owned());
+    let sealed = jar
+        .get(flow_cookie_name(&state))
+        .map(|c| c.value().to_owned());
     // Used once, whatever happens next.
     let jar = jar.add(flow_cookie(&state, String::new(), 0));
     let flow = sealed
@@ -302,7 +317,7 @@ async fn finish(
         return Ok(jar);
     }
     let user = resolve(state, ctx, cfg, &claims).await?;
-    let (jar, _) = start_session(state, ctx, jar, user, LoginMethod::Sso).await?;
+    let (jar, _) = start_session(state, ctx, jar, user, LoginMethod::Sso, flow.previous).await?;
     Ok(jar)
 }
 
@@ -473,10 +488,7 @@ async fn create(
         .as_deref()
         .map(|n| n.chars().filter(|c| !c.is_control()).take(128).collect());
     let random = token::generate(TokenKind::Csrf).map_err(|e| ApiError::Internal(e.into()))?;
-    let hash = tokio::task::spawn_blocking(move || invoker_auth::password::hash(&random.plaintext))
-        .await
-        .map_err(|e| ApiError::Internal(e.into()))?
-        .map_err(|e| ApiError::Internal(e.into()))?;
+    let hash = hashing::hash(state, random.plaintext).await?;
     let mut tx = state.pool.begin().await?;
     let user = users::create(
         &mut tx,

@@ -16,8 +16,9 @@ the ability to change packages on every managed server.
 
 | Threat | Control | Test |
 |---|---|---|
-| Password guessing | Argon2id, per-user+IP and per-IP rate limits, generic errors, dummy hash for unknown users | `failed_logins_are_rate_limited_and_audited` |
-| Session theft via XSS | HttpOnly cookie, strict CSP without inline script, Leptos escaping | manual header check |
+| Password guessing | Argon2id, limits per user and address and per address (a /64 network with IPv6) that also count guesses under way, 20,000 common passwords and words of the product refused, few hashes at a time, generic errors, dummy hash for unknown users | `failed_logins_are_rate_limited_and_audited`, `parallel_guesses_are_limited`, `an_ipv6_network_counts_as_one_address`, `rejects_common_case_insensitive` |
+| Session theft via XSS | HttpOnly cookie, strict CSP without inline script, Leptos escaping | `responses_carry_security_headers`, `session_cookie_is_locked_down` |
+| Session planted by another host of the domain, or left behind in a browser | `__Host-` cookie; a new login ends the session that the browser had | `secure_cookies_belong_to_this_host`, `a_new_login_replaces_the_session`, `a_new_single_sign_on_replaces_the_session` |
 | CSRF | SameSite=Strict + per-session token header on unsafe methods | `login_session_and_csrf` |
 | A scan that changes the host or runs foreign code | The job carries only one of two profile names; the agent picks content from a root-owned directory and runs `oscap` without `--remediate` and without remote resources | `requests_and_the_schedule_are_checked`, `benchmark` unit tests, code review rule |
 | Credentials in container settings leaving the host | The agent never reads environment, commands or mounts into the report and keeps one label (Compose project) | `keeps_the_state_and_leaves_secrets_on_the_host` |
@@ -43,6 +44,9 @@ the ability to change packages on every managed server.
 | Stored channel credential sent to an attacker's server | It must be entered again when the server, URL or kind of authentication changes | `webhook_channels` |
 | Lock-out of all admins | Last active administrator cannot be demoted or deactivated | `last_administrator_is_protected` |
 | Token over-reach | Token scope ∩ owner's current permissions; tokens cannot mint tokens | `api_tokens_are_scoped` |
+| Somebody trying what they may not do | Refused changes of signed-in users are audited as `access.refused`, at most 20 in 10 minutes for each; every refusal is in the service log; a request id from outside is kept only as plain short text | `refused_changes_are_audited`, `only_plain_request_ids_are_kept` |
+| Broken data from outside stops or misleads the server | Bounded readers; twelve kinds of input are tried with broken data in CI, and longer with a fuzzer | `every_target_has_a_test`, see [Security testing](testing.md) |
+| Web page or program uploaded as evidence | Only documents, pictures, text and archives whose content fits their name; downloads only, no preview. No virus scan | `a_file_is_what_its_name_says` |
 | Repudiation | Audit row written in the same transaction; UPDATE blocked by trigger | `audit_log_records_actions` |
 | SQL injection | Bind parameters only; sqlx 0.9 `SqlSafeStr` gate on dynamic SQL | code review rule |
 | Secret leakage in logs | DB URL redacted in Debug; Authorization/Cookie marked sensitive; token Debug hides plaintext | unit tests |

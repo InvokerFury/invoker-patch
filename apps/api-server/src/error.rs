@@ -111,7 +111,9 @@ impl IntoResponse for ApiError {
                 message: self.to_string(),
             },
         };
+        let code = ErrorCode(self.code());
         let mut resp = (status, Json(body)).into_response();
+        resp.extensions_mut().insert(code);
         if let ApiError::RateLimited(secs) = self
             && let Ok(v) = HeaderValue::from_str(&secs.to_string())
         {
@@ -178,5 +180,9 @@ fn constraint_message(constraint: &str) -> String {
         _ => "request violates a data constraint".into(),
     }
 }
+
+/// The code of a refused request, for the log and the audit record.
+#[derive(Clone, Copy)]
+pub struct ErrorCode(pub &'static str);
 
 pub type ApiResult<T> = Result<T, ApiError>;
