@@ -11,6 +11,7 @@ pub mod channels;
 pub mod checks;
 pub mod collectors;
 pub mod compliance;
+pub mod container_metrics;
 pub mod cves;
 pub mod decisions;
 pub mod docker;

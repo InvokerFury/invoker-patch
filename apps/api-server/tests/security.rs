@@ -868,6 +868,7 @@ async fn split_fleet(h: &Harness, pool: &PgPool) -> (String, Hidden) {
             "INSERT INTO host_compliance_daily (day, agent_id, compliant, assessed, open_findings, overdue_findings, risk_critical, risk_high, kev_findings, reboot_required) VALUES ((now() AT TIME ZONE 'UTC')::date, $1, $2 <> '', true, 1, 0, 0, 1, 0, true)",
             "INSERT INTO host_metrics_latest (agent_id, sampled_at, sample, cpu, memory, disk, disk_mount) VALUES ($1, now(), '{\"at\": 0, \"period_secs\": 60, \"cpu\": {\"used\": 1, \"user\": 1, \"system\": 0, \"iowait\": 0, \"steal\": 0, \"cores\": [1]}, \"load_average\": [0, 0, 0], \"memory\": {\"total_bytes\": 1, \"available_bytes\": 1, \"swap_total_bytes\": 0, \"swap_used_bytes\": 0}, \"disks\": [], \"filesystems\": [], \"interfaces\": []}', 1, 1, 1, '/' || $2)",
             "INSERT INTO host_metrics_hourly (agent_id, hour, samples, cpu_sum, cpu_max, iowait_sum, steal_sum, load1_sum, memory_sum, memory_max, disk_read_sum, disk_write_sum, net_rx_sum, net_tx_sum) SELECT $1, date_trunc('hour', now()), 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0 WHERE $2 <> ''",
+            "INSERT INTO container_metrics_hourly (agent_id, at, name, samples, cpu_sum, cpu_max, memory_sum, memory_max) VALUES ($1, date_trunc('hour', now()), $2, 1, 1, 1, 1, 1)",
             "INSERT INTO host_availability_daily (agent_id, day, down_secs, outages) SELECT $1, (now() AT TIME ZONE 'UTC')::date, 60, 1 WHERE $2 <> ''",
             "INSERT INTO host_availability_state (agent_id, counted_until, down) SELECT $1, now(), true WHERE $2 <> ''",
             "INSERT INTO host_watch (agent_id, sampled_at, state) SELECT $1, now(), jsonb_build_object('hostname', $2)",
@@ -1322,6 +1323,8 @@ async fn rest_of_a_customer(h: &Harness, pool: &PgPool) {
          VALUES (now(), 1, 1, 1, 1, 1)",
         "INSERT INTO host_metrics (agent_id, sampled_at, cpu, iowait, steal, load1, memory, disk_read, disk_write, net_rx, net_tx, net_problems) \
          SELECT id, now(), 1, 0, 0, 1, 1, 1, 1, 1, 1, 0 FROM agents",
+        "INSERT INTO container_metrics (agent_id, at, name, samples, cpu_sum, cpu_max, memory_sum, memory_max) \
+         SELECT id, now(), 'zzhidden', 1, 1, 1, 1, 1 FROM agents",
         "INSERT INTO ai_settings (enabled, updater_name) VALUES (true, 'zzhidden')",
         "INSERT INTO ai_providers (id, name, settings) VALUES (gen_random_uuid(), 'zzhidden', '{\"kind\": \"ollama\", \"model\": \"zzhidden\", \"url\": \"https://zzhidden.example\"}')",
         "INSERT INTO ai_runs (user_id, requester_name, permissions, question, kind, agent_id) \

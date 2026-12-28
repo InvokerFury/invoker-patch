@@ -3,7 +3,7 @@
 //! The kernel counts since boot, so a sample is the difference between two
 //! readings. The first reading after a start gives no sample.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -14,15 +14,16 @@ use invoker_agent_protocol::telemetry::{
 };
 
 use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
 
-use super::system;
+use super::{containers, docker, system};
 
 /// Two decimals are enough and keep the report small.
 fn round(v: f64) -> f32 {
     ((v * 100.0).round() / 100.0) as f32
 }
 
-fn percent(part: f64, whole: f64) -> f32 {
+pub(super) fn percent(part: f64, whole: f64) -> f32 {
     if whole > 0.0 {
         round((part * 100.0 / whole).clamp(0.0, 100.0))
     } else {
@@ -495,6 +496,7 @@ struct Reading {
     tcp: Option<(u32, u64, u64)>,
     oom_kills: Option<u64>,
     processes: HashMap<u32, Process>,
+    containers: HashMap<String, containers::Counters>,
 }
 
 impl Reading {
@@ -517,6 +519,7 @@ impl Reading {
             // Kernels before 4.13 do not count them.
             oom_kills: counter(&read("/proc/vmstat"), "oom_kill"),
             processes: processes(),
+            containers: containers::read(),
         })
     }
 }
@@ -579,7 +582,12 @@ fn interface_rates(now: &Reading, prev: &Reading, secs: f64) -> Vec<InterfaceRat
     out
 }
 
-fn sample(now: &Reading, prev: &Reading, at: i64) -> Option<MetricSample> {
+fn sample(
+    now: &Reading,
+    prev: &Reading,
+    names: &HashMap<String, String>,
+    at: i64,
+) -> Option<MetricSample> {
     let secs = now.at.duration_since(prev.at).as_secs_f64();
     let cpu = now.cpu.since(prev.cpu);
     if secs < 1.0 || cpu.total() == 0.0 {
@@ -592,6 +600,14 @@ fn sample(now: &Reading, prev: &Reading, at: i64) -> Option<MetricSample> {
         .oom_kills
         .zip(prev.oom_kills)
         .map(|(n, p)| n.saturating_sub(p).try_into().unwrap_or(u32::MAX));
+    let containers = containers::usage(
+        &now.containers,
+        &prev.containers,
+        names,
+        secs,
+        now.cores.len(),
+        memory.total_bytes,
+    );
     Some(MetricSample {
         at,
         period_secs: secs.round() as u32,
@@ -622,6 +638,7 @@ fn sample(now: &Reading, prev: &Reading, at: i64) -> Option<MetricSample> {
         }),
         processes: top_processes(&now.processes, &prev.processes, cpu.total()),
         system: system_usage(now, prev, secs),
+        containers,
     })
 }
 
@@ -645,6 +662,62 @@ fn filesystems() -> Vec<FilesystemUsage> {
 pub struct Recorder {
     prev: Option<Reading>,
     waiting: VecDeque<MetricSample>,
+    names: ContainerNames,
+}
+
+/// How often the names of containers are asked for again, in case one was
+/// renamed or could not be found.
+const NAMES_AGAIN: Duration = Duration::from_secs(600);
+const NAMES_TIMEOUT: Duration = Duration::from_secs(5);
+
+type Names = Option<HashMap<String, String>>;
+
+/// Names by container id. Docker is asked when a container appears, and in a
+/// task of its own: one that hangs must not hold up the samples.
+#[derive(Default)]
+struct ContainerNames {
+    known: HashMap<String, String>,
+    /// Containers that were there when Docker answered last.
+    seen: HashSet<String>,
+    answered: Option<Instant>,
+    /// The question that is under way, and the containers that ran then.
+    asking: Option<(oneshot::Receiver<Names>, HashSet<String>)>,
+}
+
+impl ContainerNames {
+    fn wants(&self, running: &HashMap<String, containers::Counters>) -> bool {
+        !running.is_empty()
+            && (self.answered.is_none_or(|t| t.elapsed() >= NAMES_AGAIN)
+                || running.keys().any(|id| !self.seen.contains(id)))
+    }
+
+    /// Without an answer the names from before still hold, and the next
+    /// sample asks again.
+    fn learn(&mut self, ran: HashSet<String>, names: Names) {
+        if let Some(names) = names {
+            self.known.extend(names);
+            self.seen = ran;
+            self.answered = Some(Instant::now());
+        }
+    }
+
+    fn update(&mut self, running: &HashMap<String, containers::Counters>) {
+        if let Some((mut answer, ran)) = self.asking.take() {
+            match answer.try_recv() {
+                Ok(names) => self.learn(ran, names),
+                Err(oneshot::error::TryRecvError::Empty) => self.asking = Some((answer, ran)),
+                Err(oneshot::error::TryRecvError::Closed) => {}
+            }
+        }
+        self.known.retain(|id, _| running.contains_key(id));
+        if self.asking.is_none() && self.wants(running) {
+            let (tx, rx) = oneshot::channel();
+            tokio::spawn(async move {
+                let _ = tx.send(docker::names(NAMES_TIMEOUT).await);
+            });
+            self.asking = Some((rx, running.keys().cloned().collect()));
+        }
+    }
 }
 
 impl Recorder {
@@ -653,7 +726,9 @@ impl Recorder {
         let Some(now) = Reading::now() else {
             return;
         };
-        if let Some(s) = self.prev.as_ref().and_then(|p| sample(&now, p, at)) {
+        self.names.update(&now.containers);
+        let known = &self.names.known;
+        if let Some(s) = self.prev.as_ref().and_then(|p| sample(&now, p, known, at)) {
             if self.waiting.len() == MAX_SAMPLES {
                 self.waiting.pop_front();
             }
@@ -710,6 +785,33 @@ mod tests {
     }
 
     #[test]
+    fn docker_is_asked_only_when_a_container_appears() {
+        let running = |ids: &[&str]| -> HashMap<String, containers::Counters> {
+            ids.iter()
+                .map(|i| ((*i).to_owned(), containers::Counters::default()))
+                .collect()
+        };
+        let ids =
+            |ids: &[&str]| -> HashSet<String> { ids.iter().map(|i| (*i).to_owned()).collect() };
+        let named = |id: &str| HashMap::from([(id.to_owned(), format!("name-{id}"))]);
+        let mut n = ContainerNames::default();
+        assert!(!n.wants(&running(&[])), "no container, no question");
+        assert!(n.wants(&running(&["a"])));
+        n.learn(ids(&["a"]), Some(named("a")));
+        assert!(!n.wants(&running(&["a"])));
+        assert!(n.wants(&running(&["a", "b"])));
+        n.learn(ids(&["a", "b"]), None);
+        assert!(n.wants(&running(&["a", "b"])), "no answer: ask again");
+        // One that Docker does not know is not asked for every minute.
+        n.learn(ids(&["a", "b"]), Some(HashMap::new()));
+        assert!(!n.wants(&running(&["a", "b"])));
+        assert_eq!(n.known["a"], "name-a");
+        n.known.extend(named("b"));
+        n.update(&running(&["b"]));
+        assert_eq!(n.known, named("b"), "one that ended is forgotten");
+    }
+
+    #[test]
     fn disk_counters_become_rates() {
         let read = |secs: u64, stats: &str| Reading {
             at: start() + std::time::Duration::from_secs(secs),
@@ -721,6 +823,7 @@ mod tests {
             tcp: None,
             oom_kills: None,
             processes: HashMap::new(),
+            containers: HashMap::new(),
         };
         let a = read(
             0,
@@ -865,12 +968,13 @@ mod tests {
         assert_eq!(users(&dir.path().join("none")), None);
     }
 
-    #[test]
-    fn records_the_build_host_and_keeps_undelivered_samples() {
+    // Within a runtime: on a build host with containers it asks Docker.
+    #[tokio::test]
+    async fn records_the_build_host_and_keeps_undelivered_samples() {
         let mut r = Recorder::default();
         r.record(1);
         assert!(r.waiting().is_empty(), "nothing to compare with yet");
-        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::thread::sleep(Duration::from_millis(1100));
         r.record(2);
         let s = r.waiting().pop().expect("a sample");
         assert_eq!(s.validate(), Ok(()));

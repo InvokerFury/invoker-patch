@@ -4,6 +4,8 @@
 //! its own and a counter reset at a reboot never reaches the server. Values
 //! the kernel does not offer are left out, never sent as zero.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{ValidationError, check_text, invalid};
@@ -14,6 +16,8 @@ pub const MAX_SAMPLES: usize = 120;
 pub const MAX_CORES: usize = 1024;
 pub const MAX_DEVICES: usize = 64;
 pub const MAX_PROCESSES: usize = 20;
+/// Most running containers in one sample.
+pub const MAX_CONTAINERS: usize = 200;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MetricsReport {
@@ -43,6 +47,25 @@ pub struct MetricSample {
     /// Agents before 0.8 leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<SystemUsage>,
+    /// Running containers. Agents before 0.8 leave it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containers: Vec<ContainerUse>,
+}
+
+/// What a running container used, from its control group.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContainerUse {
+    pub id: String,
+    /// It outlives the id: a container that is created again keeps it.
+    pub name: String,
+    /// Percent of all processor time of the host in the period.
+    pub cpu: f32,
+    /// Without the file cache that can be given back at once, as
+    /// `docker stats` shows it.
+    pub memory_bytes: u64,
+    /// Left out for a container without a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_limit_bytes: Option<u64>,
 }
 
 /// The kernel and the system as a whole.
@@ -323,6 +346,25 @@ impl MetricSample {
             check_text("processes.name", &p.name, 64)?;
             percent("processes.cpu", &[p.cpu])?;
         }
+        if self.containers.len() > MAX_CONTAINERS {
+            return Err(invalid("containers", "too many entries"));
+        }
+        for c in &self.containers {
+            if c.id.is_empty() || c.name.is_empty() {
+                return Err(invalid("containers", "empty id or name"));
+            }
+            check_text("containers.id", &c.id, 64)?;
+            check_text("containers.name", &c.name, 256)?;
+            percent("containers.cpu", &[c.cpu])?;
+            // Databases count in signed numbers.
+            if c.memory_bytes.max(c.memory_limit_bytes.unwrap_or(0)) > i64::MAX as u64 {
+                return Err(invalid("containers.memory_bytes", "out of range"));
+            }
+        }
+        let ids: HashSet<&str> = self.containers.iter().map(|c| c.id.as_str()).collect();
+        if ids.len() != self.containers.len() {
+            return Err(invalid("containers.id", "the same one twice"));
+        }
         if let Some(t) = &self.tcp {
             percent("tcp.retransmitted", &[t.retransmitted.unwrap_or(0.0)])?;
         }
@@ -380,6 +422,14 @@ mod tests {
         }
     }
 
+    fn container(id: &str, name: &str) -> ContainerUse {
+        ContainerUse {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
     fn system(s: &mut MetricSample) -> &mut SystemUsage {
         s.system.get_or_insert_default()
     }
@@ -392,7 +442,7 @@ mod tests {
             "rx_packets":0,"tx_packets":0,"errors":0,"drops":0}]}"#;
         let s: MetricSample = serde_json::from_str(old).expect("sample");
         assert_eq!(s.validate(), Ok(()));
-        assert_eq!(s.system, None);
+        assert_eq!((s.system, s.containers.len()), (None, 0));
         assert_eq!(s.interfaces[0].used_percent(), None);
     }
 
@@ -456,6 +506,23 @@ mod tests {
                 s.interfaces = vec![InterfaceRate {
                     name: "e\u{1b}".into(),
                     ..Default::default()
+                }]
+            },
+            |s| s.containers = vec![container("a", "web"); MAX_CONTAINERS + 1],
+            |s| s.containers = vec![container("a", "web"), container("a", "db")],
+            |s| {
+                s.containers = vec![ContainerUse {
+                    memory_bytes: u64::MAX,
+                    ..container("a", "web")
+                }]
+            },
+            |s| s.containers = vec![container("", "web")],
+            |s| s.containers = vec![container("a", "")],
+            |s| s.containers = vec![container("a", "w\nb")],
+            |s| {
+                s.containers = vec![ContainerUse {
+                    cpu: 100.5,
+                    ..container("a", "web")
                 }]
             },
             |s| system(s).boot_id = "a b".into(),

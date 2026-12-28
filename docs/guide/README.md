@@ -255,7 +255,7 @@ Open the host, then the **⋯** menu > **Revoke agent**. The host is cut off at 
 
 - **Packages** lists every installed package across all hosts. Click one to see the hosts and versions, then **Plan an update for this package** to update only that one. Packages it depends on can be part of the plan.
 - **Repositories** shows which package sources are in use and which are switched off or use plain HTTP.
-- **Containers** lists the Docker containers of all hosts. Filter *With a problem* to find unhealthy or restarting ones. It is read-only: nothing is started, stopped or pulled. Packages inside images are not scanned. More: [Docker monitoring](../operations/docker.md).
+- **Containers** lists the Docker containers of all hosts. Filter *With a problem* to find unhealthy or restarting ones. CPU and memory show what a container uses now; choose its name for the history, or *Order* to see the highest use first. It is read-only: nothing is started, stopped or pulled. Packages inside images are not scanned. More: [Docker monitoring](../operations/docker.md).
 
 ## 6. Vulnerabilities and CVEs
 

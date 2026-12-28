@@ -51,7 +51,7 @@ pre { background: var(--bg-deep); border: 1px solid var(--border); border-radius
 .muted { color: var(--muted); }
 .small { font-size: .8rem; }
 .num, .tnum, td, .badge { font-variant-numeric: tabular-nums; }
-.nowrap { white-space: nowrap; }
+.nowrap, .host-cell { white-space: nowrap; }
 .right { text-align: right; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
@@ -409,7 +409,7 @@ dialog.drawer[open] { display: flex; flex-direction: column; animation: slide 20
 .bulk { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; padding: .55rem .9rem; margin-bottom: .85rem; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); border-radius: var(--radius); }
 
 /* ------------------------------------------------------------ responsive */
-.only-mobile { display: none; }
+.only-mobile, .only-sm { display: none; }
 @media (max-width: 1280px) {
   .dash .c3 { grid-column: span 6; } .dash .c4 { grid-column: span 6; } .dash .c5 { grid-column: span 12; }
   .dash .c4.last { grid-column: span 12; }
@@ -438,7 +438,8 @@ dialog.drawer[open] { display: flex; flex-direction: column; animation: slide 20
   .gsearch { flex: 1; min-width: 0; } .gsearch .search { min-width: 0; }
   .gsearch-panel { position: fixed; left: .75rem; right: .75rem; top: calc(var(--topbar-h) - .25rem); }
   .menu-panel.wide { position: fixed; right: .75rem; top: calc(var(--topbar-h) - .25rem); }
-  .hide-sm { display: none; }
+  .hide-sm { display: none; } .only-sm { display: block; }
+  .host-cell { white-space: normal; } .drawer .seg button { padding: .15rem .5rem; }
   .dash { grid-template-columns: minmax(0, 1fr); } .dash > .card { grid-column: 1 / -1; min-height: 0; }
   .tiles { grid-template-columns: 1fr 1fr; gap: .65rem; }
   .tile { padding: .75rem; gap: .6rem; min-height: 72px; } .tile .ic { width: 32px; height: 32px; }

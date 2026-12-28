@@ -25,8 +25,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   planned in the SLA report. See `docs/operations/maintenance.md`.
 - *Notifications > Alert limits*: the limits of the alerts on hosts, for all hosts or for a host group, without a restart.
   The configuration of the server has the defaults. See `docs/operations/host-metrics.md`.
+- CPU and memory of each Docker container, with its limit and a history of up to 90 days, on *Containers* and on the
+  *Docker* tab of a host. Hosts need the agent from this version on. See `docs/operations/docker.md`.
 - `retention.availability_days` (800). The hourly figures of websites and ports are now kept as long, instead of 180 days.
-- API: `GET /availability`, `GET /reports/availability`, `/maintenance-periods`, `/alert-limits`; `held` of alerts.
+- API: `GET /availability`, `GET /reports/availability`, `/maintenance-periods`, `/alert-limits`, `/hosts/{id}/containers/history`; `held` of alerts;
+  `cpu`, `memory_bytes`, `memory_limit_bytes` of containers and `sort` of `/containers`.
 - API: `GET /alerts/history`, `GET /hosts/{id}/filesystems/history`; `/alerts` takes `state=unresolved`,
   `category=monitoring` and `worst_first=true`; `/aiops/metrics` also has load, disk and network.
 

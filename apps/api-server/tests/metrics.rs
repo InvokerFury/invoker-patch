@@ -5,11 +5,11 @@ mod common;
 use axum::http::StatusCode;
 use common::{Harness, agent_post, client, nonce};
 use invoker_agent_protocol::telemetry::{
-    CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MemoryUsage, MetricSample, MetricsAck,
-    MetricsReport, SystemUsage,
+    ContainerUse, CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MemoryUsage, MetricSample,
+    MetricsAck, MetricsReport, SystemUsage,
 };
 use invoker_agent_protocol::{EnrollResponse, paths};
-use invoker_database::repo::metrics;
+use invoker_database::repo::{container_metrics, metrics};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -375,4 +375,132 @@ async fn disks_and_problems_have_a_history(pool: PgPool) {
     );
     let list = ok(&h, "/api/v1/alerts?state=unresolved&worst_first=true").await;
     assert_eq!(list["items"][0]["title"], "no monitoring");
+}
+
+/// A container is followed by name, each sample counts once, and the newest
+/// figures stand next to the container.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn containers_have_figures_and_a_history(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let id = host(&pool, "app-01").await;
+    sqlx::query(
+        "INSERT INTO host_containers (agent_id, container_id, name, image, image_id, state) VALUES \
+         ($1, 'new', 'web', 'web:2', 'i', 'running'), ($1, 'db', 'db', 'db:1', 'i', 'running'), \
+         ($1, 'off', 'off', 'off:1', 'i', 'exited')",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .expect("containers");
+    let at = now();
+    let with = |ago: i64, web: &str, cpu: f32, memory_bytes: u64| {
+        let mut s = sample(at - ago, 10.0, 50);
+        let limit = (web == "new").then_some(1000);
+        s.containers = [
+            (web, "web", cpu, memory_bytes, limit),
+            ("db", "db", 1.0, 900, None),
+        ]
+        .map(
+            |(id, name, cpu, memory_bytes, memory_limit_bytes)| ContainerUse {
+                id: id.into(),
+                name: name.into(),
+                cpu,
+                memory_bytes,
+                memory_limit_bytes,
+            },
+        )
+        .into();
+        s
+    };
+    let samples = [
+        with(120, "old", 10.0, 100),
+        with(60, "new", 20.0, 200),
+        with(0, "new", 60.0, 600),
+    ];
+    let mut c = pool.acquire().await.expect("connection");
+    metrics::store(&mut c, id, &samples[..2])
+        .await
+        .expect("store");
+    // The answer got lost, and the agent sends them again with a new one.
+    let ack = metrics::store(&mut c, id, &samples).await.expect("store");
+    assert_eq!((ack.stored, ack.skipped), (1, 2));
+
+    for range in ["1h", "7d"] {
+        let url = format!("/api/v1/hosts/{id}/containers/history?name=web&range={range}");
+        let web = ok(&h, &url).await;
+        let points = web["points"].as_array().expect("points");
+        let max = |k: &str| {
+            points
+                .iter()
+                .filter_map(|p| p[k].as_f64())
+                .fold(0.0, f64::max)
+        };
+        assert_eq!(
+            (max("cpu_max"), max("memory_max")),
+            (60.0, 600.0),
+            "{range}"
+        );
+        let total: (i64, f64) = sqlx::query_as(if range == "1h" {
+            "SELECT sum(samples), sum(cpu_sum) FROM container_metrics WHERE name = 'web'"
+        } else {
+            "SELECT sum(samples), sum(cpu_sum) FROM container_metrics_hourly WHERE name = 'web'"
+        })
+        .fetch_one(&pool)
+        .await
+        .expect("total");
+        assert_eq!(total, (3, 90.0), "{range}: each sample once");
+    }
+    let none = ok(
+        &h,
+        &format!("/api/v1/hosts/{id}/containers/history?name=nobody"),
+    )
+    .await;
+    assert_eq!(none["points"], json!([]));
+
+    let order = async |sort: &str| -> Vec<String> {
+        let page = ok(&h, &format!("/api/v1/containers?sort={sort}")).await;
+        assert_eq!(page["total"], 3);
+        page["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|c| c["name"].as_str().expect("name").to_owned())
+            .collect()
+    };
+    assert_eq!(order("cpu").await, ["web", "db", "off"]);
+    assert_eq!(order("memory").await, ["db", "web", "off"]);
+    let docker = ok(&h, &format!("/api/v1/hosts/{id}/docker")).await;
+    let web = |d: &Value| {
+        let list = d["containers"].as_array().expect("containers").clone();
+        list.into_iter().find(|c| c["name"] == "web").expect("web")
+    };
+    assert_eq!(web(&docker)["cpu"], 60.0);
+    assert_eq!(web(&docker)["memory_bytes"], 600);
+    assert_eq!(web(&docker)["memory_limit_bytes"], 1000);
+    // Their names belong to the inventory, not to the metrics of the host.
+    let host = ok(&h, &format!("/api/v1/hosts/{id}/metrics")).await;
+    assert_eq!(host["sample"].get("containers"), None);
+    // A host that stopped reporting has no figures of now.
+    sqlx::query("UPDATE host_metrics_latest SET sampled_at = now() - interval '1 day'")
+        .execute(&pool)
+        .await
+        .expect("old");
+    let docker = ok(&h, &format!("/api/v1/hosts/{id}/docker")).await;
+    assert_eq!(web(&docker)["cpu"], Value::Null);
+
+    container_metrics::create_partitions(&pool)
+        .await
+        .expect("again");
+    assert_eq!(
+        container_metrics::drop_older_than(&pool, 14)
+            .await
+            .expect("drop"),
+        0
+    );
+    sqlx::query("UPDATE container_metrics_hourly SET at = at - interval '400 days'")
+        .execute(&pool)
+        .await
+        .expect("age");
+    let purged = container_metrics::purge_hourly_older_than(&pool, 365).await;
+    assert!(purged.expect("purge") > 0);
 }

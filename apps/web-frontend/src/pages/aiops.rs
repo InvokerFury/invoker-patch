@@ -128,7 +128,7 @@ pub(crate) fn rate_unit(max: f64) -> (f64, &'static str) {
     }
 }
 
-const RANGES: &[(&str, &str)] = &[
+pub(crate) const RANGES: &[(&str, &str)] = &[
     ("1h", "1 h"),
     ("6h", "6 h"),
     ("24h", "24 h"),

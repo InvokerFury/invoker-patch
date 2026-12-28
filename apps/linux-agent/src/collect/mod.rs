@@ -6,6 +6,7 @@
 //! asks the local Docker engine. [`stale`] starts
 //! this binary again through `systemd-run`.
 
+pub mod containers;
 pub mod deb;
 pub mod docker;
 pub mod metrics;
