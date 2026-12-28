@@ -144,6 +144,11 @@ processors have no forecast.
 
 ## Settings
 
+The limits of the alerts can be changed in *Notifications > Alert limits*, for all hosts or for a host group. This needs
+`notifications.write` and applies within a minute. What is set there wins over the values below, which are the defaults
+of the server. For a host in several groups, the limit that alerts first applies. See
+[ADR-0025](../architecture/adr/0025-alert-limits.md).
+
 ```toml
 [agent]
 metrics_interval_secs = 60    # 0 = off, otherwise 15 to 3600
@@ -159,7 +164,7 @@ kernel_limit_alert_percent = 80
 interface_alert_percent = 90
 interface_errors_alert = 2.0  # per second, 0 = off
 ignored_interfaces = []       # names, * only at the end
-disk_latency_alert_ms = 50    # 0 = off
+disk_latency_alert_ms = 50    # at most 1000000, 0 = off
 clock_alert_secs = 30         # 5 to 240, 0 = off
 offline_alert_minutes = 5     # at most 1440, 0 = off
 

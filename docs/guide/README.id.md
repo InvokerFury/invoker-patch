@@ -514,6 +514,15 @@ Buka **Alert rules > New rule**. Rule yang baik untuk memulai:
 
 Pilihan yang dikosongkan berarti semuanya. *Also send recoveries* memberi tahu kalau masalah sudah selesai. *Escalate* memberi tahu channel lain kalau tidak ada yang menanggapi.
 
+### Mengubah batas alert
+
+**Alert limits** menunjukkan mulai angka berapa sebuah host memicu alert, misalnya CPU 90%.
+
+- **Change** mengubah nilainya untuk semua host. Kolom yang dikosongkan memakai nilai dari server, dan 0 mematikan alert itu.
+- **Limits for a group** untuk host yang butuh batas berbeda, misalnya server database yang memang memakai hampir semua memorinya.
+
+Perubahan berlaku dalam satu menit.
+
 ### Menangani alert
 
 - **Acknowledge** berarti ada yang menangani, dan eskalasi berhenti. Masalahnya tetap terbuka sampai benar-benar selesai.

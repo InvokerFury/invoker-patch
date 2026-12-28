@@ -7,7 +7,7 @@ use invoker_config::AppConfig;
 use invoker_database::repo::metrics;
 use invoker_worker::alerting::ScanStats;
 use invoker_worker::hostwatch::WatchLimits;
-use invoker_worker::resources::{Limits, scan};
+use invoker_worker::resources::{Book, Limits, scan, scan_with};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -375,4 +375,46 @@ async fn changes_are_told_once(pool: PgPool) {
         (severity.as_str(), title.as_str()),
         ("info", "web02 was rebooted during patching")
     );
+}
+
+/// Limits from the dashboard: for all hosts, and for a group.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn limits_of_the_dashboard_apply_at_the_next_scan(pool: PgPool) {
+    let mut b = Bench::new(pool).await;
+    b.at = time::OffsetDateTime::now_utc().unix_timestamp() - 16 * 60;
+    let mut s = well();
+    s.system.as_mut().expect("system").tasks = 900;
+    s.memory.swap_used_bytes = 95;
+    b.send(15, &s).await;
+    let tasks = "web01: 90% of the processes and threads that the kernel allows";
+    let swap = "web01: 95% of the swap space in use";
+    assert_eq!(b.open().await, [tasks, swap]);
+
+    let cfg = AppConfig::default();
+    let run = async |sql: &'static str| {
+        sqlx::raw_sql(sql).execute(&b.pool).await.expect(sql);
+        let book = Book::load(&b.pool, &cfg).await.expect("limits");
+        scan_with(&b.pool, &book).await.expect("scan");
+    };
+    // Off for all hosts, but on for its group.
+    run("WITH g AS (INSERT INTO host_groups (name) VALUES ('db') RETURNING id), \
+           m AS (INSERT INTO host_group_members (group_id, agent_id) SELECT g.id, a.id FROM g, agents a) \
+         INSERT INTO alert_limits (group_id, limits, updater_name) \
+           SELECT id, '{\"kernel_limit_alert_percent\": 85}'::jsonb, 'x' FROM g \
+           UNION ALL SELECT NULL, '{\"kernel_limit_alert_percent\": 0, \"swap_alert_percent\": 80}', 'x'")
+    .await;
+    assert_eq!(b.open().await, [tasks, swap]);
+    // Without its own limit, the one for all hosts applies.
+    run("UPDATE alert_limits SET limits = '{\"swap_alert_percent\": 100}' WHERE group_id IS NOT NULL").await;
+    // 95 is not clearly below 100, so what is open stays open.
+    assert_eq!(b.open().await, [swap]);
+    run("UPDATE host_metrics SET swap = 90").await;
+    assert_eq!(b.open().await, Vec::<String>::new());
+    // Another customer's limits are not for this host.
+    run("DELETE FROM alert_limits; INSERT INTO tenants (id, name) VALUES (gen_random_uuid(), 'other'); \
+         INSERT INTO alert_limits (tenant_id, limits, updater_name) \
+           SELECT id, '{\"swap_alert_percent\": 0}', 'x' FROM tenants WHERE name = 'other'")
+    .await;
+    // The processes must be over their limit for five minutes again.
+    assert_eq!(b.open().await, ["web01: 90% of the swap space in use"]);
 }

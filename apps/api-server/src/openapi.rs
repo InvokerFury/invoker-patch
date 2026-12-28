@@ -64,6 +64,7 @@ use crate::routes;
         routes::notifications::delete_channel, routes::notifications::test_channel,
         routes::notifications::list_deliveries, routes::notifications::delivery_summary,
         routes::notifications::retry_delivery,
+        routes::alert_limits::get, routes::alert_limits::save,
         routes::alerts::kinds, routes::alerts::list_rules, routes::alerts::create_rule,
         routes::alerts::update_rule, routes::alerts::delete_rule, routes::alerts::list_alerts,
         routes::alerts::alert_summary, routes::alerts::history, routes::alerts::overview,

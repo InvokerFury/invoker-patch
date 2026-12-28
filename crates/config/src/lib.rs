@@ -293,6 +293,13 @@ pub struct AgentChannelConfig {
 impl AgentChannelConfig {
     /// A newest sample older than this says nothing about a host now.
     /// Samples travel with heartbeats.
+    /// From here on a host counts as offline. One heartbeat may be late or
+    /// lost, whatever the interval is.
+    pub fn silent_secs(&self) -> i64 {
+        self.offline_after_secs
+            .max(3 * i64::from(self.heartbeat_interval_secs))
+    }
+
     pub fn metrics_stale_secs(&self) -> i64 {
         let interval = self.metrics_interval_secs.max(self.heartbeat_interval_secs);
         self.offline_after_secs.max(3 * i64::from(interval))
@@ -872,6 +879,130 @@ impl Default for NotificationConfig {
     }
 }
 
+/// A limit of the alerts on hosts. The dashboard can set another one than the
+/// configuration, for all hosts or for a group.
+#[derive(Clone, Copy, Debug)]
+pub struct AlertLimit {
+    /// The name of the setting in `[notifications]`.
+    pub name: &'static str,
+    /// Lowest and highest value. 0 is allowed too, and turns the alert off.
+    pub min: f64,
+    pub max: f64,
+    /// Without decimals.
+    pub whole: bool,
+}
+
+impl AlertLimit {
+    pub fn allows(&self, v: f64) -> bool {
+        v == 0.0 || ((self.min..=self.max).contains(&v) && (!self.whole || v.fract() == 0.0))
+    }
+
+    /// Whichever of two values alerts first.
+    pub fn stricter(&self, a: f64, b: f64) -> f64 {
+        // For days until a disk is full, the one that looks further ahead.
+        if a == 0.0 || b == 0.0 || self.name == "disk_full_alert_days" {
+            a.max(b)
+        } else {
+            a.min(b)
+        }
+    }
+
+    pub fn rule(&self) -> String {
+        format!(
+            "{} must be 0 or {} {} and {}",
+            self.name,
+            if self.whole {
+                "a whole number between"
+            } else {
+                "between"
+            },
+            self.min,
+            self.max
+        )
+    }
+}
+
+const fn alert_limit(name: &'static str, min: f64, max: f64, whole: bool) -> AlertLimit {
+    AlertLimit {
+        name,
+        min,
+        max,
+        whole,
+    }
+}
+
+/// In the order in which they are shown. A clock that is further away than
+/// 240 seconds is refused anyway.
+pub const ALERT_LIMITS: [AlertLimit; 12] = [
+    alert_limit("cpu_alert_percent", 50.0, 100.0, true),
+    alert_limit("memory_alert_percent", 50.0, 100.0, true),
+    alert_limit("load_alert_per_core", 0.5, 100.0, false),
+    alert_limit("swap_alert_percent", 50.0, 100.0, true),
+    alert_limit("disk_alert_percent", 50.0, 100.0, true),
+    alert_limit("disk_full_alert_days", 1.0, 60.0, true),
+    alert_limit("disk_latency_alert_ms", 1.0, 1_000_000.0, true),
+    alert_limit("interface_alert_percent", 50.0, 100.0, true),
+    alert_limit("interface_errors_alert", 0.001, 1_000_000.0, false),
+    alert_limit("kernel_limit_alert_percent", 50.0, 100.0, true),
+    alert_limit("clock_alert_secs", 5.0, 240.0, true),
+    alert_limit("offline_alert_minutes", 1.0, 1440.0, true),
+];
+
+impl AppConfig {
+    /// The limits that can be set on this server. A host that is not
+    /// offline yet is not reported as silent.
+    pub fn alert_limits(&self) -> [AlertLimit; 12] {
+        ALERT_LIMITS.map(|l| match l.name {
+            "offline_alert_minutes" => AlertLimit {
+                min: (self.agent.silent_secs() as f64 / 60.0)
+                    .ceil()
+                    .clamp(l.min, l.max),
+                ..l
+            },
+            _ => l,
+        })
+    }
+}
+
+impl NotificationConfig {
+    pub fn limit(&self, l: &AlertLimit) -> f64 {
+        match l.name {
+            "cpu_alert_percent" => self.cpu_alert_percent.into(),
+            "memory_alert_percent" => self.memory_alert_percent.into(),
+            "load_alert_per_core" => self.load_alert_per_core,
+            "swap_alert_percent" => self.swap_alert_percent.into(),
+            "disk_alert_percent" => self.disk_alert_percent.into(),
+            "disk_full_alert_days" => self.disk_full_alert_days.into(),
+            "disk_latency_alert_ms" => self.disk_latency_alert_ms.into(),
+            "interface_alert_percent" => self.interface_alert_percent.into(),
+            "interface_errors_alert" => self.interface_errors_alert,
+            "kernel_limit_alert_percent" => self.kernel_limit_alert_percent.into(),
+            "clock_alert_secs" => self.clock_alert_secs.into(),
+            "offline_alert_minutes" => self.offline_alert_minutes.into(),
+            other => unreachable!("no limit {other}"),
+        }
+    }
+
+    /// `v` is one that [`AlertLimit::allows`].
+    pub fn set_limit(&mut self, l: &AlertLimit, v: f64) {
+        match l.name {
+            "cpu_alert_percent" => self.cpu_alert_percent = v as u32,
+            "memory_alert_percent" => self.memory_alert_percent = v as u32,
+            "load_alert_per_core" => self.load_alert_per_core = v,
+            "swap_alert_percent" => self.swap_alert_percent = v as u32,
+            "disk_alert_percent" => self.disk_alert_percent = v as u32,
+            "disk_full_alert_days" => self.disk_full_alert_days = v as u32,
+            "disk_latency_alert_ms" => self.disk_latency_alert_ms = v as u32,
+            "interface_alert_percent" => self.interface_alert_percent = v as u32,
+            "interface_errors_alert" => self.interface_errors_alert = v,
+            "kernel_limit_alert_percent" => self.kernel_limit_alert_percent = v as u32,
+            "clock_alert_secs" => self.clock_alert_secs = v as u32,
+            "offline_alert_minutes" => self.offline_alert_minutes = v as u32,
+            other => unreachable!("no limit {other}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
@@ -1054,33 +1185,10 @@ impl AppConfig {
         if !(n.epss_alert_threshold > 0.0 && n.epss_alert_threshold <= 1.0) {
             return invalid("notifications.epss_alert_threshold must be in (0, 1]");
         }
-        for percent in [
-            n.cpu_alert_percent,
-            n.memory_alert_percent,
-            n.disk_alert_percent,
-            n.swap_alert_percent,
-            n.interface_alert_percent,
-            n.kernel_limit_alert_percent,
-        ] {
-            if !matches!(percent, 0 | 50..=100) {
-                return invalid("notifications.*_alert_percent must be 0 or between 50 and 100");
+        for l in &ALERT_LIMITS {
+            if !l.allows(n.limit(l)) {
+                return invalid(&format!("notifications.{}", l.rule()));
             }
-        }
-        if n.disk_full_alert_days > 60 {
-            return invalid("notifications.disk_full_alert_days must be at most 60");
-        }
-        if n.load_alert_per_core != 0.0 && !(0.5..=100.0).contains(&n.load_alert_per_core) {
-            return invalid("notifications.load_alert_per_core must be 0 or between 0.5 and 100");
-        }
-        if n.offline_alert_minutes > 1440 {
-            return invalid("notifications.offline_alert_minutes must be at most 1440");
-        }
-        if !(0.0..=1_000_000.0).contains(&n.interface_errors_alert) {
-            return invalid("notifications.interface_errors_alert must be between 0 and 1000000");
-        }
-        // Requests with a clock further away are refused.
-        if !matches!(n.clock_alert_secs, 0 | 5..=240) {
-            return invalid("notifications.clock_alert_secs must be 0 or between 5 and 240");
         }
         if n.ignored_interfaces
             .iter()

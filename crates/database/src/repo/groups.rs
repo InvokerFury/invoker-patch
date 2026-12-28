@@ -153,6 +153,17 @@ pub async fn delete(conn: &mut PgConnection, id: Uuid) -> DbResult<Vec<String>> 
             "the service check \"{name}\" runs on this group; change or delete it first"
         )));
     }
+    // Its hosts would alert at other limits without a word.
+    let used: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM alert_limits WHERE group_id = $1)")
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?;
+    if used {
+        return Err(DbError::Conflict(
+            "this group has its own alert limits; remove them first".into(),
+        ));
+    }
     // Its hosts would lose their maintenance without a word.
     let used: Option<String> = sqlx::query_scalar(
         "SELECT name FROM maintenance_periods WHERE $1 = ANY(group_ids) \
