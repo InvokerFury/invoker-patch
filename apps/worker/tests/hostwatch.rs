@@ -175,13 +175,20 @@ async fn a_filesystem_without_inodes_or_read_only_alerts_at_once(pool: PgPool) {
         ["web01: /home is read-only", "web01: /srv is read-only"]
     );
     assert_eq!(b.send(1, &well()).await.resolved, 2);
-    let recovery: String = sqlx::query_scalar(
-        "SELECT title FROM alert_events WHERE recovery_of IS NOT NULL ORDER BY id DESC LIMIT 1",
+    // Both end in the same scan, in any order.
+    let recoveries: Vec<String> = sqlx::query_scalar(
+        "SELECT title FROM alert_events WHERE recovery_of IS NOT NULL AND kind = 'host.disk_read_only' ORDER BY title",
     )
-    .fetch_one(&b.pool)
+    .fetch_all(&b.pool)
     .await
-    .expect("recovery");
-    assert_eq!(recovery, "web01: /home is no longer read-only");
+    .expect("recoveries");
+    assert_eq!(
+        recoveries,
+        [
+            "web01: /home is no longer read-only",
+            "web01: /srv is no longer read-only"
+        ]
+    );
 }
 
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
