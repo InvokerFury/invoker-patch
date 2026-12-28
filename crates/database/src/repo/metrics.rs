@@ -11,6 +11,7 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use super::compliance::{HOSTS, SCOPE, Scope};
+use super::container_metrics;
 use crate::{DbResult, Page, PageRequest, like_pattern};
 
 /// Older samples are not stored. An agent that could not reach the server
@@ -132,7 +133,7 @@ pub async fn store(
     };
     let rows: Vec<Raw> = taken.iter().map(|(at, s)| Raw::new(*at, s)).collect();
     // The hourly figures take only rows that are new.
-    let stored: i64 = sqlx::query_scalar(
+    let new: Vec<OffsetDateTime> = sqlx::query_scalar(
         "WITH new AS ( \
            INSERT INTO host_metrics (agent_id, sampled_at, cpu, iowait, steal, load1, memory, swap, \
              pressure_cpu, pressure_memory, pressure_io, disk_read, disk_write, disk_busy, \
@@ -173,13 +174,14 @@ pub async fn store(
              open_files_sum = h.open_files_sum + EXCLUDED.open_files_sum, \
              context_switches_sum = h.context_switches_sum + EXCLUDED.context_switches_sum, \
              interrupts_sum = h.interrupts_sum + EXCLUDED.interrupts_sum) \
-         SELECT count(*) FROM new",
+         SELECT COALESCE(array_agg(sampled_at), '{}') FROM new",
     )
     .bind(agent_id)
     .bind(Json(&rows))
     .fetch_one(&mut *conn)
     .await?;
-    if stored > 0 {
+    if !new.is_empty() {
+        container_metrics::store(conn, agent_id, &taken, &new).await?;
         let disk = newest.fullest_filesystem();
         sqlx::query(
             "INSERT INTO host_metrics_latest AS l (agent_id, sampled_at, sample, cpu, memory, disk, disk_mount) \
@@ -198,7 +200,7 @@ pub async fn store(
         .execute(&mut *conn)
         .await?;
     }
-    let stored = usize::try_from(stored).unwrap_or(0);
+    let stored = new.len();
     Ok(MetricsAck {
         stored,
         skipped: samples.len() - stored,
@@ -267,7 +269,7 @@ impl Range {
         RANGES.iter().copied().find(|r| r.name == name)
     }
 
-    fn uses_samples(self) -> bool {
+    pub(super) fn uses_samples(self) -> bool {
         self.secs <= 86_400
     }
 }
@@ -313,6 +315,7 @@ pub struct HostMetrics {
     /// `ok`, `warning`, `critical`, `stale` (no recent sample) or `none`.
     pub level: String,
     /// As sent by the agent: `MetricSample` in `crates/agent-protocol`.
+    /// Without its containers, which are part of the inventory.
     #[schema(value_type = Option<Object>)]
     pub sample: Option<Json<MetricSample>>,
     /// Seconds that the clock of the host is ahead of the server's; negative:
@@ -347,7 +350,7 @@ pub async fn host(
         Option<i32>,
     );
     let latest: Option<Latest> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {level}, l.sampled_at, l.sample, l.clock_offset FROM agents a \
+        "SELECT {level}, l.sampled_at, l.sample - 'containers', l.clock_offset FROM agents a \
          LEFT JOIN host_metrics_latest l ON l.agent_id = a.id WHERE a.id = $1"
     )))
     .bind(agent_id)

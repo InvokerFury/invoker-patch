@@ -3,7 +3,7 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use invoker_database::repo::compliance::Scope;
-use invoker_database::repo::{forecast, metrics};
+use invoker_database::repo::{container_metrics, forecast, metrics};
 use invoker_database::{Page, PageRequest};
 use invoker_rbac::Permission;
 use serde::Deserialize;
@@ -13,7 +13,8 @@ use crate::error::{ApiError, ApiResult};
 use crate::principal::Principal;
 use crate::state::AppState;
 
-fn stale_secs(state: &AppState) -> i64 {
+/// Age in seconds from which the newest sample says nothing any more.
+pub(super) fn stale_secs(state: &AppState) -> i64 {
     state.cfg.agent.metrics_stale_secs()
 }
 
@@ -52,6 +53,37 @@ pub async fn host(
         .await?
         .map(Json)
         .ok_or(ApiError::NotFound)
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct ContainerQuery {
+    /// Name of the container. Required.
+    pub name: Option<String>,
+    /// `1h`, `6h`, `24h` (default), `7d`, `30d` or `90d`.
+    pub range: Option<String>,
+}
+
+/// CPU and memory of a container over time. It goes by the name, so a
+/// container that was created again keeps its history.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/containers/history", tag = "aiops", params(ContainerQuery),
+    responses((status = 200, body = container_metrics::ContainerHistory), (status = 422)))]
+pub async fn container(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Query(q): Query<ContainerQuery>,
+) -> ApiResult<Json<container_metrics::ContainerHistory>> {
+    principal.require_host(Permission::MetricsRead, id)?;
+    // The names of containers are part of the inventory.
+    principal.require_host(Permission::InventoryRead, id)?;
+    let name = q.name.unwrap_or_default();
+    if name.is_empty() || name.len() > 256 || name.contains('\0') {
+        return Err(ApiError::validation("name must have 1 to 256 bytes"));
+    }
+    let range = RangeQuery { range: q.range }.get()?;
+    Ok(Json(
+        container_metrics::history(&state.pool, id, &name, range).await?,
+    ))
 }
 
 /// When the filesystems of a host are expected to be full. A filesystem that

@@ -1,13 +1,13 @@
 //! Docker containers and images, read from the local Docker Engine API.
 //!
-//! Only three fixed GET requests are made. Nothing is ever started, stopped,
+//! Only a few fixed GET requests are made. Nothing is ever started, stopped,
 //! pulled or removed. Environment variables, commands and labels stay on
 //! the host, except for the name of the Compose project.
 //!
 //! systemd starts a stopped Docker as soon as something connects to its
 //! socket, so the agent asks systemd first and leaves a stopped one alone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 use std::time::Duration;
@@ -115,13 +115,56 @@ async fn unit(timeout: Duration) -> anyhow::Result<Unit> {
     Ok(parse_unit(&out.stdout))
 }
 
-/// `None` when the host has no Docker.
-pub async fn report(timeout: Duration) -> Option<DockerReport> {
-    let socket = SOCKETS
+fn socket() -> Option<&'static Path> {
+    SOCKETS
         .iter()
         .map(Path::new)
-        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.file_type().is_socket()));
-    read(unit(timeout).await, socket, timeout).await
+        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.file_type().is_socket()))
+}
+
+/// `None` when the host has no Docker.
+pub async fn report(timeout: Duration) -> Option<DockerReport> {
+    read(unit(timeout).await, socket(), timeout).await
+}
+
+/// The names of the running containers by their id. `None` when Docker does
+/// not run or does not answer.
+pub async fn names(timeout: Duration) -> Option<HashMap<String, String>> {
+    let socket = socket()?;
+    names_from(unit(timeout).await, socket, timeout).await
+}
+
+async fn names_from(
+    unit: anyhow::Result<Unit>,
+    socket: &Path,
+    timeout: Duration,
+) -> Option<HashMap<String, String>> {
+    let running = match unit {
+        Ok(Unit::Stopped) => return None,
+        Ok(_) => tokio::time::timeout(timeout, async {
+            get::<Vec<ApiContainer>>(&client(socket)?, "containers/json").await
+        })
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer within {timeout:?}"))),
+        Err(e) => Err(e.context("cannot tell if Docker is running")),
+    };
+    match running {
+        Ok(list) => Some(
+            list.into_iter()
+                .map(|c| {
+                    let id = clean(&c.id, 64);
+                    (
+                        id.clone(),
+                        name_of(c.names.as_deref().unwrap_or_default(), &id),
+                    )
+                })
+                .collect(),
+        ),
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "asking Docker for names failed");
+            None
+        }
+    }
 }
 
 async fn read(
@@ -161,11 +204,15 @@ pub fn problems(r: &DockerReport) -> BTreeSet<String> {
         .collect()
 }
 
-async fn query(socket: &Path) -> anyhow::Result<DockerReport> {
-    let client = reqwest::Client::builder()
+fn client(socket: &Path) -> anyhow::Result<reqwest::Client> {
+    reqwest::Client::builder()
         .unix_socket(socket)
         .build()
-        .context("Docker client")?;
+        .context("Docker client")
+}
+
+async fn query(socket: &Path) -> anyhow::Result<DockerReport> {
+    let client = client(socket)?;
     let version: ApiVersion = get(&client, "version").await?;
     let containers: Vec<ApiContainer> = get(
         &client,
@@ -240,6 +287,17 @@ fn convert(v: ApiVersion, containers: Vec<ApiContainer>, images: Vec<ApiImage>) 
     }
 }
 
+fn name_of(names: &[String], id: &str) -> String {
+    names
+        .iter()
+        // A linked container also has names such as `/web/db`.
+        .map(|n| n.trim_start_matches('/'))
+        .find(|n| !n.is_empty() && !n.contains('/'))
+        .map(|n| clean(n, 200))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| id.chars().take(12).collect())
+}
+
 fn container(c: ApiContainer) -> Option<Container> {
     let state = match c.state.as_str() {
         "created" => ContainerState::Created,
@@ -284,14 +342,7 @@ fn container(c: ApiContainer) -> Option<Container> {
     ports.dedup();
     ports.truncate(MAX_PORTS);
     let id = clean(&c.id, 64);
-    // A linked container also has names such as `/web/db`.
-    let name = c
-        .names
-        .unwrap_or_default()
-        .iter()
-        .map(|n| n.trim_start_matches('/'))
-        .find(|n| !n.is_empty() && !n.contains('/'))
-        .map_or_else(|| id.chars().take(12).collect(), |n| clean(n, 200));
+    let name = name_of(c.names.as_deref().unwrap_or_default(), &id);
     (!id.is_empty()).then_some(Container {
         name,
         image: clean(&c.image, 500),
@@ -454,6 +505,8 @@ mod tests {
         );
         let r = read(Err(anyhow::anyhow!("bus")), Some(&path), limit).await;
         assert!(r.expect("report").error.is_some());
+        let names = names_from(Ok(Unit::Stopped), &path, limit).await;
+        assert_eq!(names, None);
         assert!(seen.lock().expect("log").is_empty(), "it connected");
         // Stopped together with its socket is still not "no Docker".
         let r = read(Ok(Unit::Stopped), None, limit).await;
@@ -471,6 +524,10 @@ mod tests {
                 "GET /images/json HTTP/1.1",
             ]
         );
+        let names = names_from(Ok(Unit::Running), &path, limit).await;
+        let names = names.expect("names");
+        assert_eq!(names["aa11"], "shop-db-1");
+        assert_eq!(names["bb22"], "bb22");
     }
 
     /// Runs against the real engine when asked to.

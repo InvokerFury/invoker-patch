@@ -11,6 +11,7 @@
 | Heartbeats | Not stored as rows | Only `agents.last_seen_at` and `health` are updated |
 | Host metrics, every sample (`host_metrics`) | `retention.metrics_days` (default 14, at least 2, 0 = keep) | One partition for each UTC day; the worker drops whole days. The API creates the partitions from yesterday until three days ahead |
 | Host metrics, hourly (`host_metrics_hourly`) | `retention.metrics_hourly_days` (default 180, 0 = keep) | One row per host and hour (about 8,800 a year for each host); worker retention pass |
+| CPU and memory of containers (`container_metrics`, `container_metrics_hourly`) | The same two settings | One row for 5 minutes, one partition for each day; and one row an hour. A container that always runs has 288 rows a day |
 | Filesystems by day (`host_filesystem_daily`) | `retention.metrics_hourly_days`, at least 31 days | One row per host, filesystem and UTC day, for the forecast; worker retention pass |
 | Service checks, result of each host (`service_check_results`) | One row per host and check, replaced in place | Deleted with the host or the check |
 | Uptime of hosts by day (`host_availability_daily`) | `retention.availability_days` (default 800, 0 = keep) | One row per host and UTC day, for [availability reports](availability.md); worker retention pass |

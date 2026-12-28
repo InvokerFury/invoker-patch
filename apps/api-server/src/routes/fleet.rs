@@ -134,7 +134,19 @@ pub async fn containers(
             "status must be problem, running or stopped",
         ));
     }
-    Ok(Json(docker::list(&state.pool, &q, page, allowed).await?))
+    if q.sort
+        .as_deref()
+        .is_some_and(|s| !docker::SORTS.contains(&s))
+    {
+        return Err(ApiError::validation("sort must be cpu or memory"));
+    }
+    let usage = principal
+        .require_hosts(Permission::MetricsRead)
+        .is_ok()
+        .then(|| super::aiops::stale_secs(&state));
+    Ok(Json(
+        docker::list(&state.pool, &q, page, allowed, usage).await?,
+    ))
 }
 
 /// Repositories configured on active hosts, one row per id, name and URL.

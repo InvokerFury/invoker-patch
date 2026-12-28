@@ -168,6 +168,14 @@ pub struct Container {
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String)]
     pub since: OffsetDateTime,
+    /// Percent of all processor time of the host, in the newest sample.
+    /// Null, like the ones below, when the container does not run, the agent
+    /// is older than 0.8, or the reader may not see metrics.
+    pub cpu: Option<f32>,
+    /// Without file cache.
+    pub memory_bytes: Option<i64>,
+    /// Null for a container without a limit.
+    pub memory_limit_bytes: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]
@@ -196,16 +204,28 @@ pub struct HostDocker {
     pub images: Vec<Image>,
 }
 
+/// The newest figures of containers, not older than `$1` seconds; none when it
+/// is NULL. `$2`: only of these hosts, or NULL.
+const USAGE: &str = "WITH usage AS MATERIALIZED ( \
+    SELECT l.agent_id, u.id, u.cpu, u.memory_bytes, u.memory_limit_bytes \
+    FROM host_metrics_latest l, jsonb_to_recordset(l.sample->'containers') \
+      AS u(id text, cpu real, memory_bytes bigint, memory_limit_bytes bigint) \
+    WHERE l.sampled_at > now() - make_interval(secs => $1) AND ($2::uuid[] IS NULL OR l.agent_id = ANY($2)))";
+
 fn columns() -> String {
     format!(
         "c.agent_id, a.hostname, c.container_id, c.name, c.image, i.created_at AS image_created_at, \
-         c.state, c.health, {PROBLEM} AS problem, c.project, c.ports, c.created_at, c.since \
+         c.state, c.health, {PROBLEM} AS problem, c.project, c.ports, c.created_at, c.since, \
+         u.cpu, u.memory_bytes, u.memory_limit_bytes \
          FROM host_containers c JOIN agents a ON a.id = c.agent_id \
-         LEFT JOIN host_images i ON i.agent_id = c.agent_id AND i.image_id = c.image_id"
+         LEFT JOIN host_images i ON i.agent_id = c.agent_id AND i.image_id = c.image_id \
+         LEFT JOIN usage u ON u.agent_id = c.agent_id AND u.id = c.container_id AND c.state IN ('running', 'paused')"
     )
 }
 
-pub async fn host(pool: &PgPool, agent_id: Uuid) -> DbResult<HostDocker> {
+/// `usage_secs`: how old the figures of containers may be; `None` leaves them
+/// out.
+pub async fn host(pool: &PgPool, agent_id: Uuid, usage_secs: Option<i64>) -> DbResult<HostDocker> {
     let (reported_at, version, error) = sqlx::query_as(
         "SELECT docker_reported_at, docker_version, docker_error FROM agents WHERE id = $1",
     )
@@ -214,10 +234,11 @@ pub async fn host(pool: &PgPool, agent_id: Uuid) -> DbResult<HostDocker> {
     .await?
     .ok_or(DbError::NotFound)?;
     let containers = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {} WHERE c.agent_id = $1 ORDER BY problem DESC, c.state <> 'running', c.name",
+        "{USAGE} SELECT {} WHERE c.agent_id = ANY($2) ORDER BY problem DESC, c.state <> 'running', c.name",
         columns()
     )))
-    .bind(agent_id)
+    .bind(usage_secs.map(|s| s as f64))
+    .bind(&[agent_id][..])
     .fetch_all(pool)
     .await?;
     let images = sqlx::query_as(
@@ -244,7 +265,11 @@ pub struct ContainerFilter {
     pub search: Option<String>,
     /// `problem`, `running` or `stopped`.
     pub status: Option<String>,
+    /// `cpu` or `memory`: the highest use first, instead of problems.
+    pub sort: Option<String>,
 }
+
+pub const SORTS: &[&str] = &["cpu", "memory"];
 
 pub const STATUSES: &[&str] = &["problem", "running", "stopped"];
 
@@ -253,6 +278,7 @@ pub async fn list(
     f: &ContainerFilter,
     page: PageRequest,
     allowed: Option<&[Uuid]>,
+    usage_secs: Option<i64>,
 ) -> DbResult<Page<Container>> {
     let page = page.clamped();
     let pattern = f
@@ -262,17 +288,24 @@ pub async fn list(
         .filter(|s| !s.is_empty())
         .map(like_pattern);
     let filter = format!(
-        "a.status = 'active' AND ($1::uuid[] IS NULL OR a.id = ANY($1)) \
-         AND ($2::text IS NULL OR c.name ILIKE $2 OR c.image ILIKE $2 OR c.project ILIKE $2 \
-           OR a.hostname ILIKE $2) \
-         AND CASE $3::text WHEN 'problem' THEN {PROBLEM} WHEN 'running' THEN c.state = 'running' \
+        "a.status = 'active' AND ($2::uuid[] IS NULL OR a.id = ANY($2)) \
+         AND ($3::text IS NULL OR c.name ILIKE $3 OR c.image ILIKE $3 OR c.project ILIKE $3 \
+           OR a.hostname ILIKE $3) \
+         AND CASE $4::text WHEN 'problem' THEN {PROBLEM} WHEN 'running' THEN c.state = 'running' \
            WHEN 'stopped' THEN c.state IN ('created', 'exited', 'dead') ELSE true END"
     );
+    let order = match f.sort.as_deref() {
+        Some("cpu") => "u.cpu DESC NULLS LAST, ",
+        Some("memory") => "u.memory_bytes DESC NULLS LAST, ",
+        _ => "",
+    };
+    let usage_secs = usage_secs.map(|s| s as f64);
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {} WHERE {filter} \
-         ORDER BY problem DESC, c.name, lower(a.hostname), c.container_id LIMIT $4 OFFSET $5",
+        "{USAGE} SELECT {} WHERE {filter} \
+         ORDER BY {order}problem DESC, c.name, lower(a.hostname), c.container_id LIMIT $5 OFFSET $6",
         columns()
     )))
+    .bind(usage_secs)
     .bind(allowed)
     .bind(&pattern)
     .bind(f.status.as_deref())
@@ -283,6 +316,7 @@ pub async fn list(
     let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM host_containers c JOIN agents a ON a.id = c.agent_id WHERE {filter}"
     )))
+    .bind(usage_secs)
     .bind(allowed)
     .bind(&pattern)
     .bind(f.status.as_deref())

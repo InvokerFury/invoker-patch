@@ -1792,6 +1792,25 @@ pub struct Container {
     pub project: Option<String>,
     pub ports: Vec<String>,
     pub since: String,
+    /// Percent of all processor time of the host.
+    pub cpu: Option<f64>,
+    pub memory_bytes: Option<u64>,
+    pub memory_limit_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ContainerPoint {
+    pub at: String,
+    pub cpu: f64,
+    pub cpu_max: f64,
+    pub memory: f64,
+    pub memory_max: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ContainerHistory {
+    pub bucket_secs: i64,
+    pub points: Vec<ContainerPoint>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

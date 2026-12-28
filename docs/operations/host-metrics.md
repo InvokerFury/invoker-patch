@@ -25,7 +25,7 @@ their hosts.
 | Users | `/run/systemd/sessions` | Open sessions of users. Not available without systemd-logind |
 | Accounts | SHA-256 of `/etc/passwd` | Only to notice a change. The content is never sent |
 
-Not measured yet: SMART, disk temperature, containers. Disks, network cards and cores have no history of their own;
+Containers have [figures of their own](docker.md#cpu-and-memory). Not measured yet: SMART, disk temperature. Disks, network cards and cores have no history of their own;
 the charts show their totals.
 
 What the kernel does not offer is shown as not available, never as 0.

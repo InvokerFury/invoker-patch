@@ -256,7 +256,7 @@ Buka host, lalu menu **⋯** > **Revoke agent**. Host langsung terputus. Host it
 
 - **Packages** menampilkan semua paket di semua host. Klik satu paket untuk melihat host dan versinya, lalu **Plan an update for this package** untuk memperbarui paket itu saja. Paket yang dibutuhkannya bisa ikut masuk rencana.
 - **Repositories** menampilkan sumber paket yang dipakai, yang dimatikan, dan yang masih memakai HTTP biasa.
-- **Containers** menampilkan container Docker di semua host. Pakai filter *With a problem* untuk mencari yang tidak sehat atau terus restart. Halaman ini hanya baca: tidak ada yang dijalankan, dihentikan atau diunduh. Paket di dalam image tidak dipindai. Selengkapnya: [Docker monitoring](../operations/docker.md).
+- **Containers** menampilkan container Docker di semua host. Pakai filter *With a problem* untuk mencari yang tidak sehat atau terus restart. Kolom CPU dan Memory menunjukkan pemakaian saat ini; klik nama container untuk melihat history, atau pakai *Order* untuk mengurutkan dari pemakaian tertinggi. Halaman ini hanya baca: tidak ada yang dijalankan, dihentikan atau diunduh. Paket di dalam image tidak dipindai. Selengkapnya: [Docker monitoring](../operations/docker.md).
 
 ## 6. Kerentanan dan CVE
 

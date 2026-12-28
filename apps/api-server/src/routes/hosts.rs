@@ -175,7 +175,11 @@ pub async fn docker(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<docker::HostDocker>> {
     principal.require_host(Permission::InventoryRead, id)?;
-    Ok(Json(docker::host(&state.pool, id).await?))
+    let usage = principal
+        .require_host(Permission::MetricsRead, id)
+        .is_ok()
+        .then(|| super::aiops::stale_secs(&state));
+    Ok(Json(docker::host(&state.pool, id, usage).await?))
 }
 
 /// Running and failed systemd services of a host.
