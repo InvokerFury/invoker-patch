@@ -247,7 +247,7 @@ fn flip(sig: RwSignal<Vec<Named>>, n: &Named) {
     });
 }
 
-fn boxes(sig: RwSignal<Vec<Named>>, all: Vec<Named>) -> AnyView {
+pub(crate) fn boxes(sig: RwSignal<Vec<Named>>, all: Vec<Named>) -> AnyView {
     all.into_iter()
         .map(|n| {
             let id = n.id.clone();
@@ -263,7 +263,7 @@ fn boxes(sig: RwSignal<Vec<Named>>, all: Vec<Named>) -> AnyView {
 
 /// Hosts are searched for: there can be thousands.
 #[component]
-fn HostPicker(chosen: RwSignal<Vec<Named>>) -> impl IntoView {
+pub(crate) fn HostPicker(chosen: RwSignal<Vec<Named>>) -> impl IntoView {
     let search = RwSignal::new(String::new());
     let found = LocalResource::new(move || {
         let q = search.get();

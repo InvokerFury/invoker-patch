@@ -4,6 +4,19 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- *Applications*: give a name to the servers, websites and domains that belong together, and see their IP addresses,
+  state and uptime in one place. See `docs/operations/applications.md`.
+- A table of servers on the dashboard and on *Resource usage*: IP address, uptime, memory, load, CPU, free memory,
+  fullest partition and whether the agent is heard of. It can be searched by name or IP and filtered by application.
+  Click a server for its resources below: disk space, inodes and swap, with charts of CPU and memory.
+- Charts of a host show mean, highest and last point of each line. The memory chart also has the highest sample.
+
+### Changed
+- *Availability (SLA)* has a tab each for servers, for websites and ports, and for applications, with the IP addresses of
+  servers. PDF and CSV hold what the tab shows; the columns *Addresses* and *Applications* are new, at the end.
+- The table of servers replaces the cards of hosts and the list of fullest disks on the dashboard.
+
 ## [0.8.0] - 2026-12-28
 
 Monitoring comes first: a new dashboard, history charts for hosts, disks, network cards and containers, alerts for

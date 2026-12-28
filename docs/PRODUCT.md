@@ -57,6 +57,7 @@ who need evidence.
 - Service checks: [operations/service-checks.md](operations/service-checks.md)
 - External checks (websites, ports, certificates, domains):
   [operations/external-checks.md](operations/external-checks.md)
+- Applications: [operations/applications.md](operations/applications.md)
 - Availability (SLA): [operations/availability.md](operations/availability.md)
 - Maintenance periods: [operations/maintenance.md](operations/maintenance.md)
 - Network devices over SNMP:

@@ -11,14 +11,14 @@ use crate::components::{
     loading_block, severity_badge, stat_skeletons, strip, thousands, use_shell,
 };
 use crate::live::{self, every, use_live};
-use crate::pages::aiops::tone;
 use crate::pages::frameworks::{FRAMEWORKS, name};
 use crate::pages::history::{FleetHistory, Problems};
+use crate::pages::servers::Servers;
 use crate::pages::{distro_name, short_time};
 use crate::theme;
 use crate::types::{
     AiQuestion, AiStatus, AlertEvent, AuditRecord, FleetOverview, FleetVulnerability, Host,
-    HostLoad, Monitoring, NextWindow, PackageTrendPoint, Page, PatchJob, PlatformOverview, Watched,
+    Monitoring, NextWindow, PackageTrendPoint, Page, PatchJob, PlatformOverview, Watched,
     patch_badge,
 };
 
@@ -26,7 +26,7 @@ const HIDDEN: &str = "invoker-dashboard-hidden";
 /// Hidden until the user asks for them: other pages show the same.
 const HIDDEN_AT_FIRST: &str = "update,os,compliance,collection";
 /// Hosts and problems on the first page.
-const HOSTS_SHOWN: usize = 12;
+const HOSTS_SHOWN: i64 = 8;
 const PROBLEMS_SHOWN: usize = 5;
 
 /// One of these is enough for the overview of the platform.
@@ -174,7 +174,10 @@ pub fn DashboardPage() -> impl IntoView {
             Some(Some(Err(e))) => error_box(&e),
             Some(Some(Ok(o))) => o.monitoring.map(|m| monitoring(&m, contact())).into_any(),
         }}
-        {session.can("metrics.read").then(|| view! { <Resources tick=tick/> })}
+        {session.can("metrics.read").then(|| view! {
+            <Servers tick=tick rows=HOSTS_SHOWN/>
+            <div class="dash"><FleetHistory reload=tick wide=true/></div>
+        })}
         <Problems tick=tick/>
 
         {move || {
@@ -516,93 +519,6 @@ fn monitoring(m: &Monitoring, contact: Option<(i64, i64)>) -> AnyView {
         });
     }
     strip(4, all)
-}
-
-/// CPU and memory of the last day, the fullest disks, and the hosts.
-#[component]
-fn Resources(tick: RwSignal<u32>) -> impl IntoView {
-    let disks = load::<Page<HostLoad>>(tick, "/aiops/hosts?sort=disk&limit=6");
-    let hosts = LocalResource::new(move || {
-        tick.track();
-        async move { api::get::<Page<HostLoad>>(&format!("/aiops/hosts?limit={HOSTS_SHOWN}")).await }
-    });
-    view! {
-        <div class="dash">
-            <FleetHistory reload=tick/>
-            <section class="card c4">
-                <div class="card-head"><h2>"Fullest disks"</h2></div>
-                {move || match disks.get() {
-                    None => loading_block(),
-                    Some(Err(e)) => error_box(&e),
-                    Some(Ok(p)) => {
-                        let bars: Vec<HBar> = p.items.into_iter().filter_map(|h| {
-                            let used = h.disk?.floor();
-                            Some(HBar {
-                                label: match h.disk_mount { Some(m) => format!("{}  {m}", h.hostname), None => h.hostname },
-                                value: used as i64,
-                                text: Some(format!("{used:.0}%")),
-                                tone: match tone(used) { "ok" => "", t => t },
-                                href: Some(format!("/hosts/{}?tab=metrics", h.id)),
-                            })
-                        }).collect();
-                        if bars.is_empty() {
-                            view! { <EmptyState icon="layers" title="No figures yet"/> }.into_any()
-                        } else {
-                            view! { <HBars bars=bars max=100/> }.into_any()
-                        }
-                    }
-                }}
-            </section>
-        </div>
-        {move || match hosts.get() {
-            None => loading_block(),
-            Some(Err(e)) => error_box(&e),
-            Some(Ok(p)) if p.items.is_empty() => view! {
-                <section class="card"><EmptyState icon="server" title="No hosts yet" text="Enroll a host to watch it here.">
-                    <a class="button" href="/enroll">"Enroll a host"</a></EmptyState></section>
-            }.into_any(),
-            Some(Ok(p)) => view! {
-                <div class="card-head section-title"><h2>"Hosts"</h2>
-                    <a class="more" href="/aiops">{if p.total > HOSTS_SHOWN as i64 { format!("All {} hosts", thousands(p.total)) } else { "Details".to_owned() }}</a></div>
-                <div class="wall">{p.items.iter().map(host_card).collect_view()}</div>
-            }.into_any(),
-        }}
-    }
-}
-
-fn host_card(h: &HostLoad) -> impl IntoView + use<> {
-    let state = match h.level.as_str() {
-        "critical" => Some(("badge bad", "Critical")),
-        "warning" => Some(("badge warn", "Warning")),
-        "stale" => Some(("badge warn", "No recent data")),
-        "none" => Some(("badge", "No figures")),
-        _ => None,
-    };
-    let line = |label: &'static str, value: Option<f64>| {
-        view! {
-            <span class="muted">{label}</span>
-            {match value {
-                Some(v) => view! {
-                    <span class=format!("bar tone-{}", match tone(v) { "ok" => "calm", t => t }) aria-hidden="true">
-                        <span style:width=format!("{:.1}%", v.clamp(0.0, 100.0))></span></span>
-                    <span class="v tnum">{format!("{:.0}%", v.floor())}</span>
-                }.into_any(),
-                None => view! { <span class="bar" aria-hidden="true"></span><span class="v muted">"–"</span> }.into_any(),
-            }}
-        }
-    };
-    // Old figures would look like present ones.
-    let now = |v: Option<f64>| v.filter(|_| h.level != "stale");
-    view! {
-        <a class="card host" href=format!("/hosts/{}?tab=metrics", h.id)>
-            <span class="host-head"><strong title=h.hostname.clone()>{h.hostname.clone()}</strong>{state.map(|(c, t)| badge(c, t))}</span>
-            <span class="host-lines">
-                {line("CPU", now(h.cpu))}
-                {line("Memory", now(h.memory))}
-                {line("Disk", now(h.disk))}
-            </span>
-        </a>
-    }
 }
 
 fn updates(

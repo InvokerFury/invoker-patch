@@ -74,7 +74,7 @@ pub struct PeriodBody {
     pub device_ids: Vec<Uuid>,
 }
 
-fn unique<T: Clone + Ord>(v: &[T]) -> Vec<T> {
+pub fn unique<T: Clone + Ord>(v: &[T]) -> Vec<T> {
     let mut v = v.to_vec();
     v.sort_unstable();
     v.dedup();

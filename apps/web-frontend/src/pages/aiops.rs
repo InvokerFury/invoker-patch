@@ -5,22 +5,23 @@ use leptos::prelude::*;
 use crate::api;
 use crate::app::use_session;
 use crate::components::{
-    DataTable, Donut, EmptyState, Figure, FilterDropdown, HBar, HBars, LineChart, PageHeader,
-    Pager, SearchInput, Segmented, Series, Slice, SortTh, StatCard, ago, badge, capital, epoch_ms,
-    error_box, loading_block, now_ms, options, stat_skeletons, strip, table_rows, thousands,
+    DataTable, Donut, EmptyState, Figure, HBar, HBars, LineChart, PageHeader, Pager, Segmented,
+    Series, Slice, StatCard, ago, badge, epoch_ms, error_box, loading_block, now_ms,
+    stat_skeletons, strip, table_rows, thousands,
 };
 use crate::live::every;
 use crate::pages::compliance::{Scope, ScopeFilters};
 use crate::pages::devices::{self, DevicePanel, Kind, name_button};
 use crate::pages::history::{DiskHistory, FleetHistory, Problems};
 use crate::pages::hosts::bytes;
+use crate::pages::servers::Servers;
 use crate::pages::short_time;
 use crate::types::{
-    FilesystemForecast, FilesystemUsage, FillingFilesystem, HostLoad, HostMetrics, HostPoint,
-    MetricSample, MetricsOverview, Page,
+    FilesystemForecast, FilesystemUsage, FillingFilesystem, HostMetrics, HostPoint, MetricSample,
+    MetricsOverview, Page,
 };
 
-const PAGE: i64 = 25;
+const PAGE: i64 = 10;
 
 /// Length and point width in seconds of the periods the API offers.
 pub(crate) fn window(range: &str) -> (i64, i64) {
@@ -56,7 +57,7 @@ pub(crate) fn tone(percent: f64) -> &'static str {
 }
 
 /// Rounded down, so that 89.6 does not read as the 90 of a critical host.
-fn meter(percent: Option<f64>, note: Option<String>) -> AnyView {
+pub(crate) fn meter(percent: Option<f64>, note: Option<String>) -> AnyView {
     match percent {
         None => view! { <span class="muted">"No data"</span> }.into_any(),
         Some(p) => view! {
@@ -220,6 +221,8 @@ pub fn AiopsPage() -> impl IntoView {
                 {fleet_figures(&o)}
             }.into_any(),
         }}
+        <Servers tick=reload rows=PAGE scope=scope full=true/>
+        <h2 class="section-title">"All servers together"</h2>
         <div class="dash">
         <section class="card c4">
             <div class="card-head"><h2>"Host state"</h2></div>
@@ -238,7 +241,6 @@ pub fn AiopsPage() -> impl IntoView {
         </section>
         <FleetHistory scope=scope reload=reload/>
         </div>
-        <HostTable scope=scope reload=reload/>
         <FillingTable scope=scope reload=reload/>
     }
 }
@@ -315,82 +317,10 @@ fn FillingTable(scope: Scope, reload: RwSignal<u32>) -> impl IntoView {
     }
 }
 
-#[component]
-fn HostTable(scope: Scope, reload: RwSignal<u32>) -> impl IntoView {
-    let search = RwSignal::new(String::new());
-    let level = RwSignal::new(String::new());
-    let criticality = RwSignal::new(String::new());
-    let sort = RwSignal::new("level".to_owned());
-    let offset = RwSignal::new(0i64);
-    Effect::new(move || {
-        scope.query();
-        offset.set(0);
-    });
-    let list = LocalResource::new(move || {
-        reload.track();
-        let mut url = format!(
-            "/aiops/hosts?limit={PAGE}&offset={}{}",
-            offset.get(),
-            scope.query()
-        );
-        for (key, value) in [
-            ("search", search.get()),
-            ("level", level.get()),
-            ("criticality", criticality.get()),
-            ("sort", sort.get()),
-        ] {
-            if !value.is_empty() {
-                url.push_str(&format!("&{key}={}", api::enc(&value)));
-            }
-        }
-        async move { api::get::<Page<HostLoad>>(&url).await }
-    });
-    let total = Signal::derive(move || list.get().and_then(Result::ok).map_or(0, |p| p.total));
-    view! {
-        <h2 class="section-title">"Hosts"</h2>
-        <div class="toolbar">
-            <SearchInput value=search offset=offset placeholder="Search host"/>
-            <FilterDropdown label="State" value=level offset=offset options=options(&[
-                ("", "All states"), ("critical", "Critical"), ("warning", "Warning"), ("ok", "Normal"),
-                ("stale", "No recent data"), ("none", "Not reporting")])/>
-            <FilterDropdown label="Criticality" value=criticality offset=offset options=options(&[
-                ("", "Any criticality"), ("critical", "Critical"), ("high", "High"), ("medium", "Medium"), ("low", "Low")])/>
-        </div>
-        <DataTable label="Hosts by resource use" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
-            <thead><tr>
-                <SortTh sort=sort offset=offset key="hostname" label="Host"/>
-                <SortTh sort=sort offset=offset key="level" label="State"/>
-                <SortTh sort=sort offset=offset key="cpu" label="CPU"/>
-                <SortTh sort=sort offset=offset key="memory" label="Memory"/>
-                <SortTh sort=sort offset=offset key="disk" label="Fullest filesystem"/>
-                <th scope="col" class="hide-md">"Criticality"</th>
-                <th scope="col" class="hide-sm">"Last sample"</th>
-            </tr></thead>
-            <tbody>
-                {move || table_rows(list.get().map(|r| r.map(|p| p.items)), 7, "No hosts match.", |h| {
-                    let load = h.load1.zip(h.cores).map(|(l, c)| format!("load {l:.2}, {c} cores"));
-                    let memory = h.memory_total_bytes.map(|b| format!("of {}", bytes(u64::try_from(b).unwrap_or(0))));
-                    view! {
-                        <tr>
-                            <td><a href=format!("/hosts/{}?tab=metrics", h.id)>{h.hostname.clone()}</a>
-                                <div class="muted small">{h.os_name.clone()}{h.environment.clone().map(|e| view! { " "<span class="tag env">{e}</span> })}</div></td>
-                            <td>{level_badge(&h.level)}</td>
-                            <td>{meter(h.cpu, load)}</td>
-                            <td>{meter(h.memory, memory)}</td>
-                            <td>{meter(h.disk, h.disk_mount.clone())}</td>
-                            <td class="hide-md">{capital(&h.criticality)}</td>
-                            <td class="muted hide-sm">{ago(h.sampled_at.as_deref())}</td>
-                        </tr>
-                    }
-                })}
-            </tbody>
-        </DataTable>
-    }
-}
-
 // ------------------------------------------------------------------ host
 
-fn host_charts(m: &HostMetrics, range: &str) -> impl IntoView + use<> {
+/// The first `count` charts of a host; CPU and memory come first.
+pub(crate) fn host_charts(m: &HostMetrics, range: &str, count: usize) -> impl IntoView + use<> {
     let (secs, _) = window(range);
     let ats: Vec<&str> = m.points.iter().map(|p| p.at.as_str()).collect();
     let Periods {
@@ -410,9 +340,12 @@ fn host_charts(m: &HostMetrics, range: &str) -> impl IntoView + use<> {
         slot,
         values,
     };
-    let mut memory = vec![line("Memory", 1, values(1.0, |p| Some(p.memory)))];
+    let mut memory = vec![
+        line("Mean", 1, values(1.0, |p| Some(p.memory))),
+        line("Highest sample", 2, values(1.0, |p| Some(p.memory_max))),
+    ];
     if m.points.iter().any(|p| p.swap.is_some()) {
-        memory.push(line("Swap", 2, values(1.0, |p| p.swap)));
+        memory.push(line("Swap", 3, values(1.0, |p| p.swap)));
     }
     // Agents before 0.8 do not report these.
     let system = m.points.iter().any(|p| p.tasks.is_some());
@@ -475,18 +408,19 @@ fn host_charts(m: &HostMetrics, range: &str) -> impl IntoView + use<> {
         ]);
     }
     charts.into_iter()
+    .take(count)
     .map(|(title, unit, series)| {
         view! {
             <section class="card">
                 <div class="card-head"><h2>{title}</h2></div>
-                <LineChart label=format!("{title} over time") suffix=unit decimals=unit.is_empty() x=x.clone() x_labels=labels.clone() axis_labels=short.clone() series=series/>
+                <LineChart label=format!("{title} over time") suffix=unit decimals=unit.is_empty() x=x.clone() x_labels=labels.clone() axis_labels=short.clone() series=series summary=true/>
             </section>
         }
     })
     .collect_view()
 }
 
-fn used_percent(f: &FilesystemUsage) -> Option<f64> {
+pub(crate) fn used_percent(f: &FilesystemUsage) -> Option<f64> {
     let usable = f.used_bytes + f.available_bytes;
     (usable > 0).then(|| f.used_bytes as f64 * 100.0 / usable as f64)
 }
@@ -535,7 +469,7 @@ fn now_tiles(s: &MetricSample) -> impl IntoView + use<> {
 }
 
 /// Seconds as days and hours, or shorter.
-fn long_time(secs: i64) -> String {
+pub(crate) fn long_time(secs: i64) -> String {
     let (d, h, m) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
     match (d, h) {
         (0, 0) => format!("{m} min"),
@@ -754,7 +688,7 @@ pub fn MetricsTab(id: String) -> impl IntoView {
                     {if m.points.is_empty() {
                         view! { <section class="card"><EmptyState icon="chart" title="No samples in this period"/></section> }.into_any()
                     } else {
-                        view! { <div class="grid charts">{host_charts(&m, &r)}</div> }.into_any()
+                        view! { <div class="grid charts">{host_charts(&m, &r, usize::MAX)}</div> }.into_any()
                     }}
                     {now_details(s, forecasts, shown)}
                 }.into_any(),

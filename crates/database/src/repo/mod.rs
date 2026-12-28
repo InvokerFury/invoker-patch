@@ -4,6 +4,7 @@ pub mod ai;
 pub mod alert_limits;
 pub mod alerts;
 pub mod api_tokens;
+pub mod applications;
 pub mod availability;
 pub mod benchmarks;
 pub mod branding;

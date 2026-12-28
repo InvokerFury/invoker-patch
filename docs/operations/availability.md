@@ -1,7 +1,7 @@
 # Availability (SLA)
 
 *Monitoring > Availability (SLA)* shows for how long each host, website and port was up in a month, against a target such
-as 99.9%. The same figures can be downloaded as PDF or CSV there and under *Reports*, or sent by email on a schedule.
+as 99.9%. Servers, websites and ports, and [applications](applications.md) each have their own tab. The same figures can be downloaded as PDF or CSV there and under *Reports*, or sent by email on a schedule.
 
 ## How uptime is counted
 
@@ -30,9 +30,15 @@ missed target never looks met.
 
 ## Download and schedule
 
+The files hold what the page shows: only servers, only websites and ports, or what belongs to
+applications or to one of them. Without a choice they
+hold everything. Servers are listed with their IP addresses.
+
 - `GET /api/v1/availability?from=2026-12-01&to=2026-12-31&target=99.9`: figures and uptime of each day
   (`metrics.read`).
 - `GET /api/v1/reports/availability?format=pdf&from=...&to=...&target=99.9`: the report (`reports.read` and `metrics.read`, audited).
+- Both take `show=hosts`, `show=checks`, `show=applications` and `application_id=...`.
+- `GET /api/v1/availability/applications?from=...&to=...&target=99.9`: uptime of each application.
 - *Reports > Scheduled reports*: kind *Availability (SLA)*, for example each month over the last 30 days.
 
 A period has at most 366 days. With a host group, environment or operating system chosen, websites and ports are left

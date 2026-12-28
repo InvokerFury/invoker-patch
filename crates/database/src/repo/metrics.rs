@@ -12,6 +12,7 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use super::applications::ADDRESSES;
 use super::compliance::{HOSTS, SCOPE, Scope};
 use super::{container_metrics, device_metrics};
 use crate::{DbResult, Page, PageRequest, like_pattern};
@@ -611,8 +612,10 @@ pub async fn overview(pool: &PgPool, s: &Scope, stale_secs: i64) -> DbResult<Met
 /// What the host list is filtered by, on top of a [`Scope`].
 #[derive(Clone, Debug, Default, Deserialize, utoipa::IntoParams)]
 pub struct HostFilter {
-    /// Case-insensitive match on the hostname.
+    /// Case-insensitive match on the hostname or an IP address.
     pub search: Option<String>,
+    /// Only the hosts of this application.
+    pub application_id: Option<Uuid>,
     /// One of [`LEVELS`].
     pub level: Option<String>,
     /// `low`, `medium`, `high` or `critical` business criticality.
@@ -631,6 +634,12 @@ pub struct HostLoad {
     pub os_name: Option<String>,
     pub environment: Option<String>,
     pub criticality: String,
+    /// Reported by the agent.
+    pub ip_addresses: Vec<String>,
+    /// Whether the agent was heard of lately.
+    pub online: bool,
+    /// Unix time of the last start. Null for agents before 0.8.
+    pub booted_at: Option<i64>,
     /// `ok`, `warning`, `critical`, `stale` or `none`.
     pub level: String,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -639,6 +648,7 @@ pub struct HostLoad {
     /// Percent, mean of the 15 minutes before the newest sample.
     pub cpu: Option<f32>,
     pub load1: Option<f64>,
+    pub load5: Option<f64>,
     pub cores: Option<i32>,
     pub memory: Option<f32>,
     pub memory_total_bytes: Option<i64>,
@@ -653,6 +663,7 @@ pub async fn hosts(
     f: &HostFilter,
     page: PageRequest,
     stale_secs: i64,
+    offline_after_secs: i64,
 ) -> DbResult<Page<HostLoad>> {
     let page = page.clamped();
     let pattern = f
@@ -663,11 +674,13 @@ pub async fn hosts(
         .map(like_pattern);
     let from = format!(
         "FROM (SELECT a.id, a.hostname, os.name AS os_name, a.environment, a.criticality, {LEVEL} AS level, \
-             l.sampled_at, l.cpu, l.memory, l.disk, l.disk_mount, l.sample \
-           FROM {HOSTS} LEFT JOIN host_metrics_latest l ON l.agent_id = a.id WHERE {SCOPE}) h \
-         WHERE ($6::text IS NULL OR h.hostname ILIKE $6) AND ($7::text IS NULL OR h.level = $7) \
+             a.facts, a.last_seen_at, l.sampled_at, l.cpu, l.memory, l.disk, l.disk_mount, l.sample \
+           FROM {HOSTS} LEFT JOIN host_metrics_latest l ON l.agent_id = a.id WHERE {SCOPE} \
+             AND ($9::uuid IS NULL OR a.id = ANY(ARRAY(SELECT unnest(agent_ids) FROM applications WHERE id = $9)))) h \
+         WHERE ($6::text IS NULL OR h.hostname ILIKE $6 OR h.facts ->> 'ip_addresses' ILIKE $6) AND ($7::text IS NULL OR h.level = $7) \
            AND ($8::text IS NULL OR h.criticality = $8)"
     );
+    let addresses = ADDRESSES.replace("a.facts", "h.facts");
     // ORDER BY from a fixed list.
     let order = match f.sort.as_deref() {
         Some("hostname") => "",
@@ -681,12 +694,16 @@ pub async fn hosts(
     };
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT h.id, h.hostname, h.os_name, h.environment, h.criticality, h.level, h.sampled_at, h.cpu, \
+           {addresses} AS ip_addresses, \
+           COALESCE(h.last_seen_at > now() - make_interval(secs => $12), FALSE) AS online, \
+           (h.sample->'system'->>'booted_at')::bigint AS booted_at, \
            (h.sample->'load_average'->>0)::float8 AS load1, \
+           (h.sample->'load_average'->>1)::float8 AS load5, \
            jsonb_array_length(h.sample->'cpu'->'cores') AS cores, h.memory, \
            CASE WHEN (h.sample->'memory'->>'total_bytes')::numeric < 9e18 \
              THEN (h.sample->'memory'->>'total_bytes')::bigint END AS memory_total_bytes, \
            h.disk, h.disk_mount \
-         {from} ORDER BY {order}lower(h.hostname), h.id LIMIT $9 OFFSET $10"
+         {from} ORDER BY {order}lower(h.hostname), h.id LIMIT $10 OFFSET $11"
     )))
     .bind(s.group_id)
     .bind(s.environment.as_deref())
@@ -696,8 +713,10 @@ pub async fn hosts(
     .bind(&pattern)
     .bind(f.level.as_deref())
     .bind(f.criticality.as_deref())
+    .bind(f.application_id)
     .bind(page.limit)
     .bind(page.offset)
+    .bind(offline_after_secs as f64)
     .fetch_all(pool)
     .await?;
     let total = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {from}")))
@@ -709,6 +728,7 @@ pub async fn hosts(
         .bind(&pattern)
         .bind(f.level.as_deref())
         .bind(f.criticality.as_deref())
+        .bind(f.application_id)
         .fetch_one(pool)
         .await?;
     Ok(Page {

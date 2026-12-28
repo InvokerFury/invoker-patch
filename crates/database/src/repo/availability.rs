@@ -10,6 +10,7 @@ use time::Date;
 use uuid::Uuid;
 
 use super::alerts::{REACHABLE_GAP_SECS, REACHABLE_SINCE, REACHABLE_UNTIL};
+use super::applications::ADDRESSES;
 use super::compliance::{HOSTS, SCOPE, Scope};
 use super::maintenance;
 use crate::DbResult;
@@ -114,6 +115,11 @@ pub struct Availability {
     pub id: Uuid,
     pub name: String,
     pub environment: Option<String>,
+    /// Of a host, reported by its agent.
+    pub addresses: Vec<String>,
+    /// Names of the applications that it belongs to. Empty for users limited
+    /// to host groups.
+    pub applications: Vec<String>,
     pub up_secs: f64,
     /// Unplanned.
     pub down_secs: f64,
@@ -184,10 +190,37 @@ pub fn totals(items: &[Availability], target: f64) -> Totals {
     t
 }
 
+/// What to list besides the [`Scope`].
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize, utoipa::IntoParams)]
+pub struct Select {
+    /// `hosts`, `checks` for websites and ports, or `applications` for what
+    /// belongs to any application. Everything when omitted.
+    pub show: Option<String>,
+    /// Only what belongs to this application.
+    pub application_id: Option<Uuid>,
+}
+
+impl Select {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn hosts(&self) -> bool {
+        self.show.as_deref() != Some("checks")
+    }
+
+    /// Whether the answer tells what belongs to applications. They name
+    /// hosts that a user limited to host groups must not know of.
+    pub fn by_application(&self) -> bool {
+        self.application_id.is_some() || self.show.as_deref() == Some("applications")
+    }
+}
+
 /// Whether websites and ports belong to what is asked for: they have no
 /// group, environment or host.
-pub fn with_checks(s: &Scope) -> bool {
-    s.group_id.is_none()
+pub fn with_checks(s: &Scope, which: &Select) -> bool {
+    which.show.as_deref() != Some("hosts")
+        && s.group_id.is_none()
         && s.environment.is_none()
         && s.os_distro.is_none()
         && s.agent_id.is_none()
@@ -202,11 +235,19 @@ fn ever(or: &str) -> String {
 
 /// Everything in scope from one day to another (UTC, both included), worst
 /// first and without figures last.
-pub async fn list(pool: &PgPool, s: &Scope, from: Date, to: Date) -> DbResult<Vec<Availability>> {
+pub async fn list(
+    pool: &PgPool,
+    s: &Scope,
+    which: &Select,
+    from: Date,
+    to: Date,
+) -> DbResult<Vec<Availability>> {
     let scope = ever("(a.status = 'active' OR d.agent_id IS NOT NULL)");
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT * FROM ( \
-           SELECT 'host' AS kind, a.id, a.hostname AS name, a.environment, COALESCE(d.up, 0) AS up_secs, \
+           SELECT 'host' AS kind, a.id, a.hostname AS name, a.environment, {ADDRESSES} AS addresses, \
+             ARRAY(SELECT p.name FROM applications p WHERE $10 AND a.id = ANY(p.agent_ids) ORDER BY lower(p.name)) AS applications, \
+             COALESCE(d.up, 0) AS up_secs, \
              COALESCE(d.down, 0) AS down_secs, COALESCE(d.planned, 0) AS planned_secs, COALESCE(d.outages, 0) AS outages, \
              COALESCE(least(100, 100 * (d.up + d.down + d.planned) / nullif(extract(epoch FROM \
                least(now(), ($6::date + 1)::timestamp AT TIME ZONE 'UTC') \
@@ -214,9 +255,13 @@ pub async fn list(pool: &PgPool, s: &Scope, from: Date, to: Date) -> DbResult<Ve
            FROM {HOSTS} LEFT JOIN (SELECT agent_id, sum(up_secs) AS up, sum(down_secs) AS down, \
                sum(planned_secs) AS planned, sum(outages) AS outages \
              FROM host_availability_daily WHERE day BETWEEN $5 AND $6 GROUP BY agent_id) d ON d.agent_id = a.id \
-           WHERE {scope} \
+           WHERE $9 AND {scope} AND ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM applications p \
+             WHERE p.id = $8 AND a.id = ANY(p.agent_ids))) \
+             AND (NOT $11 OR EXISTS (SELECT 1 FROM applications p WHERE a.id = ANY(p.agent_ids))) \
            UNION ALL \
-           SELECT c.target->>'kind', c.id, c.name, NULL, COALESCE(h.up, 0), COALESCE(h.down, 0), COALESCE(h.planned, 0), NULL, \
+           SELECT c.target->>'kind', c.id, c.name, NULL, ARRAY[]::text[], \
+             ARRAY(SELECT p.name FROM applications p WHERE $10 AND c.id = ANY(p.check_ids) ORDER BY lower(p.name)), \
+             COALESCE(h.up, 0), COALESCE(h.down, 0), COALESCE(h.planned, 0), NULL, \
              COALESCE(least(100, 100 * (h.up + h.down + h.planned) / nullif(extract(epoch FROM \
                least(now(), ($6::date + 1)::timestamp AT TIME ZONE 'UTC') \
                - $5::date::timestamp AT TIME ZONE 'UTC')::float8, 0)), 0) \
@@ -224,7 +269,9 @@ pub async fn list(pool: &PgPool, s: &Scope, from: Date, to: Date) -> DbResult<Ve
                sum(planned_secs)::float8 AS planned \
              FROM external_check_hours WHERE hour >= $5::date::timestamp AT TIME ZONE 'UTC' \
                AND hour < ($6::date + 1)::timestamp AT TIME ZONE 'UTC' GROUP BY check_id) h ON h.check_id = c.id \
-           WHERE $7 AND c.target->>'kind' IN ('website', 'port')) x \
+           WHERE $7 AND c.target->>'kind' IN ('website', 'port') AND ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM applications p \
+             WHERE p.id = $8 AND c.id = ANY(p.check_ids))) \
+             AND (NOT $11 OR EXISTS (SELECT 1 FROM applications p WHERE c.id = ANY(p.check_ids)))) x \
          ORDER BY up_secs / nullif(up_secs + down_secs, 0) NULLS LAST, name, id"
     )))
     .bind(s.group_id)
@@ -233,7 +280,11 @@ pub async fn list(pool: &PgPool, s: &Scope, from: Date, to: Date) -> DbResult<Ve
     .bind(s.host_ids())
     .bind(from)
     .bind(to)
-    .bind(with_checks(s))
+    .bind(with_checks(s, which))
+    .bind(which.application_id)
+    .bind(which.hosts())
+    .bind(s.allowed.is_none())
+    .bind(which.by_application())
     .fetch_all(pool)
     .await?)
 }

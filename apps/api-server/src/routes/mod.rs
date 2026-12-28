@@ -9,6 +9,7 @@ pub mod ai;
 pub mod aiops;
 pub mod alert_limits;
 pub mod alerts;
+pub mod applications;
 pub mod audit;
 pub mod audit_forwarding;
 pub mod auth;
@@ -272,6 +273,18 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/aiops/forecasts", get(aiops::forecasts))
         .route("/availability", get(availability::get))
+        .route(
+            "/availability/applications",
+            get(availability::applications),
+        )
+        .route(
+            "/applications",
+            get(applications::list).post(applications::create),
+        )
+        .route(
+            "/applications/{id}",
+            put(applications::update).delete(applications::delete),
+        )
         .route("/aiops/overview", get(aiops::overview))
         .route("/aiops/hosts", get(aiops::hosts))
         .route("/aiops/metrics", get(aiops::trend))

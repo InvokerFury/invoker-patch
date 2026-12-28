@@ -571,18 +571,11 @@ a.fig:hover { background: var(--raised); text-decoration: none; }
 .problems .badge { min-width: 5.4rem; }
 .more-row { display: block; padding: .75rem 0; border-top: 1px solid var(--border); font-size: .86rem; }
 .dash + .section-title { margin-top: 2rem; }
-.wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: .85rem; margin-bottom: 1.1rem; }
-.card.host { display: block; margin: 0; padding: 1rem 1.15rem; color: var(--text); transition: border-color var(--t), transform var(--t); }
-.card.host:hover { border-color: var(--border-strong); text-decoration: none; transform: translateY(-1px); }
-.host-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 1.6rem; margin-bottom: .55rem; }
-.host-head strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.host-lines { display: grid; grid-template-columns: auto 1fr 2.6rem; align-items: center; gap: .35rem .75rem; font-size: .8rem; }
-.host-lines .v { text-align: right; }
+.dash + .grid { margin-top: var(--gap); }
 .tone-calm { --c: var(--chart-1); }
 @media (max-width: 720px) {
   .state { align-items: flex-start; gap: .8rem; } .state-mark { width: 38px; height: 38px; } .state-mark .icon { width: 20px; height: 20px; }
   .problems { padding: .2rem 1rem; } .problems .list > li { flex-wrap: wrap; gap: .3rem .6rem; } .problems .list .grow { flex: 1 1 100%; order: 2; } .problems .line { white-space: normal; }
-  .wall { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* One mark for each day of an availability period. */
@@ -591,3 +584,12 @@ a.fig:hover { background: var(--raised); text-decoration: none; }
 .days i.ok { background: color-mix(in srgb, var(--ok) 55%, transparent); }
 .days i.warn { background: var(--warn); }
 .days i.bad { background: var(--bad); }
+
+/* Mean, highest and last value below a chart */
+.figures-table { width: 100%; margin-top: 2rem; font-size: .82rem; }
+.figures-table th, .figures-table td { padding: .3rem .4rem; }
+.figures-table td.legend { display: table-cell; } .figures-table .row { padding: 0; }
+tr.selected > td { background: var(--accent-soft); }
+/* Names given by people can be long. */
+.toolbar select { max-width: 16rem; }
+td.desc button.link { white-space: normal; text-align: left; overflow-wrap: anywhere; }

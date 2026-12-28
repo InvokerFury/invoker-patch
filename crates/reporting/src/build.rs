@@ -88,6 +88,23 @@ async fn describe(pool: &PgPool, kind: &str, f: &ReportFilter) -> DbResult<Strin
             .await?;
         parts.push(format!("host {}", name.unwrap_or_else(|| a.to_string())));
     }
+    match f.which.show.as_deref() {
+        Some("hosts") => parts.push("hosts only".into()),
+        Some("applications") => parts.push("parts of applications only".into()),
+        Some(_) => parts.push("websites and ports only".into()),
+        None => {}
+    }
+    if let Some(id) = f.which.application_id {
+        let name: Option<String> =
+            sqlx::query_scalar("SELECT name FROM applications WHERE id = $1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await?;
+        parts.push(format!(
+            "application {}",
+            name.unwrap_or_else(|| id.to_string())
+        ));
+    }
     for (label, v) in [
         ("environment", &f.scope.environment),
         ("OS", &f.scope.os_distro),
@@ -330,7 +347,7 @@ async fn uptime(
         OffsetDateTime::date,
     );
     let target = f.target.unwrap_or(availability::TARGET);
-    let items = availability::list(pool, &f.scope, from, to).await?;
+    let items = availability::list(pool, &f.scope, &f.which, from, to).await?;
     let t = availability::totals(&items, target);
     let since = availability::since(pool, &f.scope).await?;
     if f.from.is_none() || f.to.is_none() {
@@ -345,11 +362,14 @@ async fn uptime(
         "Planned: the host was down while Invoker patched it. This does not lower the uptime."
             .into(),
     );
-    if !availability::with_checks(&f.scope) {
+    if f.which.is_empty() && !availability::with_checks(&f.scope, &f.which) {
         context.push(
             "Websites and ports are left out: they belong to no host, group or environment.".into(),
         );
     }
+    let hosts = f.which.hosts();
+    // The PDF has no room for columns that stay empty.
+    let grouped = !pdf || items.iter().any(|i| !i.applications.is_empty());
     // People read the PDF, programs the CSV.
     let secs = |s: f64| {
         if pdf { length(s) } else { format!("{s:.0}") }
@@ -361,6 +381,24 @@ async fn uptime(
             format!("{s} (seconds)")
         }
     };
+    let mut columns = vec![
+        Column::new("Name", 2.0),
+        Column::new("Kind", 0.7),
+        Column::new("Environment", 1.0),
+        Column::new("Uptime", 0.9),
+        Column::new("Target", 0.8),
+        Column::new(head("Down"), 1.0),
+        Column::new(head("Allowed"), 1.0),
+        Column::new(head("Planned"), 1.0),
+        Column::new("Outages", 0.7),
+        Column::new("Period measured", 0.9),
+    ];
+    if hosts {
+        columns.push(Column::new("Addresses", 1.4));
+    }
+    if grouped {
+        columns.push(Column::new("Applications", 1.4));
+    }
     Ok(Report {
         title: "Availability (SLA) report".into(),
         context,
@@ -371,23 +409,12 @@ async fn uptime(
             ("Target missed".into(), t.missed.to_string()),
             ("Not measured".into(), t.not_measured.to_string()),
         ],
-        columns: vec![
-            Column::new("Name", 2.0),
-            Column::new("Kind", 0.7),
-            Column::new("Environment", 1.0),
-            Column::new("Uptime", 0.9),
-            Column::new("Target", 0.8),
-            Column::new(head("Down"), 1.0),
-            Column::new(head("Allowed"), 1.0),
-            Column::new(head("Planned"), 1.0),
-            Column::new("Outages", 0.7),
-            Column::new("Period measured", 0.9),
-        ],
+        columns,
         rows: items
             .iter()
             .take(limit as usize)
             .map(|i| {
-                vec![
+                let mut row = vec![
                     i.name.clone(),
                     words(&i.kind),
                     opt(&i.environment),
@@ -398,7 +425,14 @@ async fn uptime(
                     secs(i.planned_secs),
                     opt(&i.outages),
                     format!("{:.1}%", i.measured_percent),
-                ]
+                ];
+                if hosts {
+                    row.push(i.addresses.join(", "));
+                }
+                if grouped {
+                    row.push(i.applications.join(", "));
+                }
+                row
             })
             .collect(),
         omitted_rows: (items.len() as u64).saturating_sub(limit as u64),
