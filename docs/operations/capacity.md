@@ -385,9 +385,23 @@ hourly rows, filled with SQL:
 | Chart of a device, 90 days (14 of them filled) | 1.2 ms |
 | Names a host has used in this hour, asked with each report | 0.2 ms |
 
+### Monitoring of 0.8.0 (measured 2026-12-28)
+
+1,000 simulated hosts for 7 minutes on 4 cores, each with one sample a minute, every third with 3 containers. Added with
+SQL: 180 days of uptime and 14 days of hourly container figures.
+
+| What | Result |
+|---|---|
+| Storing a report with metrics, devices and containers | 20 ms, 95 % within 29 ms, slowest 44 ms; no error in 6,993 |
+| Processor time of the API server | 47 s, with enrollment |
+| Containers, in any order | 20 ms |
+| Availability, on the page and as CSV | 61 ms and 55 ms |
+| Problems and their history | 11 ms and 6 ms |
+| Overview | 74 ms |
+| Every chart of one host | below 10 ms |
+
 ## Not measured yet
 
-- Reports of 1,000 hosts arriving while they write the history of devices and containers.
 - Assessment of 5,000 hosts in one run (disk, see above).
 - API servers and PostgreSQL on separate machines, which several API servers are for.
 - Patch rollout of many hosts at once.

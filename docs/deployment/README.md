@@ -19,7 +19,7 @@ docker compose -f deploy/docker/docker-compose.yml exec -T api \
 ```
 
 To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
-and `INVOKER_VERSION=v0.7.0` in `.env` and start with `up -d --no-build`. To upgrade, change
+and `INVOKER_VERSION=v0.8.0` in `.env` and start with `up -d --no-build`. To upgrade, change
 `INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
@@ -177,6 +177,28 @@ start-up (set `database.run_migrations = false` to run `invoker-api migrate` man
 
 Upgrade the server and the worker first, then the agents: a newer server
 accepts older agents, while an older server does not know what newer agents report.
+
+### From 0.7.0 to 0.8.0
+
+Back up the database and the folders `pki` and `secrets`, see [Backup and restore](#backup-and-restore). Upgrade the
+server and the worker first and together. Six migrations run at start-up. They add tables and keep all data.
+There is no way back except the backup.
+
+- **People stay signed in.** Passwords, API tokens and settings stay valid.
+- **Docker Compose and systemd:** no changes to `docker-compose.yml` or to the units.
+- **More alerts:** rules without a choice of event kinds also send the new ones, such as a host that is
+  not heard of for 5 minutes, a high load, a slow disk or a wrong clock. Set the limits under
+  *Notifications > Alert limits* (0 turns one off), or choose the event kinds in the rule. Plan known work under
+  *Maintenance*.
+- **Agents:** 0.7.0 agents keep working, and history of disks and network cards already works with them.
+  CPU and memory of containers, processes, open files, logged-in users, the clock and their alerts need the 0.8.0
+  agent. Use the signed [agent update](../operations/agent-updates.md) or `install-agent.sh --upgrade`.
+- **History starts now:** uptime, containers and single devices have no figures from before the upgrade. The history of
+  hosts, and of websites and ports, goes on.
+- ***Security operations* is no longer in the menu.** Events and incidents are still collected and stored, and the
+  API still serves them. Turn off a source through the API if you do not want it any more.
+- **Disk space:** the new history takes about 10 MB for a host with 5 devices at the default retention, see
+  [capacity](../operations/capacity.md#history-of-devices-measured-2026-12-28).
 
 ### From 0.6.0 to 0.7.0
 

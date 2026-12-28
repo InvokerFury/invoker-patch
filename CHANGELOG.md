@@ -4,6 +4,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-28
+
+Monitoring comes first: a new dashboard, history charts for hosts, disks, network cards and containers, alerts for
+hosts that went silent and many more causes, availability (SLA) reports, maintenance periods, and alert limits set in the
+dashboard. The pages of *Security operations* are gone; the data stays. 0.7.0 agents keep working.
+Six database migrations. Read [the upgrade notes](docs/deployment/README.md#from-070-to-080) first.
+
 ### Added
 - Alert when a host is not heard of for 5 minutes (`notifications.offline_alert_minutes`). It ends by itself, and time in
   which the server itself was away does not count.
@@ -30,9 +37,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - History of each filesystem, disk and network card, up to 90 days: choose its name on the *Metrics* tab of a host. Works
   with agents from 0.7 on. See `docs/operations/host-metrics.md`.
 - `retention.availability_days` (800). The hourly figures of websites and ports are now kept as long, instead of 180 days.
-- API: `GET /availability`, `GET /reports/availability`, `/maintenance-periods`, `/alert-limits`, `/hosts/{id}/containers/history`,
-  `/hosts/{id}/devices/history`; `held` of alerts;
-  `cpu`, `memory_bytes`, `memory_limit_bytes` of containers and `sort` of `/containers`.
+- API: `GET /availability`, `GET /reports/availability`, `/maintenance-periods`, `/alert-limits`,
+  `/hosts/{id}/containers/history`, `/hosts/{id}/devices/history`; `held` of alerts; `cpu`, `memory_bytes` and
+  `memory_limit_bytes` of containers and `sort` of `/containers`.
 - API: `GET /alerts/history`, `GET /hosts/{id}/filesystems/history`; `/alerts` takes `state=unresolved`,
   `category=monitoring` and `worst_first=true`; `/aiops/metrics` also has load, disk and network.
 
