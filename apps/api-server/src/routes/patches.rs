@@ -703,6 +703,32 @@ fn yes() -> bool {
     true
 }
 
+/// Check the times of something weekly, and read when it starts.
+pub(super) fn weekly_start(
+    days_of_week: &[i16],
+    start_time: &str,
+    duration_minutes: i32,
+    utc_offset_minutes: i32,
+) -> ApiResult<time::Time> {
+    if days_of_week.is_empty() || days_of_week.iter().any(|d| !(1..=7).contains(d)) {
+        return Err(ApiError::validation(
+            "days_of_week must list days 1 (Monday) to 7 (Sunday)",
+        ));
+    }
+    let fmt = time::macros::format_description!("[hour]:[minute]");
+    let start = time::Time::parse(start_time, fmt)
+        .map_err(|_| ApiError::validation("start_time must be HH:MM"))?;
+    if !(15..=1440).contains(&duration_minutes) {
+        return Err(ApiError::validation("duration_minutes must be 15 to 1440"));
+    }
+    if !(-840..=840).contains(&utc_offset_minutes) {
+        return Err(ApiError::validation(
+            "utc_offset_minutes must be -840 to 840",
+        ));
+    }
+    Ok(start)
+}
+
 fn window_input(b: &WindowBody) -> ApiResult<WindowInput<'_>> {
     let name = b.name.trim();
     if name.is_empty() || name.len() > 100 {
@@ -711,22 +737,12 @@ fn window_input(b: &WindowBody) -> ApiResult<WindowInput<'_>> {
     if b.description.as_deref().is_some_and(|d| d.len() > 1000) {
         return Err(ApiError::validation("description is too long"));
     }
-    if b.days_of_week.is_empty() || b.days_of_week.iter().any(|d| !(1..=7).contains(d)) {
-        return Err(ApiError::validation(
-            "days_of_week must list days 1 (Monday) to 7 (Sunday)",
-        ));
-    }
-    let fmt = time::macros::format_description!("[hour]:[minute]");
-    let start_time = time::Time::parse(&b.start_time, fmt)
-        .map_err(|_| ApiError::validation("start_time must be HH:MM"))?;
-    if !(15..=1440).contains(&b.duration_minutes) {
-        return Err(ApiError::validation("duration_minutes must be 15 to 1440"));
-    }
-    if !(-840..=840).contains(&b.utc_offset_minutes) {
-        return Err(ApiError::validation(
-            "utc_offset_minutes must be -840 to 840",
-        ));
-    }
+    let start_time = weekly_start(
+        &b.days_of_week,
+        &b.start_time,
+        b.duration_minutes,
+        b.utc_offset_minutes,
+    )?;
     Ok(WindowInput {
         name,
         description: b.description.as_deref(),

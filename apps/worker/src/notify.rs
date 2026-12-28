@@ -36,6 +36,8 @@ pub struct Notifier {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TickStats {
+    /// Held back by a maintenance period that is over.
+    pub released: u64,
     pub routed: usize,
     pub escalated: usize,
     pub sent: usize,
@@ -71,7 +73,10 @@ impl Notifier {
 
     /// One pass: route, escalate, then send what is due.
     pub async fn tick(&self) -> anyhow::Result<TickStats> {
-        let mut stats = TickStats::default();
+        let mut stats = TickStats {
+            released: alerts::release_held(&self.pool).await?,
+            ..TickStats::default()
+        };
         loop {
             let (events, _) = alerts::route_pending(&self.pool, 200).await?;
             stats.routed += events;

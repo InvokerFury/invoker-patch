@@ -223,7 +223,7 @@ pub fn AvailabilityPage() -> impl IntoView {
                     <p class="muted small">{match r.since {
                         Some(d) => format!("Hosts are measured since {d}. "),
                         None => "No host was measured in this selection yet. ".into(),
-                    }}"Days are in UTC. Time that was not measured counts neither as up nor as down, and downtime while Invoker patched a host is planned: it does not lower the uptime."</p>
+                    }}"Days are in UTC. Time that was not measured counts neither as up nor as down, and downtime during maintenance or while Invoker patched a host is planned: it does not lower the uptime."</p>
                 }.into_any()
             }
         }}

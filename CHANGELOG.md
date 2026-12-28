@@ -20,8 +20,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   kernel's limits of processes and open files, and the clock. A host that was rebooted, or whose accounts, name or
   operating system changed, is told once. Alert rules without a choice of event kinds send these too.
   See `docs/operations/host-metrics.md`, which also compares with Zabbix.
+- *Maintenance*: periods, once or every week, for hosts, groups, environments, websites and network devices. Monitoring
+  alerts are recorded but wait until the period is over, and only what is still broken is sent. Downtime counts as
+  planned in the SLA report. See `docs/operations/maintenance.md`.
 - `retention.availability_days` (800). The hourly figures of websites and ports are now kept as long, instead of 180 days.
-- API: `GET /availability`, `GET /reports/availability`.
+- API: `GET /availability`, `GET /reports/availability`, `/maintenance-periods`; `held` of alerts.
 - API: `GET /alerts/history`, `GET /hosts/{id}/filesystems/history`; `/alerts` takes `state=unresolved`,
   `category=monitoring` and `worst_first=true`; `/aiops/metrics` also has load, disk and network.
 
@@ -33,6 +36,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ### Removed
 - The menu *Security operations* with its pages, the *Events* tab of a host and the AI triage of incidents in the
   dashboard. The API, the collection and all stored data stay.
+
+### Fixed
+- The menu of a row was cut off at the lower edge of a short table, for example of a few hosts.
 
 ## [0.7.0] - 2026-12-28
 

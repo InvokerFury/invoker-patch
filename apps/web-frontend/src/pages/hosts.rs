@@ -14,6 +14,7 @@ use crate::components::{
 };
 use crate::live::{self, every, use_live};
 use crate::pages::integrations::ExternalTab;
+use crate::pages::maintenance::local_text;
 use crate::pages::runbooks::run_href;
 use crate::pages::vulns::{VulnerabilitiesTab, host_risk_cell};
 use crate::pages::{distro_options, short_time};
@@ -72,6 +73,14 @@ fn security_cell(h: &Host) -> AnyView {
         Some("ok") => "0".into_any(),
         _ => view! { <span class="muted">"—"</span> }.into_any(),
     }
+}
+
+fn maintenance_badge(h: &Host) -> Option<AnyView> {
+    let until = local_text(h.maintenance_until.as_deref()?);
+    Some(
+        view! { <span class="badge info" title=format!("Until {until}")>"In maintenance"</span> }
+            .into_any(),
+    )
 }
 
 fn support_badges(h: &Host) -> AnyView {
@@ -417,7 +426,7 @@ fn host_row(
                     {h.group_names.iter().map(|g| view! { <span class="tag">{g.clone()}</span> }).collect_view()}
                 </div>
             </td>
-            <td>{state_badge(h.state())}</td>
+            <td>{state_badge(h.state())}{maintenance_badge(h).map(|b| view! { <div>{b}</div> })}</td>
             <td class="hide-sm nowrap" title=h.ip_addresses.join(", ")>{ip}</td>
             <td>{opt(&h.os_name)}<div class="tags">{support_badges(h)}</div></td>
             <td class="hide-lg">{h.agent_version.clone()}</td>
@@ -543,6 +552,11 @@ fn HostHeader(h: Host, reload: RwSignal<u32>, tab: RwSignal<String>) -> impl Int
     let can_run = active && session.can("runbooks.run");
     let can_ask = active && session.can("ai.use");
     let can_assess = active && session.can("hosts.write");
+    let can_maintain = active
+        && session.can("maintenance.write")
+        && session.can("metrics.read")
+        && !session.limited();
+    let maintain = format!("/maintenance?host={}&name={}", h.id, api::enc(&h.hostname));
     let post = move |action: &'static str, done: &'static str| {
         spawn_local(async move {
             match api::send::<(), ()>("POST", &format!("/hosts/{}/{action}", id.get_value()), None)
@@ -566,7 +580,7 @@ fn HostHeader(h: Host, reload: RwSignal<u32>, tab: RwSignal<String>) -> impl Int
     view! {
         <div class="page-head">
             <div>
-                <h1 class="host-title">{h.hostname.clone()}{state_badge(h.state())}
+                <h1 class="host-title">{h.hostname.clone()}{state_badge(h.state())}{maintenance_badge(&h)}
                     {h.environment.clone().map(|e| view! { <span class="tag env">{e}</span> })}</h1>
                 <div class="facts-line">
                     <span><Icon name="server" class="icon sm"/>{h.os_name.clone().unwrap_or_else(|| "System not reported".into())}</span>
@@ -583,9 +597,11 @@ fn HostHeader(h: Host, reload: RwSignal<u32>, tab: RwSignal<String>) -> impl Int
                     <Icon name="play" class="icon sm"/>"Run runbook"</a> })}
                 {can_plan.then(|| view! { <a class="button primary" href=format!("/patching?new=security&hosts={}", id.get_value())>
                     <Icon name="wrench" class="icon sm"/>"Plan patch job"</a> })}
-                {(can_revoke || can_assess).then(|| view! {
+                {(can_revoke || can_assess || can_maintain).then(|| view! {
                     <Menu label=Signal::derive(|| "More host actions".to_owned()) button_class="ghost"
                         trigger=ViewFn::from(|| view! { <Icon name="more"/> })>
+                        {can_maintain.then(|| view! { <a class="menu-item" href=maintain.clone()>
+                            <Icon name="wrench" class="icon sm"/>"Plan maintenance"</a> })}
                         {can_assess.then(|| view! {
                             <button type="button" class="menu-item" on:click=move |_| post("assess", "Reassessment queued. Results appear within a minute.")>
                                 <Icon name="shield" class="icon sm"/>"Reassess vulnerabilities"</button>

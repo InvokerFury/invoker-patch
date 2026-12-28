@@ -71,7 +71,7 @@ permissions! {
     PatchesApprove => "patches.approve", "Approve patch jobs";
     PatchesExecute => "patches.execute", "Execute approved patch jobs";
     RebootAuthorize => "reboot.authorize", "Authorize host reboots";
-    MaintenanceWrite => "maintenance.write", "Manage maintenance windows and patch policies";
+    MaintenanceWrite => "maintenance.write", "Manage maintenance windows, maintenance periods and patch policies";
     PoliciesRead => "policies.read", "View action policies and the record of decisions";
     PoliciesWrite => "policies.write", "Create, change and approve action policies";
     NotificationsRead => "notifications.read", "View notifications and delivery history";

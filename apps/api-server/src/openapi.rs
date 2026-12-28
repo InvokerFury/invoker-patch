@@ -55,6 +55,8 @@ use crate::routes;
         routes::patches::summary, routes::patches::list, routes::patches::create, routes::patches::get, routes::patches::target,
         routes::patches::approve, routes::patches::reject, routes::patches::start,
         routes::patches::cancel, routes::patches::replan, routes::patches::retry,
+        routes::maintenance::list, routes::maintenance::create, routes::maintenance::update,
+        routes::maintenance::delete, routes::maintenance::end,
         routes::patches::list_windows, routes::patches::create_window,
         routes::patches::update_window, routes::patches::delete_window,
         routes::notifications::list_channels, routes::notifications::get_channel,

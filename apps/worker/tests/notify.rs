@@ -569,3 +569,197 @@ async fn one_ticket_for_one_problem(pool: PgPool) {
     let labels: Vec<_> = labels.iter().flatten().map(String::as_str).collect();
     assert_eq!(labels, ["OPS-1", "OPS-2", "OPS-1", "OPS-3", "OPS-3"]);
 }
+
+/// A maintenance period of `hosts` or `checks` that is open for an hour.
+async fn maintenance(pool: &PgPool, hosts: &[Uuid], checks: &[Uuid]) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO maintenance_periods (name, starts_at, ends_at, agent_ids, check_ids, created_by_name) \
+         VALUES ('work', now() - interval '1 hour', now() + interval '1 hour', $1, $2, 'x') RETURNING id",
+    )
+    .bind(hosts)
+    .bind(checks)
+    .fetch_one(pool)
+    .await
+    .expect("period")
+}
+
+async fn exec(pool: &PgPool, sql: &'static str) {
+    sqlx::raw_sql(sql).execute(pool).await.expect(sql);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn maintenance_holds_alerts_back_until_it_is_over(pool: PgPool) {
+    let (api, mock) = mock_telegram().await;
+    let secrets = Arc::new(SecretBox::new(Some(&key()), &[]).expect("ok"));
+    let n = notifier(&pool, &api, &secrets).await;
+    let team = channel(&pool, &secrets, "team", "ok-team").await;
+    let oncall = channel(&pool, &secrets, "oncall", "ok-oncall").await;
+    sqlx::query(
+        "INSERT INTO alert_rules (name, min_severity, channel_ids, escalate_after_minutes, escalation_channel_ids) \
+         VALUES ('all', 'info', $1, 30, $2)",
+    )
+    .bind(vec![team])
+    .bind(vec![oncall])
+    .execute(&pool)
+    .await
+    .expect("rule");
+    let host = async |name: &str| -> Uuid {
+        sqlx::query_scalar("INSERT INTO agents (machine_id, hostname, agent_version) VALUES (md5($1), $1, '1') RETURNING id")
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .expect("host")
+    };
+    let (worked, other) = (host("worked").await, host("other").await);
+    let check = Uuid::new_v4();
+    let of = |kind: &str, key: &str, agent_id: Option<Uuid>| NewEvent {
+        kind: kind.into(),
+        cve_id: None,
+        agent_id,
+        title: key.into(),
+        ..event(key, "high")
+    };
+    // This one was told before the work began.
+    emit(&pool, &of("host.disk_full", "early", Some(worked))).await;
+    n.tick().await.expect("tick");
+    assert_eq!(mock.calls_to("ok-team").len(), 1);
+
+    maintenance(&pool, &[worked], &[check]).await;
+    let on_check = NewEvent {
+        details: serde_json::json!({ "check_id": check }),
+        ..of("external.unavailable", "shop", None)
+    };
+    let short = of("host.offline", "short", Some(worked));
+    for e in [
+        &short,
+        &of("host.service_failed", "stays", Some(worked)),
+        &on_check,
+        &NewEvent {
+            informational: true,
+            ..of("host.rebooted", "rebooted", Some(worked))
+        },
+        // Not held: another host, another check, and what is about security.
+        &of("host.offline", "elsewhere", Some(other)),
+        &NewEvent {
+            details: serde_json::json!({ "check_id": Uuid::new_v4() }),
+            ..of("external.unavailable", "blog", None)
+        },
+        &of("host.accounts_changed", "accounts", Some(worked)),
+        &of("vulnerability.kev", "kev", Some(worked)),
+    ] {
+        emit(&pool, e).await;
+    }
+    n.tick().await.expect("tick");
+    let told = mock.calls_to("ok-team")[1..].join("\n");
+    for t in ["elsewhere", "blog", "accounts", "kev"] {
+        assert!(told.contains(t), "{t} is missing: {told}");
+    }
+    for t in ["short", "stays", "shop", "rebooted"] {
+        assert!(!told.contains(t), "{t} was sent: {told}");
+    }
+    // Nobody is woken up about the host, not even about what was told before.
+    exec(
+        &pool,
+        "UPDATE alert_events SET created_at = now() - interval '31 minutes'",
+    )
+    .await;
+    n.tick().await.expect("tick");
+    let woken = mock.calls_to("ok-oncall").join("\n");
+    assert!(woken.contains("elsewhere"), "{woken}");
+    assert!(
+        !woken.contains("early") && !woken.contains("stays"),
+        "{woken}"
+    );
+
+    // One problem ends during the work: neither it nor its end is told.
+    let mut tx = pool.begin().await.expect("tx");
+    alerts::resolve(
+        &mut tx,
+        "short",
+        &NewEvent {
+            title: "short is back".into(),
+            ..short
+        },
+    )
+    .await
+    .expect("resolve");
+    tx.commit().await.expect("commit");
+    let before = mock.calls_to("ok-team").len();
+    assert_eq!(n.tick().await.expect("tick").released, 0);
+    assert_eq!(mock.calls_to("ok-team").len(), before);
+
+    // The work is over: what is still broken is told once.
+    exec(&pool, "UPDATE maintenance_periods SET ends_at = now()").await;
+    assert_eq!(n.tick().await.expect("tick").released, 2);
+    n.tick().await.expect("tick");
+    let mut after: Vec<bool> = mock.calls_to("ok-team")[before..]
+        .iter()
+        .map(|t| t.contains("shop") || t.contains("stays"))
+        .collect();
+    after.sort_unstable();
+    assert_eq!(after, [true, true]);
+    // The delay before somebody else is told starts now.
+    let woken = mock.calls_to("ok-oncall").join("\n");
+    assert!(
+        woken.contains("early") && !woken.contains("stays"),
+        "{woken}"
+    );
+    exec(
+        &pool,
+        "UPDATE alert_events SET released_at = released_at - interval '31 minutes'",
+    )
+    .await;
+    n.tick().await.expect("tick");
+    assert!(mock.calls_to("ok-oncall").join("\n").contains("stays"));
+}
+
+/// Rules and channels may change during a long period.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn held_alerts_go_where_the_rules_send_them_at_the_end(pool: PgPool) {
+    let (api, mock) = mock_telegram().await;
+    let secrets = Arc::new(SecretBox::new(Some(&key()), &[]).expect("ok"));
+    let n = notifier(&pool, &api, &secrets).await;
+    let old = channel(&pool, &secrets, "old", "ok-old").await;
+    let new = channel(&pool, &secrets, "new", "ok-new").await;
+    rule(&pool, "old", &[old], false).await;
+    let check = Uuid::new_v4();
+    maintenance(&pool, &[], &[check]).await;
+    let e = NewEvent {
+        kind: "external.unavailable".into(),
+        details: serde_json::json!({ "check_id": check }),
+        ..event("shop", "high")
+    };
+    emit(&pool, &e).await;
+    n.tick().await.expect("tick");
+    assert_eq!(statuses(&pool, old).await[0].1, "held");
+
+    exec(&pool, "UPDATE alert_rules SET enabled = false").await;
+    rule(&pool, "new", &[new], false).await;
+    exec(&pool, "DELETE FROM maintenance_periods").await;
+    n.tick().await.expect("tick");
+    assert!(mock.calls_to("ok-old").is_empty(), "its rule is off");
+    assert_eq!(mock.calls_to("ok-new").len(), 1);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn maintenance_of_one_customer_holds_nothing_of_another(pool: PgPool) {
+    let (api, mock) = mock_telegram().await;
+    let secrets = Arc::new(SecretBox::new(Some(&key()), &[]).expect("ok"));
+    let n = notifier(&pool, &api, &secrets).await;
+    let team = channel(&pool, &secrets, "team", "ok-team").await;
+    rule(&pool, "high", &[team], false).await;
+    exec(
+        &pool,
+        "WITH t AS (INSERT INTO tenants (name) VALUES ('Other') RETURNING id) \
+         INSERT INTO maintenance_periods (tenant_id, name, starts_at, ends_at, everything, created_by_name) \
+         SELECT id, 'x', now() - interval '1 hour', now() + interval '1 hour', true, 'x' FROM t",
+    )
+    .await;
+    let e = NewEvent {
+        kind: "external.unavailable".into(),
+        ..event("mine", "high")
+    };
+    emit(&pool, &e).await;
+    n.tick().await.expect("tick");
+    assert_eq!(mock.calls_to("ok-team").len(), 1);
+}

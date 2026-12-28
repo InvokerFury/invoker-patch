@@ -26,6 +26,7 @@ pub mod incidents;
 pub mod integrations;
 pub mod inventory;
 pub mod login_attempts;
+pub mod maintenance;
 pub mod metrics;
 pub mod network_devices;
 pub mod overview;

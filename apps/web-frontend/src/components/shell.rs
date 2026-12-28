@@ -152,6 +152,7 @@ const NAV: &[(&str, &[NavItem])] = &[
                 "metrics.read",
                 &[],
             ),
+            item("/maintenance", "wrench", "Maintenance", "metrics.read", &[]),
         ],
     ),
     (
