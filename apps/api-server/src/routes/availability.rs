@@ -2,12 +2,14 @@
 
 use axum::Json;
 use axum::extract::{Query, State};
-use invoker_database::repo::availability::{self as repo, Availability, TARGET, Totals};
+use invoker_database::repo::applications;
+use invoker_database::repo::availability::{self as repo, Availability, Select, TARGET, Totals};
 use invoker_database::repo::compliance::Scope;
 use invoker_rbac::Permission;
 use serde::{Deserialize, Serialize};
 use time::macros::format_description;
 use time::{Date, Duration, OffsetDateTime};
+use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
 use crate::principal::Principal;
@@ -70,6 +72,15 @@ pub fn valid_target(t: f64) -> ApiResult<f64> {
     }
 }
 
+pub fn valid_select(s: &Select) -> ApiResult<()> {
+    match s.show.as_deref() {
+        None | Some("hosts" | "checks" | "applications") => Ok(()),
+        Some(_) => Err(ApiError::validation(
+            "show must be hosts, checks or applications",
+        )),
+    }
+}
+
 /// First and last day.
 fn period(from: Option<&str>, to: Option<&str>) -> ApiResult<(Date, Date)> {
     let day = |s: Option<&str>| {
@@ -97,21 +108,28 @@ pub fn check_period(from: Date, to: Date) -> ApiResult<()> {
 /// Uptime of hosts, websites and ports in a period, worst first. Users
 /// limited to host groups get their hosts only, and so does a request for a
 /// group or environment.
-#[utoipa::path(get, path = "/api/v1/availability", tag = "aiops", params(Scope, AvailabilityQuery),
-    responses((status = 200, body = AvailabilityReport), (status = 422)))]
+#[utoipa::path(get, path = "/api/v1/availability", tag = "aiops", params(Scope, Select, AvailabilityQuery),
+    responses((status = 200, body = AvailabilityReport), (status = 404), (status = 422)))]
 pub async fn get(
     State(state): State<AppState>,
     principal: Principal,
     Query(mut s): Query<Scope>,
+    Query(mut which): Query<Select>,
     Query(q): Query<AvailabilityQuery>,
 ) -> ApiResult<Json<AvailabilityReport>> {
     s.allowed = principal
         .require_hosts(Permission::MetricsRead)?
         .map(<[_]>::to_vec);
     validate_scope(&s)?;
+    which.show = which.show.filter(|s| !s.is_empty());
+    valid_select(&which)?;
+    // Applications name hosts that such a user must not know of.
+    if s.allowed.is_some() && which.by_application() {
+        return Err(ApiError::NotFound);
+    }
     let (from, to) = period(q.from.as_deref(), q.to.as_deref())?;
     let target = valid_target(q.target.unwrap_or(TARGET))?;
-    let all = repo::list(&state.pool, &s, from, to).await?;
+    let all = repo::list(&state.pool, &s, &which, from, to).await?;
     let totals = repo::totals(&all, target);
     let total = all.len();
     let page: Vec<Availability> = all
@@ -140,4 +158,68 @@ pub async fn get(
             })
             .collect(),
     }))
+}
+
+/// How everything that belongs to one application did.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ApplicationAvailability {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    /// `missed` when any part missed the target, `met` when every measured
+    /// part met it, or `not_measured`.
+    pub status: &'static str,
+    /// Uptime of the part that did worst.
+    pub worst: Option<f64>,
+    /// Of all parts together.
+    pub totals: Totals,
+    /// Its hosts. Ask for `/availability?application_id=` for each of them.
+    pub hosts: usize,
+    /// Its websites and ports.
+    pub checks: usize,
+}
+
+/// Uptime of each application in a period. Certificates and domains have
+/// none. Not for users limited to host groups.
+#[utoipa::path(get, path = "/api/v1/availability/applications", tag = "aiops", params(AvailabilityQuery),
+    responses((status = 200, body = Vec<ApplicationAvailability>), (status = 403), (status = 422)))]
+pub async fn applications(
+    State(state): State<AppState>,
+    principal: Principal,
+    Query(q): Query<AvailabilityQuery>,
+) -> ApiResult<Json<Vec<ApplicationAvailability>>> {
+    principal.require(Permission::MetricsRead)?;
+    let (from, to) = period(q.from.as_deref(), q.to.as_deref())?;
+    let target = valid_target(q.target.unwrap_or(TARGET))?;
+    let all = repo::list(&state.pool, &Scope::default(), &Select::default(), from, to).await?;
+    let known = applications::list(&state.pool, state.cfg.agent.offline_after_secs).await?;
+    Ok(Json(
+        known
+            .into_iter()
+            .map(|a| {
+                let parts: Vec<_> = all
+                    .iter()
+                    .filter(|i| i.applications.contains(&a.name))
+                    .cloned()
+                    .collect();
+                let totals = repo::totals(&parts, target);
+                let hosts = parts.iter().filter(|p| p.kind == "host").count();
+                ApplicationAvailability {
+                    id: a.id,
+                    name: a.name,
+                    description: a.description,
+                    status: match (totals.missed, totals.met) {
+                        (0, 0) => "not_measured",
+                        (0, _) => "met",
+                        _ => "missed",
+                    },
+                    // Worst first, those without figures last.
+                    worst: parts.first().and_then(Availability::uptime),
+                    totals,
+                    hosts,
+                    checks: parts.len() - hosts,
+                }
+            })
+            .collect(),
+    ))
 }

@@ -68,7 +68,7 @@ fn finding(c: &HostCheck) -> AnyView {
             view! { <span class="muted">"Comes with the next heartbeats"</span> }.into_any()
         }
         "unsupported" => {
-            view! { <span class="muted">"Update the agent of this host to version 0.7"</span> }
+            view! { <span class="muted">"Update the agent of this host. Its version does not know this check"</span> }
                 .into_any()
         }
         "stale" => {
@@ -272,6 +272,7 @@ fn CheckForm(
     // The fields of every kind; only those of the chosen one are sent.
     let (mut k, mut program, mut port, mut tls, mut host) = ("service", None, None, true, None);
     let (mut path, mut status, mut days) = (None, None, None);
+    let (mut file, mut line, mut any_case, mut minutes) = (None, None, true, None);
     match probe {
         Some(Probe::Service { name }) => program = Some(name),
         Some(Probe::Process { name }) => (k, program) = ("process", Some(name)),
@@ -288,6 +289,12 @@ fn CheckForm(
             host: h,
             days: d,
         }) => (k, port, host, days) = ("certificate", Some(p), h, Some(d)),
+        Some(Probe::Log {
+            path: f,
+            text: t,
+            ignore_case: i,
+            minutes: m,
+        }) => (k, file, line, any_case, minutes) = ("log", Some(f), Some(t), i, Some(m)),
         None => {}
     }
     let number = |v: Option<u16>, default: &str| text(v.map(|v| v.to_string()), default);
@@ -299,6 +306,10 @@ fn CheckForm(
     let path = text(path, "/");
     let status = number(status, "");
     let days = number(days, "14");
+    let file = text(file, "");
+    let line = text(line, "");
+    let any_case = RwSignal::new(any_case);
+    let minutes = number(minutes, "15");
 
     let err = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
@@ -336,6 +347,10 @@ fn CheckForm(
             "certificate" => {
                 json!({ "kind": k, "port": port, "host": host, "days": number(days) })
             }
+            "log" => json!({
+                "kind": k, "path": file.get_untracked().trim(), "text": line.get_untracked(),
+                "ignore_case": any_case.get_untracked(), "minutes": number(minutes),
+            }),
             _ => json!({ "kind": k, "name": program }),
         };
         let body = json!({
@@ -373,7 +388,8 @@ fn CheckForm(
             <label>"What to check"
                 <select prop:value=move || kind.get() on:change=move |e| kind.set(event_target_value(&e))>
                     {[("service", "A systemd service runs"), ("process", "A process runs"), ("port", "A TCP port answers"),
-                      ("http", "A web page answers"), ("certificate", "A TLS certificate is not about to expire")]
+                      ("http", "A web page answers"), ("certificate", "A TLS certificate is not about to expire"),
+                      ("log", "A text does not appear in a log file")]
                         .into_iter().map(|(k, l)| view! { <option value=k selected=move || kind.get() == k>{l}</option> }).collect_view()}
                 </select></label>
             <Show when=is(&["service", "process"])>
@@ -402,6 +418,17 @@ fn CheckForm(
                 {host_field}
                 <label>"Alert when it expires within, in days"<input type="number" min="0" max="365" required prop:value=move || days.get()
                     on:input=move |e| days.set(event_target_value(&e))/></label>
+            </Show>
+            <Show when=is(&["log"])>
+                <label>"Log file"<input required maxlength="500" placeholder="/var/log/messages" pattern="/.+" title="Full path, starts with /"
+                    prop:value=move || file.get() on:input=move |e| file.set(event_target_value(&e))/></label>
+                <label>"Text to look for"<input required minlength="3" maxlength="200" placeholder="Out of memory" prop:value=move || line.get()
+                    on:input=move |e| line.set(event_target_value(&e))/></label>
+                <label class="check"><input type="checkbox" prop:checked=move || any_case.get()
+                    on:change=move |e| any_case.set(event_target_checked(&e))/>"Upper and lower case are the same"</label>
+                <label>"Keep the alert open after the last find, in minutes"<input type="number" min="5" max="1440" required prop:value=move || minutes.get()
+                    on:input=move |e| minutes.set(event_target_value(&e))/></label>
+                <p class="muted small">"Only lines written from now on count. Hosts allow files in /var/log; other directories are added in agent.toml on the host. Lines of the file are never sent."</p>
             </Show>
             <p class="muted small">"The host checks itself. It never connects to another address, and answers of programs are not sent to the server."</p>
             <label>"Host group"

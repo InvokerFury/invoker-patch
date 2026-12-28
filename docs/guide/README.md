@@ -77,18 +77,20 @@ Do this once, in this order.
 
 ## 3. Find your way around
 
-![Dashboard with a card for every module, host counts and update status](../images/dashboard.png)
+![Dashboard with monitoring figures, open CVEs by severity and the table of servers](../images/dashboard.png)
 
 | Menu | Pages |
 |---|---|
 | Overview | Dashboard, Approvals, Notifications |
-| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Availability (SLA), Network devices, Maintenance |
+| Monitoring | Resource usage, Applications, Hosts, Containers, Service checks, Websites & domains, Availability (SLA), Network devices, Maintenance |
 | AIOps | Ask AI, Runbooks |
 | Vulnerabilities & patching | Vulnerabilities (with Accepted CVEs), CVE Intelligence, Patch Jobs (with Service restarts, Schedules, Maintenance windows), Packages, Repositories |
 | Compliance | Patch compliance, PCI DSS & ISO 27001 (with Evidence, Findings), Risk register, CIS Benchmarks, Reports |
 | Platform | Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
 
-The dashboard starts with one sentence: *Everything is running*, or how many problems need attention, with a list of them. Below it are the figures of the monitoring, charts of the past, the fullest disks and your hosts, those with a problem first. Click a figure or a host to open the page behind it. *Not available* means that nothing is set up or measured there yet, which is not the same as no problem.
+*Overview* and *Monitoring* are always open. Click the name of another group to open it; the one that was open closes.
+
+The dashboard starts with one sentence: *Everything is running*, or how many problems need attention, with a list of them. Below it are the figures of the monitoring, then updates and vulnerabilities with the open CVEs by severity, your servers with the resources of the one you click, and charts of the past. Click a figure to open the page behind it. *Not available* means that nothing is set up or measured there yet, which is not the same as no problem.
 
 **History** shows CPU and memory, load, network, disk traffic or the number of reporting hosts for 24 hours to 90 days. **Problem history** counts the problems of each day and shows how long the latest ones lasted.
 
@@ -137,9 +139,9 @@ Click a host name to open it.
 
 ### Resource use
 
-![Resource use of all hosts](../images/guide/infrastructure.png)
+![Table of servers with the resources of the chosen one](../images/guide/infrastructure.png)
 
-**Resource usage** in the *Monitoring* menu shows the CPU, memory and disk use of all hosts, those with a problem first. A host is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. Click a host for its charts, from one hour to 90 days, its filesystems, disks and network interfaces, and the problems it had.
+**Resource usage** in the *Monitoring* menu lists your servers with IP address, uptime, memory, load, CPU, free memory, fullest partition and status; the fullest partition is on top. Click a column title to sort, or pick an application to see only its servers. Click a server for its resources below the table. A server is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. **All figures** opens the page of the server, with charts from one hour to 90 days, its filesystems, disks and network interfaces, and the problems it had.
 
 On the *Metrics* tab of a host, choose the name of a filesystem, disk or network card to see its own history.
 
@@ -156,10 +158,10 @@ The page of a host also shows since when it runs, its processes, open files, log
 A service check says what must work, and raises an alert when it does not. Without one, only services that crash raise an alert, not services that were stopped.
 
 1. Open **Monitoring > Service checks > Add check**.
-2. Enter a name and choose what to check: a service, a process, a port, a web page or a TLS certificate.
+2. Enter a name and choose what to check: a service, a process, a port, a web page, a TLS certificate, or a text in a log file.
 3. Choose a host group or an environment, or leave both empty for all hosts. Click **Save**.
 
-Hosts take the check over within a minute or two. The alert comes after two failures in a row and ends by itself. *Agent too old* means that the host needs agent 0.7. More: [Service checks](../operations/service-checks.md).
+Hosts take the check over within a minute or two. The alert comes after two failures in a row and ends by itself. *Agent too old* means that the agent of the host does not know this check yet; update it. For a log file, for example `Out of memory` in `/var/log/messages`, only new lines count, and the alert ends when the text was not written again for the minutes you set. More: [Service checks](../operations/service-checks.md).
 
 ### Websites & domains
 
@@ -173,9 +175,21 @@ Here the Invoker server itself checks what your users see from outside: websites
 
 The first result comes within a minute. The alert comes after two failures in a row and ends by itself. **History** shows uptime and time to answer of a website or port. *Unknown* means that the registry of a domain gives no answer or no end date; it raises no alert. More: [External checks](../operations/external-checks.md).
 
+### Applications
+
+![Applications with their servers, IP addresses and state](../images/guide/applications.png)
+
+Give a name to the servers, websites and domains that belong together, such as *Online shop*.
+
+1. Open **Monitoring > Applications** and click **Add application**.
+2. Enter a name, search for its servers and tick them, and tick its websites and domains.
+3. Click **Save**.
+
+The page then shows the state of the whole application, the IP address of each server, and the uptime of this month. Deleting an application removes only the grouping. More: [Applications](../operations/applications.md).
+
 ### Availability (SLA)
 
-**Monitoring > Availability (SLA)** answers how long each host, website and port was up.
+**Monitoring > Availability (SLA)** answers how long each server, website and port was up. They have separate tabs; the third one shows your applications.
 
 1. Choose the month and your target, for example 99.9%.
 2. Read the list: the worst is on top. *Met* and *Missed* compare the downtime with what the target allows. Each mark under *By day* is one day.
@@ -192,6 +206,10 @@ Plan maintenance before you work on a host, so that nobody is woken up for nothi
 3. Choose hosts, groups, environments, websites or network devices, or **Everything**.
 
 During that time problems show as *in maintenance* and no notification is sent. When it ends, you are told what is still broken. Finished early? Click **End now**. Alerts about accounts, vulnerabilities and patch jobs are always sent. More: [Maintenance periods](../operations/maintenance.md).
+
+### One outage, one message
+
+When a switch fails, everything behind it is silent too. Open **Notifications > Dependencies**, click **Add dependency**, choose the switch as *In front*, and then the servers, groups and websites that are reached through it. While the switch is down you are told about the switch only. The other alerts stay visible as *message waits*, and are sent if the problem is still there 5 minutes after the switch is back. Make sure that an alert rule covers the switch. More: [Alert dependencies](../operations/alert-dependencies.md).
 
 ### Network devices
 

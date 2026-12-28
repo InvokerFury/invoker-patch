@@ -763,3 +763,376 @@ async fn maintenance_of_one_customer_holds_nothing_of_another(pool: PgPool) {
     n.tick().await.expect("tick");
     assert_eq!(mock.calls_to("ok-team").len(), 1);
 }
+
+/// A host, an SNMP device and a website, each answered a minute ago.
+async fn things(pool: &PgPool) -> (Uuid, Uuid, Uuid) {
+    let host = sqlx::query_scalar(
+        "INSERT INTO agents (machine_id, hostname, agent_version, last_seen_at) \
+         VALUES ('web', 'web', '1', now() - interval '1 minute') RETURNING id",
+    );
+    let switch = sqlx::query_scalar(
+        "INSERT INTO snmp_devices (name, access, secret, severity, interval_secs, updater_name, state, answered_at) \
+         VALUES ('switch', '{}', 'x', 'high', 60, 'x', 'ok', now() - interval '1 minute') RETURNING id",
+    );
+    let shop = sqlx::query_scalar(
+        "INSERT INTO external_checks (name, target, severity, interval_secs, updater_name, state, checked_at) \
+         VALUES ('shop', '{\"kind\": \"website\"}', 'high', 60, 'x', 'ok', now() - interval '1 minute') RETURNING id",
+    );
+    (
+        host.fetch_one(pool).await.expect("host"),
+        switch.fetch_one(pool).await.expect("switch"),
+        shop.fetch_one(pool).await.expect("shop"),
+    )
+}
+
+/// An outage of the host, the device or the website of [`things`].
+fn outage(kind: &str, id: Uuid) -> NewEvent {
+    NewEvent {
+        kind: kind.into(),
+        cve_id: None,
+        agent_id: (kind == "host.offline").then_some(id),
+        title: format!("{kind} title"),
+        details: serde_json::json!({ "check_id": id, "device_id": id }),
+        ..event(&format!("{kind}:{id}"), "high")
+    }
+}
+
+async fn end(pool: &PgPool, e: &NewEvent) {
+    let mut tx = pool.begin().await.expect("tx");
+    let news = NewEvent {
+        title: format!("{} is over", e.kind),
+        ..e.clone()
+    };
+    alerts::resolve(&mut tx, &e.dedup_key, &news)
+        .await
+        .expect("resolve");
+    tx.commit().await.expect("commit");
+}
+
+/// The names in front of open alerts, by the kind of the alert.
+async fn behind(pool: &PgPool) -> Vec<(String, bool, Option<String>)> {
+    let filter = alerts::EventFilter {
+        state: Some("unresolved"),
+        ..alerts::EventFilter::default()
+    };
+    let page = invoker_database::PageRequest {
+        limit: 50,
+        offset: 0,
+    };
+    let mut all: Vec<_> = alerts::list_events(pool, Uuid::nil(), &filter, page)
+        .await
+        .expect("list")
+        .items
+        .into_iter()
+        .map(|e| (e.kind, e.held, e.behind))
+        .collect();
+    all.sort();
+    all
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn alerts_wait_behind_the_outage_that_explains_them(pool: PgPool) {
+    let (api, mock) = mock_telegram().await;
+    let secrets = Arc::new(SecretBox::new(Some(&key()), &[]).expect("ok"));
+    let n = notifier(&pool, &api, &secrets).await;
+    let team = channel(&pool, &secrets, "team", "ok-team").await;
+    rule(&pool, "all", &[team], false).await;
+    let (host, switch, shop) = things(&pool).await;
+    // The shop is behind the host, the host is in a group behind the switch.
+    sqlx::query(
+        "WITH g AS (INSERT INTO host_groups (name) VALUES ('rack') RETURNING id), \
+           m AS (INSERT INTO host_group_members (group_id, agent_id) SELECT id, $1 FROM g), \
+           d AS (INSERT INTO alert_dependencies (front_device_id, group_ids) SELECT $2, ARRAY[id] FROM g) \
+         INSERT INTO alert_dependencies (front_agent_id, check_ids) VALUES ($1, ARRAY[$3])",
+    )
+    .bind(host)
+    .bind(switch)
+    .bind(shop)
+    .execute(&pool)
+    .await
+    .expect("dependencies");
+    let told = || mock.calls_to("ok-team").join("\n");
+
+    // The outages are found in the wrong order. A full disk is no outage.
+    let (site, web, device) = (
+        outage("external.unavailable", shop),
+        outage("host.offline", host),
+        outage("network.device_down", switch),
+    );
+    emit(&pool, &site).await;
+    emit(
+        &pool,
+        &NewEvent {
+            title: "disk full".into(),
+            ..outage("host.disk_full", host)
+        },
+    )
+    .await;
+    n.tick().await.expect("tick");
+    assert!(told().contains("disk full"), "{}", told());
+    assert_eq!(mock.calls_to("ok-team").len(), 1);
+    emit(&pool, &web).await;
+    n.tick().await.expect("tick");
+    emit(&pool, &device).await;
+    n.tick().await.expect("tick");
+    assert!(told().contains("network.device_down title"), "{}", told());
+    assert_eq!(mock.calls_to("ok-team").len(), 2, "{}", told());
+    let expected =
+        |k: &str, front: Option<&str>| (k.to_owned(), front.is_some(), front.map(str::to_owned));
+    assert_eq!(
+        behind(&pool).await,
+        [
+            expected("external.unavailable", Some("web")),
+            expected("host.disk_full", None),
+            expected("host.offline", Some("switch")),
+            expected("network.device_down", None),
+        ]
+    );
+    // A stopped agent does not matter to what is behind its host.
+    exec(&pool, "UPDATE alert_events SET state = 'resolved' WHERE kind = 'host.offline'; UPDATE agents SET last_seen_at = now() - interval '1 hour'").await;
+    assert_eq!(
+        behind(&pool).await[0],
+        expected("external.unavailable", Some("switch"))
+    );
+    exec(
+        &pool,
+        "UPDATE alert_events SET state = 'open' WHERE kind = 'host.offline'",
+    )
+    .await;
+    // Not even after hours, as long as the switch is down.
+    exec(
+        &pool,
+        "UPDATE alert_events SET created_at = created_at - interval '3 hours'",
+    )
+    .await;
+    assert_eq!(n.tick().await.expect("tick").released, 0);
+
+    // The switch is back, and the host with it. The shop is not, which is
+    // told once it had time to come back.
+    end(&pool, &device).await;
+    end(&pool, &web).await;
+    exec(&pool, "UPDATE agents SET last_seen_at = now()").await;
+    n.tick().await.expect("tick");
+    assert_eq!(mock.calls_to("ok-team").len(), 3, "{}", told());
+    assert!(told().contains("network.device_down is over"), "{}", told());
+    exec(
+        &pool,
+        "UPDATE alert_events SET resolved_at = resolved_at - interval '6 minutes'",
+    )
+    .await;
+    assert_eq!(
+        n.tick().await.expect("tick").released,
+        0,
+        "not checked since"
+    );
+    exec(
+        &pool,
+        "UPDATE external_checks SET checked_at = now(), state = 'failing'",
+    )
+    .await;
+    assert_eq!(n.tick().await.expect("tick").released, 1);
+    assert_eq!(mock.calls_to("ok-team").len(), 4, "{}", told());
+    assert!(told().contains("external.unavailable title"), "{}", told());
+    assert!(!told().contains("host.offline"), "{}", told());
+}
+
+/// What was told before the switch failed is not explained by it.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn an_outage_that_was_told_goes_on_escalating(pool: PgPool) {
+    let (api, mock) = mock_telegram().await;
+    let secrets = Arc::new(SecretBox::new(Some(&key()), &[]).expect("ok"));
+    let n = notifier(&pool, &api, &secrets).await;
+    let team = channel(&pool, &secrets, "team", "ok-team").await;
+    let oncall = channel(&pool, &secrets, "oncall", "ok-oncall").await;
+    sqlx::query(
+        "INSERT INTO alert_rules (name, min_severity, channel_ids, escalate_after_minutes, escalation_channel_ids) \
+         VALUES ('all', 'info', $1, 30, $2)",
+    )
+    .bind(vec![team])
+    .bind(vec![oncall])
+    .execute(&pool)
+    .await
+    .expect("rule");
+    let (host, switch, _) = things(&pool).await;
+    emit(&pool, &outage("host.offline", host)).await;
+    n.tick().await.expect("tick");
+    sqlx::query(
+        "INSERT INTO alert_dependencies (front_device_id, agent_ids) VALUES ($1, ARRAY[$2])",
+    )
+    .bind(switch)
+    .bind(host)
+    .execute(&pool)
+    .await
+    .expect("dependency");
+    exec(
+        &pool,
+        "UPDATE alert_events SET created_at = now() - interval '31 minutes'",
+    )
+    .await;
+    emit(&pool, &outage("network.device_down", switch)).await;
+    n.tick().await.expect("tick");
+    assert!(
+        mock.calls_to("ok-oncall")
+            .join("\n")
+            .contains("host.offline")
+    );
+    assert!(behind(&pool).await.iter().all(|b| !b.1 && b.2.is_none()));
+
+    // Also when the problem grows and a new alert takes its place.
+    let old: i64 = sqlx::query_scalar("SELECT id FROM alert_events WHERE kind = 'host.offline'")
+        .fetch_one(&pool)
+        .await
+        .expect("alert");
+    let mut grown = outage("host.offline", host);
+    grown.dedup_key = "grown".to_owned();
+    emit(&pool, &grown).await;
+    let mut conn = pool.acquire().await.expect("connection");
+    alerts::supersede(&mut conn, old, old + 2)
+        .await
+        .expect("supersede");
+    assert!(behind(&pool).await.iter().all(|b| !b.1 && b.2.is_none()));
+}
+
+/// A switch, a website behind it, and a host behind the website.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_chain_goes_through_what_gave_no_answer(pool: PgPool) {
+    let (host, switch, shop) = things(&pool).await;
+    sqlx::query(
+        "INSERT INTO alert_dependencies (front_device_id, front_check_id, agent_ids, check_ids) \
+         VALUES ($1, NULL, '{}', ARRAY[$2]), (NULL, $2, ARRAY[$3], '{}')",
+    )
+    .bind(switch)
+    .bind(shop)
+    .bind(host)
+    .execute(&pool)
+    .await
+    .expect("dependencies");
+    emit(&pool, &outage("host.offline", host)).await;
+    emit(&pool, &outage("network.device_down", switch)).await;
+    let waits = async || behind(&pool).await[0].clone();
+    let by = |name: &str, held| ("host.offline".to_owned(), held, Some(name.to_owned()));
+    exec(
+        &pool,
+        "UPDATE alert_events SET created_at = now() - interval '20 minutes'",
+    )
+    .await;
+
+    // The website is checked every half hour and answered before the outage.
+    exec(
+        &pool,
+        "UPDATE external_checks SET checked_at = now() - interval '25 minutes'",
+    )
+    .await;
+    assert_eq!(waits().await, by("switch", true));
+    // It answered during the outage, so the switch does not explain the host.
+    exec(
+        &pool,
+        "UPDATE external_checks SET checked_at = now() - interval '10 minutes'",
+    )
+    .await;
+    assert_eq!(waits().await, ("host.offline".to_owned(), false, None));
+    exec(&pool, "UPDATE external_checks SET enabled = FALSE").await;
+    assert_eq!(waits().await, by("switch", true));
+
+    // What is at the end of the chain gets time to come back as well.
+    exec(
+        &pool,
+        "UPDATE alert_events SET state = 'resolved', resolved_at = now() WHERE kind LIKE 'network.%'",
+    )
+    .await;
+    assert_eq!(waits().await, by("switch", false));
+    exec(
+        &pool,
+        "UPDATE alert_events SET resolved_at = resolved_at - interval '6 minutes' WHERE kind LIKE 'network.%'",
+    )
+    .await;
+    assert_eq!(waits().await, ("host.offline".to_owned(), false, None));
+}
+
+/// Without an outage in front, an alert waits only until that is certain.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn an_alert_waits_until_what_is_in_front_answers(pool: PgPool) {
+    let (api, mock) = mock_telegram().await;
+    let secrets = Arc::new(SecretBox::new(Some(&key()), &[]).expect("ok"));
+    let n = notifier(&pool, &api, &secrets).await;
+    let team = channel(&pool, &secrets, "team", "ok-team").await;
+    rule(&pool, "all", &[team], false).await;
+    let (host, switch, shop) = things(&pool).await;
+    sqlx::query("INSERT INTO alert_dependencies (front_device_id, agent_ids, check_ids) VALUES ($1, ARRAY[$2], ARRAY[$3])")
+        .bind(switch)
+        .bind(host)
+        .bind(shop)
+        .execute(&pool)
+        .await
+        .expect("dependency");
+    let sent = || mock.calls_to("ok-team").len();
+    emit(&pool, &outage("host.offline", host)).await;
+    n.tick().await.expect("tick");
+    assert_eq!(sent(), 0);
+    // It is the only problem known, so the dashboard has to show it.
+    assert_eq!(
+        behind(&pool).await,
+        [("host.offline".to_owned(), false, Some("switch".to_owned()))]
+    );
+    exec(&pool, "UPDATE snmp_devices SET answered_at = now()").await;
+    n.tick().await.expect("tick");
+    assert_eq!(sent(), 1, "the switch works");
+
+    // It gives no answer and no outage: after 15 minutes the alert is sent.
+    emit(&pool, &outage("external.unavailable", shop)).await;
+    n.tick().await.expect("tick");
+    assert_eq!(sent(), 1);
+    exec(
+        &pool,
+        "UPDATE alert_events SET created_at = now() - interval '16 minutes' WHERE kind LIKE 'external.%'; \
+         UPDATE snmp_devices SET answered_at = NULL",
+    )
+    .await;
+    n.tick().await.expect("tick");
+    assert_eq!(sent(), 2);
+}
+
+/// Things that are only behind each other must not hide one another, but
+/// what is in front of all of them does.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_circle_hides_nothing(pool: PgPool) {
+    let (api, mock) = mock_telegram().await;
+    let secrets = Arc::new(SecretBox::new(Some(&key()), &[]).expect("ok"));
+    let n = notifier(&pool, &api, &secrets).await;
+    let team = channel(&pool, &secrets, "team", "ok-team").await;
+    rule(&pool, "all", &[team], false).await;
+    let (host, switch, shop) = things(&pool).await;
+    sqlx::query(
+        "INSERT INTO alert_dependencies (front_agent_id, front_check_id, agent_ids, check_ids) \
+         VALUES ($1, NULL, '{}', ARRAY[$2]), (NULL, $2, ARRAY[$1], '{}')",
+    )
+    .bind(host)
+    .bind(shop)
+    .execute(&pool)
+    .await
+    .expect("dependencies");
+    emit(&pool, &outage("host.offline", host)).await;
+    emit(&pool, &outage("external.unavailable", shop)).await;
+    n.tick().await.expect("tick");
+    assert_eq!(mock.calls_to("ok-team").len(), 2);
+
+    sqlx::query(
+        "INSERT INTO alert_dependencies (front_device_id, agent_ids) VALUES ($1, ARRAY[$2])",
+    )
+    .bind(switch)
+    .bind(host)
+    .execute(&pool)
+    .await
+    .expect("dependency");
+    emit(&pool, &outage("network.device_down", switch)).await;
+    let held = |all: Vec<(String, bool, Option<String>)>| -> Vec<bool> {
+        all.into_iter().map(|b| b.1).collect()
+    };
+    assert_eq!(
+        held(behind(&pool).await),
+        [false, false, false],
+        "told before the switch failed"
+    );
+    exec(&pool, "DELETE FROM notification_deliveries").await;
+    assert_eq!(held(behind(&pool).await), [true, true, false]);
+}

@@ -9,6 +9,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderName, header};
 use axum::response::IntoResponse;
 use invoker_audit::AuditEvent;
+use invoker_database::repo::availability::Select;
 use invoker_database::repo::compliance::Scope;
 use invoker_database::repo::reports::ReportFilter;
 use invoker_rbac::Permission;
@@ -20,7 +21,7 @@ use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
 use crate::principal::Principal;
-use crate::routes::availability::{check_period, valid_target};
+use crate::routes::availability::{check_period, valid_select, valid_target};
 use crate::routes::compliance::validate_scope;
 use crate::state::AppState;
 
@@ -46,6 +47,10 @@ pub struct ReportQuery {
     pub status: Option<String>,
     /// Availability: percent from 50 to 100, 99.9 when omitted.
     pub target: Option<f64>,
+    /// Availability: `hosts`, or `checks` for websites and ports.
+    pub show: Option<String>,
+    /// Availability: only what belongs to this application.
+    pub application_id: Option<Uuid>,
 }
 
 const TARGET_STATUSES: &[&str] = &[
@@ -140,6 +145,16 @@ fn filter(kind: &str, q: &ReportQuery) -> ApiResult<ReportFilter> {
         ));
     }
     q.target.map(valid_target).transpose()?;
+    let which = Select {
+        show: q.show.clone().filter(|s| !s.is_empty()),
+        application_id: q.application_id,
+    };
+    if !which.is_empty() && kind != "availability" {
+        return Err(ApiError::validation(
+            "show and application_id apply to availability only",
+        ));
+    }
+    valid_select(&which)?;
     if kind == "availability" {
         let to = to.unwrap_or_else(OffsetDateTime::now_utc).date();
         check_period(from.map_or(to, OffsetDateTime::date), to)?;
@@ -152,6 +167,7 @@ fn filter(kind: &str, q: &ReportQuery) -> ApiResult<ReportFilter> {
         cve_id,
         status,
         target: q.target,
+        which,
     })
 }
 
@@ -189,6 +205,10 @@ pub async fn export(
         }
     }
     f.scope.allowed = allowed.map(<[_]>::to_vec);
+    // Applications name hosts that such a user must not know of.
+    if f.scope.allowed.is_some() && f.which.by_application() {
+        return Err(ApiError::NotFound);
+    }
     // The report names the host and the group it was filtered by.
     let host_hidden = |a: Uuid| matches!(&f.scope.allowed, Some(hosts) if !hosts.contains(&a));
     if f.scope.agent_id.is_some_and(host_hidden)
@@ -215,6 +235,7 @@ pub async fn export(
                     "environment": f.scope.environment, "os_distro": f.scope.os_distro,
                     "agent_id": f.scope.agent_id, "severity": f.severity,
                     "cve_id": f.cve_id, "status": f.status, "target": f.target,
+                    "show": f.which.show, "application_id": f.which.application_id,
                 },
             })),
     )

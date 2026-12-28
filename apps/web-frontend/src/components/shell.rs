@@ -116,6 +116,13 @@ const NAV: &[(&str, &[NavItem])] = &[
         "Monitoring",
         &[
             item("/aiops", "activity", "Resource usage", "metrics.read", &[]),
+            item(
+                "/applications",
+                "layers",
+                "Applications",
+                "metrics.read",
+                &[],
+            ),
             item("/hosts", "server", "Hosts", "hosts.read", &["/host-groups"]),
             item(
                 "/containers",
@@ -263,6 +270,17 @@ const NAV: &[(&str, &[NavItem])] = &[
     ),
 ];
 
+/// Groups that are always open. The ones after them open one at a time.
+const ALWAYS_OPEN: &[&str] = &["Overview", "Monitoring"];
+
+/// The group of the page at `path`, if it can be closed.
+fn folding_group(path: &str) -> Option<&'static str> {
+    NAV.iter()
+        .find(|(_, items)| items.iter().any(|i| is_active(i, path)))
+        .map(|(label, _)| *label)
+        .filter(|l| !ALWAYS_OPEN.contains(l))
+}
+
 fn under(path: &str, prefix: &str) -> bool {
     path == prefix
         || (prefix != "/" && path.starts_with(prefix) && path[prefix.len()..].starts_with('/'))
@@ -291,6 +309,7 @@ fn child_title(path: &str) -> Option<&'static str> {
         "/notifications/channels" => "Channels",
         "/notifications/rules" => "Alert rules",
         "/notifications/limits" => "Alert limits",
+        "/notifications/dependencies" => "Dependencies",
         "/notifications/deliveries" => "Delivery history",
         _ => return None,
     })
@@ -393,6 +412,14 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
     let session = use_session();
     let data = use_shell();
     let path = use_location().pathname;
+    // Going to a page opens its group. Elsewhere the last one stays open.
+    let current = Memo::new(move |_| folding_group(&path.get()));
+    let open = RwSignal::new(current.get_untracked());
+    Effect::new(move || {
+        if let Some(g) = current.get() {
+            open.set(Some(g));
+        }
+    });
     // Badges beside entries that have something to look at.
     let counts = move |href: &str| -> AnyView {
         match href {
@@ -435,10 +462,28 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
             view! {
                 {move || {
                     let items = visible();
+                    let label = *label;
+                    let folds = !ALWAYS_OPEN.contains(&label);
+                    let shown = move || !folds || open.get() == Some(label);
+                    let hrefs: Vec<&str> = items.iter().map(|i| i.href).collect();
+                    let head = if folds {
+                        view! {
+                            <button type="button" class="nav-fold" aria-expanded=move || shown().to_string()
+                                class:current=move || current.get() == Some(label)
+                                on:click=move |_| open.update(|o| *o = (*o != Some(label)).then_some(label))>
+                                <span class="text">{label}</span>
+                                {move || (!shown()).then(|| hrefs.iter().map(|h| counts(h)).collect_view())}
+                                <Icon name="chevron-right" class="icon sm"/>
+                            </button>
+                        }
+                        .into_any()
+                    } else {
+                        view! { <span class="nav-label">{label}</span> }.into_any()
+                    };
                     (!items.is_empty()).then(|| view! {
-                        <div class="nav-group">
-                            <span class="nav-label">{*label}</span>
-                            {items.into_iter().map(|i| view! {
+                        <div class="nav-group" class:folds=folds class:shut=move || !shown()>
+                            {head}
+                            <div class="nav-items">{items.into_iter().map(|i| view! {
                                 <a class="nav-item" href=i.href title=move || collapsed.get().then_some(i.label)
                                     aria-label=i.label
                                     aria-current=move || is_active(i, &path.get()).then_some("page")>
@@ -446,7 +491,7 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
                                     <span class="text">{i.label}</span>
                                     {move || counts(i.href)}
                                 </a>
-                            }).collect_view()}
+                            }).collect_view()}</div>
                         </div>
                     })
                 }}

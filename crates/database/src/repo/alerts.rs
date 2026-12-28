@@ -10,7 +10,7 @@ use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::maintenance;
+use super::{dependencies, maintenance};
 use crate::{DbError, DbResult, Page, PageRequest};
 
 pub const SEVERITIES: &[&str] = &["info", "low", "medium", "high", "critical"];
@@ -420,10 +420,25 @@ pub async fn resolve(
 
 // ---------------------------------------------------------------- routing
 
-/// Decide about alerts that a maintenance period held back and that none
-/// holds any more. Those of problems that are still there are routed again, by
-/// the rules and channels as they are now; the others are dropped. Returns how
-/// many are routed again.
+/// Whether the notifications of the alert `e` are held back now, by a
+/// maintenance period or an outage in front. `kinds` is the placeholder of
+/// [`MONITORING`]. The statement starts with [`waiting`].
+fn held(kinds: &str) -> String {
+    format!(
+        "({} OR e.id IN (SELECT id FROM waiting))",
+        maintenance::held(kinds)
+    )
+}
+
+/// `WITH` the alerts behind an outage, found once for a statement.
+fn waiting() -> String {
+    format!("WITH waiting AS MATERIALIZED ({})", dependencies::waiting())
+}
+
+/// Decide about alerts that were held back and that nothing holds any more.
+/// Those of problems that are still there are routed again, by the rules and
+/// channels as they are now; the others are dropped. Returns how many are
+/// routed again.
 pub async fn release_held(pool: &PgPool) -> DbResult<u64> {
     let mut tx = pool.begin().await?;
     sqlx::query(
@@ -433,10 +448,11 @@ pub async fn release_held(pool: &PgPool) -> DbResult<u64> {
     .execute(&mut *tx)
     .await?;
     let released = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "WITH free AS (DELETE FROM notification_deliveries d USING alert_events e \
+        "{}, free AS (DELETE FROM notification_deliveries d USING alert_events e \
              WHERE e.id = d.event_id AND d.status = 'held' AND e.state <> 'resolved' AND NOT {} RETURNING d.event_id) \
          UPDATE alert_events SET routed_at = NULL, released_at = now() WHERE id IN (SELECT event_id FROM free)",
-        maintenance::held("$1")
+        waiting(),
+        held("$1")
     )))
     .bind(MONITORING)
     .execute(&mut *tx)
@@ -462,7 +478,7 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
     // Problems: every enabled rule that matches, to each of its enabled
     // channels. A channel reached by a muted and an unmuted rule is sent.
     let mut created = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO notification_deliveries (event_id, rule_id, channel_id, status) \
+        "{} INSERT INTO notification_deliveries (event_id, rule_id, channel_id, status) \
          SELECT DISTINCT ON (e.id, c.id) e.id, r.id, c.id, \
            CASE WHEN COALESCE(r.muted_until > now(), FALSE) THEN 'suppressed' WHEN {} THEN 'held' ELSE 'pending' END \
          FROM alert_events e \
@@ -482,7 +498,8 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
          WHERE e.id = ANY($1) AND e.recovery_of IS NULL \
          ORDER BY e.id, c.id, COALESCE(r.muted_until > now(), FALSE) \
          ON CONFLICT DO NOTHING",
-        maintenance::held("$2"),
+        waiting(),
+        held("$2"),
         rank("e.severity"),
         rank("r.min_severity")
     )))
@@ -524,7 +541,7 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
 pub async fn escalate_due(pool: &PgPool) -> DbResult<Vec<i64>> {
     let mut tx = pool.begin().await?;
     let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO notification_deliveries (event_id, rule_id, channel_id, purpose) \
+        "{} INSERT INTO notification_deliveries (event_id, rule_id, channel_id, purpose) \
          SELECT DISTINCT ON (e.id, ch) e.id, r.id, ch, 'escalation' \
          FROM alert_events e \
          JOIN notification_deliveries d ON d.event_id = e.id AND d.purpose = 'notify' \
@@ -539,7 +556,8 @@ pub async fn escalate_due(pool: &PgPool) -> DbResult<Vec<i64>> {
            AND NOT {} \
          ORDER BY e.id, ch \
          ON CONFLICT DO NOTHING RETURNING event_id",
-        maintenance::held("$1")
+        waiting(),
+        held("$1")
     )))
     .bind(MONITORING)
     .fetch_all(&mut *tx)
@@ -815,8 +833,12 @@ pub struct AlertEvent {
     /// Tickets opened for it: `[{"label": "OPS-12", "url": "https://..."}]`.
     #[schema(value_type = Vec<Object>)]
     pub tickets: Json<serde_json::Value>,
-    /// A maintenance period holds its notifications back now.
+    /// A maintenance period, or an outage of what is in front of it, holds its
+    /// notifications back now.
     pub held: bool,
+    /// What is in front, while its notifications wait for that. Also set
+    /// while it is not certain yet whether that is down.
+    pub behind: Option<String>,
     /// Whether the requesting user has read it.
     pub read: bool,
 }
@@ -835,7 +857,7 @@ pub struct EventFilter<'a> {
     /// Match on title, summary or CVE id.
     pub search: Option<&'a str>,
     pub unread: Option<bool>,
-    /// Whether a maintenance period holds it back now.
+    /// Whether maintenance or an outage in front holds it back now.
     pub held: Option<bool>,
     /// The most severe first, instead of the newest.
     pub worst_first: bool,
@@ -925,7 +947,10 @@ pub async fn list_events(
     page: PageRequest,
 ) -> DbResult<Page<AlertEvent>> {
     let page = page.clamped();
-    let held = format!("(e.state <> 'resolved' AND {})", maintenance::held("$10"));
+    let held = format!(
+        "(e.state <> 'resolved' AND ({} OR e.id IN (SELECT id FROM waiting WHERE down)))",
+        maintenance::held("$10")
+    );
     let filter = format!(
         "($1::text IS NULL OR e.state = $1 OR ($1 = 'unresolved' AND e.state <> 'resolved')) \
          AND ($2::text IS NULL OR {} >= {}) \
@@ -950,7 +975,8 @@ pub async fn list_events(
         .filter(|s| !s.is_empty())
         .map(crate::like_pattern);
     let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT count(*) FROM alert_events e WHERE {filter} AND $8::uuid IS NOT NULL"
+        "{} SELECT count(*) FROM alert_events e WHERE {filter} AND $8::uuid IS NOT NULL",
+        waiting()
     )))
     .bind(f.state)
     .bind(f.min_severity)
@@ -966,7 +992,7 @@ pub async fn list_events(
     .fetch_one(pool)
     .await?;
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT e.id, e.kind, e.severity, e.title, e.summary, e.details, e.agent_id, a.hostname, e.cve_id, \
+        "{} SELECT e.id, e.kind, e.severity, e.title, e.summary, e.details, e.agent_id, a.hostname, e.cve_id, \
            e.patch_job_id, e.kev, e.state, e.recovery_of, e.occurrences, e.created_at, e.last_seen_at, \
            u.username AS acknowledged_by_name, e.acknowledged_at, e.resolved_at, e.escalated_at, \
            (SELECT count(*) FROM notification_deliveries d WHERE d.event_id = e.id AND d.status = 'sent') \
@@ -975,11 +1001,12 @@ pub async fn list_events(
              AS deliveries_failed, \
            COALESCE((SELECT jsonb_agg(DISTINCT jsonb_build_object('label', d.ticket_label, 'url', d.ticket_url)) \
              FROM notification_deliveries d WHERE d.event_id = e.id AND d.ticket_label IS NOT NULL), '[]') \
-             AS tickets, {held} AS held, \
+             AS tickets, {held} AS held, w.name AS behind, \
            EXISTS (SELECT 1 FROM alert_reads r WHERE r.alert_id = e.id AND r.user_id = $8) AS read \
          FROM alert_events e LEFT JOIN agents a ON a.id = e.agent_id \
-         LEFT JOIN users u ON u.id = e.acknowledged_by \
-         WHERE {filter} ORDER BY {worst}e.created_at DESC, e.id DESC LIMIT $12 OFFSET $13"
+         LEFT JOIN users u ON u.id = e.acknowledged_by LEFT JOIN waiting w ON w.id = e.id \
+         WHERE {filter} ORDER BY {worst}e.created_at DESC, e.id DESC LIMIT $12 OFFSET $13",
+        waiting()
     )))
     .bind(f.state)
     .bind(f.min_severity)
@@ -1209,6 +1236,16 @@ pub async fn open_problems(conn: &mut PgConnection, kind: &str) -> DbResult<Vec<
 /// Close a problem event that a newer event replaces (the problem grew).
 /// No recovery is sent: the problem is not over.
 pub async fn supersede(conn: &mut PgConnection, id: i64, by: i64) -> DbResult<()> {
+    // Whoever was told of the old one was told of this problem.
+    sqlx::query(
+        "UPDATE alert_events n SET told_before = TRUE FROM alert_events o WHERE n.id = $2 AND o.id = $1 \
+         AND (o.told_before OR EXISTS (SELECT 1 FROM notification_deliveries d WHERE d.event_id = o.id \
+           AND d.purpose = 'notify' AND d.status NOT IN ('held', 'suppressed')))",
+    )
+    .bind(id)
+    .bind(by)
+    .execute(&mut *conn)
+    .await?;
     sqlx::query(
         "UPDATE alert_events SET state = 'resolved', resolved_at = now(), \
            details = details || jsonb_build_object('superseded_by', $2::bigint) \

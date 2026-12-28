@@ -1052,11 +1052,30 @@ pub fn weekly_summary(days: &[i16], start: &str, minutes: i32, off: i32) -> Stri
     )
 }
 
-/// Something that a maintenance period names.
+/// Something that a maintenance period or dependency names.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Named {
     pub id: String,
     pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Front {
+    /// `host`, `check` or `device`.
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub down: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Dependency {
+    pub id: String,
+    pub front: Front,
+    pub hosts: Vec<Named>,
+    pub groups: Vec<Named>,
+    pub checks: Vec<Named>,
+    pub devices: Vec<Named>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1113,6 +1132,8 @@ pub struct AlertEvent {
     #[serde(default)]
     pub tickets: Vec<TicketLink>,
     pub held: bool,
+    /// What is in front, while its messages wait for that.
+    pub behind: Option<String>,
     pub read: bool,
 }
 
@@ -1955,14 +1976,13 @@ pub struct MetricsOverview {
 pub struct HostLoad {
     pub id: String,
     pub hostname: String,
-    pub os_name: Option<String>,
     pub environment: Option<String>,
-    pub criticality: String,
+    pub ip_addresses: Vec<String>,
+    pub online: bool,
+    pub booted_at: Option<i64>,
     pub level: String,
-    pub sampled_at: Option<String>,
     pub cpu: Option<f64>,
-    pub load1: Option<f64>,
-    pub cores: Option<i32>,
+    pub load5: Option<f64>,
     pub memory: Option<f64>,
     pub memory_total_bytes: Option<i64>,
     pub disk: Option<f64>,
@@ -2023,6 +2043,7 @@ pub struct HostPoint {
     pub iowait: f64,
     pub load1: f64,
     pub memory: f64,
+    pub memory_max: f64,
     pub swap: Option<f64>,
     pub disk_read: f64,
     pub disk_write: f64,
@@ -2197,6 +2218,13 @@ pub enum Probe {
         host: Option<String>,
         days: u16,
     },
+    Log {
+        path: String,
+        text: String,
+        #[serde(default)]
+        ignore_case: bool,
+        minutes: u16,
+    },
 }
 
 impl Probe {
@@ -2224,6 +2252,12 @@ impl Probe {
                     .unwrap_or_default();
                 format!("Certificate on port {port}{host} lasts more than {days} days")
             }
+            Probe::Log {
+                path,
+                text,
+                minutes,
+                ..
+            } => format!("“{text}” not in {path} for {minutes} minutes"),
         }
     }
 }
@@ -2814,6 +2848,8 @@ pub struct AvailabilityItem {
     pub kind: String,
     pub id: String,
     pub name: String,
+    pub addresses: Vec<String>,
+    pub applications: Vec<String>,
     pub environment: Option<String>,
     pub down_secs: f64,
     pub planned_secs: f64,
@@ -2842,4 +2878,45 @@ pub struct AvailabilityReport {
     pub total: i64,
     pub totals: AvailabilityTotals,
     pub items: Vec<AvailabilityItem>,
+}
+
+/// Hosts, websites and domains that belong together.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Application {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub hosts: Vec<AppHost>,
+    pub checks: Vec<AppCheck>,
+    pub problems: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AppHost {
+    pub id: String,
+    pub name: String,
+    pub ip_addresses: Vec<String>,
+    pub online: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AppCheck {
+    pub id: String,
+    pub name: String,
+    pub target: ExternalTarget,
+    pub enabled: bool,
+    pub state: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ApplicationAvailability {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub status: String,
+    pub worst: Option<f64>,
+    pub totals: AvailabilityTotals,
+    pub hosts: usize,
+    pub checks: usize,
 }

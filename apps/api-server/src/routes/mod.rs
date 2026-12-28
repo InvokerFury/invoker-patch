@@ -9,6 +9,7 @@ pub mod ai;
 pub mod aiops;
 pub mod alert_limits;
 pub mod alerts;
+pub mod applications;
 pub mod audit;
 pub mod audit_forwarding;
 pub mod auth;
@@ -17,6 +18,7 @@ pub mod benchmarks;
 pub mod branding;
 pub mod checks;
 pub mod compliance;
+pub mod dependencies;
 pub mod events;
 pub mod exceptions;
 pub mod external_checks;
@@ -272,6 +274,18 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/aiops/forecasts", get(aiops::forecasts))
         .route("/availability", get(availability::get))
+        .route(
+            "/availability/applications",
+            get(availability::applications),
+        )
+        .route(
+            "/applications",
+            get(applications::list).post(applications::create),
+        )
+        .route(
+            "/applications/{id}",
+            put(applications::update).delete(applications::delete),
+        )
         .route("/aiops/overview", get(aiops::overview))
         .route("/aiops/hosts", get(aiops::hosts))
         .route("/aiops/metrics", get(aiops::trend))
@@ -365,6 +379,14 @@ pub fn api_v1() -> Router<AppState> {
                 .delete(patch_schedules::remove),
         )
         .route("/patch-schedules/{id}/run", post(patch_schedules::run_now))
+        .route(
+            "/alert-dependencies",
+            get(dependencies::list).post(dependencies::create),
+        )
+        .route(
+            "/alert-dependencies/{id}",
+            put(dependencies::update).delete(dependencies::delete),
+        )
         .route(
             "/maintenance-periods",
             get(maintenance::list).post(maintenance::create),

@@ -156,6 +156,9 @@ comes first, and of the SOC only the core with Wazuh. Slices 10a and 10b were ad
 | 21 | 2 | Alert limits in the dashboard, for all hosts and for groups | Changed without the server's file or a restart ([ADR-0025](adr/0025-alert-limits.md), [host metrics](../operations/host-metrics.md#settings)) | done |
 | 22 | 2 | CPU and memory of each container, with history | From control groups, by name, 5 minutes and hourly ([Docker](../operations/docker.md#cpu-and-memory)) | done |
 | 23 | 2 | History of each filesystem, disk and network card | From the samples agents already send ([host metrics](../operations/host-metrics.md#history-of-one-device)) | done |
+| 24 | 2 | Applications: servers, websites and domains under one name; servers as a table with details; availability by kind | State and uptime come from the parts, never typed in ([applications](../operations/applications.md)) | done |
+| 25 | 2 | Alert dependencies: messages about what is behind a failed switch, host or website wait | One outage, one message, and nothing is hidden by a circle ([ADR-0026](adr/0026-alert-dependencies.md), [alert dependencies](../operations/alert-dependencies.md)) | done |
+| 26 | 2 | Service checks of log files: alert when a text is written | A text in a log raises an alert, also across a rotation, and no line leaves the host ([service checks](../operations/service-checks.md#log-files)) | done |
 
 The dashboard part of phase 5 is not left to the end: each slice brings its own
 pages, and slice 14 brings them together.

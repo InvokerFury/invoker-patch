@@ -239,6 +239,19 @@ async fn fleet_vulnerabilities_and_violations(pool: PgPool) {
             "{q}"
         );
     }
+    // A score of 0 has the severity "none". It is counted as low, so the list
+    // of low ones has it too.
+    let severity = "UPDATE cves SET severity = $1 WHERE id = 'CVE-2024-0002'";
+    for (value, low) in [(Some("none"), 1), (None, 0)] {
+        sqlx::query(severity)
+            .bind(value)
+            .execute(&pool)
+            .await
+            .expect("severity");
+        let count = n(&get("/api/v1/vulnerabilities/summary").await, "low");
+        let listed = n(&get("/api/v1/vulnerabilities?severity=low").await, "total");
+        assert_eq!((count, listed), (low, low), "{value:?}");
+    }
     for sort in ["risk", "cvss", "epss", "hosts", "newest", "cve"] {
         let (s, _) = h
             .admin("GET", &format!("/api/v1/vulnerabilities?sort={sort}"), None)

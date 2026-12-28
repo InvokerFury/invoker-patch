@@ -6,11 +6,11 @@ use leptos_router::path;
 use crate::api;
 use crate::components::{EmptyState, Shell, ToastHost, Toasts};
 use crate::pages::{
-    account, agent_updates, ai, aiops, alert_limits, approvals, audit, availability, benchmarks,
-    checks, compliance, customers, dashboard, docker, enrollment, exceptions, external, frameworks,
-    hosts, integrations, intel, inventory, login, maintenance, network, notifications,
-    patch_schedules, patching, restarts, risks, roles, runbooks, settings, two_factor, users,
-    vulns,
+    account, agent_updates, ai, aiops, alert_limits, applications, approvals, audit, availability,
+    benchmarks, checks, compliance, customers, dashboard, dependencies, docker, enrollment,
+    exceptions, external, frameworks, hosts, integrations, intel, inventory, login, maintenance,
+    network, notifications, patch_schedules, patching, restarts, risks, roles, runbooks, settings,
+    two_factor, users, vulns,
 };
 use crate::theme;
 use crate::types::{Branding, Me};
@@ -127,6 +127,7 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/ai") view=ai::AskPage/>
                     <Route path=path!("/ai/settings") view=ai::AiSettingsPage/>
                     <Route path=path!("/aiops") view=aiops::AiopsPage/>
+                    <Route path=path!("/applications") view=applications::ApplicationsPage/>
                     <Route path=path!("/availability") view=availability::AvailabilityPage/>
                     <Route path=path!("/aiops/external") view=external::ExternalPage/>
                     <Route path=path!("/aiops/network") view=network::NetworkPage/>
@@ -161,6 +162,7 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/notifications") view=notifications::AlertsPage/>
                     <Route path=path!("/notifications/channels") view=notifications::ChannelsPage/>
                     <Route path=path!("/notifications/rules") view=notifications::RulesPage/>
+                    <Route path=path!("/notifications/dependencies") view=dependencies::DependenciesPage/>
                     <Route path=path!("/notifications/limits") view=alert_limits::AlertLimitsPage/>
                     <Route path=path!("/notifications/deliveries") view=notifications::DeliveriesPage/>
                     <Route path=path!("/enroll") view=enrollment::EnrollmentPage/>

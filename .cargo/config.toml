@@ -1,0 +1,4 @@
+# Tests connect to PostgreSQL without going through the pools of the product.
+# This gives them the same setting (crates/database/src/scope.rs).
+[env]
+PGOPTIONS = "-c jit=off"

@@ -78,6 +78,15 @@ pre { background: var(--bg-deep); border: 1px solid var(--border); border-radius
 .nav-group { margin-top: 1.15rem; }
 .nav-group:first-child { margin-top: 0; }
 .nav-label { display: block; padding: 0 .65rem .35rem; font-size: .75rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.nav-group.folds { margin-top: .15rem; }
+.nav-group:not(.folds) + .nav-group.folds { margin-top: .9rem; padding-top: .7rem; border-top: 1px solid var(--border); }
+.nav-group.shut .nav-items { display: none; }
+button.nav-fold { width: 100%; min-height: 33px; padding: .28rem .65rem; justify-content: flex-start; background: transparent; color: var(--text-2); font-size: .85rem; }
+button.nav-fold:hover { background: var(--hover); color: var(--text); }
+button.nav-fold .text { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+button.nav-fold .icon { color: var(--muted); transition: transform var(--t); }
+button.nav-fold[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.nav-group.shut button.nav-fold.current { color: var(--text); font-weight: 600; background: var(--accent-soft); }
 .nav-item { position: relative; display: flex; align-items: center; gap: .7rem; min-height: 33px; padding: .28rem .65rem; margin-bottom: 1px; border-radius: var(--radius); color: var(--text-2); font-weight: 500; white-space: nowrap; transition: background var(--t), color var(--t); }
 .nav-item:hover { background: var(--hover); color: var(--text); text-decoration: none; }
 .nav-item[aria-current="page"] { background: var(--accent-soft); color: var(--text); font-weight: 600; }
@@ -97,6 +106,9 @@ pre { background: var(--bg-deep); border: 1px solid var(--border); border-radius
 .layout.collapsed { --sidebar-w: 66px; }
 .collapsed .nav-label, .collapsed .nav-item .text, .collapsed .brand .word, .collapsed .side-user .who, .collapsed .side-user button { display: none; }
 .collapsed .nav-item { justify-content: center; padding: .4rem; }
+/* Without labels there is nothing to open: every page keeps its icon. */
+.collapsed button.nav-fold { display: none; }
+.collapsed .nav-group.shut .nav-items { display: block; }
 .collapsed .nav-item .count { position: absolute; top: 1px; right: 1px; height: .95rem; min-width: .95rem; padding: 0 .2rem; font-size: .6rem; }
 .collapsed .collapse .icon { transform: rotate(180deg); }
 .topbar { position: sticky; top: 0; z-index: 30; display: flex; gap: .75rem; align-items: center; height: var(--topbar-h); padding: 0 2rem; }
@@ -295,6 +307,7 @@ details.table-view { margin-top: .75rem; } details.table-view summary { color: v
 .donut-plot circle.track { stroke: var(--hover); }
 .donut-mid { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; text-align: center; }
 .donut-mid strong { font-size: 1.6rem; line-height: 1.15; font-weight: 650; font-variant-numeric: tabular-nums; }
+.donut-note { margin: .9rem 0 0; text-align: center; }
 .donut-mid span { font-size: .76rem; color: var(--muted); }
 .legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .3rem 1rem; font-size: .84rem; color: var(--text-2); }
 .donut .legend { flex-direction: column; flex: 1; min-width: 150px; max-width: 230px; gap: .1rem; }
@@ -424,11 +437,12 @@ dialog.drawer[open] { display: flex; flex-direction: column; animation: slide 20
   .nav-open .scrim { display: block; position: fixed; inset: 0; z-index: 35; background: var(--scrim); border-radius: 0; padding: 0; min-height: 0; }
   .collapse { display: none; }
   .collapsed .nav-label, .collapsed .nav-item .text, .collapsed .brand .word, .collapsed .side-user .who { display: block; }
-  .collapsed .side-user button { display: inline-flex; }
+  .collapsed .side-user button, .collapsed button.nav-fold { display: inline-flex; }
+  .collapsed .nav-group.shut .nav-items { display: none; }
   .collapsed .nav-item { justify-content: flex-start; padding: .4rem .65rem; }
   .collapsed .nav-item .count { position: static; height: 1.25rem; min-width: 1.35rem; font-size: .72rem; }
   .only-mobile { display: inline-flex; }
-  .nav-item { min-height: 42px; }
+  .nav-item, button.nav-fold { min-height: 42px; }
 }
 @media (max-width: 720px) {
   h1 { font-size: 1.45rem; }
@@ -465,6 +479,8 @@ dialog.drawer[open] { display: flex; flex-direction: column; animation: slide 20
 .reach { display: flex; align-items: center; gap: .5rem; white-space: nowrap; }
 .reach .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex: none; }
 .meter { display: flex; align-items: center; gap: .75rem; } .meter .bar { flex: 1; min-width: 80px; }
+/* The table of servers fits on a laptop, with its status. */
+@media (max-width: 1500px) { .meter { gap: .5rem; } .meter .bar { min-width: 40px; } }
 .change { display: grid; grid-template-columns: 1fr auto; gap: .15rem 1rem; }
 .day { font-weight: 600; font-size: .84rem; color: var(--text-2); margin: 1rem 0 .4rem; }
 .alert-list > li { align-items: flex-start; padding: .8rem 0; }
@@ -571,18 +587,11 @@ a.fig:hover { background: var(--raised); text-decoration: none; }
 .problems .badge { min-width: 5.4rem; }
 .more-row { display: block; padding: .75rem 0; border-top: 1px solid var(--border); font-size: .86rem; }
 .dash + .section-title { margin-top: 2rem; }
-.wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: .85rem; margin-bottom: 1.1rem; }
-.card.host { display: block; margin: 0; padding: 1rem 1.15rem; color: var(--text); transition: border-color var(--t), transform var(--t); }
-.card.host:hover { border-color: var(--border-strong); text-decoration: none; transform: translateY(-1px); }
-.host-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; min-height: 1.6rem; margin-bottom: .55rem; }
-.host-head strong { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.host-lines { display: grid; grid-template-columns: auto 1fr 2.6rem; align-items: center; gap: .35rem .75rem; font-size: .8rem; }
-.host-lines .v { text-align: right; }
+.dash + .grid { margin-top: var(--gap); }
 .tone-calm { --c: var(--chart-1); }
 @media (max-width: 720px) {
   .state { align-items: flex-start; gap: .8rem; } .state-mark { width: 38px; height: 38px; } .state-mark .icon { width: 20px; height: 20px; }
   .problems { padding: .2rem 1rem; } .problems .list > li { flex-wrap: wrap; gap: .3rem .6rem; } .problems .list .grow { flex: 1 1 100%; order: 2; } .problems .line { white-space: normal; }
-  .wall { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* One mark for each day of an availability period. */
@@ -591,3 +600,12 @@ a.fig:hover { background: var(--raised); text-decoration: none; }
 .days i.ok { background: color-mix(in srgb, var(--ok) 55%, transparent); }
 .days i.warn { background: var(--warn); }
 .days i.bad { background: var(--bad); }
+
+/* Mean, highest and last value below a chart */
+.figures-table { width: 100%; margin-top: 2rem; font-size: .82rem; }
+.figures-table th, .figures-table td { padding: .3rem .4rem; }
+.figures-table td.legend { display: table-cell; } .figures-table .row { padding: 0; }
+tr.selected > td { background: var(--accent-soft); }
+/* Names given by people can be long. */
+.toolbar select { max-width: 16rem; }
+td.desc button.link { white-space: normal; text-align: left; overflow-wrap: anywhere; }

@@ -181,6 +181,9 @@ pub fn LineChart(
     /// Extra tooltip lines per x.
     #[prop(optional)]
     notes: Vec<String>,
+    /// A table with mean, highest and last point in place of the legend.
+    #[prop(optional)]
+    summary: bool,
 ) -> impl IntoView {
     const W: f64 = 1000.0;
     const H: f64 = 300.0;
@@ -260,7 +263,35 @@ pub fn LineChart(
         });
         hover.set(nearest);
     };
-    let multi = series.len() > 1;
+    let text = move |v: f64| {
+        if decimals {
+            format!("{v:.2}")
+        } else if suffix.is_empty() {
+            thousands(v as i64)
+        } else {
+            format!("{v:.1}{suffix}")
+        }
+    };
+    let figures = summary.then(|| {
+        let cell = move |v: Option<f64>| v.map_or_else(|| "–".to_owned(), text);
+        view! {
+            <table class="figures-table">
+                <thead><tr><th scope="col">"Name"</th><th scope="col" class="num">"Mean"</th>
+                    <th scope="col" class="num" title="Highest point of the line">"Max"</th><th scope="col" class="num">"Last"</th></tr></thead>
+                <tbody>{series.iter().map(|s| {
+                    let known: Vec<f64> = s.values.iter().flatten().copied().collect();
+                    let mean = (!known.is_empty()).then(|| known.iter().sum::<f64>() / known.len() as f64);
+                    view! {
+                        <tr><td class="legend"><span class=format!("row s{}", s.slot)><span class="key line"></span>{s.name.clone()}</span></td>
+                            <td class="num">{cell(mean)}</td>
+                            <td class="num">{cell(known.iter().copied().reduce(f64::max))}</td>
+                            <td class="num">{cell(known.last().copied())}</td></tr>
+                    }
+                }).collect_view()}</tbody>
+            </table>
+        }
+    });
+    let multi = series.len() > 1 && !summary;
     let legend = multi.then(|| {
         view! {
             <ul class="legend">
@@ -326,9 +357,7 @@ pub fn LineChart(
                         <span class="muted">{labels.get(i).cloned().unwrap_or_default()}</span>
                         <ul class="legend">
                             {s.iter().map(|s| {
-                                let v = s.values.get(i).copied().flatten().map(|v| {
-                                    if decimals { format!("{v:.2}") } else if suffix.is_empty() { thousands(v as i64) } else { format!("{v:.1}{suffix}") }
-                                }).unwrap_or_else(|| "no data".into());
+                                let v = s.values.get(i).copied().flatten().map(text).unwrap_or_else(|| "no data".into());
                                 view! { <li class=format!("s{}", s.slot)><span class="key line"></span>{s.name.clone()}<span class="v">{v}</span></li> }
                             }).collect_view()}
                         </ul>
@@ -337,6 +366,7 @@ pub fn LineChart(
                 })
             })}
         </div>
+        {figures}
     }
 }
 

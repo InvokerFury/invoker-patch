@@ -395,11 +395,12 @@ pub async fn record_heartbeat(
     reboot_required: bool,
     health: &serde_json::Value,
     runs_checks: bool,
+    reads_logs: bool,
 ) -> DbResult<bool> {
     // Returns whether the server wants a fresh inventory (none received yet).
     let row: Option<bool> = sqlx::query_scalar(
         "UPDATE agents SET last_seen_at = now(), agent_version = $2, reboot_required = $3, health = $4, \
-           runs_checks = $5 \
+           runs_checks = $5, reads_logs = $6 \
          WHERE id = $1 AND status = 'active' RETURNING last_inventory_at IS NULL",
     )
     .bind(id)
@@ -407,6 +408,7 @@ pub async fn record_heartbeat(
     .bind(reboot_required)
     .bind(health)
     .bind(runs_checks)
+    .bind(reads_logs)
     .fetch_optional(db)
     .await?;
     row.ok_or(DbError::NotFound)

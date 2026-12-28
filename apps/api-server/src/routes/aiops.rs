@@ -197,6 +197,10 @@ pub async fn hosts(
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<metrics::HostLoad>>> {
     let s = scope(&principal, s)?;
+    // The members of an application are not told to users limited to groups.
+    if f.application_id.is_some() && s.allowed.is_some() {
+        return Err(ApiError::NotFound);
+    }
     if f.search.as_deref().is_some_and(|s| s.len() > 256) {
         return Err(ApiError::validation("search term too long"));
     }
@@ -212,7 +216,15 @@ pub async fn hosts(
         ));
     }
     Ok(Json(
-        metrics::hosts(&state.pool, &s, &f, page, stale_secs(&state)).await?,
+        metrics::hosts(
+            &state.pool,
+            &s,
+            &f,
+            page,
+            stale_secs(&state),
+            state.cfg.agent.offline_after_secs,
+        )
+        .await?,
     ))
 }
 

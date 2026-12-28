@@ -400,6 +400,59 @@ SQL: 180 days of uptime and 14 days of hourly container figures.
 | Overview | 74 ms |
 | Every chart of one host | below 10 ms |
 
+### Applications and the servers table (measured 2026-12-28)
+
+3,012 hosts with 27 days of uptime and 151 applications, nearly all of 100 hosts, added with SQL on 4 cores while other
+tests ran; best of 4, unoptimized build.
+
+| What | Result |
+|---|---|
+| Servers table, by fullest partition | 83 ms |
+| The same, searched by IP address, and of one application | 25 ms and 16 ms |
+| All applications with their hosts (1.6 MB) | 191 ms |
+| Availability of hosts, and of the parts of applications | 407 ms and 485 ms |
+| Availability of each application | 760 ms |
+
+### Alert dependencies (measured 2026-12-28)
+
+3,000 silent hosts behind one switch, 200 dependencies and 100,000 old alerts, added with SQL on 4 cores; second of two
+runs, unoptimized build. Limit: half a second for each. The first version looked through all outages again for each host;
+the sets are now hashed, and chains are followed only through things that are in front of something.
+
+| What | First version | Now |
+|---|---|---|
+| Open alerts, first page | 8.6 s | 84 ms |
+| Problems on the dashboard | 21.5 s | 172 ms |
+| All alerts, first page | 8.6 s | 139 ms |
+| List of dependencies | 187 ms | 79 ms |
+| Finding the alerts that wait, also done by the worker | not measured | 76 ms |
+
+The connections of the product turn off the just-in-time compilation of PostgreSQL. With it, this query takes seconds in a
+database without statistics. `.cargo/config.toml` sets the same for the tests.
+
+### Release 0.9.0 (measured 2026-12-29)
+
+1,000 simulated hosts and a real agent for 200 seconds on 4 cores, 800,000 packages, 3 service checks on every host;
+release build, best of 3 for pages.
+
+| What | Result |
+|---|---|
+| Heartbeat | 48 ms, 95 % within 53 ms, slowest 57 ms; no error |
+| Storing an inventory | 49 ms, 95 % within 56 ms, slowest 130 ms; no error in 1,000 |
+| Storing a report with metrics | 19 ms, 95 % within 29 ms, slowest 41 ms; no error in 3,330 |
+| Processor time of the API server | 25 s, with enrollment |
+| Packages | 0.40 s |
+| 100 other reads of the dashboard, except those below | below 40 ms |
+
+Results of service checks were slow at times: PostgreSQL expected a handful of results and, depending on its statistics,
+read all of them again for each host. They are now always looked up by key.
+
+| What | Before, with the bad plan | Now, 3,000 results | Now, 99,000 results |
+|---|---|---|---|
+| Failing results | 465 ms | 14 ms | 265 ms |
+| List of service checks | 65 ms | 8 ms | 228 ms |
+| Overview | 198 ms | 42 ms | 163 ms |
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

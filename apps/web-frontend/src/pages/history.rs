@@ -103,6 +103,9 @@ fn fleet_chart(points: &[FleetPoint], range: &str, figure: &str) -> impl IntoVie
 pub fn FleetHistory(
     #[prop(optional)] scope: Option<Scope>,
     reload: RwSignal<u32>,
+    /// Over the whole width.
+    #[prop(optional)]
+    wide: bool,
 ) -> impl IntoView {
     let figure = RwSignal::new("use".to_owned());
     let range = RwSignal::new("24h".to_owned());
@@ -118,8 +121,8 @@ pub fn FleetHistory(
         }
     });
     view! {
-        <section class="card c8">
-            <div class="card-head"><h2>"History"</h2>
+        <section class=if wide { "card c12" } else { "card c8" }>
+            <div class="card-head"><h2>"History of all servers"</h2>
                 <Segmented label="Period" value=range options=PERIODS/></div>
             <div class="figures"><Segmented label="Figure" value=figure options=FIGURES/></div>
             {move || match trend.get() {

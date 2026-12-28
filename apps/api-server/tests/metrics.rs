@@ -109,10 +109,12 @@ async fn samples_of_an_agent_reach_the_dashboard(pool: PgPool) {
     for field in [
         "cpu",
         "load1",
+        "load5",
         "cores",
         "memory",
         "memory_total_bytes",
         "disk",
+        "booted_at",
     ] {
         assert_eq!(row[field], Value::Null, "{field} is unknown, not a number");
     }
@@ -185,6 +187,7 @@ async fn samples_of_an_agent_reach_the_dashboard(pool: PgPool) {
     assert_eq!(list["total"], 1);
     let row = &list["items"][0];
     assert_eq!((&row["disk"], &row["cores"]), (&json!(95.0), &json!(2)));
+    assert!(row["booted_at"].is_i64() && row["load5"].is_f64(), "{row}");
     assert_eq!(ok(&h, "/api/v1/aiops/hosts?level=ok").await["total"], 0);
     let trend = ok(&h, "/api/v1/aiops/metrics?range=24h").await;
     assert_eq!(trend[0]["hosts"], 1);

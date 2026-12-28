@@ -4,6 +4,40 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
+Servers in one table with their details, applications that group servers and websites, one message for one outage, and
+checks of log files. The dashboard shows monitoring and vulnerabilities together. 0.8.0 agents keep working.
+Three database migrations. Read [the upgrade notes](docs/deployment/README.md#from-080-to-090) first.
+
+### Added
+- *Applications*: give a name to the servers, websites and domains that belong together, and see their IP addresses,
+  state and uptime in one place. See `docs/operations/applications.md`.
+- A table of servers on the dashboard and on *Resource usage*: IP address, uptime, memory, load, CPU, free memory,
+  fullest partition and whether the agent is heard of. It can be searched by name or IP and filtered by application.
+  Click a server for its resources below: disk space, inodes and swap, with charts of CPU and memory.
+- *Notifications > Dependencies*: say what is reached through a switch, host or website. While that is down, messages
+  about what is behind it wait, so one outage is one message. See `docs/operations/alert-dependencies.md`.
+- *Service checks* can look for a text in a log file and raise an alert when it is written. The agent opens only files in
+  `/var/log`, or in the directories of the new setting `log_dirs` in `agent.toml`, and sends no line of them. Needs the
+  new agent. See `docs/operations/service-checks.md`.
+- Charts of a host show mean, highest and last point of each line. The memory chart also has the highest sample.
+
+### Changed
+- The menu is shorter: *AIOps*, *Vulnerabilities & patching*, *Compliance* and *Platform* are closed until you click them
+  or open one of their pages.
+- `held` of an alert is also true while an outage in front holds its message back; the new `behind` names it.
+- *Availability (SLA)* has a tab each for servers, for websites and ports, and for applications, with the IP addresses of
+  servers. PDF and CSV hold what the tab shows; the columns *Addresses* and *Applications* are new, at the end.
+- The dashboard shows updates and vulnerabilities right below the monitoring figures, with a new chart of the open CVEs
+  by severity. *Update status* is shown again, unless *Customize* was used in this browser before.
+- The table of servers replaces the cards of hosts and the list of fullest disks on the dashboard.
+
+### Fixed
+- The filter for vulnerabilities of low severity leaves out none that the figures count as low.
+- The pages with results of service checks stay fast on a new installation and with many checks.
+- The table of servers fits on a laptop screen, with its status.
+
 ## [0.8.0] - 2026-12-28
 
 Monitoring comes first: a new dashboard, history charts for hosts, disks, network cards and containers, alerts for
