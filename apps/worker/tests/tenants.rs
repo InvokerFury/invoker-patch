@@ -5,6 +5,7 @@ use invoker_database::repo::alerts;
 use invoker_database::scope;
 use invoker_worker::{alerting, exceptions, patch_schedules};
 use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use time::Duration;
 use uuid::Uuid;
 
@@ -285,4 +286,33 @@ async fn customers_accept_the_same_cve(pool: PgPool) {
             .await
             .is_err()
     );
+}
+
+/// Compiling our larger queries takes seconds. The server of a normal
+/// installation does it, unlike the one of the tests, so ask for it here.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn no_connection_compiles_queries(pool: PgPool) {
+    let server = (*pool.connect_options()).clone().options([("jit", "on")]);
+    let jit = "SHOW jit";
+    let plain = PgPoolOptions::new().connect_lazy_with(server.clone());
+    let on: String = sqlx::query_scalar(jit).fetch_one(&plain).await.expect(jit);
+    assert_eq!(on, "on", "the test proves nothing");
+    for (name, options) in [
+        ("worker", scope::open(PgPoolOptions::new())),
+        ("API", scope::closed(PgPoolOptions::new())),
+    ] {
+        let product = options.connect_lazy_with(server.clone());
+        // The first use of a connection, and a later one.
+        for _ in 0..2 {
+            let got: String = sqlx::query_scalar(jit)
+                .fetch_one(&product)
+                .await
+                .expect(jit);
+            assert_eq!(got, "off", "{name}");
+        }
+        let got: String = scope::tenant(OTHER, sqlx::query_scalar(jit).fetch_one(&product))
+            .await
+            .expect(jit);
+        assert_eq!(got, "off", "{name}, for a customer");
+    }
 }

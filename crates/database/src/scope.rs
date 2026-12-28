@@ -187,11 +187,9 @@ async fn apply(pool: &Pool, conn: &mut PgConnection) -> sqlx::Result<()> {
     if role != "none" {
         pool.used.store(true, Ordering::Release);
     }
-    // The planner overrates the cost of the policies, and compiling a query
-    // for that costs more than the query itself.
     sqlx::query(
         "SELECT set_config('invoker.tenant', $1, false), set_config('role', $2, false), \
-           set_config('jit', 'off', false), set_config('plan_cache_mode', $3, false)",
+           set_config('plan_cache_mode', $3, false)",
     )
     .bind(tenant)
     .bind(role)
@@ -222,10 +220,16 @@ fn limited(options: PgPoolOptions, outside: Scope) -> PgPoolOptions {
         .after_connect(move |conn, _| {
             let pool = pool.clone();
             Box::pin(async move {
-                // The first use of a worker's connection sets nothing else.
-                sqlx::query("SET plan_cache_mode = force_custom_plan")
-                    .execute(&mut *conn)
-                    .await?;
+                // For every connection, also where nothing else is set: in the
+                // worker, and in a database without the role. The planner
+                // overrates our larger queries, and compiling one for that
+                // takes seconds.
+                sqlx::query(
+                    "SELECT set_config('jit', 'off', false), \
+                       set_config('plan_cache_mode', 'force_custom_plan', false)",
+                )
+                .execute(&mut *conn)
+                .await?;
                 apply(&pool, conn).await
             })
         })

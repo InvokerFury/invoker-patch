@@ -427,8 +427,10 @@ the sets are now hashed, and chains are followed only through things that are in
 | List of dependencies | 187 ms | 79 ms |
 | Finding the alerts that wait, also done by the worker | not measured | 76 ms |
 
-The connections of the product turn off the just-in-time compilation of PostgreSQL. With it, this query takes seconds in a
-database without statistics. `.cargo/config.toml` sets the same for the tests.
+The connections of the product turn off the just-in-time compilation of PostgreSQL. With it, this query takes seconds
+even in a small database. Up to 0.8.0 the worker, and the API without the role `invoker_tenant`, did not turn it off.
+With it on, the list of 2 alerts takes 4.3 s, and 37 ms now. `.cargo/config.toml` sets the same for the tests, so
+`no_connection_compiles_queries` in `apps/worker/tests/tenants.rs` turns it on to see that the product turns it off.
 
 ### Release 0.9.0 (measured 2026-12-29)
 

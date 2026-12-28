@@ -34,6 +34,9 @@ Three database migrations. Read [the upgrade notes](docs/deployment/README.md#fr
 - The table of servers replaces the cards of hosts and the list of fullest disks on the dashboard.
 
 ### Fixed
+- Every connection to the database now turns off the just-in-time compilation of PostgreSQL. It was left on in the
+  worker, and in the API of installations without the database role `invoker_tenant`, such as those upgraded from
+  before 0.7.0. There, larger queries could take seconds.
 - The filter for vulnerabilities of low severity leaves out none that the figures count as low.
 - The pages with results of service checks stay fast on a new installation and with many checks.
 - The table of servers fits on a laptop screen, with its status.
