@@ -35,13 +35,12 @@ figures for metrics.
 
 | Group | Routes |
 |---|---|
-| Overview | `/`, `/approvals`, `/approvals/decisions`, `/approvals/policies`, `/notifications` (alerts, channels, rules, deliveries) |
-| Infrastructure | `/aiops` (Resource usage), `/hosts`, `/hosts/{id}?tab=`, `/host-groups`, `/containers`, `/aiops/checks`, `/aiops/external`, `/aiops/network`, `/aiops/network/{id}` |
-| AIOps | `/ai`, `/runbooks`, `/runbooks/runs` |
-| Security operations | `/soc/incidents`, `/soc/incidents/{id}`, `/soc/mutes`, `/soc/events`, `/soc/sources` |
-| Vulnerabilities & patching | `/vulnerabilities`, `/exceptions`, `/intel`, `/cves/{id}`, `/patching`, `/patching/{id}`, `/patch-schedules`, `/service-restarts`, `/maintenance-windows`, `/packages`, `/repositories` |
-| Compliance | `/compliance`, `/frameworks`, `/frameworks/{framework}`, `/frameworks/{framework}/{control}`, `/evidence`, `/findings`, `/risks`, `/risks/{id}`, `/benchmarks`, `/reports` |
-| Platform | `/enroll`, `/agent-updates`, `/integrations`, `/ai/settings`, `/customers`, `/users`, `/roles`, `/audit`, `/account`, `/settings` |
+| Overview | `/` |
+| AIOps | `/aiops` (Infrastructure) |
+| Assets | `/hosts`, `/hosts/{id}?tab=`, `/host-groups`, `/containers`, `/repositories`, `/packages` |
+| Security | `/vulnerabilities`, `/exceptions`, `/intel`, `/cves/{id}` |
+| Operations | `/patching`, `/patching/{id}`, `/patch-schedules`, `/service-restarts`, `/maintenance-windows`, `/compliance`, `/frameworks`, `/frameworks/{framework}`, `/frameworks/{framework}/{control}`, `/evidence`, `/findings`, `/risks`, `/risks/{id}`, `/benchmarks`, `/reports` |
+| System | `/notifications` (alerts, channels, rules, deliveries), `/enroll`, `/agent-updates`, `/integrations`, `/users`, `/roles`, `/audit`, `/account`, `/settings` |
 
 ## Breakpoints
 
