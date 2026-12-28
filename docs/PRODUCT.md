@@ -40,8 +40,8 @@ who need evidence.
 
 ## Out of scope
 
-- Monitoring of network devices beyond what operations needs. Reading them over
-  SNMP is planned; changing them is not.
+- Monitoring of network devices beyond what operations needs. They are read over
+  SNMP and never changed.
 - Browser SSH, remote desktop or any free-form command on a host.
 - Changing containers, scanning inside images, and fixing CIS findings on a host.
 - Windows, FreeBSD and package managers other than dnf, yum and apt.
@@ -57,6 +57,8 @@ who need evidence.
 - Service checks: [operations/service-checks.md](operations/service-checks.md)
 - External checks (websites, ports, certificates, domains):
   [operations/external-checks.md](operations/external-checks.md)
+- Availability (SLA): [operations/availability.md](operations/availability.md)
+- Maintenance periods: [operations/maintenance.md](operations/maintenance.md)
 - Network devices over SNMP:
   [operations/network-devices.md](operations/network-devices.md)
 - Security events: [operations/security-events.md](operations/security-events.md)

@@ -93,7 +93,7 @@ const fn item(
 
 const NAV: &[(&str, &[NavItem])] = &[
     (
-        "OVERVIEW",
+        "Overview",
         &[
             item("/", "dashboard", "Dashboard", "", &[]),
             item(
@@ -113,7 +113,7 @@ const NAV: &[(&str, &[NavItem])] = &[
         ],
     ),
     (
-        "INFRASTRUCTURE",
+        "Monitoring",
         &[
             item("/aiops", "activity", "Resource usage", "metrics.read", &[]),
             item("/hosts", "server", "Hosts", "hosts.read", &["/host-groups"]),
@@ -139,49 +139,31 @@ const NAV: &[(&str, &[NavItem])] = &[
                 &[],
             ),
             item(
+                "/availability",
+                "calendar",
+                "Availability (SLA)",
+                "metrics.read",
+                &[],
+            ),
+            item(
                 "/aiops/network",
                 "network",
                 "Network devices",
                 "metrics.read",
                 &[],
             ),
+            item("/maintenance", "wrench", "Maintenance", "metrics.read", &[]),
         ],
     ),
     (
-        "AIOPS",
+        "AIOps",
         &[
             item("/ai", "sparkle", "Ask AI", "ai.use", &[]),
             item("/runbooks", "play", "Runbooks", "runbooks.read", &[]),
         ],
     ),
     (
-        "SECURITY OPERATIONS",
-        &[
-            item(
-                "/soc/incidents",
-                "alert",
-                "Incidents",
-                "security_events.read",
-                &["/soc/mutes"],
-            ),
-            item(
-                "/soc/events",
-                "shield",
-                "Security events",
-                "security_events.read",
-                &[],
-            ),
-            item(
-                "/soc/sources",
-                "plug",
-                "Event sources",
-                "security_events.read",
-                &[],
-            ),
-        ],
-    ),
-    (
-        "VULNERABILITIES & PATCHING",
+        "Vulnerabilities & patching",
         &[
             item(
                 "/vulnerabilities",
@@ -213,7 +195,7 @@ const NAV: &[(&str, &[NavItem])] = &[
         ],
     ),
     (
-        "COMPLIANCE",
+        "Compliance",
         &[
             item(
                 "/compliance",
@@ -241,7 +223,7 @@ const NAV: &[(&str, &[NavItem])] = &[
         ],
     ),
     (
-        "PLATFORM",
+        "Platform",
         &[
             item(
                 "/enroll",
@@ -308,6 +290,7 @@ fn child_title(path: &str) -> Option<&'static str> {
         "/maintenance-windows" => "Maintenance windows",
         "/notifications/channels" => "Channels",
         "/notifications/rules" => "Alert rules",
+        "/notifications/limits" => "Alert limits",
         "/notifications/deliveries" => "Delivery history",
         _ => return None,
     })
@@ -445,7 +428,7 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
                     .filter(|i| session.shows(i.needs))
                     // These are not about the hosts of a user.
                     .filter(|i| {
-                        !matches!(i.href, "/soc/sources" | "/aiops/external" | "/aiops/network" | "/frameworks" | "/risks") || !session.limited()
+                        !matches!(i.href, "/aiops/external" | "/aiops/network" | "/frameworks" | "/risks") || !session.limited()
                     })
                     .collect::<Vec<_>>()
             };
@@ -541,11 +524,7 @@ fn Breadcrumbs() -> impl IntoView {
         for (group, items) in NAV {
             if let Some(i) = items.iter().find(|i| is_active(i, &p)) {
                 if i.href != "/" {
-                    let name = match *group {
-                        "AIOPS" => "AIOps".to_owned(),
-                        g => super::ui::capital(&g.to_lowercase()),
-                    };
-                    out.push((name, None));
+                    out.push(((*group).to_owned(), None));
                 }
                 out.push((i.label.to_owned(), Some(i.href.to_owned())));
                 if let Some(t) = child_title(&p) {

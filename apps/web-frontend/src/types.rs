@@ -194,6 +194,8 @@ pub struct Host {
     pub kernel_version: Option<String>,
     pub architecture: Option<String>,
     pub package_manager: Option<String>,
+    #[serde(default)]
+    pub maintenance_until: Option<String>,
     pub reboot_required: bool,
     #[serde(default)]
     pub services_to_restart: Option<i64>,
@@ -1024,24 +1026,60 @@ pub struct MaintenanceWindow {
 
 impl MaintenanceWindow {
     pub fn summary(&self) -> String {
-        const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-        let days: Vec<&str> = self
-            .days_of_week
-            .iter()
-            .filter_map(|d| DAYS.get((*d as usize).wrapping_sub(1)).copied())
-            .collect();
-        let off = self.utc_offset_minutes;
-        let sign = if off < 0 { '-' } else { '+' };
-        format!(
-            "{} {} for {} h {:02} min (UTC{sign}{:02}:{:02})",
-            days.join(", "),
-            self.start_time,
-            self.duration_minutes / 60,
-            self.duration_minutes % 60,
-            off.abs() / 60,
-            off.abs() % 60
+        weekly_summary(
+            &self.days_of_week,
+            &self.start_time,
+            self.duration_minutes,
+            self.utc_offset_minutes,
         )
     }
+}
+
+pub fn weekly_summary(days: &[i16], start: &str, minutes: i32, off: i32) -> String {
+    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let days: Vec<&str> = days
+        .iter()
+        .filter_map(|d| DAYS.get((*d as usize).wrapping_sub(1)).copied())
+        .collect();
+    let sign = if off < 0 { '-' } else { '+' };
+    format!(
+        "{} {start} for {} h {:02} min (UTC{sign}{:02}:{:02})",
+        days.join(", "),
+        minutes / 60,
+        minutes % 60,
+        off.abs() / 60,
+        off.abs() % 60
+    )
+}
+
+/// Something that a maintenance period names.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Named {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MaintenancePeriod {
+    pub id: String,
+    pub name: String,
+    pub reason: String,
+    pub starts_at: Option<String>,
+    pub ends_at: Option<String>,
+    pub days_of_week: Option<Vec<i16>>,
+    pub start_time: Option<String>,
+    pub duration_minutes: Option<i32>,
+    pub utc_offset_minutes: Option<i32>,
+    pub everything: bool,
+    pub hosts: Vec<Named>,
+    pub groups: Vec<Named>,
+    pub environments: Vec<String>,
+    pub checks: Vec<Named>,
+    pub devices: Vec<Named>,
+    pub created_by_name: String,
+    pub open_until: Option<String>,
+    pub next_at: Option<String>,
+    pub over: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1074,6 +1112,7 @@ pub struct AlertEvent {
     pub deliveries_failed: i64,
     #[serde(default)]
     pub tickets: Vec<TicketLink>,
+    pub held: bool,
     pub read: bool,
 }
 
@@ -1104,6 +1143,7 @@ pub struct ReportSchedule {
     pub environment: Option<String>,
     pub severity: Option<String>,
     pub period_days: Option<i32>,
+    pub target: Option<f64>,
     pub frequency: String,
     pub weekday: Option<i32>,
     pub month_day: Option<i32>,
@@ -1226,6 +1266,33 @@ impl Channel {
 pub struct TestResult {
     pub sent: bool,
     pub error: Option<String>,
+}
+
+/// A limit of the alerts on hosts. 0 turns the alert off.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct LimitSetting {
+    pub name: String,
+    pub min: f64,
+    pub max: f64,
+    pub whole: bool,
+    pub default: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct LimitSet {
+    pub group_id: Option<String>,
+    pub group_name: Option<String>,
+    pub limits: std::collections::BTreeMap<String, f64>,
+    pub updater_name: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AlertLimits {
+    pub settings: Vec<LimitSetting>,
+    pub measured: bool,
+    pub general: Option<LimitSet>,
+    pub groups: Vec<LimitSet>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1725,6 +1792,42 @@ pub struct Container {
     pub project: Option<String>,
     pub ports: Vec<String>,
     pub since: String,
+    /// Percent of all processor time of the host.
+    pub cpu: Option<f64>,
+    pub memory_bytes: Option<u64>,
+    pub memory_limit_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ContainerPoint {
+    pub at: String,
+    pub cpu: f64,
+    pub cpu_max: f64,
+    pub memory: f64,
+    pub memory_max: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DevicePoint {
+    pub at: String,
+    pub used: Option<f64>,
+    pub used_max: Option<f64>,
+    pub inbound: f64,
+    pub outbound: f64,
+    pub detail: Option<f64>,
+    pub detail_max: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DeviceHistory {
+    pub bucket_secs: i64,
+    pub points: Vec<DevicePoint>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ContainerHistory {
+    pub bucket_secs: i64,
+    pub points: Vec<ContainerPoint>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1872,6 +1975,44 @@ pub struct FleetPoint {
     pub hosts: i64,
     pub cpu: f64,
     pub memory: f64,
+    pub load1: f64,
+    pub disk_read: f64,
+    pub disk_write: f64,
+    pub net_rx: f64,
+    pub net_tx: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FilesystemDay {
+    pub mount_point: String,
+    pub day: String,
+    pub used_bytes: i64,
+    pub available_bytes: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ProblemDay {
+    pub day: String,
+    pub severe: i64,
+    pub other: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct PastProblem {
+    pub id: i64,
+    pub kind: String,
+    pub severity: String,
+    pub title: String,
+    pub agent_id: Option<String>,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ProblemHistory {
+    pub days: Vec<ProblemDay>,
+    pub total: i64,
+    pub problems: Vec<PastProblem>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1880,12 +2021,17 @@ pub struct HostPoint {
     pub cpu: f64,
     pub cpu_max: f64,
     pub iowait: f64,
+    pub load1: f64,
     pub memory: f64,
     pub swap: Option<f64>,
     pub disk_read: f64,
     pub disk_write: f64,
     pub net_rx: f64,
     pub net_tx: f64,
+    pub tasks: Option<f64>,
+    pub open_files: Option<f64>,
+    pub context_switches: Option<f64>,
+    pub interrupts: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1893,6 +2039,7 @@ pub struct HostMetrics {
     pub sampled_at: Option<String>,
     pub level: String,
     pub sample: Option<MetricSample>,
+    pub clock_offset: Option<i64>,
     pub bucket_secs: i64,
     pub points: Vec<HostPoint>,
 }
@@ -1934,6 +2081,22 @@ pub struct MetricSample {
     /// Missing from agents that do not report them.
     #[serde(default)]
     pub processes: Vec<ProcessUse>,
+    pub system: Option<SystemUsage>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SystemUsage {
+    pub tasks: u32,
+    pub tasks_max: u32,
+    pub tasks_running: u32,
+    pub tasks_blocked: u32,
+    pub processes: u32,
+    pub open_files: u64,
+    pub open_files_max: u64,
+    pub booted_at: i64,
+    pub users: Option<u32>,
+    #[serde(default)]
+    pub read_only: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1999,6 +2162,7 @@ pub struct InterfaceRate {
     pub tx_bytes: u64,
     pub errors: f64,
     pub drops: f64,
+    pub speed_mbps: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -2299,25 +2463,8 @@ pub struct AiDiagnosis {
     pub unproven: Vec<String>,
 }
 
-/// What the AI makes of a security incident.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct AiTriage {
-    /// Events of the incident when it was looked up.
-    pub events: Option<i64>,
-    pub verdict: String,
-    pub leaning: Option<String>,
-    pub why: Option<String>,
-    pub confidence: String,
-    pub facts: Vec<AiStatement>,
-    pub against: Option<String>,
-    pub unknown: Vec<String>,
-    pub advice: Vec<AiAdvice>,
-    pub unproven: Vec<String>,
-}
-
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct AiQuestion {
-    pub triage: Option<AiTriage>,
     pub requester_name: String,
     /// The host of a diagnosis.
     pub agent_id: Option<String>,
@@ -2335,190 +2482,6 @@ pub struct AiQuestion {
     pub provider_name: Option<String>,
     pub model: Option<String>,
     pub created_at: String,
-}
-
-/// What sends security events.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct EventSource {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub format: Option<String>,
-    pub enabled: bool,
-    pub incident_severity: String,
-    pub senders: Vec<String>,
-    pub utc_offset_minutes: i32,
-    pub stored: i64,
-    pub duplicates: i64,
-    pub refused: i64,
-    pub last_event_at: Option<String>,
-    pub last_error: Option<String>,
-    pub last_error_at: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct EventSources {
-    pub sources: Vec<EventSource>,
-    pub syslog_udp_port: Option<u16>,
-    pub syslog_tcp_port: Option<u16>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct EventSourceWithToken {
-    pub source: EventSource,
-    pub token: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct SecurityEvent {
-    pub id: String,
-    pub occurred_at: String,
-    pub source_name: String,
-    pub agent_id: Option<String>,
-    pub host: Option<String>,
-    pub source_ip: Option<String>,
-    pub destination_ip: Option<String>,
-    pub destination_port: Option<i32>,
-    pub username: Option<String>,
-    pub category: String,
-    pub severity: String,
-    pub outcome: Option<String>,
-    pub title: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct SecurityEvents {
-    pub items: Vec<SecurityEvent>,
-    pub next: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct SecurityEventDetail {
-    #[serde(flatten)]
-    pub event: SecurityEvent,
-    pub received_at: String,
-    pub time_adjusted: bool,
-    pub hostname: Option<String>,
-    pub source_port: Option<i32>,
-    pub rule_id: Option<String>,
-    pub techniques: Vec<String>,
-    pub confidence: Option<i16>,
-    pub correlation_id: Option<String>,
-    pub raw: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct EventCount {
-    pub name: String,
-    pub events: i64,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct EventBucket {
-    pub start: String,
-    pub events: i64,
-    pub severe: i64,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct EventSummary {
-    pub total: i64,
-    pub severities: Vec<EventCount>,
-    pub source_ips: Vec<EventCount>,
-    pub hosts: Vec<EventCount>,
-    pub step_secs: i64,
-    pub timeline: Vec<EventBucket>,
-}
-
-/// Related security events that a person works on.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct Incident {
-    pub id: String,
-    pub number: i32,
-    pub title: String,
-    pub severity: String,
-    pub status: String,
-    pub verdict: Option<String>,
-    pub priority: i16,
-    pub host: Option<String>,
-    pub agent_id: Option<String>,
-    pub assignee_id: Option<String>,
-    pub assignee: Option<String>,
-    pub events: i64,
-    pub first_event_at: String,
-    pub last_event_at: String,
-    pub created_at: String,
-    pub closed_at: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct IncidentReason {
-    pub points: i16,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct IncidentEvidence {
-    pub event_id: String,
-    pub occurred_at: String,
-    pub reason: String,
-    pub source_name: String,
-    pub severity: String,
-    pub title: String,
-    pub host: Option<String>,
-    pub source_ip: Option<String>,
-    pub username: Option<String>,
-    pub rule_id: Option<String>,
-    pub techniques: Vec<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct IncidentStep {
-    pub at: String,
-    pub actor_name: Option<String>,
-    pub kind: String,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct EarlierIncident {
-    pub id: String,
-    pub number: i32,
-    pub title: String,
-    pub verdict: Option<String>,
-    pub closed_at: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct IncidentDetail {
-    pub incident: Incident,
-    pub reasons: Vec<IncidentReason>,
-    pub evidence: Vec<IncidentEvidence>,
-    pub steps: Vec<IncidentStep>,
-    pub earlier: Vec<EarlierIncident>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct IncidentAssignee {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct IncidentMute {
-    pub id: String,
-    pub source_name: String,
-    pub title: String,
-    pub host: Option<String>,
-    pub reason: String,
-    pub until: String,
-    pub hits: i64,
-    pub creator_name: String,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct IncidentMutes {
-    pub items: Vec<IncidentMute>,
 }
 
 /// How to log in to a network device, without the community or passwords.
@@ -2797,15 +2760,6 @@ pub struct RiskDetail {
     pub may_approve: bool,
 }
 
-/// Incidents that are not closed.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct OpenIncidents {
-    pub open: i64,
-    pub critical: i64,
-    pub high: i64,
-    pub unassigned: i64,
-}
-
 /// Things that are watched, and how many have a problem.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Watched {
@@ -2818,6 +2772,7 @@ pub struct Watched {
 pub struct Monitoring {
     pub hosts: MetricsOverview,
     pub filling: i64,
+    pub in_maintenance: i64,
     pub service_checks: Watched,
     pub external_checks: Option<Watched>,
     pub network_devices: Option<Watched>,
@@ -2846,10 +2801,45 @@ pub struct NextWindow {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct PlatformOverview {
     pub monitoring: Option<Monitoring>,
-    pub incidents: Option<OpenIncidents>,
     pub vulnerabilities: Option<VulnSummary>,
     pub frameworks: Option<Vec<FrameworkOverview>>,
     pub risks: Option<OpenRisks>,
     pub approvals: Option<i64>,
     pub windows: Option<Vec<NextWindow>>,
+}
+
+/// How a host, website or port did in a period.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AvailabilityItem {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub environment: Option<String>,
+    pub down_secs: f64,
+    pub planned_secs: f64,
+    pub outages: Option<i64>,
+    pub measured_percent: f64,
+    pub uptime: Option<f64>,
+    pub status: String,
+    pub allowed_secs: f64,
+    pub days: Vec<Option<f64>>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AvailabilityTotals {
+    pub met: i64,
+    pub missed: i64,
+    pub not_measured: i64,
+    pub uptime: Option<f64>,
+    pub down_secs: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AvailabilityReport {
+    pub from: String,
+    pub target: f64,
+    pub since: Option<String>,
+    pub total: i64,
+    pub totals: AvailabilityTotals,
+    pub items: Vec<AvailabilityItem>,
 }

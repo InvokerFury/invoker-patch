@@ -12,6 +12,12 @@ The web interface is Leptos compiled to WASM (`apps/web-frontend`).
 - Status and severity always have text or an icon next to the colour.
 - No inline styles or scripts: the content security policy forbids them.
   `style:prop=` in Leptos is allowed because it uses the DOM.
+- Colour is for problems. A normal value is neutral or `--accent`; red and
+  orange mean that someone should look.
+- One page answers one question first: the dashboard starts with a sentence
+  about the state, then the problems, then figures.
+- A part that is drawn again on a timer must not hold a choice of the user,
+  such as the period of a chart: keep that signal outside.
 - No UI or chart library. Charts are SVG components in `components/charts.rs`.
 
 ## Tokens
@@ -26,21 +32,23 @@ figures for metrics.
 | File | Contents |
 |---|---|
 | `shell.rs` | Sidebar (one group for each module, only pages that exist), top bar with the assistant, breadcrumbs, global search, notification and user menus |
-| `ui.rs` | `PageHeader`, `StatCard`, badges, `DataTable`, `SortTh`, `Pager`, `SearchInput`, `FilterDropdown`, `FilterCheck`, `DateRangePicker`, `Segmented`, `TabNavigation`, empty, loading and error states |
+| `ui.rs` | `PageHeader`, `StatCard`, `strip` of `Figure`s (figures in one card), badges, `DataTable`, `SortTh`, `Pager`, `SearchInput`, `FilterDropdown`, `FilterCheck`, `DateRangePicker`, `Segmented`, `TabNavigation`, empty, loading and error states |
 | `overlay.rs` | `ConfirmDialog`, `DetailPanel` (side drawer), `Menu`, toasts |
-| `charts.rs` | `Donut`, `HBars`, `LineChart` (tooltip and table view) |
+| `charts.rs` | `Donut`, `HBars`, `LineChart`, `DayColumns` (counts per day) |
 | `icon.rs` | Icon set and brand mark |
 
 ## Pages
 
 | Group | Routes |
 |---|---|
-| Overview | `/` |
-| AIOps | `/aiops` (Infrastructure) |
-| Assets | `/hosts`, `/hosts/{id}?tab=`, `/host-groups`, `/containers`, `/repositories`, `/packages` |
-| Security | `/vulnerabilities`, `/exceptions`, `/intel`, `/cves/{id}` |
-| Operations | `/patching`, `/patching/{id}`, `/patch-schedules`, `/service-restarts`, `/maintenance-windows`, `/compliance`, `/frameworks`, `/frameworks/{framework}`, `/frameworks/{framework}/{control}`, `/evidence`, `/findings`, `/risks`, `/risks/{id}`, `/benchmarks`, `/reports` |
-| System | `/notifications` (alerts, channels, rules, deliveries), `/enroll`, `/agent-updates`, `/integrations`, `/users`, `/roles`, `/audit`, `/account`, `/settings` |
+| Overview | `/`, `/approvals`, `/notifications` (alerts, channels, rules, deliveries) |
+| Monitoring | `/aiops` (Resource usage), `/hosts`, `/hosts/{id}?tab=`, `/host-groups`, `/containers`, `/aiops/checks`, `/aiops/external`, `/availability`, `/aiops/network`, `/maintenance` |
+| AIOps | `/ai`, `/runbooks` |
+| Vulnerabilities & patching | `/vulnerabilities`, `/exceptions`, `/intel`, `/cves/{id}`, `/patching`, `/patching/{id}`, `/patch-schedules`, `/service-restarts`, `/maintenance-windows`, `/packages`, `/repositories` |
+| Compliance | `/compliance`, `/frameworks`, `/frameworks/{framework}`, `/frameworks/{framework}/{control}`, `/evidence`, `/findings`, `/risks`, `/risks/{id}`, `/benchmarks`, `/reports` |
+| Platform | `/enroll`, `/agent-updates`, `/integrations`, `/customers`, `/users`, `/roles`, `/audit`, `/account`, `/settings` |
+
+`pages/history.rs` holds the charts of the past that several pages share.
 
 ## Breakpoints
 
@@ -51,9 +59,9 @@ their own card, so the page never scrolls sideways.
 ## Live updates
 
 `GET /api/v1/events` is a stream of server-sent events that name what changed
-(`hosts`, `vulnerabilities`, `patch_jobs`, `alerts`, `intel`, `integrations`)
-and never carry data. Database triggers raise them, so changes by the worker
-count too, and a user hears only topics they may read. A page subscribes with
+(`hosts`, `vulnerabilities`, `patch_jobs`, `alerts`, `intel`, `integrations`,
+`runbooks`) and never carry data. Database triggers raise them, so changes by the
+worker count too, and a user hears only topics they may read. A page subscribes with
 `use_live().on(topics, min_secs, reload)`, which loads at most once per
 `min_secs` and waits while a menu, a dialog or a form field is in use.
 

@@ -17,10 +17,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use clap::Parser;
+use invoker_agent_protocol::docker::{Container, ContainerState, DockerReport};
 use invoker_agent_protocol::monitor::{CheckPlan, CheckReport, CheckResult};
 use invoker_agent_protocol::telemetry::{
-    CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MemoryUsage, MetricSample, MetricsReport,
-    ProcessUse, TcpUsage,
+    ContainerUse, CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MemoryUsage, MetricSample,
+    MetricsReport, ProcessUse, SystemUsage, TcpUsage,
 };
 use invoker_agent_protocol::{
     AgentHealth, CpuInfo, EnrollRequest, EnrollResponse, Heartbeat, HeartbeatResponse, HostFacts,
@@ -553,6 +554,32 @@ async fn send_heartbeat(a: &Agent) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Containers on every third host; the last one is stopped.
+fn containers(index: usize) -> Vec<Container> {
+    if !index.is_multiple_of(3) {
+        return vec![];
+    }
+    ["web", "database", "worker", "old-worker"]
+        .iter()
+        .enumerate()
+        .map(|(n, name)| Container {
+            id: format!("{index:08x}{n:056x}"),
+            name: format!("shop-{name}-1"),
+            image: format!("registry.example/shop/{name}:1.4"),
+            image_id: format!("sha256:{n:064x}"),
+            state: if n < 3 {
+                ContainerState::Running
+            } else {
+                ContainerState::Exited
+            },
+            health: None,
+            project: Some("shop".into()),
+            ports: vec![],
+            created_at: 1_790_000_000,
+        })
+        .collect()
+}
+
 /// A sample shaped like that of a small server. The load differs from host
 /// to host and moves over the hour.
 async fn send_metrics(a: &Agent, period_secs: u64) -> anyhow::Result<()> {
@@ -612,6 +639,7 @@ async fn send_metrics(a: &Agent, period_secs: u64) -> anyhow::Result<()> {
             tx_packets: 90.0,
             errors: 0.0,
             drops: 0.0,
+            speed_mbps: Some(1000),
         }],
         tcp: Some(TcpUsage {
             established: 40,
@@ -623,6 +651,33 @@ async fn send_metrics(a: &Agent, period_secs: u64) -> anyhow::Result<()> {
             cpu: used * 0.8,
             memory_bytes: GIB / 2,
         }],
+        system: Some(SystemUsage {
+            tasks: 180 + used as u32,
+            tasks_max: 32_768,
+            tasks_running: 1,
+            processes: 120,
+            context_switches: 900.0 + used * 40.0,
+            interrupts: 400.0 + used * 15.0,
+            open_files: 1_500 + used as u64 * 10,
+            open_files_max: 400_000,
+            boot_id: format!("{:08x}", a.index),
+            booted_at: 1_790_000_000,
+            users: Some(1),
+            accounts_sha256: Some("0".repeat(64)),
+            ..Default::default()
+        }),
+        containers: containers(a.index)
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.state == ContainerState::Running)
+            .map(|(n, c)| ContainerUse {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                cpu: used / (n + 2) as f32,
+                memory_bytes: (180 + 120 * n as u64 + (used * 2.0) as u64) << 20,
+                memory_limit_bytes: (n == 0).then_some(GIB / 2),
+            })
+            .collect(),
     };
     let json = serde_json::to_vec(&MetricsReport {
         samples: vec![sample],
@@ -710,7 +765,13 @@ async fn send_inventory(a: &mut Agent, args: &Args) -> anyhow::Result<()> {
         ],
         inventory_hash: hex::encode(hasher.finalize()),
         services: None,
-        docker: None,
+        docker: Some(containers(a.index))
+            .filter(|c| !c.is_empty())
+            .map(|containers| DockerReport {
+                version: "29.1.3".into(),
+                containers,
+                ..Default::default()
+            }),
         scanner: None,
         restarts_services: false,
         checks_health: false,

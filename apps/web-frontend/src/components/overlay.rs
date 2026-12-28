@@ -102,9 +102,37 @@ pub fn Menu(
             open.set(false);
         }
     });
+    // A table cuts off what hangs over its edge, so there the panel is placed
+    // on the window, above the button when there is no room below: its
+    // distance from the right, the top and the bottom.
+    let place = RwSignal::new(None::<(String, String, String)>);
+    let locate = move || {
+        let spot = root.get_untracked().and_then(|r| {
+            r.closest(".table-card").ok().flatten()?;
+            let (b, w) = (r.get_bounding_client_rect(), web_sys::window()?);
+            let wide = w.document()?.document_element()?.client_width();
+            let high = w.inner_height().ok()?.as_f64()?;
+            let px = |v: f64| format!("{v}px");
+            let auto = || "auto".to_owned();
+            let (top, bottom) = if b.bottom() > high * 0.7 {
+                (auto(), px(high - b.top() + 6.0))
+            } else {
+                (px(b.bottom() + 6.0), auto())
+            };
+            Some((px(f64::from(wide) - b.right()), top, bottom))
+        });
+        place.set(spot);
+    };
+    // It would stay behind when the page moves under it.
+    let scroll = window_event_listener(ev::scroll, move |_| {
+        if open.get_untracked() && place.get_untracked().is_some() {
+            open.set(false);
+        }
+    });
     on_cleanup(move || {
         click.remove();
         key.remove();
+        scroll.remove();
     });
     view! {
         <div class="menu" node_ref=root>
@@ -112,10 +140,20 @@ pub fn Menu(
                 aria-expanded=move || open.get().to_string()
                 on:click=move |_| {
                     let now = !open.get_untracked();
+                    if now { locate(); }
                     open.set(now);
                     if now && let Some(f) = on_open { f.run(()); }
                 }>{trigger.run()}</button>
-            {move || open.get().then(|| view! { <div class=panel_class>{children()}</div> })}
+            {move || open.get().then(|| {
+                let at = place.get_untracked();
+                view! {
+                    <div class=panel_class
+                        style:position=at.is_some().then_some("fixed")
+                        style:right=at.as_ref().map(|p| p.0.clone())
+                        style:top=at.as_ref().map(|p| p.1.clone())
+                        style:bottom=at.map(|p| p.2)>{children()}</div>
+                }
+            })}
         </div>
     }
 }

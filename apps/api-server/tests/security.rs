@@ -868,6 +868,11 @@ async fn split_fleet(h: &Harness, pool: &PgPool) -> (String, Hidden) {
             "INSERT INTO host_compliance_daily (day, agent_id, compliant, assessed, open_findings, overdue_findings, risk_critical, risk_high, kev_findings, reboot_required) VALUES ((now() AT TIME ZONE 'UTC')::date, $1, $2 <> '', true, 1, 0, 0, 1, 0, true)",
             "INSERT INTO host_metrics_latest (agent_id, sampled_at, sample, cpu, memory, disk, disk_mount) VALUES ($1, now(), '{\"at\": 0, \"period_secs\": 60, \"cpu\": {\"used\": 1, \"user\": 1, \"system\": 0, \"iowait\": 0, \"steal\": 0, \"cores\": [1]}, \"load_average\": [0, 0, 0], \"memory\": {\"total_bytes\": 1, \"available_bytes\": 1, \"swap_total_bytes\": 0, \"swap_used_bytes\": 0}, \"disks\": [], \"filesystems\": [], \"interfaces\": []}', 1, 1, 1, '/' || $2)",
             "INSERT INTO host_metrics_hourly (agent_id, hour, samples, cpu_sum, cpu_max, iowait_sum, steal_sum, load1_sum, memory_sum, memory_max, disk_read_sum, disk_write_sum, net_rx_sum, net_tx_sum) SELECT $1, date_trunc('hour', now()), 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0 WHERE $2 <> ''",
+            "INSERT INTO container_metrics_hourly (agent_id, at, name, samples, cpu_sum, cpu_max, memory_sum, memory_max) VALUES ($1, date_trunc('hour', now()), $2, 1, 1, 1, 1, 1)",
+            "INSERT INTO device_metrics_hourly (agent_id, at, kind, name, samples, use_samples, use_sum, in_sum, in_max, out_sum, out_max, detail_samples, detail_sum) VALUES ($1, date_trunc('hour', now()), 'disk', $2, 1, 0, 0, 1, 1, 1, 1, 0, 0)",
+            "INSERT INTO host_availability_daily (agent_id, day, down_secs, outages) SELECT $1, (now() AT TIME ZONE 'UTC')::date, 60, 1 WHERE $2 <> ''",
+            "INSERT INTO host_availability_state (agent_id, counted_until, down) SELECT $1, now(), true WHERE $2 <> ''",
+            "INSERT INTO host_watch (agent_id, sampled_at, state) SELECT $1, now(), jsonb_build_object('hostname', $2)",
             "INSERT INTO host_filesystem_forecast (agent_id, mount_point, status, used_bytes, available_bytes, history_days, full_earliest, full_at) VALUES ($1, '/' || $2, 'filling', 1, 1, 9, now(), now())",
             "WITH c AS (INSERT INTO service_checks (name, probe, severity, environment, updater_name) VALUES ($2, '{\"kind\": \"port\", \"port\": 1}', 'high', $2, 'x') RETURNING id) INSERT INTO service_check_results (agent_id, check_id, ok, detail) SELECT $1, id, false, $2 FROM c",
             "WITH c AS (INSERT INTO external_checks (name, target, severity, interval_secs, updater_name, state, detail, since, checked_at) SELECT $2, '{\"kind\": \"port\", \"host\": \"zzhidden\", \"port\": 1}', 'high', 300, 'x', 'failing', $2, now(), now() WHERE $1::uuid IS NOT NULL RETURNING id) INSERT INTO external_check_hours (check_id, hour, up_secs, down_secs, answers, ms_sum, ms_max) SELECT id, date_trunc('hour', now()), 1, 1, 1, 1, 1 FROM c",
@@ -875,6 +880,7 @@ async fn split_fleet(h: &Harness, pool: &PgPool) -> (String, Hidden) {
             "WITH s AS (INSERT INTO security_sources (name, kind) VALUES ($2, 'syslog') RETURNING id) INSERT INTO security_events (id, source_id, fingerprint, occurred_at, agent_id, host, source_ip, username, category, severity, title, raw) SELECT gen_random_uuid(), id, md5($2), now(), $1, $2, '10.0.0.1', $2, 'other', 'high', $2, $2 FROM s",
             "WITH i AS (INSERT INTO security_incidents (number, title, severity, priority, host, agent_id, keys, events, first_event_at, last_event_at) SELECT 1 + count(*), $2, 'high', 50, $2, $1, ARRAY[$2], 1, now(), now() FROM security_incidents RETURNING id), s AS (INSERT INTO security_incident_steps (incident_id, kind, text) SELECT id, 'opened', $2 FROM i) INSERT INTO security_incident_events (incident_id, event_id, occurred_at, reason, source_name, severity, title) SELECT id, gen_random_uuid(), now(), 'first', $2, 'high', $2 FROM i",
             "WITH q AS (INSERT INTO security_incident_queue (event_id) SELECT gen_random_uuid() WHERE $1::uuid IS NOT NULL) INSERT INTO security_mutes (source_id, rule, title, host, reason, until, creator_name) SELECT id, $2, $2, $2, $2, now() + interval '1 day', 'x' FROM security_sources WHERE name = $2",
+            "INSERT INTO maintenance_periods (name, reason, starts_at, ends_at, agent_ids, environments, created_by_name) VALUES ($2, $2, now(), now() + interval '1 day', ARRAY[$1], ARRAY[$2], $2)",
             "INSERT INTO alert_events (agent_id, kind, severity, dedup_key, title, summary) VALUES ($1, 'host.reboot_required', 'low', $2, $2, $2)",
             "INSERT INTO audit_logs (actor_type, action, outcome, target_type, target_id) SELECT 'system', 'x.y', 'success', 'agent', $2 WHERE $1::uuid IS NOT NULL",
         ] {
@@ -1048,6 +1054,23 @@ async fn limited_users_see_only_their_hosts(pool: PgPool) {
         served > 40,
         "only {served} answers: the test sees too little"
     );
+
+    // These need their own questions to get past the check of the input.
+    let own: String = sqlx::query_scalar("SELECT id::text FROM agents WHERE id::text <> $1")
+        .bind(&x.host)
+        .fetch_one(&pool)
+        .await
+        .expect("own host");
+    for question in [
+        "devices/history?kind=disk&name=sda&range=7d",
+        "containers/history?name=web&range=7d",
+    ] {
+        for (host, expected) in [(&x.host, StatusCode::NOT_FOUND), (&own, StatusCode::OK)] {
+            let uri = format!("/api/v1/hosts/{host}/{question}");
+            let (s, _, _) = raw(&h, "GET", &uri, Some(&cookie), None, None).await;
+            assert_eq!(s, expected, "{uri}");
+        }
+    }
 
     // Their own hosts are there, and the counts leave the others out.
     let auth = Some((cookie.as_str(), csrf.as_str()));
@@ -1275,6 +1298,7 @@ async fn rest_of_a_customer(h: &Harness, pool: &PgPool) {
          SELECT md5(id::text), id, md5(id::text) || md5(id::text), now(), now() + interval '1 day' FROM agents",
         "INSERT INTO maintenance_windows (name, days_of_week, start_time, duration_minutes) VALUES ('zzhidden', '{1}', '01:00', 60)",
         "INSERT INTO notification_channels (name, kind) VALUES ('zzhidden', 'webhook')",
+        "INSERT INTO alert_limits (group_id, limits, updater_name) SELECT id, '{\"cpu_alert_percent\": 77}', 'zzhidden' FROM host_groups LIMIT 1",
         "INSERT INTO alert_rules (name, channel_ids) SELECT 'zzhidden', ARRAY[id] FROM notification_channels",
         "INSERT INTO notification_deliveries (event_id, rule_id, channel_id, status) \
          SELECT e.id, r.id, c.id, 'failed' FROM alert_events e, alert_rules r, notification_channels c",
@@ -1317,6 +1341,10 @@ async fn rest_of_a_customer(h: &Harness, pool: &PgPool) {
          VALUES (now(), 1, 1, 1, 1, 1)",
         "INSERT INTO host_metrics (agent_id, sampled_at, cpu, iowait, steal, load1, memory, disk_read, disk_write, net_rx, net_tx, net_problems) \
          SELECT id, now(), 1, 0, 0, 1, 1, 1, 1, 1, 1, 0 FROM agents",
+        "INSERT INTO container_metrics (agent_id, at, name, samples, cpu_sum, cpu_max, memory_sum, memory_max) \
+         SELECT id, now(), 'zzhidden', 1, 1, 1, 1, 1 FROM agents",
+        "INSERT INTO device_metrics (agent_id, at, kind, name, samples, use_samples, use_sum, in_sum, in_max, out_sum, out_max, detail_samples, detail_sum) \
+         SELECT id, now(), 'disk', 'zzhidden', 1, 0, 0, 1, 1, 1, 1, 0, 0 FROM agents",
         "INSERT INTO ai_settings (enabled, updater_name) VALUES (true, 'zzhidden')",
         "INSERT INTO ai_providers (id, name, settings) VALUES (gen_random_uuid(), 'zzhidden', '{\"kind\": \"ollama\", \"model\": \"zzhidden\", \"url\": \"https://zzhidden.example\"}')",
         "INSERT INTO ai_runs (user_id, requester_name, permissions, question, kind, agent_id) \

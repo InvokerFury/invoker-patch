@@ -14,7 +14,6 @@ use crate::components::{
     capital, error_box, loading_block, table_rows, thousands, use_toasts,
 };
 use crate::live::every;
-use crate::pages::incidents::verdict_name;
 use crate::pages::runbooks::run_href;
 use crate::types::{
     AiAdvice, AiDiagnosis, AiEvidence, AiProvider, AiQuestion, AiSettings, AiStatement, AiStatus,
@@ -38,12 +37,7 @@ const EXAMPLES: &[&str] = &[
 /// Questions that fit the open page, if the AI can look them up.
 fn examples(path: &str) -> &'static [&'static str] {
     let on = |p: &str| path == p || path.starts_with(p) && path[p.len()..].starts_with('/');
-    if on("/soc") {
-        &[
-            "Which open security incidents are the most urgent, and why?",
-            "What do the security events of today have in common?",
-        ]
-    } else if on("/vulnerabilities") || on("/cves") || on("/intel") || on("/exceptions") {
+    if on("/vulnerabilities") || on("/cves") || on("/intel") || on("/exceptions") {
         &[
             "Which hosts have vulnerabilities that are known to be exploited?",
             "Which hosts have the most critical vulnerabilities?",
@@ -152,9 +146,13 @@ fn ref_tags(refs: &[String], evidence: &[AiEvidence]) -> AnyView {
         .into_any()
 }
 
-/// Paths are made by the server; anything else is not a link.
+/// Paths are made by the server; anything else is not a link. Records of
+/// security events have no page in the dashboard.
 fn is_inside(path: &str) -> bool {
-    path.starts_with('/') && !path.starts_with("//")
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path.starts_with("/soc/")
+        && !path.ends_with("?tab=events")
 }
 
 fn facts(facts: &[AiStatement], evidence: &[AiEvidence]) -> impl IntoView + use<> {
@@ -249,45 +247,6 @@ fn sources(q: &AiQuestion) -> impl IntoView + use<> {
                 </details>
             })}
             {by.map(|b| view! { <p class="muted small">{format!("Written by AI ({b}). It can be wrong.")}</p> })}
-    }
-}
-
-/// What the AI makes of a security incident. The verdict comes first, and
-/// that it is only a suggestion.
-pub fn triage(q: &AiQuestion, host: Option<&str>, can_run: bool) -> impl IntoView + use<> {
-    let answered = q.triage.clone().map(|t| {
-        let leaning = t.leaning.as_deref().map(|l| verdict_name(l).to_lowercase());
-        let head = match t.verdict.as_str() {
-            "needs_person" => badge("badge warn", "Needs a person"),
-            v => badge("badge info", format!("Suggests: {}", verdict_name(v))),
-        };
-        // Only what it leans to has a confidence.
-        let sure = (t.verdict != "needs_person")
-            .then(|| badge("badge", format!("{} confidence", capital(&t.confidence))));
-        let why = leaning.map(|l| {
-            let because = match t.why.as_deref() {
-                Some("no_event") => "it named no event of this incident that shows it",
-                Some("only_reported") => {
-                    "only the events and the host say so. Whoever controls the host could have written that. \
-                     It would need an earlier incident like this that a person closed the same way"
-                }
-                _ => "it is not sure enough",
-            };
-            view! { <div class="notice warn">{format!("The AI leans towards {l}, but {because}.")}</div> }
-        });
-        view! {
-            <p>{head}" "{sure}</p>
-            {why}
-            {q.answer.clone().map(|a| view! { <p class="pre-wrap">{a}</p> })}
-            {facts(&t.facts, &q.evidence)}
-            {t.against.clone().map(|a| view! { <h3>"What speaks against it"</h3><p class="pre-wrap">{a}</p> })}
-            {next_steps(&t.unknown, &t.advice, &t.unproven, &q.evidence, host, can_run)}
-        }
-    });
-    view! {
-        {state(q)}
-        {answered}
-        {sources(q)}
     }
 }
 

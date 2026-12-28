@@ -87,6 +87,7 @@ pub fn ReportSchedules() -> impl IntoView {
     let environment = RwSignal::new(String::new());
     let severity = RwSignal::new(String::new());
     let period = RwSignal::new(String::new());
+    let target = RwSignal::new("99.9".to_owned());
     let frequency = RwSignal::new("weekly".to_owned());
     let weekday = RwSignal::new("1".to_owned());
     let month_day = RwSignal::new("1".to_owned());
@@ -104,6 +105,7 @@ pub fn ReportSchedules() -> impl IntoView {
         for s in [group, environment, severity, period, recipients] {
             s.set(String::new());
         }
+        target.set("99.9".into());
         frequency.set("weekly".into());
         weekday.set("1".into());
         month_day.set("1".into());
@@ -128,6 +130,7 @@ pub fn ReportSchedules() -> impl IntoView {
         environment.set(s.environment.unwrap_or_default());
         severity.set(s.severity.unwrap_or_default());
         period.set(s.period_days.map(|d| d.to_string()).unwrap_or_default());
+        target.set(s.target.unwrap_or(99.9).to_string());
         frequency.set(s.frequency);
         weekday.set(s.weekday.unwrap_or(1).to_string());
         month_day.set(s.month_day.unwrap_or(1).to_string());
@@ -138,7 +141,12 @@ pub fn ReportSchedules() -> impl IntoView {
         err.set(None);
         form.set(true);
     };
-    let has_period = move || matches!(kind.get().as_str(), "vulnerabilities" | "patches");
+    let has_period = move || {
+        matches!(
+            kind.get().as_str(),
+            "vulnerabilities" | "patches" | "availability"
+        )
+    };
     let whole = move || matches!(kind.get().as_str(), "pci_dss" | "iso_27001" | "risks");
     let has_severity = move || matches!(kind.get().as_str(), "vulnerabilities" | "compliance");
     let submit = move |ev: leptos::ev::SubmitEvent| {
@@ -170,6 +178,7 @@ pub fn ReportSchedules() -> impl IntoView {
             "environment": if whole() { Value::Null } else { text(environment) },
             "severity": if has_severity() { text(severity) } else { Value::Null },
             "period_days": if has_period() { number(period) } else { Value::Null },
+            "target": if kind.get() == "availability" { json!(target.get().trim().parse::<f64>().ok()) } else { Value::Null },
             "weekday": if f == "weekly" { number(weekday) } else { Value::Null },
             "month_day": if f == "monthly" { number(month_day) } else { Value::Null },
             "frequency": f, "hour": hour, "minute": minute, "timezone": timezone.get().trim(),
@@ -246,6 +255,7 @@ pub fn ReportSchedules() -> impl IntoView {
                         }),
                         s.environment.clone(),
                         s.severity.as_ref().map(|v| format!("{v} severity")),
+                        s.target.map(|t| format!("target {t}%")),
                         s.period_days.map(|d| format!("last {d} days")),
                     ].into_iter().flatten().collect::<Vec<_>>().join(", ");
                     let to = if s.recipients.is_empty() { format!("Recipients of {}", s.channel_name) }
@@ -292,6 +302,7 @@ pub fn ReportSchedules() -> impl IntoView {
                             <option value="compliance">"Patch compliance"</option>
                             <option value="vulnerabilities">"Vulnerabilities"</option>
                             <option value="patches">"Patch execution"</option>
+                            <option value="availability">"Availability (SLA)"</option>
                             <option value="benchmark">"CIS benchmarks"</option>
                             <option value="pci_dss">"PCI DSS assessment"</option>
                             <option value="iso_27001">"ISO/IEC 27001 assessment"</option>
@@ -331,6 +342,10 @@ pub fn ReportSchedules() -> impl IntoView {
                             <option value="low">"Low"</option>
                         </select>
                     </label>
+                </Show>
+                <Show when=move || kind.get() == "availability">
+                    <label>"Target in percent" <input type="number" min="50" max="100" step="any" required prop:value=move || target.get()
+                        on:input=move |e| target.set(event_target_value(&e))/></label>
                 </Show>
                 <Show when=has_period>
                     <label>"Only the last days (optional)" <input type="number" min="1" max="366" placeholder="7" prop:value=move || period.get()

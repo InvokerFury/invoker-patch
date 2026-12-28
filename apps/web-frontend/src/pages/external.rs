@@ -288,18 +288,18 @@ fn charts(h: &[CheckHour], days: i64) -> impl IntoView + use<> {
         index.iter().map(|i| i.and_then(|i| f(&h[i]))).collect()
     };
     let up = vec![Series {
-        name: "Uptime",
+        name: "Uptime".into(),
         slot: 1,
         values: values(|b| b.uptime),
     }];
     let time = vec![
         Series {
-            name: "Mean",
+            name: "Mean".into(),
             slot: 1,
             values: values(|b| b.response_ms.map(f64::round)),
         },
         Series {
-            name: "Slowest",
+            name: "Slowest".into(),
             slot: 3,
             values: values(|b| b.response_max_ms),
         },
@@ -309,7 +309,7 @@ fn charts(h: &[CheckHour], days: i64) -> impl IntoView + use<> {
         <LineChart label="Uptime in percent" x=x.clone() x_labels=labels.clone() axis_labels=short.clone() series=up suffix="%"/>
         <h3>"Time to answer"</h3>
         <LineChart label="Time to answer in milliseconds" x=x x_labels=labels axis_labels=short series=time suffix=" ms"/>
-        <p class="muted small">"Measured from the Invoker server. A gap means that no check was made."</p>
+        <p class="muted small">"Measured from the Invoker server. A gap means that no check was made, or that it failed during maintenance."</p>
     }
 }
 

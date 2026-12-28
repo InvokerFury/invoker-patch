@@ -7,10 +7,12 @@ use crate::state::AppState;
 pub mod agent_releases;
 pub mod ai;
 pub mod aiops;
+pub mod alert_limits;
 pub mod alerts;
 pub mod audit;
 pub mod audit_forwarding;
 pub mod auth;
+pub mod availability;
 pub mod benchmarks;
 pub mod branding;
 pub mod checks;
@@ -26,6 +28,7 @@ pub mod hosts;
 pub mod incidents;
 pub mod integrations;
 pub mod intel;
+pub mod maintenance;
 pub mod network_devices;
 pub mod notifications;
 pub mod oidc;
@@ -260,8 +263,15 @@ pub fn api_v1() -> Router<AppState> {
         .route("/hosts/{id}/services", get(hosts::services))
         .route("/hosts/{id}/docker", get(hosts::docker))
         .route("/hosts/{id}/metrics", get(aiops::host))
+        .route("/hosts/{id}/containers/history", get(aiops::container))
+        .route("/hosts/{id}/devices/history", get(aiops::device))
         .route("/hosts/{id}/forecasts", get(aiops::host_forecasts))
+        .route(
+            "/hosts/{id}/filesystems/history",
+            get(aiops::host_filesystems),
+        )
         .route("/aiops/forecasts", get(aiops::forecasts))
+        .route("/availability", get(availability::get))
         .route("/aiops/overview", get(aiops::overview))
         .route("/aiops/hosts", get(aiops::hosts))
         .route("/aiops/metrics", get(aiops::trend))
@@ -356,6 +366,15 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/patch-schedules/{id}/run", post(patch_schedules::run_now))
         .route(
+            "/maintenance-periods",
+            get(maintenance::list).post(maintenance::create),
+        )
+        .route(
+            "/maintenance-periods/{id}",
+            put(maintenance::update).delete(maintenance::delete),
+        )
+        .route("/maintenance-periods/{id}/end", post(maintenance::end))
+        .route(
             "/maintenance-windows",
             get(patches::list_windows).post(patches::create_window),
         )
@@ -408,6 +427,10 @@ pub fn api_v1() -> Router<AppState> {
         .route("/policies/{id}/reject", post(policies::reject))
         .route("/alert-kinds", get(alerts::kinds))
         .route(
+            "/alert-limits",
+            get(alert_limits::get).put(alert_limits::save),
+        )
+        .route(
             "/alert-rules",
             get(alerts::list_rules).post(alerts::create_rule),
         )
@@ -417,6 +440,7 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/alerts", get(alerts::list_alerts))
         .route("/alerts/summary", get(alerts::alert_summary))
+        .route("/alerts/history", get(alerts::history))
         .route("/alerts/overview", get(alerts::overview))
         .route("/alerts/read-all", post(alerts::mark_all_read))
         .route("/alerts/{id}/read", post(alerts::mark_read))

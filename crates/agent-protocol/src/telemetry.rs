@@ -4,6 +4,8 @@
 //! its own and a counter reset at a reboot never reaches the server. Values
 //! the kernel does not offer are left out, never sent as zero.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{ValidationError, check_text, invalid};
@@ -14,6 +16,8 @@ pub const MAX_SAMPLES: usize = 120;
 pub const MAX_CORES: usize = 1024;
 pub const MAX_DEVICES: usize = 64;
 pub const MAX_PROCESSES: usize = 20;
+/// Most running containers in one sample.
+pub const MAX_CONTAINERS: usize = 200;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MetricsReport {
@@ -40,6 +44,106 @@ pub struct MetricSample {
     /// The processes with the highest use, only in the newest sample.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub processes: Vec<ProcessUse>,
+    /// Agents before 0.8 leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<SystemUsage>,
+    /// Running containers. Agents before 0.8 leave it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containers: Vec<ContainerUse>,
+}
+
+/// What a running container used, from its control group.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ContainerUse {
+    pub id: String,
+    /// It outlives the id: a container that is created again keeps it.
+    pub name: String,
+    /// Percent of all processor time of the host in the period.
+    pub cpu: f32,
+    /// Without the file cache that can be given back at once, as
+    /// `docker stats` shows it.
+    pub memory_bytes: u64,
+    /// Left out for a container without a limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_limit_bytes: Option<u64>,
+}
+
+/// The kernel and the system as a whole.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SystemUsage {
+    /// Processes and their threads. The kernel limits them together.
+    pub tasks: u32,
+    pub tasks_max: u32,
+    pub tasks_running: u32,
+    /// Waiting for a disk, and not to be interrupted.
+    pub tasks_blocked: u32,
+    pub processes: u32,
+    /// Per second.
+    pub processes_started: f32,
+    pub context_switches: f32,
+    pub interrupts: f32,
+    /// Open files of all processes.
+    pub open_files: u64,
+    pub open_files_max: u64,
+    /// Another one after each start of the kernel.
+    pub boot_id: String,
+    pub booted_at: i64,
+    /// Sessions of users; left out without systemd-logind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub users: Option<u32>,
+    /// SHA-256 of `/etc/passwd`. Never its content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounts_sha256: Option<String>,
+    /// Mount points of filesystems that are read-only although `/etc/fstab`
+    /// does not ask for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only: Vec<String>,
+}
+
+impl SystemUsage {
+    /// Percent of the limit.
+    pub fn tasks_percent(&self) -> Option<f64> {
+        (self.tasks_max > 0).then(|| f64::from(self.tasks) * 100.0 / f64::from(self.tasks_max))
+    }
+
+    pub fn open_files_percent(&self) -> Option<f64> {
+        (self.open_files_max > 0)
+            .then(|| self.open_files as f64 * 100.0 / self.open_files_max as f64)
+    }
+
+    fn validate(&self) -> Result<(), ValidationError> {
+        rate(
+            "system",
+            &[
+                self.processes_started,
+                self.context_switches,
+                self.interrupts,
+            ],
+        )?;
+        if self.boot_id.len() > 36
+            || !self
+                .boot_id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b'-')
+        {
+            return Err(invalid("system.boot_id", "not an id"));
+        }
+        // Years up to 9999, which every date can hold.
+        if !(0..=253_402_300_799).contains(&self.booted_at) {
+            return Err(invalid("system.booted_at", "out of range"));
+        }
+        if let Some(h) = &self.accounts_sha256
+            && (h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(invalid("system.accounts_sha256", "not a SHA-256"));
+        }
+        if self.read_only.len() > crate::MAX_DISKS {
+            return Err(invalid("system.read_only", "too many entries"));
+        }
+        self.read_only
+            .iter()
+            .try_for_each(|m| check_text("system.read_only", m, 4096))
+    }
 }
 
 /// A process. Never its arguments: they can hold passwords.
@@ -144,6 +248,18 @@ pub struct InterfaceRate {
     /// Both directions.
     pub errors: f32,
     pub drops: f32,
+    /// Megabits per second in each direction; left out where the driver
+    /// does not say, as in most virtual machines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mbps: Option<u32>,
+}
+
+impl InterfaceRate {
+    /// Use of the busier direction, in percent of the speed.
+    pub fn used_percent(&self) -> Option<f64> {
+        let speed = f64::from(self.speed_mbps.filter(|s| *s > 0)?) * 1e6 / 8.0;
+        Some(self.rx_bytes.max(self.tx_bytes) as f64 * 100.0 / speed)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -230,8 +346,30 @@ impl MetricSample {
             check_text("processes.name", &p.name, 64)?;
             percent("processes.cpu", &[p.cpu])?;
         }
+        if self.containers.len() > MAX_CONTAINERS {
+            return Err(invalid("containers", "too many entries"));
+        }
+        for c in &self.containers {
+            if c.id.is_empty() || c.name.is_empty() {
+                return Err(invalid("containers", "empty id or name"));
+            }
+            check_text("containers.id", &c.id, 64)?;
+            check_text("containers.name", &c.name, 256)?;
+            percent("containers.cpu", &[c.cpu])?;
+            // Databases count in signed numbers.
+            if c.memory_bytes.max(c.memory_limit_bytes.unwrap_or(0)) > i64::MAX as u64 {
+                return Err(invalid("containers.memory_bytes", "out of range"));
+            }
+        }
+        let ids: HashSet<&str> = self.containers.iter().map(|c| c.id.as_str()).collect();
+        if ids.len() != self.containers.len() {
+            return Err(invalid("containers.id", "the same one twice"));
+        }
         if let Some(t) = &self.tcp {
             percent("tcp.retransmitted", &[t.retransmitted.unwrap_or(0.0)])?;
+        }
+        if let Some(s) = &self.system {
+            s.validate()?;
         }
         Ok(())
     }
@@ -284,6 +422,42 @@ mod tests {
         }
     }
 
+    fn container(id: &str, name: &str) -> ContainerUse {
+        ContainerUse {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    fn system(s: &mut MetricSample) -> &mut SystemUsage {
+        s.system.get_or_insert_default()
+    }
+
+    #[test]
+    fn a_sample_of_an_older_agent_has_no_system_part() {
+        let old = r#"{"at":1,"period_secs":60,"cpu":{"used":1,"user":1,"system":0,"iowait":0,"steal":0,"cores":[1]},
+            "load_average":[0,0,0],"memory":{"total_bytes":2,"available_bytes":1,"swap_total_bytes":0,"swap_used_bytes":0},
+            "disks":[],"filesystems":[],"interfaces":[{"name":"eth0","up":true,"physical":true,"rx_bytes":0,"tx_bytes":0,
+            "rx_packets":0,"tx_packets":0,"errors":0,"drops":0}]}"#;
+        let s: MetricSample = serde_json::from_str(old).expect("sample");
+        assert_eq!(s.validate(), Ok(()));
+        assert_eq!((s.system, s.containers.len()), (None, 0));
+        assert_eq!(s.interfaces[0].used_percent(), None);
+    }
+
+    #[test]
+    fn an_interface_is_as_busy_as_its_busier_direction() {
+        let nic = |speed_mbps| InterfaceRate {
+            rx_bytes: 1_000_000,
+            tx_bytes: 6_250_000,
+            speed_mbps,
+            ..Default::default()
+        };
+        assert_eq!(nic(Some(100)).used_percent(), Some(50.0));
+        assert_eq!(nic(Some(0)).used_percent(), None);
+    }
+
     #[test]
     fn samples_are_validated() {
         let ok = MetricSample {
@@ -334,6 +508,29 @@ mod tests {
                     ..Default::default()
                 }]
             },
+            |s| s.containers = vec![container("a", "web"); MAX_CONTAINERS + 1],
+            |s| s.containers = vec![container("a", "web"), container("a", "db")],
+            |s| {
+                s.containers = vec![ContainerUse {
+                    memory_bytes: u64::MAX,
+                    ..container("a", "web")
+                }]
+            },
+            |s| s.containers = vec![container("", "web")],
+            |s| s.containers = vec![container("a", "")],
+            |s| s.containers = vec![container("a", "w\nb")],
+            |s| {
+                s.containers = vec![ContainerUse {
+                    cpu: 100.5,
+                    ..container("a", "web")
+                }]
+            },
+            |s| system(s).boot_id = "a b".into(),
+            |s| system(s).booted_at = i64::MAX,
+            |s| system(s).interrupts = f32::INFINITY,
+            |s| system(s).accounts_sha256 = Some("root:x:0:0".into()),
+            |s| system(s).read_only = vec!["/a\nb".into()],
+            |s| system(s).read_only = vec!["/a".into(); crate::MAX_DISKS + 1],
         ] {
             let mut bad = ok.clone();
             spoil(&mut bad);

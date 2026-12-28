@@ -1,8 +1,10 @@
 # Security incidents
 
+> The dashboard has no pages for this any more: the focus is on monitoring. The API below,
+> the collection and the stored data stay. Where this page names a page or a button, use the API.
+
 An incident holds the [security events](security-events.md) that belong together, says
-how urgent it is, and keeps what people found and decided. Open *Security operations →
-Incidents*. The most urgent open ones come first.
+how urgent it is, and keeps what people found and decided. The most urgent open ones come first.
 
 ## What opens an incident
 

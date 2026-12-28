@@ -178,7 +178,7 @@ fn trend_chart(points: Vec<HistoryPoint>) -> impl IntoView {
             x_labels=points.iter().map(|p| p.day.clone()).collect()
             notes=points.iter().map(|p| format!("{} of {} assessed hosts, {} findings past target",
                 p.hosts_compliant, p.hosts_assessed, thousands(p.overdue_findings))).collect()
-            series=vec![Series { name: "Compliant hosts", slot: 1, values: points.iter().map(|p| p.compliance_percent).collect() }]/>
+            series=vec![Series { name: "Compliant hosts".into(), slot: 1, values: points.iter().map(|p| p.compliance_percent).collect() }]/>
         {few.then(|| view! { <p class="muted small">"One point is recorded per day, so the line fills in over time."</p> })}
         <details class="table-view">
             <summary>"Show as table"</summary>
@@ -395,6 +395,12 @@ const REPORTS: &[(&str, &str, &str, &str)] = &[
         "Every host with its system, agent version, pending updates, reboot state and last contact.",
     ),
     (
+        "availability",
+        "calendar",
+        "Availability (SLA)",
+        "Uptime of every host, website and port against a target, with downtime, planned downtime and outages. The last 30 days unless you choose dates.",
+    ),
+    (
         "patches",
         "wrench",
         "Patch execution",
@@ -425,6 +431,15 @@ fn whole(kind: &str) -> bool {
     matches!(kind, "pci_dss" | "iso_27001" | "risks")
 }
 
+/// Offered targets for availability.
+pub const TARGETS: &[(&str, &str)] = &[
+    ("99", "99%"),
+    ("99.5", "99.5%"),
+    ("99.9", "99.9%"),
+    ("99.95", "99.95%"),
+    ("99.99", "99.99%"),
+];
+
 #[component]
 pub fn ReportsPage() -> impl IntoView {
     let session = crate::app::use_session();
@@ -435,6 +450,7 @@ pub fn ReportsPage() -> impl IntoView {
     let severity = RwSignal::new(String::new());
     let cve = RwSignal::new(String::new());
     let status = RwSignal::new(String::new());
+    let target = RwSignal::new("99.9".to_owned());
     let os = RwSignal::new(String::new());
     let host = RwSignal::new(String::new());
     let hosts = LocalResource::new(|| async {
@@ -462,7 +478,7 @@ pub fn ReportsPage() -> impl IntoView {
     let has = move |field: &str| {
         let k = kind.get();
         match field {
-            "dates" => matches!(k, "vulnerabilities" | "patches"),
+            "dates" => matches!(k, "vulnerabilities" | "patches" | "availability"),
             "severity" => matches!(k, "vulnerabilities" | "compliance"),
             "cve" => matches!(k, "vulnerabilities" | "patches"),
             _ => false,
@@ -482,7 +498,12 @@ pub fn ReportsPage() -> impl IntoView {
         if has("dates") {
             add("from", from.get());
             add("to", to.get());
-            add("status", status.get());
+            if kind.get() != "availability" {
+                add("status", status.get());
+            }
+        }
+        if kind.get() == "availability" {
+            add("target", target.get());
         }
         if has("severity") {
             add("severity", severity.get());
@@ -506,7 +527,7 @@ pub fn ReportsPage() -> impl IntoView {
         <PageHeader title="Reports"
             subtitle="Export as CSV (all rows) or PDF (A4, up to 2,000 rows). Each export is recorded in the audit log."/>
         <div class="report-kinds" role="group" aria-label="Report">
-            {REPORTS.iter().filter(|r| !whole(r.0) || !session.limited()).map(|(k, icon, title, text)| view! {
+            {REPORTS.iter().filter(|r| (!whole(r.0) || !session.limited()) && (r.0 != "availability" || session.can("metrics.read"))).map(|(k, icon, title, text)| view! {
                 <button type="button" class="report-kind" aria-pressed=move || (kind.get() == *k).to_string()
                     on:click=move |_| { status.set(String::new()); kind.set(*k); }>
                     <Icon name=*icon/>
@@ -521,6 +542,9 @@ pub fn ReportsPage() -> impl IntoView {
                 <Show when=move || !whole(kind.get())>
                     <label>"Host"<FilterDropdown label="Host" value=host options=host_options/></label>
                     <label>"Operating system"<FilterDropdown label="Operating system" value=os options=os_options/></label>
+                </Show>
+                <Show when=move || kind.get() == "availability">
+                    <label>"Target"<FilterDropdown label="Target" value=target options=options(TARGETS)/></label>
                 </Show>
                 <Show when=move || has("severity")>
                     <label>"CVE severity"<FilterDropdown label="CVE severity" value=severity options=options(&[

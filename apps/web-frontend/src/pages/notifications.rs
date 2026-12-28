@@ -26,7 +26,10 @@ const PAGE: i64 = 25;
 const SEVERITIES: [&str; 5] = ["info", "low", "medium", "high", "critical"];
 
 #[component]
-fn SubNav(subtitle: &'static str, #[prop(optional)] children: Option<Children>) -> impl IntoView {
+pub(crate) fn SubNav(
+    subtitle: &'static str,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
     let session = use_session();
     view! {
         <div class="page-head">
@@ -37,6 +40,9 @@ fn SubNav(subtitle: &'static str, #[prop(optional)] children: Option<Children>) 
             <A href="/notifications" exact=true attr:class="tab">"Alerts"</A>
             <A href="/notifications/channels" attr:class="tab">"Channels"</A>
             <A href="/notifications/rules" attr:class="tab">"Alert rules"</A>
+            <Show when=move || session.can("notifications.read")>
+                <A href="/notifications/limits" attr:class="tab">"Alert limits"</A>
+            </Show>
             <Show when=move || session.can("notifications.read")>
                 <A href="/notifications/deliveries" attr:class="tab">"Delivery history"</A>
             </Show>
@@ -57,6 +63,7 @@ fn alert_state(a: &AlertEvent) -> AnyView {
         badge("badge ok", "Recovery")
     } else {
         match a.state.as_str() {
+            "open" if a.held => badge("badge info", "Open, in maintenance"),
             "open" => badge("badge warn", "Open"),
             "acknowledged" => badge("badge info", "Acknowledged"),
             "resolved" => badge("badge ok", "Resolved"),
@@ -88,10 +95,11 @@ pub fn AlertsPage() -> impl IntoView {
             unread.set(get("unread") == "1");
             category.set(get("category"));
             min.set(get("severity"));
-            state.set(if unread.get_untracked() {
-                String::new()
-            } else {
-                "open".into()
+            state.set(match get("state").as_str() {
+                "all" => String::new(),
+                "" if unread.get_untracked() => String::new(),
+                "" => "open".into(),
+                s => s.to_owned(),
             });
             offset.set(0);
         });
@@ -198,11 +206,11 @@ pub fn AlertsPage() -> impl IntoView {
         <div class="toolbar">
             <SearchInput value=search offset=offset placeholder="Search alerts"/>
             <FilterDropdown label="Category" value=category offset=offset options=options(&[
-                ("", "All categories"), ("vulnerability", "Vulnerabilities"), ("patch", "Patch jobs"), ("host", "Hosts and agents")])/>
+                ("", "All categories"), ("monitoring", "Monitoring"), ("vulnerability", "Vulnerabilities"), ("patch", "Patch jobs"), ("host", "Hosts and agents")])/>
             <FilterDropdown label="Lowest severity" value=min offset=offset options=options(&[
                 ("", "Any severity"), ("critical", "Critical"), ("high", "High and above"), ("medium", "Medium and above"), ("low", "Low and above")])/>
             <FilterDropdown label="State" value=state offset=offset options=options(&[
-                ("open", "Open"), ("acknowledged", "Acknowledged"), ("resolved", "Resolved and one-off"), ("", "Any state")])/>
+                ("open", "Open"), ("unresolved", "Open and acknowledged"), ("acknowledged", "Acknowledged"), ("resolved", "Resolved and one-off"), ("", "Any state")])/>
             <FilterCheck label="Unread only" value=unread offset=offset/>
         </div>
         <DataTable label="Alerts" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
@@ -999,6 +1007,7 @@ pub fn DeliveriesPage() -> impl IntoView {
         "dead" => badge("badge bad", "Not delivered"),
         "failed" => badge("badge warn", "Retrying"),
         "pending" => badge("badge info", "Waiting"),
+        "held" => badge("badge info", "Held by maintenance"),
         other => badge("badge", capital(&humanize(other))),
     };
 
@@ -1006,7 +1015,7 @@ pub fn DeliveriesPage() -> impl IntoView {
         <SubNav subtitle="Each message to each channel. Failed sends are retried with growing delays; what still fails can be queued again once the channel is fixed."/>
         <div class="toolbar">
             <FilterDropdown label="Status" value=status offset=offset options=options(&[
-                ("", "Any status"), ("pending", "Waiting"), ("failed", "Retrying"), ("dead", "Not delivered"), ("sent", "Sent"), ("suppressed", "Suppressed")])/>
+                ("", "Any status"), ("pending", "Waiting"), ("failed", "Retrying"), ("dead", "Not delivered"), ("sent", "Sent"), ("held", "Held by maintenance"), ("suppressed", "Suppressed")])/>
         </div>
         <DataTable label="Delivery history" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
             <thead><tr><th scope="col">"Alert"</th><th scope="col">"Channel"</th><th scope="col">"Status"</th>

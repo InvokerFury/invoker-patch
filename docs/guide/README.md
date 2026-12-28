@@ -82,14 +82,15 @@ Do this once, in this order.
 | Menu | Pages |
 |---|---|
 | Overview | Dashboard, Approvals, Notifications |
-| Infrastructure | Resource usage, Hosts, Containers, Service checks, Websites & domains, Network devices |
+| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Availability (SLA), Network devices, Maintenance |
 | AIOps | Ask AI, Runbooks |
-| Security operations | Incidents, Security events, Event sources |
 | Vulnerabilities & patching | Vulnerabilities (with Accepted CVEs), CVE Intelligence, Patch Jobs (with Service restarts, Schedules, Maintenance windows), Packages, Repositories |
 | Compliance | Patch compliance, PCI DSS & ISO 27001 (with Evidence, Findings), Risk register, CIS Benchmarks, Reports |
 | Platform | Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
 
-The cards on top of the dashboard sum up every module: hosts short of resources, failing checks, open incidents, critical vulnerabilities, requests that wait for approval, PCI DSS, ISO 27001 and risks. Click a card to open the page behind it. *Not available* means that nothing is set up or measured there yet, which is not the same as no problem.
+The dashboard starts with one sentence: *Everything is running*, or how many problems need attention, with a list of them. Below it are the figures of the monitoring, charts of the past, the fullest disks and your hosts, those with a problem first. Click a figure or a host to open the page behind it. *Not available* means that nothing is set up or measured there yet, which is not the same as no problem.
+
+**History** shows CPU and memory, load, network, disk traffic or the number of reporting hosts for 24 hours to 90 days. **Problem history** counts the problems of each day and shows how long the latest ones lasted.
 
 - You see only the pages and buttons your role allows.
 - **Ctrl K** searches hosts, packages, CVEs and patch jobs.
@@ -138,11 +139,15 @@ Click a host name to open it.
 
 ![Resource use of all hosts](../images/guide/infrastructure.png)
 
-**Resource usage** in the *Infrastructure* menu shows the CPU, memory and disk use of all hosts, those with a problem first. A host is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. Click a host for its charts, from one hour to 90 days, and its filesystems, disks and network interfaces.
+**Resource usage** in the *Monitoring* menu shows the CPU, memory and disk use of all hosts, those with a problem first. A host is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. Click a host for its charts, from one hour to 90 days, its filesystems, disks and network interfaces, and the problems it had.
 
-**Filesystems that will be full** lists what is expected to run out of space within 90 days, with the dates between which that will probably happen. A host needs 8 full days of history first. An alert is raised when CPU or memory stays at 90 % for 15 minutes, when a filesystem reaches 90 %, and when one is expected to be full within 7 days. The administrator can change these limits; see [host metrics](../operations/host-metrics.md).
+On the *Metrics* tab of a host, choose the name of a filesystem, disk or network card to see its own history.
 
-*Not reporting* means that the host runs an agent older than 0.7. *No recent data* means that the host is off or its agent cannot connect. These states do not send alerts yet. More: [Host metrics](../operations/host-metrics.md).
+**Filesystems that will be full** lists what is expected to run out of space within 90 days, with the dates between which that will probably happen. A host needs 8 full days of history first. An alert is raised when CPU or memory stays at 90 % for 15 minutes, when the load stays at 2 for each processor core, when a filesystem reaches 90 %, and when one is expected to be full within 7 days. The administrator can change these limits; see [host metrics](../operations/host-metrics.md).
+
+The page of a host also shows since when it runs, its processes, open files, logged-in users and whether its clock is right. Alerts are raised for swap, inodes, slow disks, a filesystem that became read-only, a network card without a link, and a clock that is wrong. When a host was rebooted, or its list of accounts changed, you are told once. This needs an agent of version 0.8 or later.
+
+*Not reporting* means that the host runs an agent older than 0.7. *No recent data* means that the host is off or its agent cannot connect. When a host is not heard of for 5 minutes, an alert is raised; it ends by itself when the host is back. More: [Host metrics](../operations/host-metrics.md).
 
 ### Service checks
 
@@ -150,7 +155,7 @@ Click a host name to open it.
 
 A service check says what must work, and raises an alert when it does not. Without one, only services that crash raise an alert, not services that were stopped.
 
-1. Open **Infrastructure > Service checks > Add check**.
+1. Open **Monitoring > Service checks > Add check**.
 2. Enter a name and choose what to check: a service, a process, a port, a web page or a TLS certificate.
 3. Choose a host group or an environment, or leave both empty for all hosts. Click **Save**.
 
@@ -162,11 +167,31 @@ Hosts take the check over within a minute or two. The alert comes after two fail
 
 Here the Invoker server itself checks what your users see from outside: websites, ports, SSL certificates and domain registrations.
 
-1. Open **Infrastructure > Websites & domains > Add check**.
+1. Open **Monitoring > Websites & domains > Add check**.
 2. Choose what to check, and enter a name and the address. For a domain, enter it as registered, such as `example.com`, without `www`.
 3. For a certificate or domain, choose how many days before the end you want the alert. Click **Save**.
 
 The first result comes within a minute. The alert comes after two failures in a row and ends by itself. **History** shows uptime and time to answer of a website or port. *Unknown* means that the registry of a domain gives no answer or no end date; it raises no alert. More: [External checks](../operations/external-checks.md).
+
+### Availability (SLA)
+
+**Monitoring > Availability (SLA)** answers how long each host, website and port was up.
+
+1. Choose the month and your target, for example 99.9%.
+2. Read the list: the worst is on top. *Met* and *Missed* compare the downtime with what the target allows. Each mark under *By day* is one day.
+3. Click **Download PDF** for the report, or **CSV** for a spreadsheet.
+
+To send it every month, open **Reports**, click **New schedule** and choose *Availability (SLA)*. Downtime during maintenance, or while Invoker patches a host, is shown as planned and does not lower the uptime. Hosts are measured from the version that has this page; time that was not measured is never shown as uptime. More: [Availability](../operations/availability.md).
+
+### Maintenance
+
+Plan maintenance before you work on a host, so that nobody is woken up for nothing.
+
+1. Open **Monitoring > Maintenance** and click **Plan maintenance**. For one host, the menu of its page has the same button.
+2. Give it a name, choose **Once** or **Every week**, and set the times.
+3. Choose hosts, groups, environments, websites or network devices, or **Everything**.
+
+During that time problems show as *in maintenance* and no notification is sent. When it ends, you are told what is still broken. Finished early? Click **End now**. Alerts about accounts, vulnerabilities and patch jobs are always sent. More: [Maintenance periods](../operations/maintenance.md).
 
 ### Network devices
 
@@ -175,7 +200,7 @@ The first result comes within a minute. The alert comes after two failures in a 
 The Invoker server reads switches, routers, firewalls and access points over SNMP. It changes nothing on them.
 
 1. On the device, turn on SNMP with a login that can only read, and allow the address of the Invoker server.
-2. Open **Infrastructure > Network devices > Add device**. Enter a name, the address and the login. Use version 3 if the device has it. Click **Save**.
+2. Open **Monitoring > Network devices > Add device**. Enter a name, the address and the login. Use version 3 if the device has it. Click **Save**.
 3. Open the device and click **Watch** for the ports that matter, such as uplinks. **Watch all ports that are up** chooses all of them at once.
 
 You get an alert when the device does not answer twice in a row, and when a watched port goes down or has many errors. Other ports raise no alert. **Traffic** shows what went through a port, up to 30 days back; it needs two readings. No answer? See [Network devices](../operations/network-devices.md#no-answer).
@@ -232,7 +257,7 @@ Open the host, then the **⋯** menu > **Revoke agent**. The host is cut off at 
 
 - **Packages** lists every installed package across all hosts. Click one to see the hosts and versions, then **Plan an update for this package** to update only that one. Packages it depends on can be part of the plan.
 - **Repositories** shows which package sources are in use and which are switched off or use plain HTTP.
-- **Containers** lists the Docker containers of all hosts. Filter *With a problem* to find unhealthy or restarting ones. It is read-only: nothing is started, stopped or pulled. Packages inside images are not scanned. More: [Docker monitoring](../operations/docker.md).
+- **Containers** lists the Docker containers of all hosts. Filter *With a problem* to find unhealthy or restarting ones. CPU and memory show what a container uses now; choose its name for the history, or *Order* to see the highest use first. It is read-only: nothing is started, stopped or pulled. Packages inside images are not scanned. More: [Docker monitoring](../operations/docker.md).
 
 ## 6. Vulnerabilities and CVEs
 
@@ -276,32 +301,6 @@ A finding closes only when a new inventory shows the fixed version. **Reassess n
 ### Keep the data current
 
 **CVE Intelligence** lists each source with its last success. *Stale* or *Failed* means that new CVEs may be missing. **Sync now** starts a source at once. Sources: [CVE intelligence](../operations/cve-intelligence.md).
-
-### Security events
-
-![Security events with figures, filters and list](../images/guide/security-events.png)
-
-Alerts of Wazuh, Suricata, firewalls and your own programs in one list.
-
-1. Connect a source: open **Security operations > Event sources > Add source**, choose the format, save, and copy the token. It is shown once. Run the command on the page to try it. Wazuh alerts appear by themselves when the Wazuh integration has an indexer.
-2. Open **Security events**. Choose a period, search for text, or filter by severity, category and source.
-3. **Details** shows everything about an event. **Find events with this** searches for the same address, user or rule.
-
-An event is what its source claims. Severe ones open an incident, see below. Syslog, for firewalls, first needs a port in the server configuration. More: [Security events](../operations/security-events.md).
-
-### Security incidents
-
-![An incident with summary, priority, events and record](../images/guide/incident.png)
-
-Severe events that belong together become one incident. **Event sources > Open incidents** sets from which severity on.
-
-1. Open **Security operations > Incidents**. The most urgent ones are on top. Open one: **Priority** lists why it is urgent, and each event says why it is there.
-2. Choose a person under **Assigned to**, then click **Investigate**. Write what you find as a comment.
-3. Click **Close**, choose *Real attack*, *False alarm* or *Harmless activity*, and say what you found.
-
-If AI is turned on, **Ask the AI** suggests what the incident is and links the events that show it. **Needs a person** means that the records do not decide it. The AI never closes an incident.
-
-If a rule only makes noise, click **Mute rule** next to the event, for one host and a short time if possible. Invoker blocks nothing by itself. More: [Security incidents](../operations/incidents.md).
 
 ## 7. Accept a CVE
 
@@ -437,7 +436,7 @@ If nobody approves, nothing is installed, and the next run replaces the job. An 
 
 **Reports** exports the data:
 
-1. Choose the report: vulnerabilities, compliance, CIS benchmarks, PCI DSS, ISO 27001, risk register, host inventory or patch execution.
+1. Choose the report: vulnerabilities, compliance, CIS benchmarks, availability (SLA), PCI DSS, ISO 27001, risk register, host inventory or patch execution.
 2. Set the dates, group, environment or severity.
 3. Click **Export CSV** (all rows, for Excel) or **Export PDF** (up to 2,000 rows, for people).
 
@@ -516,6 +515,15 @@ Open **Alert rules > New rule**. Good rules to start with:
 
 An empty choice means everything. *Also send recoveries* tells you when a problem is over. *Escalate* informs another channel when nobody reacts.
 
+### Change the limits
+
+**Alert limits** shows from which figure on a host raises an alert, for example CPU at 90%.
+
+- **Change** sets another value for all hosts. An empty field uses the value of the server, and 0 turns the alert off.
+- **Limits for a group** is for hosts that need other limits, such as database servers that use most of their memory.
+
+A change applies within a minute.
+
 ### Work with alerts
 
 - **Acknowledge** says that someone is on it and stops the escalation. The problem stays open until it is really solved.
@@ -535,7 +543,7 @@ Open **Users > Add user**, set a temporary password and choose a role. The user 
 | Administrator | Everything | Approve their own requests |
 | Patch operator | Plan and start patch jobs, scan | Approve, see reports |
 | Security analyst | Judge vulnerabilities, accept CVEs (with a second person), plan jobs, scan, reports | Approve or start patch jobs |
-| Auditor | Read everything, including the audit log | Change anything |
+| Auditor | Read everything except runbooks, including the audit log | Change anything |
 
 **Only administrators can approve patch jobs at first.** For approvers without full rights, open **Roles > Add role** and tick at least: view hosts, package inventory, vulnerabilities and patch jobs; *Approve patch jobs*; and *Authorize host reboots* if they may allow reboots. You can only grant rights that you hold yourself.
 

@@ -339,6 +339,67 @@ two runs each in turn, no errors:
 | First inventory, typical / 99th percentile | 58 to 77 / 765 to 1,106 ms | 61 to 66 / 111 to 896 ms |
 | CPU of the API | 14.7 to 15.8 s | 14.8 to 15.5 s |
 
+### History charts (measured 2026-12-27)
+
+In the database alone, 1,000 hosts with 90 days of hourly figures and 250,000 alerts, one call each:
+
+| Query | Time |
+|---|---|
+| Fleet over 90 days, CPU and memory only (before) | 1.00 s |
+| Fleet over 90 days, also load, disk and network | 1.26 s |
+| Problems by day, 90 days | 47 ms |
+| Newest 20 problems | under 1 ms |
+| Filesystems of one host by day, 90 days | 2 ms |
+
+The 90 days of the whole fleet are only read when somebody chooses that period; the dashboard starts with 24 hours.
+
+### Availability (measured 2026-12-28)
+
+1,000 hosts with 400 days and 100 websites with 9,600 hours each, on the same machine, one run of each query:
+
+| Query | Time |
+|---|---|
+| Counting the last minute for all hosts, once a minute | 81 ms |
+| Report of 30 days | 30 ms |
+| Report of 366 days | 190 ms |
+| Days of the 25 rows of a page | 1 ms |
+
+### Newest samples (measured 2026-12-28)
+
+The scan for limits and changes, once a minute, with 1,000 hosts: reading the samples 19 ms, writing what is remembered
+10 ms.
+
+Which hosts are in maintenance, asked by that scan and by the overview, with 1,000 hosts and 200 open periods at once:
+175 ms. Comparing every host with every period, as first written, took 510 ms.
+
+### History of devices (measured 2026-12-28)
+
+1,000 hosts with 5 devices each (2 disks, 2 filesystems, 1 network card), 20 hours of 5-minute rows and 14 days of
+hourly rows, filled with SQL:
+
+| What | Result |
+|---|---|
+| Size of a row with its indexes | 218 bytes for 5 minutes, 253 bytes for an hour |
+| Growth | about 300 MB a day for 14 days, and 30 MB a day for 180 days: 10 GB in the end |
+| Chart of a device, 24 hours | 1.7 ms |
+| Chart of a device, 90 days (14 of them filled) | 1.2 ms |
+| Names a host has used in this hour, asked with each report | 0.2 ms |
+
+### Monitoring of 0.8.0 (measured 2026-12-28)
+
+1,000 simulated hosts for 7 minutes on 4 cores, each with one sample a minute, every third with 3 containers. Added with
+SQL: 180 days of uptime and 14 days of hourly container figures.
+
+| What | Result |
+|---|---|
+| Storing a report with metrics, devices and containers | 20 ms, 95 % within 29 ms, slowest 44 ms; no error in 6,993 |
+| Processor time of the API server | 47 s, with enrollment |
+| Containers, in any order | 20 ms |
+| Availability, on the page and as CSV | 61 ms and 55 ms |
+| Problems and their history | 11 ms and 6 ms |
+| Overview | 74 ms |
+| Every chart of one host | below 10 ms |
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

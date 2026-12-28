@@ -225,7 +225,7 @@ async fn main() -> anyhow::Result<()> {
             ));
             let resources = tokio::spawn(resources::run_loop(
                 pool.clone(),
-                resources::Limits::new(&cfg),
+                std::sync::Arc::new(cfg.clone()),
                 stop_rx.clone(),
             ));
             let forecasts = tokio::spawn(forecast::run_loop(

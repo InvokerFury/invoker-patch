@@ -134,7 +134,7 @@ pub fn HBars(bars: Vec<HBar>, #[prop(optional)] max: Option<i64>) -> impl IntoVi
 /// One line. `slot` is 1, 2 or 3 and fixes its colour.
 #[derive(Clone, PartialEq)]
 pub struct Series {
-    pub name: &'static str,
+    pub name: String,
     pub slot: u8,
     /// One value per x; a gap where there is no value.
     pub values: Vec<Option<f64>>,
@@ -175,6 +175,9 @@ pub fn LineChart(
     /// Unit of the values. `%` fixes the axis to 0-100.
     #[prop(optional)]
     suffix: &'static str,
+    /// Two decimals in the tooltip, for small values without a unit.
+    #[prop(optional)]
+    decimals: bool,
     /// Extra tooltip lines per x.
     #[prop(optional)]
     notes: Vec<String>,
@@ -262,7 +265,7 @@ pub fn LineChart(
         view! {
             <ul class="legend">
                 {series.iter().map(|s| view! {
-                    <li class=format!("s{}", s.slot)><span class="key line"></span>{s.name}</li>
+                    <li class=format!("s{}", s.slot)><span class="key line"></span>{s.name.clone()}</li>
                 }).collect_view()}
             </ul>
         }
@@ -324,15 +327,84 @@ pub fn LineChart(
                         <ul class="legend">
                             {s.iter().map(|s| {
                                 let v = s.values.get(i).copied().flatten().map(|v| {
-                                    if suffix.is_empty() { thousands(v as i64) } else { format!("{v:.1}{suffix}") }
+                                    if decimals { format!("{v:.2}") } else if suffix.is_empty() { thousands(v as i64) } else { format!("{v:.1}{suffix}") }
                                 }).unwrap_or_else(|| "no data".into());
-                                view! { <li class=format!("s{}", s.slot)><span class="key line"></span>{s.name}<span class="v">{v}</span></li> }
+                                view! { <li class=format!("s{}", s.slot)><span class="key line"></span>{s.name.clone()}<span class="v">{v}</span></li> }
                             }).collect_view()}
                         </ul>
                         {notes.get(i).cloned().filter(|t| !t.is_empty()).map(|t| view! { <span class="muted small">{t}</span> })}
                     </div>
                 })
             })}
+        </div>
+    }
+}
+
+/// What one day holds: `severe` is drawn below `other`.
+#[derive(Clone, PartialEq)]
+pub struct Column {
+    pub label: String,
+    pub severe: i64,
+    pub other: i64,
+}
+
+/// Counts per day as stacked columns.
+#[component]
+pub fn DayColumns(#[prop(into)] label: String, columns: Vec<Column>) -> impl IntoView {
+    let max = columns
+        .iter()
+        .map(|c| c.severe + c.other)
+        .max()
+        .unwrap_or(0);
+    let (top, step) = nice_top(max as f64);
+    let ticks: Vec<f64> = (0..=(top / step).round() as i32)
+        .map(|i| f64::from(i) * step)
+        .collect();
+    let n = columns.len();
+    let ends = (
+        columns.first().map(|c| c.label.clone()).unwrap_or_default(),
+        columns.last().map(|c| c.label.clone()).unwrap_or_default(),
+    );
+    let hover = RwSignal::new(None::<usize>);
+    let part = move |v: i64, class: &'static str| {
+        (v > 0).then(|| {
+            let height = format!("{:.2}%", v as f64 / top * 100.0);
+            view! { <span class=class style:height=height></span> }
+        })
+    };
+    let data = StoredValue::new(columns.clone());
+    view! {
+        <ul class="legend">
+            <li class="tone-bad"><span class="key"></span>"High and critical"</li>
+            <li class="tone-warn"><span class="key"></span>"Other"</li>
+        </ul>
+        <div class="chart" role="img" aria-label=label on:pointerleave=move |_| hover.set(None)>
+            {ticks.iter().map(|v| {
+                let at = format!("{:.2}%", 100.0 - v / top * 100.0);
+                view! { <span class="y-line" style:top=at.clone()></span><span class="y-label" style:top=at>{axis(*v, "")}</span> }
+            }).collect_view()}
+            <div class="columns">
+                {columns.into_iter().enumerate().map(|(i, c)| view! {
+                    <span class="column" class:on=move || hover.get() == Some(i)
+                        on:pointerenter=move |_| hover.set(Some(i)) on:pointerdown=move |_| hover.set(Some(i))>
+                        {part(c.other, "tone-warn")}{part(c.severe, "tone-bad")}
+                    </span>
+                }).collect_view()}
+            </div>
+            <span class="x-label first" style:left="0">{ends.0}</span>
+            <span class="x-label last" style:left="100%">{ends.1}</span>
+            {move || hover.get().and_then(|i| data.with_value(|d| d.get(i).cloned()).map(|c| {
+                let left = ((i as f64 + 0.5) / n.max(1) as f64 * 100.0).clamp(14.0, 86.0);
+                view! {
+                    <div class="tooltip" style:left=format!("{left:.1}%")>
+                        <span class="muted">{c.label}</span>
+                        <ul class="legend">
+                            <li class="tone-bad"><span class="key"></span>"High and critical"<span class="v">{thousands(c.severe)}</span></li>
+                            <li class="tone-warn"><span class="key"></span>"Other"<span class="v">{thousands(c.other)}</span></li>
+                        </ul>
+                    </div>
+                }
+            }))}
         </div>
     }
 }

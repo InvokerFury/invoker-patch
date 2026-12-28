@@ -7,6 +7,7 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::maintenance::CHECK_SECS;
 use crate::{DbError, DbResult};
 
 /// Checks of one customer.
@@ -278,10 +279,11 @@ pub async fn finish(pool: &PgPool, due: &Due, o: &Outcome) -> DbResult<bool> {
     // One statement: the hour is written only with the result. The time since
     // the check before counts as what that one found, up to when this one was
     // due: later there was no worker.
-    let done = sqlx::query(
-        "WITH old AS (SELECT id, state, \
-             greatest(extract(epoch FROM next_run_at - checked_at), 0)::int AS secs \
-           FROM external_checks WHERE id = $1 AND claimed_at = $2 FOR UPDATE), \
+    let done = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "WITH old AS (SELECT c.id, c.tenant_id, c.state, c.next_run_at AS due, \
+             greatest(extract(epoch FROM c.next_run_at - c.checked_at), 0)::int AS secs \
+           FROM external_checks c WHERE c.id = $1 AND c.claimed_at = $2 FOR UPDATE), \
+         p AS (SELECT *, CASE WHEN state = 'failing' AND secs > 0 THEN {CHECK_SECS} ELSE 0 END AS planned FROM old), \
          c AS (UPDATE external_checks SET state = $3, detail = $4, expires_at = $5, response_ms = $6, \
              failures = CASE $3 WHEN 'ok' THEN 0 WHEN 'failing' THEN least(failures + 1, $7) ELSE failures END, \
              since = CASE WHEN state IS DISTINCT FROM $3 THEN now() ELSE since END, \
@@ -290,15 +292,15 @@ pub async fn finish(pool: &PgPool, due: &Due, o: &Outcome) -> DbResult<bool> {
                WHEN $3 = 'failing' AND failures = 0 THEN least(interval_secs, $8) \
                WHEN $3 = 'unknown' THEN least(interval_secs, $9) ELSE interval_secs END) \
            WHERE id IN (SELECT id FROM old) RETURNING id), \
-         h AS (INSERT INTO external_check_hours AS h (check_id, hour, up_secs, down_secs, answers, ms_sum, ms_max) \
+         h AS (INSERT INTO external_check_hours AS h (check_id, hour, up_secs, down_secs, planned_secs, answers, ms_sum, ms_max) \
            SELECT id, date_trunc('hour', now()), CASE WHEN state = 'ok' THEN COALESCE(secs, 0) ELSE 0 END, \
-             CASE WHEN state = 'failing' THEN COALESCE(secs, 0) ELSE 0 END, CASE WHEN $6 IS NULL THEN 0 ELSE 1 END, \
-             COALESCE($6, 0), COALESCE($6, 0) FROM old WHERE $10 \
+             CASE WHEN state = 'failing' THEN COALESCE(secs, 0) - planned ELSE 0 END, planned, CASE WHEN $6 IS NULL THEN 0 ELSE 1 END, \
+             COALESCE($6, 0), COALESCE($6, 0) FROM p WHERE $10 \
            ON CONFLICT (check_id, hour) DO UPDATE SET up_secs = h.up_secs + EXCLUDED.up_secs, \
-             down_secs = h.down_secs + EXCLUDED.down_secs, answers = h.answers + EXCLUDED.answers, \
+             down_secs = h.down_secs + EXCLUDED.down_secs, planned_secs = h.planned_secs + EXCLUDED.planned_secs, answers = h.answers + EXCLUDED.answers, \
              ms_sum = h.ms_sum + EXCLUDED.ms_sum, ms_max = greatest(h.ms_max, EXCLUDED.ms_max)) \
-         SELECT id FROM c",
-    )
+         SELECT id FROM c"
+    )))
     .bind(due.id)
     .bind(due.claimed_at)
     .bind(o.state)

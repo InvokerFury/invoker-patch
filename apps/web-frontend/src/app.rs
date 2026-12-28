@@ -6,10 +6,11 @@ use leptos_router::path;
 use crate::api;
 use crate::components::{EmptyState, Shell, ToastHost, Toasts};
 use crate::pages::{
-    account, agent_updates, ai, aiops, approvals, audit, benchmarks, checks, compliance, customers,
-    dashboard, docker, enrollment, exceptions, external, frameworks, hosts, incidents,
-    integrations, intel, inventory, login, network, notifications, patch_schedules, patching,
-    restarts, risks, roles, runbooks, settings, soc, two_factor, users, vulns,
+    account, agent_updates, ai, aiops, alert_limits, approvals, audit, availability, benchmarks,
+    checks, compliance, customers, dashboard, docker, enrollment, exceptions, external, frameworks,
+    hosts, integrations, intel, inventory, login, maintenance, network, notifications,
+    patch_schedules, patching, restarts, risks, roles, runbooks, settings, two_factor, users,
+    vulns,
 };
 use crate::theme;
 use crate::types::{Branding, Me};
@@ -126,17 +127,13 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/ai") view=ai::AskPage/>
                     <Route path=path!("/ai/settings") view=ai::AiSettingsPage/>
                     <Route path=path!("/aiops") view=aiops::AiopsPage/>
+                    <Route path=path!("/availability") view=availability::AvailabilityPage/>
                     <Route path=path!("/aiops/external") view=external::ExternalPage/>
                     <Route path=path!("/aiops/network") view=network::NetworkPage/>
                     <Route path=path!("/aiops/network/:id") view=network::NetworkDevicePage/>
                     <Route path=path!("/aiops/checks") view=checks::ChecksPage/>
                     <Route path=path!("/runbooks") view=runbooks::RunbooksPage/>
                     <Route path=path!("/runbooks/runs") view=runbooks::RunbookRunsPage/>
-                    <Route path=path!("/soc/incidents") view=incidents::IncidentsPage/>
-                    <Route path=path!("/soc/incidents/:id") view=incidents::IncidentPage/>
-                    <Route path=path!("/soc/mutes") view=incidents::MutesPage/>
-                    <Route path=path!("/soc/events") view=soc::EventsPage/>
-                    <Route path=path!("/soc/sources") view=soc::SourcesPage/>
                     <Route path=path!("/packages") view=inventory::PackagesPage/>
                     <Route path=path!("/benchmarks") view=benchmarks::BenchmarksPage/>
                     <Route path=path!("/compliance") view=compliance::CompliancePage/>
@@ -159,10 +156,12 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/patching") view=patching::PatchJobsPage/>
                     <Route path=path!("/patching/:id") view=patching::PatchJobPage/>
                     <Route path=path!("/patch-schedules") view=patch_schedules::PatchSchedulesPage/>
+                    <Route path=path!("/maintenance") view=maintenance::MaintenancePage/>
                     <Route path=path!("/maintenance-windows") view=patching::WindowsPage/>
                     <Route path=path!("/notifications") view=notifications::AlertsPage/>
                     <Route path=path!("/notifications/channels") view=notifications::ChannelsPage/>
                     <Route path=path!("/notifications/rules") view=notifications::RulesPage/>
+                    <Route path=path!("/notifications/limits") view=alert_limits::AlertLimitsPage/>
                     <Route path=path!("/notifications/deliveries") view=notifications::DeliveriesPage/>
                     <Route path=path!("/enroll") view=enrollment::EnrollmentPage/>
                     <Route path=path!("/customers") view=customers::CustomersPage/>

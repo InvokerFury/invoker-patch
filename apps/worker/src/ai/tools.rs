@@ -434,7 +434,7 @@ impl Toolbox<'_> {
             Call::HostServices(c) => {
                 let h = host(c.host_id).await?;
                 let s = inventory::list_services(self.pool, h.id).await?;
-                let d = docker::host(self.pool, h.id).await?;
+                let d = docker::host(self.pool, h.id, None).await?;
                 // What was not reported is not known, which is not the same as none.
                 let services = s.reported_at.map(|_| &s.services);
                 let failed = services.map(|l| {

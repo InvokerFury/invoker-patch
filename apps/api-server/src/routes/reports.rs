@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::error::{ApiError, ApiResult};
 use crate::principal::Principal;
+use crate::routes::availability::{check_period, valid_target};
 use crate::routes::compliance::validate_scope;
 use crate::state::AppState;
 
@@ -43,6 +44,8 @@ pub struct ReportQuery {
     /// Vulnerabilities: open (default), resolved or all. Patch history: a
     /// target status (verified, failed, ...).
     pub status: Option<String>,
+    /// Availability: percent from 50 to 100, 99.9 when omitted.
+    pub target: Option<f64>,
 }
 
 const TARGET_STATUSES: &[&str] = &[
@@ -131,6 +134,16 @@ fn filter(kind: &str, q: &ReportQuery) -> ApiResult<ReportFilter> {
             )));
         }
     }
+    if q.target.is_some() && kind != "availability" {
+        return Err(ApiError::validation(
+            "a target applies to availability only",
+        ));
+    }
+    q.target.map(valid_target).transpose()?;
+    if kind == "availability" {
+        let to = to.unwrap_or_else(OffsetDateTime::now_utc).date();
+        check_period(from.map_or(to, OffsetDateTime::date), to)?;
+    }
     Ok(ReportFilter {
         scope,
         from,
@@ -138,12 +151,13 @@ fn filter(kind: &str, q: &ReportQuery) -> ApiResult<ReportFilter> {
         severity,
         cve_id,
         status,
+        target: q.target,
     })
 }
 
 /// Export a report. `kind` is `vulnerabilities`, `compliance`, `patches`,
-/// `inventory`, `benchmark`, `pci_dss` or `iso_27001`. The last two cover all
-/// hosts, take no filters and are not for users limited to host groups.
+/// `inventory`, `benchmark`, `availability`, `pci_dss`, `iso_27001` or `risks`.
+/// The last three cover all hosts, take no filters and are not for users limited to host groups.
 #[utoipa::path(get, path = "/api/v1/reports/{kind}", tag = "reports", params(ReportQuery),
     responses(
         (status = 200, content_type = "text/csv", body = String),
@@ -158,6 +172,9 @@ pub async fn export(
     let allowed = principal.require_hosts(Permission::ReportsRead)?;
     if !KINDS.contains(&kind.as_str()) {
         return Err(ApiError::NotFound);
+    }
+    if kind == "availability" {
+        principal.require_hosts(Permission::MetricsRead)?;
     }
     let pdf = match q.format.as_deref() {
         None | Some("csv") => false,
@@ -197,7 +214,7 @@ pub async fn export(
                     "from": q.from, "to": q.to, "group_id": f.scope.group_id,
                     "environment": f.scope.environment, "os_distro": f.scope.os_distro,
                     "agent_id": f.scope.agent_id, "severity": f.severity,
-                    "cve_id": f.cve_id, "status": f.status,
+                    "cve_id": f.cve_id, "status": f.status, "target": f.target,
                 },
             })),
     )

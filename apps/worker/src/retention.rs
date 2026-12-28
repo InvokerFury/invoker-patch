@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use invoker_config::RetentionConfig;
 use invoker_database::repo::{
-    ai, alerts, compliance, cves, external_checks, fleet, forecast, frameworks, integrations,
-    inventory, metrics as host_metrics, network_devices, runbooks, security_events, vulns,
+    ai, alerts, availability, compliance, container_metrics, cves, device_metrics, external_checks,
+    fleet, forecast, frameworks, integrations, inventory, metrics as host_metrics, network_devices,
+    runbooks, security_events, vulns,
 };
 use sqlx::PgPool;
 use tokio::sync::watch;
@@ -34,9 +35,15 @@ pub struct Purged {
     pub metric_days: u64,
     /// Hourly metric figures.
     pub metrics_hourly: u64,
+    /// Hourly figures of containers (same period).
+    pub container_hours: u64,
+    /// Hourly figures of disks, filesystems and network cards (same period).
+    pub device_hours: u64,
     /// Daily figures of filesystems (same period as the hourly metrics).
     pub filesystem_days: u64,
-    /// Hourly figures of external checks (same period).
+    /// Daily uptime of hosts.
+    pub availability: u64,
+    /// Hourly figures of external checks (the longer of both periods).
     pub external_check_hours: u64,
     /// Traffic of network ports (same periods as the metrics).
     pub snmp_traffic: u64,
@@ -83,20 +90,33 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
     }
     if cfg.metrics_days > 0 {
         p.metric_days = host_metrics::drop_older_than(pool, cfg.metrics_days).await?;
+        container_metrics::drop_older_than(pool, cfg.metrics_days).await?;
+        device_metrics::drop_older_than(pool, cfg.metrics_days).await?;
         p.snmp_traffic =
             network_devices::purge_traffic(pool, 10, i64::from(cfg.metrics_days)).await?;
     }
     if cfg.metrics_hourly_days > 0 {
         p.metrics_hourly =
             host_metrics::purge_hourly_older_than(pool, i64::from(cfg.metrics_hourly_days)).await?;
-        p.external_check_hours =
-            external_checks::purge_hours_older_than(pool, i64::from(cfg.metrics_hourly_days))
+        p.container_hours =
+            container_metrics::purge_hourly_older_than(pool, i64::from(cfg.metrics_hourly_days))
+                .await?;
+        p.device_hours =
+            device_metrics::purge_hourly_older_than(pool, i64::from(cfg.metrics_hourly_days))
                 .await?;
         p.snmp_traffic +=
             network_devices::purge_traffic(pool, 60, i64::from(cfg.metrics_hourly_days)).await?;
         // The forecast needs its days, however short the rest is kept.
         let days = i64::from(cfg.metrics_hourly_days).max(i64::from(HISTORY_DAYS) + 1);
         p.filesystem_days = forecast::purge_older_than(pool, days).await?;
+    }
+    if cfg.availability_days > 0 {
+        p.availability =
+            availability::purge_older_than(pool, i64::from(cfg.availability_days)).await?;
+        if cfg.metrics_hourly_days > 0 {
+            let days = i64::from(cfg.availability_days.max(cfg.metrics_hourly_days));
+            p.external_check_hours = external_checks::purge_hours_older_than(pool, days).await?;
+        }
     }
     if cfg.ai_questions_days > 0 {
         p.ai_runs = ai::purge_runs_older_than(pool, i64::from(cfg.ai_questions_days)).await?;
@@ -124,8 +144,11 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
         ("evidence", p.evidence),
         ("integration_events", p.integration_events),
         ("host_metrics_hourly", p.metrics_hourly),
+        ("container_metrics_hourly", p.container_hours),
+        ("device_metrics_hourly", p.device_hours),
         ("host_filesystem_daily", p.filesystem_days),
         ("external_check_hours", p.external_check_hours),
+        ("host_availability_daily", p.availability),
         ("snmp_traffic", p.snmp_traffic),
         ("ai_runs", p.ai_runs),
         ("ai_calls", p.ai_calls),

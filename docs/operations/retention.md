@@ -11,9 +11,12 @@
 | Heartbeats | Not stored as rows | Only `agents.last_seen_at` and `health` are updated |
 | Host metrics, every sample (`host_metrics`) | `retention.metrics_days` (default 14, at least 2, 0 = keep) | One partition for each UTC day; the worker drops whole days. The API creates the partitions from yesterday until three days ahead |
 | Host metrics, hourly (`host_metrics_hourly`) | `retention.metrics_hourly_days` (default 180, 0 = keep) | One row per host and hour (about 8,800 a year for each host); worker retention pass |
+| CPU and memory of containers (`container_metrics`, `container_metrics_hourly`) | The same two settings | One row for 5 minutes, one partition for each day; and one row an hour. A container that always runs has 288 rows a day |
+| Filesystems, disks and network cards (`device_metrics`, `device_metrics_hourly`) | The same two settings | One row for each device and 5 minutes, one partition for each day; and one row an hour. A device has 288 rows a day |
 | Filesystems by day (`host_filesystem_daily`) | `retention.metrics_hourly_days`, at least 31 days | One row per host, filesystem and UTC day, for the forecast; worker retention pass |
 | Service checks, result of each host (`service_check_results`) | One row per host and check, replaced in place | Deleted with the host or the check |
-| External checks by hour (`external_check_hours`) | `retention.metrics_hourly_days` (default 180, 0 = keep) | One row per website or port and hour; deleted earlier with the check or when it gets another target |
+| Uptime of hosts by day (`host_availability_daily`) | `retention.availability_days` (default 800, 0 = keep) | One row per host and UTC day, for [availability reports](availability.md); worker retention pass |
+| External checks by hour (`external_check_hours`) | the longer of `retention.availability_days` and `retention.metrics_hourly_days`; 0 in either = keep | One row per website or port and hour; deleted earlier with the check or when it gets another target |
 | Traffic of network ports (`snmp_traffic`) | steps of 10 minutes: `retention.metrics_days` (default 14); by hour: `retention.metrics_hourly_days` (default 180); 0 = keep | One row per port that is up; deleted earlier with the port or device |
 | Host metrics, newest sample (`host_metrics_latest`) | One row per host, replaced in place | Deleted with the host |
 | Fleet package trend (`fleet_package_history`) | `retention.compliance_days` (default 730, 0 = keep) | One row per hour for the whole fleet, written by the worker |

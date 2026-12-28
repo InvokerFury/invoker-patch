@@ -48,9 +48,10 @@ Choose what fits the change:
 - Phone width, and the light theme.
 - `ERROR` or `panicked` in `api.log` and `worker.log`.
 
-Simulated hosts only send heartbeats and inventories. They never answer a
-patch job, so a dry-run stays pending. Real transactions, systemd and SELinux
-are covered by `tests/install` in CI; say so instead of calling them verified.
+Simulated hosts send heartbeats, inventories, metrics and results of service
+checks. They never answer a patch job, so a dry-run stays pending. Real
+transactions, systemd and SELinux are covered by `tests/install` in CI; say so
+instead of calling them verified.
 
 ## 4. Stop and report
 

@@ -21,7 +21,9 @@ never silently lost.
    rules (event kind, minimum severity, host criticality, specific hosts,
    KEV only) and creates one `notification_deliveries` row per channel.
    A rule that is muted (`muted_until` in the future) records its
-   deliveries as `suppressed`: visible, never sent.
+   deliveries as `suppressed`: visible, never sent. During a
+   [maintenance period](maintenance.md) of the host, website or device, a
+   monitoring alert waits as `held` until the period is over.
 4. **Delivery.** Due deliveries are claimed with `FOR UPDATE SKIP LOCKED`
    (several workers can run) and sent. On failure:
    - Network errors, HTTP 5xx and rate limits are retried with exponential
@@ -217,11 +219,25 @@ send_timeout_secs = 30
 | `host.services_outdated` | Running services still use files that an update replaced; one alert per host | medium | Problem |
 | `host.service_failed` | A systemd service is in the `failed` state; one alert per service | high | Problem |
 | `host.container_unhealthy` | A Docker container fails its health check or keeps restarting; one alert per container | high | Problem |
+| `host.offline` | A host has not been heard of for `offline_alert_minutes`. Time in which the Invoker server itself was away does not count | high | Problem |
+| `host.load_high` | The mean load of 15 minutes reaches `load_alert_per_core` for each processor core | medium | Problem |
 | `host.cpu_high` | The mean processor use of 15 minutes reaches `cpu_alert_percent` | medium | Problem |
 | `host.memory_high` | The mean memory use of 15 minutes reaches `memory_alert_percent` | high | Problem |
 | `host.check_failed` | A [service check](service-checks.md) failed twice in a row; one alert per check and host | of the check | Problem |
 | `host.disk_full` | A filesystem reaches `disk_alert_percent`; one alert per filesystem | high | Problem |
 | `host.disk_filling` | A filesystem is expected to be full within `disk_full_alert_days`; one alert per filesystem. See [host metrics](host-metrics.md#alerts) | medium | Problem |
+| `host.swap_high` | The mean use of swap in 15 minutes reaches `swap_alert_percent` | medium | Problem |
+| `host.limit_near` | Processes or open files reach `kernel_limit_alert_percent` of what the kernel allows | high | Problem |
+| `host.inodes_low` | A filesystem has used `disk_alert_percent` of its inodes | high | Problem |
+| `host.disk_slow` | Requests to a disk take `disk_latency_alert_ms` or longer for 15 minutes | medium | Problem |
+| `host.disk_read_only` | A filesystem became read-only although `/etc/fstab` does not ask for it | high | Problem |
+| `host.interface_down` | A network card that was in use has no link | medium | Problem |
+| `host.interface_busy` | A network card uses `interface_alert_percent` of its speed for 15 minutes | medium | Problem |
+| `host.interface_errors` | A network card has `interface_errors_alert` errors a second for 15 minutes | medium | Problem |
+| `host.clock_off` | The clock of a host differs by `clock_alert_secs` from that of the server | medium | Problem |
+| `host.rebooted` | A host was started again | medium, info around patching | Fact |
+| `host.accounts_changed` | `/etc/passwd` of a host changed | medium, info around patching | Fact |
+| `host.system_changed` | The name or the operating system version of a host changed | info | Fact |
 | `external.unavailable` | A website or port under [external checks](external-checks.md) failed twice in a row; one alert per check | of the check | Problem |
 | `external.certificate` | A checked certificate ends soon, has ended, is not trusted or cannot be read | of the check | Problem |
 | `external.domain` | A checked domain registration ends soon, has ended or is not known to the registry | of the check | Problem |
@@ -242,6 +258,8 @@ send_timeout_secs = 30
 | `exception.ended` | An accepted CVE counts again: expired, now exploited (critical), or its host or group is gone | medium, critical | Fact |
 | `service_restart.approval_needed` | Someone asks to [restart services](service-restarts.md) | info | Fact |
 | `service_restart.failed` | A requested restart failed, or the host did not answer | high | Fact |
+| `runbook.approval_needed` | Someone asks to run a [runbook](runbooks.md) that changes a host | info | Fact |
+| `runbook.failed` | A runbook that changes a host failed, or the host did not answer | high | Fact |
 | `audit.forwarding_failed` | The [audit log](audit-forwarding.md) has not reached the syslog server for 5 minutes | high | Fact |
 | `report.failed` | A scheduled report could not be sent | high | Fact |
 | `patch.health_failed` | A host failed its [health checks](health-checks.md) after patching, or did not come back from the reboot | high | Fact |
@@ -292,7 +310,7 @@ A rule sends matching alerts to 1–20 channels:
 | `kev_only` | Only alerts about CISA KEV vulnerabilities |
 | `notify_recovery` | Also send the recovery when a problem ends |
 | `escalate_after_minutes` + `escalation_channel_ids` | Still open (not acknowledged or resolved) after this delay: notify these channels too, once |
-| `muted_until` | Suppress until then: alerts are recorded (`suppressed` in the history) but not sent; use it for maintenance |
+| `muted_until` | Suppress until then: alerts are recorded (`suppressed` in the history) but not sent. For planned work use a [maintenance period](maintenance.md) |
 
 An alert that matches several rules is sent to each channel once.
 Acknowledging an alert (`POST /api/v1/alerts/{id}/acknowledge`) stops its
@@ -315,5 +333,7 @@ alerts) has four tabs:
   credential is shown only as its last four characters; leave the field
   empty when editing to keep it.
 - **Alert rules**: create, mute for 4 hours, unmute and delete rules.
+- **Alert limits**: from which figure on a host raises an alert, for all hosts or for a host group. See
+  [host metrics](host-metrics.md#settings).
 - **Delivery history**: every message with its status, attempts, next
   retry and last error; dead letters can be requeued.

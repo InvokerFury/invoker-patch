@@ -3,24 +3,27 @@
 //! The kernel counts since boot, so a sample is the difference between two
 //! readings. The first reading after a start gives no sample.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use invoker_agent_protocol::telemetry::{
     CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MAX_CORES, MAX_DEVICES, MAX_SAMPLES,
-    MemoryUsage, MetricSample, Pressure, ProcessUse, TcpUsage,
+    MemoryUsage, MetricSample, Pressure, ProcessUse, SystemUsage, TcpUsage,
 };
 
-use super::system;
+use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
+
+use super::{containers, docker, system};
 
 /// Two decimals are enough and keep the report small.
 fn round(v: f64) -> f32 {
     ((v * 100.0).round() / 100.0) as f32
 }
 
-fn percent(part: f64, whole: f64) -> f32 {
+pub(super) fn percent(part: f64, whole: f64) -> f32 {
     if whole > 0.0 {
         round((part * 100.0 / whole).clamp(0.0, 100.0))
     } else {
@@ -394,8 +397,98 @@ pub async fn busiest(sample: Duration, top: usize) -> String {
     out
 }
 
+/// What the kernel counted since boot, from `/proc/stat`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct KernelCounters {
+    context_switches: u64,
+    interrupts: u64,
+    processes_started: u64,
+    booted_at: i64,
+    blocked: u32,
+}
+
+fn parse_kernel(stat: &str) -> Option<KernelCounters> {
+    // The first number of `intr` is the total; one for each interrupt follows.
+    let first = |name: &str| {
+        stat.lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
+            .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+    };
+    Some(KernelCounters {
+        context_switches: first("ctxt")?,
+        interrupts: first("intr")?,
+        processes_started: first("processes")?,
+        booted_at: first("btime")?.try_into().ok()?,
+        blocked: first("procs_blocked")?.try_into().ok()?,
+    })
+}
+
+/// (running, all) processes and threads: the fourth field of `/proc/loadavg`.
+fn parse_tasks(loadavg: &str) -> Option<(u32, u32)> {
+    let (running, all) = loadavg.split_whitespace().nth(3)?.split_once('/')?;
+    Some((running.parse().ok()?, all.parse().ok()?))
+}
+
+/// (open, most) files, from `/proc/sys/fs/file-nr`.
+fn parse_open_files(text: &str) -> Option<(u64, u64)> {
+    let mut f = text.split_whitespace().map(|v| v.parse().ok());
+    let (open, unused, max) = (f.next()??, f.next()??, f.next()??);
+    Some((u64::saturating_sub(open, unused), max))
+}
+
+/// Sessions of people, from the files of systemd-logind. Its own, those of
+/// services and those that are closing do not count.
+fn is_user_session(file: &str) -> bool {
+    let has = |line: &str| file.lines().any(|l| l == line);
+    (has("CLASS=user") || has("CLASS=user-early")) && !has("STATE=closing")
+}
+
+fn users(dir: &Path) -> Option<u32> {
+    let n = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        // Next to each session there can be a named pipe, and reading that
+        // would wait until the user logs out.
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| fs::read_to_string(e.path()).is_ok_and(|t| is_user_session(&t)))
+        .count();
+    n.try_into().ok()
+}
+
+/// `None` when the kernel does not offer one of the figures.
+fn system_usage(now: &Reading, prev: &Reading, secs: f64) -> Option<SystemUsage> {
+    let read = |p: &str| fs::read_to_string(p).ok();
+    let limit = |p: &str| read(p)?.trim().parse::<u32>().ok();
+    let (n, p) = (now.kernel?, prev.kernel?);
+    let (tasks_running, tasks) = parse_tasks(&read("/proc/loadavg")?)?;
+    let (open_files, open_files_max) = parse_open_files(&read("/proc/sys/fs/file-nr")?)?;
+    let per_sec = |a: u64, b: u64| round(a.saturating_sub(b) as f64 / secs);
+    Some(SystemUsage {
+        tasks,
+        // Whichever is reached first.
+        tasks_max: limit("/proc/sys/kernel/pid_max")?
+            .min(limit("/proc/sys/kernel/threads-max").unwrap_or(u32::MAX)),
+        tasks_running,
+        tasks_blocked: n.blocked,
+        processes: now.processes.len().try_into().ok()?,
+        processes_started: per_sec(n.processes_started, p.processes_started),
+        context_switches: per_sec(n.context_switches, p.context_switches),
+        interrupts: per_sec(n.interrupts, p.interrupts),
+        open_files,
+        open_files_max,
+        boot_id: read("/proc/sys/kernel/random/boot_id")?.trim().to_owned(),
+        booted_at: n.booted_at,
+        users: users(Path::new("/run/systemd/sessions")),
+        accounts_sha256: fs::read("/etc/passwd")
+            .ok()
+            .map(|t| hex::encode(Sha256::digest(t))),
+        read_only: system::unexpected_read_only(),
+    })
+}
+
 struct Reading {
     at: Instant,
+    kernel: Option<KernelCounters>,
     cpu: CpuTicks,
     cores: HashMap<u32, CpuTicks>,
     disks: HashMap<String, DiskCounters>,
@@ -403,18 +496,21 @@ struct Reading {
     tcp: Option<(u32, u64, u64)>,
     oom_kills: Option<u64>,
     processes: HashMap<u32, Process>,
+    containers: HashMap<String, containers::Counters>,
 }
 
 impl Reading {
     fn now() -> Option<Self> {
         let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
-        let (cpu, cores) = parse_stat(&read("/proc/stat"))?;
+        let stat = read("/proc/stat");
+        let (cpu, cores) = parse_stat(&stat)?;
         let mut disks = parse_diskstats(&read("/proc/diskstats"));
         disks.retain(|name, _| is_disk(name));
         let mut interfaces = parse_net_dev(&read("/proc/net/dev"));
         interfaces.retain(|name, _| is_shown_interface(name));
         Some(Self {
             at: Instant::now(),
+            kernel: parse_kernel(&stat),
             cpu,
             cores,
             disks,
@@ -423,6 +519,7 @@ impl Reading {
             // Kernels before 4.13 do not count them.
             oom_kills: counter(&read("/proc/vmstat"), "oom_kill"),
             processes: processes(),
+            containers: containers::read(),
         })
     }
 }
@@ -472,6 +569,11 @@ fn interface_rates(now: &Reading, prev: &Reading, secs: f64) -> Vec<InterfaceRat
                 tx_packets: round(d(n.tx_packets, p.tx_packets)),
                 errors: round(d(n.errors, p.errors)),
                 drops: round(d(n.drops, p.drops)),
+                // -1 or an error when there is no link, or no known speed.
+                speed_mbps: fs::read_to_string(sys.join("speed"))
+                    .ok()
+                    .and_then(|s| s.trim().parse().ok())
+                    .filter(|s| *s > 0),
             })
         })
         .collect();
@@ -480,7 +582,12 @@ fn interface_rates(now: &Reading, prev: &Reading, secs: f64) -> Vec<InterfaceRat
     out
 }
 
-fn sample(now: &Reading, prev: &Reading, at: i64) -> Option<MetricSample> {
+fn sample(
+    now: &Reading,
+    prev: &Reading,
+    names: &HashMap<String, String>,
+    at: i64,
+) -> Option<MetricSample> {
     let secs = now.at.duration_since(prev.at).as_secs_f64();
     let cpu = now.cpu.since(prev.cpu);
     if secs < 1.0 || cpu.total() == 0.0 {
@@ -493,6 +600,14 @@ fn sample(now: &Reading, prev: &Reading, at: i64) -> Option<MetricSample> {
         .oom_kills
         .zip(prev.oom_kills)
         .map(|(n, p)| n.saturating_sub(p).try_into().unwrap_or(u32::MAX));
+    let containers = containers::usage(
+        &now.containers,
+        &prev.containers,
+        names,
+        secs,
+        now.cores.len(),
+        memory.total_bytes,
+    );
     Some(MetricSample {
         at,
         period_secs: secs.round() as u32,
@@ -522,6 +637,8 @@ fn sample(now: &Reading, prev: &Reading, at: i64) -> Option<MetricSample> {
             }),
         }),
         processes: top_processes(&now.processes, &prev.processes, cpu.total()),
+        system: system_usage(now, prev, secs),
+        containers,
     })
 }
 
@@ -545,6 +662,62 @@ fn filesystems() -> Vec<FilesystemUsage> {
 pub struct Recorder {
     prev: Option<Reading>,
     waiting: VecDeque<MetricSample>,
+    names: ContainerNames,
+}
+
+/// How often the names of containers are asked for again, in case one was
+/// renamed or could not be found.
+const NAMES_AGAIN: Duration = Duration::from_secs(600);
+const NAMES_TIMEOUT: Duration = Duration::from_secs(5);
+
+type Names = Option<HashMap<String, String>>;
+
+/// Names by container id. Docker is asked when a container appears, and in a
+/// task of its own: one that hangs must not hold up the samples.
+#[derive(Default)]
+struct ContainerNames {
+    known: HashMap<String, String>,
+    /// Containers that were there when Docker answered last.
+    seen: HashSet<String>,
+    answered: Option<Instant>,
+    /// The question that is under way, and the containers that ran then.
+    asking: Option<(oneshot::Receiver<Names>, HashSet<String>)>,
+}
+
+impl ContainerNames {
+    fn wants(&self, running: &HashMap<String, containers::Counters>) -> bool {
+        !running.is_empty()
+            && (self.answered.is_none_or(|t| t.elapsed() >= NAMES_AGAIN)
+                || running.keys().any(|id| !self.seen.contains(id)))
+    }
+
+    /// Without an answer the names from before still hold, and the next
+    /// sample asks again.
+    fn learn(&mut self, ran: HashSet<String>, names: Names) {
+        if let Some(names) = names {
+            self.known.extend(names);
+            self.seen = ran;
+            self.answered = Some(Instant::now());
+        }
+    }
+
+    fn update(&mut self, running: &HashMap<String, containers::Counters>) {
+        if let Some((mut answer, ran)) = self.asking.take() {
+            match answer.try_recv() {
+                Ok(names) => self.learn(ran, names),
+                Err(oneshot::error::TryRecvError::Empty) => self.asking = Some((answer, ran)),
+                Err(oneshot::error::TryRecvError::Closed) => {}
+            }
+        }
+        self.known.retain(|id, _| running.contains_key(id));
+        if self.asking.is_none() && self.wants(running) {
+            let (tx, rx) = oneshot::channel();
+            tokio::spawn(async move {
+                let _ = tx.send(docker::names(NAMES_TIMEOUT).await);
+            });
+            self.asking = Some((rx, running.keys().cloned().collect()));
+        }
+    }
 }
 
 impl Recorder {
@@ -553,7 +726,9 @@ impl Recorder {
         let Some(now) = Reading::now() else {
             return;
         };
-        if let Some(s) = self.prev.as_ref().and_then(|p| sample(&now, p, at)) {
+        self.names.update(&now.containers);
+        let known = &self.names.known;
+        if let Some(s) = self.prev.as_ref().and_then(|p| sample(&now, p, known, at)) {
             if self.waiting.len() == MAX_SAMPLES {
                 self.waiting.pop_front();
             }
@@ -610,9 +785,37 @@ mod tests {
     }
 
     #[test]
+    fn docker_is_asked_only_when_a_container_appears() {
+        let running = |ids: &[&str]| -> HashMap<String, containers::Counters> {
+            ids.iter()
+                .map(|i| ((*i).to_owned(), containers::Counters::default()))
+                .collect()
+        };
+        let ids =
+            |ids: &[&str]| -> HashSet<String> { ids.iter().map(|i| (*i).to_owned()).collect() };
+        let named = |id: &str| HashMap::from([(id.to_owned(), format!("name-{id}"))]);
+        let mut n = ContainerNames::default();
+        assert!(!n.wants(&running(&[])), "no container, no question");
+        assert!(n.wants(&running(&["a"])));
+        n.learn(ids(&["a"]), Some(named("a")));
+        assert!(!n.wants(&running(&["a"])));
+        assert!(n.wants(&running(&["a", "b"])));
+        n.learn(ids(&["a", "b"]), None);
+        assert!(n.wants(&running(&["a", "b"])), "no answer: ask again");
+        // One that Docker does not know is not asked for every minute.
+        n.learn(ids(&["a", "b"]), Some(HashMap::new()));
+        assert!(!n.wants(&running(&["a", "b"])));
+        assert_eq!(n.known["a"], "name-a");
+        n.known.extend(named("b"));
+        n.update(&running(&["b"]));
+        assert_eq!(n.known, named("b"), "one that ended is forgotten");
+    }
+
+    #[test]
     fn disk_counters_become_rates() {
         let read = |secs: u64, stats: &str| Reading {
             at: start() + std::time::Duration::from_secs(secs),
+            kernel: None,
             cpu: CpuTicks::default(),
             cores: HashMap::new(),
             disks: parse_diskstats(stats),
@@ -620,6 +823,7 @@ mod tests {
             tcp: None,
             oom_kills: None,
             processes: HashMap::new(),
+            containers: HashMap::new(),
         };
         let a = read(
             0,
@@ -727,16 +931,59 @@ mod tests {
     }
 
     #[test]
-    fn records_the_build_host_and_keeps_undelivered_samples() {
+    fn system_files_are_parsed() {
+        let stat = "cpu 1 2 3 4 5 6 7 8\nintr 900 1 2 3\nctxt 5000\nbtime 1700000000\n\
+            processes 70\nprocs_running 2\nprocs_blocked 1\nsoftirq 5 1\n";
+        assert_eq!(
+            parse_kernel(stat),
+            Some(KernelCounters {
+                context_switches: 5000,
+                interrupts: 900,
+                processes_started: 70,
+                booted_at: 1_700_000_000,
+                blocked: 1
+            })
+        );
+        assert_eq!(parse_kernel("ctxt 1\n"), None);
+        assert_eq!(parse_tasks("0.1 0.2 0.3 3/412 999\n"), Some((3, 412)));
+        assert_eq!(parse_tasks("0.1 0.2 0.3\n"), None);
+        assert_eq!(
+            parse_open_files("2100\t100\t9223372036854775807\n"),
+            Some((2000, i64::MAX as u64))
+        );
+        assert_eq!(parse_open_files("x\n"), None);
+        assert!(is_user_session("UID=0\nSTATE=active\nCLASS=user\n"));
+        assert!(!is_user_session("STATE=closing\nCLASS=user\n"));
+        assert!(!is_user_session("STATE=active\nCLASS=greeter\n"));
+        assert!(!is_user_session("STATE=active\nCLASS=manager\n"));
+    }
+
+    #[test]
+    fn sessions_are_counted_without_waiting_for_their_pipes() {
+        let dir = tempfile::tempdir().expect("dir");
+        fs::write(dir.path().join("5"), "STATE=active\nCLASS=user\n").expect("session");
+        let pipe = dir.path().join("5.ref");
+        rustix::fs::mkfifoat(rustix::fs::CWD, &pipe, rustix::fs::Mode::RWXU).expect("pipe");
+        assert_eq!(users(dir.path()), Some(1));
+        assert_eq!(users(&dir.path().join("none")), None);
+    }
+
+    // Within a runtime: on a build host with containers it asks Docker.
+    #[tokio::test]
+    async fn records_the_build_host_and_keeps_undelivered_samples() {
         let mut r = Recorder::default();
         r.record(1);
         assert!(r.waiting().is_empty(), "nothing to compare with yet");
-        std::thread::sleep(std::time::Duration::from_millis(1100));
+        std::thread::sleep(Duration::from_millis(1100));
         r.record(2);
         let s = r.waiting().pop().expect("a sample");
         assert_eq!(s.validate(), Ok(()));
         assert!(s.memory.total_bytes > 0 && !s.cpu.cores.is_empty());
         assert!(!s.processes.is_empty(), "this test runs in one");
+        let y = s.system.as_ref().expect("system");
+        assert!(y.tasks > 0 && y.tasks <= y.tasks_max && y.processes > 0);
+        assert!(y.booted_at > 0 && y.boot_id.len() == 36);
+        assert_eq!(y.accounts_sha256.as_ref().map(String::len), Some(64));
         for at in 0..200 {
             r.waiting.push_back(MetricSample { at, ..s.clone() });
             if r.waiting.len() > MAX_SAMPLES {

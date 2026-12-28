@@ -6,20 +6,28 @@ use leptos::prelude::*;
 use crate::api;
 use crate::app::use_session;
 use crate::components::{
-    Donut, EmptyState, HBar, HBars, Icon, LineChart, Menu, PageHeader, Segmented, Series, Slice,
-    StatCard, ago, badge, duration, epoch_ms, error_box, humanize, kev_badge, loading_block,
-    severity_badge, stat_skeletons, thousands, use_shell,
+    Donut, EmptyState, Figure, HBar, HBars, Icon, LineChart, Menu, Segmented, Series, Slice,
+    StatCard, ago, alert_href, badge, duration, epoch_ms, error_box, humanize, kev_badge,
+    loading_block, severity_badge, stat_skeletons, strip, thousands, use_shell,
 };
 use crate::live::{self, every, use_live};
+use crate::pages::aiops::tone;
 use crate::pages::frameworks::{FRAMEWORKS, name};
+use crate::pages::history::{FleetHistory, Problems};
 use crate::pages::{distro_name, short_time};
 use crate::theme;
 use crate::types::{
-    AiQuestion, AiStatus, AuditRecord, FleetOverview, FleetVulnerability, Host, NextWindow,
-    PackageTrendPoint, Page, PatchJob, PlatformOverview, Watched, patch_badge,
+    AiQuestion, AiStatus, AlertEvent, AuditRecord, FleetOverview, FleetVulnerability, Host,
+    HostLoad, Monitoring, NextWindow, PackageTrendPoint, Page, PatchJob, PlatformOverview, Watched,
+    patch_badge,
 };
 
 const HIDDEN: &str = "invoker-dashboard-hidden";
+/// Hidden until the user asks for them: other pages show the same.
+const HIDDEN_AT_FIRST: &str = "update,os,compliance,collection";
+/// Hosts and problems on the first page.
+const HOSTS_SHOWN: usize = 12;
+const PROBLEMS_SHOWN: usize = 5;
 
 /// One of these is enough for the overview of the platform.
 const OVERVIEW: &str = "metrics.read|security_events.read|vulnerabilities.read|reports.read|patches.read|runbooks.read";
@@ -70,7 +78,7 @@ pub fn DashboardPage() -> impl IntoView {
     });
     let hidden = RwSignal::new(
         theme::load(HIDDEN)
-            .unwrap_or_default()
+            .unwrap_or_else(|| HIDDEN_AT_FIRST.to_owned())
             .split(',')
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
@@ -105,26 +113,34 @@ pub fn DashboardPage() -> impl IntoView {
             }
         }
     });
-    let name = move || {
-        session.0.with(|m| {
-            m.as_ref()
-                .map(|m| {
-                    m.user
-                        .display_name
-                        .clone()
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| m.user.username.clone())
-                })
-                .unwrap_or_default()
-        })
-    };
+    let problems = LocalResource::new(move || {
+        tick.track();
+        let allowed = session.can("notifications.read");
+        let url = format!(
+            "/alerts?state=unresolved&category=monitoring&held=false&worst_first=true&limit={PROBLEMS_SHOWN}"
+        );
+        async move {
+            if allowed {
+                Some(api::get::<Page<AlertEvent>>(&url).await)
+            } else {
+                None
+            }
+        }
+    });
+    let contact = move || shell.hosts.get().map(|h| (h.online, h.offline));
 
     view! {
-        <PageHeader title=Signal::derive(move || format!("Welcome back, {}", name()))
-            subtitle="Monitoring, security, patching and compliance in one place.">
-            {move || fleet.get().flatten().and_then(Result::ok).map(|f| view! {
-                <span class="muted small">"Last inventory received "{ago(f.last_inventory_at.as_deref())}</span>
-            })}
+        <header class="page-head hero">
+            {move || headline(
+                platform.get().flatten().and_then(Result::ok).and_then(|o| o.monitoring),
+                match problems.get() {
+                    None | Some(Some(Err(_))) => OpenProblems::Unknown,
+                    Some(None) => OpenProblems::Hidden,
+                    Some(Some(Ok(p))) => OpenProblems::Count(p.total),
+                },
+                contact(),
+            )}
+            <div class="page-actions">
             <Menu label=Signal::derive(|| "Choose dashboard panels".to_owned()) button_class="ghost"
                 trigger=ViewFn::from(|| view! { <Icon name="columns" class="icon sm"/>"Customize" })>
                 <div class="menu-head muted small">"Panels shown in this browser"</div>
@@ -144,41 +160,53 @@ pub fn DashboardPage() -> impl IntoView {
             </Menu>
             <button type="button" class="ghost" on:click=move |_| { again(); find_again(); shell.refresh(); }>
                 <Icon name="refresh" class="icon sm"/>"Refresh"</button>
-        </PageHeader>
+            </div>
+        </header>
+
+        {move || problems.get().flatten().and_then(|p| match p {
+            Err(e) => Some(error_box(&e)),
+            Ok(p) => (p.total > 0).then(|| problem_list(p)),
+        })}
 
         {move || match platform.get() {
             None => stat_skeletons(4),
             Some(None) => ().into_any(),
             Some(Some(Err(e))) => error_box(&e),
-            Some(Some(Ok(o))) => modules(&o),
+            Some(Some(Ok(o))) => o.monitoring.map(|m| monitoring(&m, contact())).into_any(),
         }}
+        {session.can("metrics.read").then(|| view! { <Resources tick=tick/> })}
+        <Problems tick=tick/>
 
-        {move || match fleet.get() {
-            None => stat_skeletons(9),
-            Some(None) if session.shows(OVERVIEW) => ().into_any(),
-            Some(None) => view! {
-                <EmptyState icon="shield" title="No fleet data for your role"
-                    text="Your role does not include access to hosts. Use the menu for the pages you can open."/>
-            }.into_any(),
-            Some(Some(Err(e))) => error_box(&e),
-            Some(Some(Ok(f))) => view! {
-                <h2 class="section-title">"Hosts and updates"</h2>
-                {stats(&f, shell.hosts.get().map(|h| (h.online, h.offline, h.reboot_required)))}
-            }.into_any(),
+        {move || {
+            let o = platform.get().flatten().and_then(Result::ok);
+            let f = match fleet.get().flatten() {
+                Some(Err(e)) => return error_box(&e),
+                other => other.and_then(Result::ok),
+            };
+            let reboots = shell.hosts.get().map(|h| h.reboot_required);
+            view! {
+                {section("Updates and vulnerabilities", 6, updates(f.as_ref(), o.as_ref(), reboots))}
+                {section("Compliance", 4, governance(f.as_ref(), o.as_ref()))}
+            }.into_any()
         }}
+        {move || (!session.can("hosts.read") && !session.shows(OVERVIEW)).then(|| view! {
+            <EmptyState icon="shield" title="No fleet data for your role"
+                text="Your role does not include access to hosts. Use the menu for the pages you can open."/>
+        })}
 
+        <Show when=move || PANELS.iter().any(|(k, ..)| shown(k))><h2 class="section-title">"Activity"</h2></Show>
         <div class="dash">
             {move || shown("update").then(|| view! {
-                <section class="card c4"><div class="card-head"><h2>"Update status"</h2></div>
+                <section class="card c6"><div class="card-head"><h2>"Update status"</h2></div>
                     {move || panel(fleet.get(), update_status)}</section>
             })}
             {move || shown("os").then(|| view! {
-                <section class="card c3"><div class="card-head"><h2>"OS distribution"</h2></div>
+                <section class="card c6"><div class="card-head"><h2>"OS distribution"</h2></div>
                     {move || panel(fleet.get(), os_distribution)}</section>
             })}
             {move || shown("trend").then(|| view! { <PackageTrends tick=tick/> })}
             {move || shown("compliance").then(|| view! {
-                <section class="card c4"><div class="card-head"><h2>"Host compliance"</h2>
+                <section class="card c6"><div class="card-head"><h2>"Host compliance"</h2>
                     <Show when=move || session.can("reports.read")><a class="more" href="/compliance">"View compliance"</a></Show></div>
                     {move || panel(fleet.get(), compliance)}</section>
             })}
@@ -187,7 +215,7 @@ pub fn DashboardPage() -> impl IntoView {
             {move || shown("security").then(|| view! { <NewestVulnerabilities tick=findings/> })}
             {move || shown("activity").then(|| view! { <RecentActivity tick=tick/> })}
             {move || shown("windows").then(|| view! {
-                <section class="card c5"><div class="card-head"><h2>"Maintenance windows"</h2>
+                <section class="card c6"><div class="card-head"><h2>"Maintenance windows"</h2>
                     <a class="more" href="/maintenance-windows">"View all"</a></div>
                     {move || match platform.get().flatten() {
                         None => loading_block(),
@@ -221,127 +249,516 @@ fn plural(n: i64, one: &str, many: &str) -> String {
     format!("{} {}", thousands(n), if n == 1 { one } else { many })
 }
 
-/// One card for each module that the user may read. A card says so when
-/// nothing is set up: that is not the same as no problem.
-fn modules(o: &PlatformOverview) -> AnyView {
-    let mut cards: Vec<AnyView> = vec![];
-    let limited = o.frameworks.is_none();
-    if let Some(m) = &o.monitoring {
-        let h = &m.hosts;
-        let seen = h.ok + h.warning + h.critical;
-        let silent = h.stale + h.none;
-        let mut hint = vec![format!("{} close to a limit", thousands(h.warning))];
-        if seen == 0 {
-            hint = vec!["no host sends figures now".to_owned()];
-        } else if silent > 0 {
-            hint.push(format!("{} without figures", thousands(silent)));
+enum OpenProblems {
+    /// Not loaded, or not to be had: nothing may be called fine.
+    Unknown,
+    /// The user may not read alerts.
+    Hidden,
+    Count(i64),
+}
+
+/// The state of everything that is watched, in one sentence.
+fn headline(
+    m: Option<Monitoring>,
+    problems: OpenProblems,
+    contact: Option<(i64, i64)>,
+) -> impl IntoView {
+    let checks = |f: fn(&Watched) -> i64| {
+        m.as_ref().map_or(0, |m| {
+            f(&m.service_checks)
+                + m.external_checks.as_ref().map_or(0, f)
+                + m.network_devices.as_ref().map_or(0, f)
+        })
+    };
+    let (total, failing) = (checks(|w| w.total), checks(|w| w.failing));
+    let unanswered = checks(|w| w.unknown);
+    let short = m.as_ref().map_or(0, |m| m.hosts.critical);
+    let services = m.as_ref().map_or(0, |m| m.hosts.failed_services);
+    let near = m.as_ref().map_or(0, |m| m.hosts.warning + m.filling);
+    let silent = m.as_ref().map_or(0, |m| m.hosts.stale + m.hosts.none);
+    let maintained = m.as_ref().map_or(0, |m| m.in_maintenance);
+    let offline = contact.map_or(0, |c| c.1);
+    // An offline host has no figures either.
+    let silent = (silent - offline).max(0);
+    let watched = total + contact.map_or(0, |c| c.0 + c.1);
+    let (tone, icon, title) = match problems {
+        OpenProblems::Count(n) if n > 0 => (
+            "bad",
+            "alert",
+            format!(
+                "{} your attention",
+                plural(n, "problem needs", "problems need")
+            ),
+        ),
+        OpenProblems::Unknown => ("none", "activity", "Dashboard".to_owned()),
+        _ if m.is_none() || contact.is_none() => ("none", "activity", "Dashboard".to_owned()),
+        _ if watched == 0 => ("none", "server", "Nothing is watched yet".to_owned()),
+        // What is broken may well be what is worked on.
+        _ if maintained > 0 => ("warn", "wrench", "Maintenance in progress".to_owned()),
+        _ if short + services + failing + offline > 0 => {
+            ("warn", "alert", "Something needs a look".to_owned())
         }
-        if m.filling > 0 {
-            hint.push(plural(m.filling, "disk filling up", "disks filling up"));
+        _ if near + silent + unanswered > 0 => (
+            "warn",
+            "info",
+            "Running, with something to watch".to_owned(),
+        ),
+        _ => ("ok", "check-circle", "Everything is running".to_owned()),
+    };
+    let mut parts = vec![];
+    if let Some((online, offline)) = contact {
+        parts.push(format!(
+            "{} of {} online",
+            thousands(online),
+            plural(online + offline, "host", "hosts")
+        ));
+    }
+    for (n, one, many) in [
+        (short, "host short of resources", "hosts short of resources"),
+        (services, "failed service", "failed services"),
+        (near, "close to a limit", "close to a limit"),
+        (silent, "host without figures", "hosts without figures"),
+        (maintained, "host in maintenance", "hosts in maintenance"),
+    ] {
+        if n > 0 {
+            parts.push(plural(n, one, many));
         }
-        let tone = match (h.critical, h.warning + silent + m.filling) {
-            _ if seen == 0 => "",
-            (0, 0) => "ok",
-            (0, _) => "warn",
-            _ => "bad",
+    }
+    if total > 0 {
+        parts.push(match failing {
+            0 if unanswered == 0 => plural(total, "check, none failing", "checks, none failing"),
+            0 => format!(
+                "{} of {} without an answer",
+                thousands(unanswered),
+                plural(total, "check", "checks")
+            ),
+            f => format!("{} of {} failing", f, plural(total, "check", "checks")),
+        });
+    }
+    view! {
+        <div class=format!("state tone-{tone}")>
+            <span class="state-mark" aria-hidden="true"><Icon name=icon/></span>
+            <div><h1>{title}</h1><p>{parts.join(" · ")}</p></div>
+        </div>
+    }
+}
+
+/// The most severe open problems.
+fn problem_list(p: Page<AlertEvent>) -> AnyView {
+    let more = p.total - p.items.len() as i64;
+    view! {
+        <section class="card problems" aria-label="Open problems">
+            <ul class="list">{p.items.into_iter().map(|a| view! {
+                <li>
+                    {severity_badge(Some(&a.severity))}
+                    <div class="grow">
+                        <a class="line" href=problem_href(&a)>{a.title.clone()}</a>
+                        <span class="muted small line">{a.summary.clone()}</span>
+                    </div>
+                    {(a.state == "acknowledged").then(|| badge("badge info", "Acknowledged"))}
+                    <span class="muted small nowrap">{ago(Some(&a.created_at))}</span>
+                </li>
+            }).collect_view()}</ul>
+            {(more > 0).then(|| view! {
+                <a class="more-row" href="/notifications?category=monitoring&state=unresolved">{format!("Show {} more", thousands(more))}</a>
+            })}
+        </section>
+    }
+    .into_any()
+}
+
+/// The page that shows the cause of a problem.
+fn problem_href(a: &AlertEvent) -> String {
+    match (&a.agent_id, a.kind.as_str()) {
+        (Some(id), "host.offline") => format!("/hosts/{id}"),
+        (Some(id), "host.service_failed") => format!("/hosts/{id}?tab=services"),
+        (_, "host.check_failed") => "/aiops/checks".into(),
+        (Some(id), k) if k.ends_with("_high") || k.starts_with("host.disk") => {
+            format!("/hosts/{id}?tab=metrics")
+        }
+        (_, k) if k.starts_with("external.") => "/aiops/external".into(),
+        (_, k) if k.starts_with("network.") => "/aiops/network".into(),
+        _ => alert_href(a),
+    }
+}
+
+fn section(title: &'static str, columns: u8, figures: Vec<Figure>) -> AnyView {
+    if figures.is_empty() {
+        return ().into_any();
+    }
+    view! { <h2 class="section-title">{title}</h2>{strip(columns, figures)} }.into_any()
+}
+
+fn figure(label: &str, value: Option<String>, hint: impl Into<String>, href: &str) -> Figure {
+    Figure {
+        label: label.to_owned(),
+        value,
+        hint: hint.into(),
+        tone: "",
+        href: Some(href.to_owned()),
+    }
+}
+
+/// `tone` when there is something to do.
+fn when(n: i64, tone: &'static str) -> &'static str {
+    if n > 0 { tone } else { "" }
+}
+
+fn monitoring(m: &Monitoring, contact: Option<(i64, i64)>) -> AnyView {
+    let h = &m.hosts;
+    let mean = |v: Option<f64>| v.map(|v| format!("{v:.0}%"));
+    let mut all = vec![];
+    if let Some((online, offline)) = contact {
+        all.push(Figure {
+            tone: when(offline, "bad"),
+            ..figure(
+                "Hosts online",
+                Some(thousands(online)),
+                match offline {
+                    0 => "all of them".to_owned(),
+                    n => format!("{} offline", thousands(n)),
+                },
+                "/hosts",
+            )
+        });
+    }
+    all.push(Figure {
+        tone: when(h.critical_cpu, "bad"),
+        ..figure(
+            "CPU",
+            mean(h.cpu),
+            match h.critical_cpu {
+                0 => "mean of all hosts".to_owned(),
+                n => format!("{} at 90% or more", plural(n, "host", "hosts")),
+            },
+            "/aiops",
+        )
+    });
+    all.push(Figure {
+        tone: when(h.critical_memory, "bad"),
+        ..figure(
+            "Memory",
+            mean(h.memory),
+            match h.critical_memory {
+                0 => "mean of all hosts".to_owned(),
+                n => format!("{} at 90% or more", plural(n, "host", "hosts")),
+            },
+            "/aiops",
+        )
+    });
+    all.push(Figure {
+        tone: if h.critical_disk > 0 {
+            "bad"
+        } else {
+            when(m.filling, "warn")
+        },
+        ..figure(
+            "Disks almost full",
+            (h.ok + h.warning + h.critical > 0).then(|| thousands(h.critical_disk)),
+            match m.filling {
+                0 => "hosts at 90% or more".to_owned(),
+                n => format!("{} full within 90 days", thousands(n)),
+            },
+            "/aiops",
+        )
+    });
+    all.push(Figure {
+        tone: when(h.failed_services, "bad"),
+        ..figure(
+            "Failed services",
+            Some(thousands(h.failed_services)),
+            "reported by systemd",
+            "/hosts",
+        )
+    });
+    for (label, w, href) in [
+        ("Service checks", Some(&m.service_checks), "/aiops/checks"),
+        (
+            "Websites & domains",
+            m.external_checks.as_ref(),
+            "/aiops/external",
+        ),
+        (
+            "Network devices",
+            m.network_devices.as_ref(),
+            "/aiops/network",
+        ),
+    ] {
+        let Some(w) = w else { continue };
+        all.push(if w.total == 0 {
+            Figure {
+                value: Some("–".into()),
+                ..figure(label, None, "none set up yet", href)
+            }
+        } else {
+            Figure {
+                tone: if w.failing > 0 {
+                    "bad"
+                } else {
+                    when(w.unknown, "warn")
+                },
+                ..figure(
+                    label,
+                    Some(format!("{}/{}", w.total - w.failing - w.unknown, w.total)),
+                    match (w.failing, w.unknown) {
+                        (0, 0) => "all working".to_owned(),
+                        (0, u) => format!("{} without an answer", thousands(u)),
+                        (f, 0) => format!("{} failing", thousands(f)),
+                        (f, u) => format!(
+                            "{} failing, {} without an answer",
+                            thousands(f),
+                            thousands(u)
+                        ),
+                    },
+                    href,
+                )
+            }
+        });
+    }
+    strip(4, all)
+}
+
+/// CPU and memory of the last day, the fullest disks, and the hosts.
+#[component]
+fn Resources(tick: RwSignal<u32>) -> impl IntoView {
+    let disks = load::<Page<HostLoad>>(tick, "/aiops/hosts?sort=disk&limit=6");
+    let hosts = LocalResource::new(move || {
+        tick.track();
+        async move { api::get::<Page<HostLoad>>(&format!("/aiops/hosts?limit={HOSTS_SHOWN}")).await }
+    });
+    view! {
+        <div class="dash">
+            <FleetHistory reload=tick/>
+            <section class="card c4">
+                <div class="card-head"><h2>"Fullest disks"</h2></div>
+                {move || match disks.get() {
+                    None => loading_block(),
+                    Some(Err(e)) => error_box(&e),
+                    Some(Ok(p)) => {
+                        let bars: Vec<HBar> = p.items.into_iter().filter_map(|h| {
+                            let used = h.disk?.floor();
+                            Some(HBar {
+                                label: match h.disk_mount { Some(m) => format!("{}  {m}", h.hostname), None => h.hostname },
+                                value: used as i64,
+                                text: Some(format!("{used:.0}%")),
+                                tone: match tone(used) { "ok" => "", t => t },
+                                href: Some(format!("/hosts/{}?tab=metrics", h.id)),
+                            })
+                        }).collect();
+                        if bars.is_empty() {
+                            view! { <EmptyState icon="layers" title="No figures yet"/> }.into_any()
+                        } else {
+                            view! { <HBars bars=bars max=100/> }.into_any()
+                        }
+                    }
+                }}
+            </section>
+        </div>
+        {move || match hosts.get() {
+            None => loading_block(),
+            Some(Err(e)) => error_box(&e),
+            Some(Ok(p)) if p.items.is_empty() => view! {
+                <section class="card"><EmptyState icon="server" title="No hosts yet" text="Enroll a host to watch it here.">
+                    <a class="button" href="/enroll">"Enroll a host"</a></EmptyState></section>
+            }.into_any(),
+            Some(Ok(p)) => view! {
+                <div class="card-head section-title"><h2>"Hosts"</h2>
+                    <a class="more" href="/aiops">{if p.total > HOSTS_SHOWN as i64 { format!("All {} hosts", thousands(p.total)) } else { "Details".to_owned() }}</a></div>
+                <div class="wall">{p.items.iter().map(host_card).collect_view()}</div>
+            }.into_any(),
+        }}
+    }
+}
+
+fn host_card(h: &HostLoad) -> impl IntoView + use<> {
+    let state = match h.level.as_str() {
+        "critical" => Some(("badge bad", "Critical")),
+        "warning" => Some(("badge warn", "Warning")),
+        "stale" => Some(("badge warn", "No recent data")),
+        "none" => Some(("badge", "No figures")),
+        _ => None,
+    };
+    let line = |label: &'static str, value: Option<f64>| {
+        view! {
+            <span class="muted">{label}</span>
+            {match value {
+                Some(v) => view! {
+                    <span class=format!("bar tone-{}", match tone(v) { "ok" => "calm", t => t }) aria-hidden="true">
+                        <span style:width=format!("{:.1}%", v.clamp(0.0, 100.0))></span></span>
+                    <span class="v tnum">{format!("{:.0}%", v.floor())}</span>
+                }.into_any(),
+                None => view! { <span class="bar" aria-hidden="true"></span><span class="v muted">"–"</span> }.into_any(),
+            }}
+        }
+    };
+    // Old figures would look like present ones.
+    let now = |v: Option<f64>| v.filter(|_| h.level != "stale");
+    view! {
+        <a class="card host" href=format!("/hosts/{}?tab=metrics", h.id)>
+            <span class="host-head"><strong title=h.hostname.clone()>{h.hostname.clone()}</strong>{state.map(|(c, t)| badge(c, t))}</span>
+            <span class="host-lines">
+                {line("CPU", now(h.cpu))}
+                {line("Memory", now(h.memory))}
+                {line("Disk", now(h.disk))}
+            </span>
+        </a>
+    }
+}
+
+fn updates(
+    f: Option<&FleetOverview>,
+    o: Option<&PlatformOverview>,
+    reboots: Option<i64>,
+) -> Vec<Figure> {
+    let mut all = vec![];
+    if let Some(f) = f {
+        let silent = f.update_error + f.update_unknown;
+        let hint = match silent {
+            0 => format!("of {}", plural(f.hosts, "host", "hosts")),
+            n => format!("{} without a report", thousands(n)),
         };
-        cards.push(view! {
-            <StatCard icon="activity" label="Hosts short of resources" value=(seen > 0).then(|| thousands(h.critical))
-                tone=tone hint=hint.join(", ") href="/aiops" title="CPU, memory or a filesystem is at least 90 % used"/>
-        }.into_any());
-        let parts = [
-            (Some(&m.service_checks), "/aiops/checks"),
-            (m.external_checks.as_ref(), "/aiops/external"),
-            (m.network_devices.as_ref(), "/aiops/network"),
-        ];
-        let sum = |f: fn(&Watched) -> i64| parts.iter().filter_map(|(w, _)| w.map(f)).sum::<i64>();
-        let (total, failing, unknown) = (sum(|w| w.total), sum(|w| w.failing), sum(|w| w.unknown));
-        // The page where most of the problems are.
-        let href = parts
-            .iter()
-            .rev()
-            .max_by_key(|(w, _)| w.map_or(0, |w| w.failing))
-            .map_or("/aiops/checks", |(_, h)| *h);
-        cards.push(view! {
-            <StatCard icon="wifi" label="Failing checks" value=(total > 0).then(|| thousands(failing))
-                tone=match (total, failing, unknown) { (0, ..) => "", (_, 0, 0) => "ok", (_, 0, _) => "warn", _ => "bad" }
-                hint=match (total, unknown) {
-                    (0, _) => "no check is set up".to_owned(),
-                    (t, 0) => format!("of {}", thousands(t)),
-                    (t, u) => format!("of {}, {} without an answer", thousands(t), thousands(u)),
-                }
-                href=href title="Service checks on hosts, websites, ports, certificates, domains and network devices"/>
-        }.into_any());
+        let known = f.hosts > silent;
+        all.push(Figure {
+            tone: when(f.needs_updates, "warn"),
+            ..figure(
+                "Hosts to update",
+                known.then(|| thousands(f.needs_updates)),
+                hint.clone(),
+                "/hosts?updates=pending",
+            )
+        });
+        all.push(Figure {
+            tone: when(f.security_updates, "bad"),
+            ..figure(
+                "Security updates",
+                known.then(|| thousands(f.security_updates)),
+                match known {
+                    true => format!("of {} outdated packages", thousands(f.outdated_packages)),
+                    false => "no package report yet".to_owned(),
+                },
+                "/packages?status=security",
+            )
+        });
+        all.push(Figure {
+            tone: when(reboots.unwrap_or(0), "warn"),
+            ..figure(
+                "Reboots needed",
+                reboots.map(thousands),
+                "to finish an update",
+                "/hosts?reboot=1",
+            )
+        });
+        all.push(Figure {
+            tone: when(f.vulnerable_hosts, "warn"),
+            ..figure(
+                "Vulnerable hosts",
+                (f.never_assessed < f.hosts).then(|| thousands(f.vulnerable_hosts)),
+                match f.never_assessed {
+                    0 => format!("of {}", plural(f.hosts, "host", "hosts")),
+                    n => format!("{} not assessed", thousands(n)),
+                },
+                "/hosts?vulnerable=1&sort=risk",
+            )
+        });
     }
-    if let Some(i) = &o.incidents {
-        cards.push(
-            view! {
-                <StatCard icon="alert" label="Open incidents" value=Some(thousands(i.open))
-                    tone=match (i.open, i.critical + i.high) { (0, _) => "ok", (_, 0) => "warn", _ => "bad" }
-                    hint=if i.open == 0 { String::new() } else {
-                        format!("{} critical or high, {} unassigned", thousands(i.critical + i.high), thousands(i.unassigned)) }
-                    href="/soc/incidents"/>
-            }
-            .into_any(),
-        );
+    if let Some(v) = o.and_then(|o| o.vulnerabilities.as_ref()) {
+        all.push(Figure {
+            tone: when(v.critical + v.kev, "bad"),
+            ..figure(
+                "Critical vulnerabilities",
+                (v.hosts_assessed > 0).then(|| thousands(v.critical)),
+                match v.hosts_assessed {
+                    0 => "no host is assessed yet".to_owned(),
+                    _ => format!("{} known to be exploited", thousands(v.kev)),
+                },
+                "/vulnerabilities?severity=critical",
+            )
+        });
     }
-    if let Some(v) = &o.vulnerabilities {
-        let known = v.hosts_assessed > 0;
-        cards.push(view! {
-            <StatCard icon="shield-alert" label="Critical vulnerabilities" value=known.then(|| thousands(v.critical))
-                tone=match (known, v.critical + v.kev, v.hosts_unassessed) { (false, ..) => "", (_, 0, 0) => "ok", (_, 0, _) => "warn", _ => "bad" }
-                hint=match (known, v.hosts_unassessed) {
-                    (false, _) => "no host is assessed yet".to_owned(),
-                    (_, 0) => format!("{} known to be exploited", thousands(v.kev)),
-                    (_, n) => format!("{} known to be exploited, {} not assessed", thousands(v.kev), plural(n, "host", "hosts")),
-                }
-                href="/vulnerabilities?severity=critical"/>
-        }.into_any());
+    if let Some(n) = o.and_then(|o| o.approvals) {
+        all.push(Figure {
+            tone: when(n, "warn"),
+            ..figure(
+                "Waiting for approval",
+                Some(thousands(n)),
+                if n > 0 {
+                    "a person has to decide"
+                } else {
+                    "nothing to decide"
+                },
+                "/approvals",
+            )
+        });
     }
-    if let Some(n) = o.approvals {
-        cards.push(
-            view! {
-                <StatCard icon="check-circle" label="Waiting for approval" value=Some(thousands(n))
-                    tone={ if n > 0 { "warn" } else { "" } }
-                    hint={ if n > 0 { "a person has to decide" } else { "nothing to decide" } } href="/approvals"/>
-            }
-            .into_any(),
-        );
+    all
+}
+
+fn governance(f: Option<&FleetOverview>, o: Option<&PlatformOverview>) -> Vec<Figure> {
+    // Reports are not for users limited to some hosts.
+    let Some(o) = o.filter(|o| o.frameworks.is_some()) else {
+        return vec![];
+    };
+    let mut all = vec![];
+    if let Some(f) = f {
+        let assessed = f.compliant + f.warning + f.critical;
+        all.push(Figure {
+            tone: if f.critical > 0 {
+                "bad"
+            } else {
+                when(f.warning, "warn")
+            },
+            ..figure(
+                "Patched in time",
+                (assessed > 0).then(|| format!("{}/{assessed}", f.compliant)),
+                match f.critical + f.warning {
+                    0 if assessed == 0 => "no host assessed yet".to_owned(),
+                    0 => "hosts within their targets".to_owned(),
+                    n => format!("{} past the target", plural(n, "host", "hosts")),
+                },
+                "/compliance",
+            )
+        });
     }
     for f in o.frameworks.iter().flatten() {
         let judged = f.controls - f.not_assessed;
-        cards.push(view! {
-            <StatCard icon="layers" label=name(&FRAMEWORKS, &f.id)
-                value=f.ready_percent.map(|p| format!("{p:.1}%"))
-                hint=if judged == 0 { "not assessed yet".to_owned() } else {
-                    format!("controls in place, {} of {} assessed", thousands(judged), thousands(f.controls)) }
-                href=format!("/frameworks/{}", f.id) title="Your own assessment, not a certification"/>
-        }.into_any());
+        all.push(figure(
+            &name(&FRAMEWORKS, &f.id),
+            f.ready_percent.map(|p| format!("{p:.1}%")),
+            match judged {
+                0 => "not assessed yet".to_owned(),
+                n => format!(
+                    "controls in place, {} of {} assessed",
+                    thousands(n),
+                    thousands(f.controls)
+                ),
+            },
+            &format!("/frameworks/{}", f.id),
+        ));
     }
     if let Some(r) = &o.risks {
-        cards.push(view! {
-            <StatCard icon="flame" label="High and critical risks" value=(r.open > 0).then(|| thousands(r.critical + r.high))
-                tone=match (r.open, r.critical, r.high) { (0, ..) => "", (_, 0, 0) => "ok", (_, 0, _) => "warn", _ => "bad" }
-                hint=match (r.open, r.overdue) {
+        all.push(Figure {
+            tone: if r.critical > 0 {
+                "bad"
+            } else {
+                when(r.high, "warn")
+            },
+            ..figure(
+                "High and critical risks",
+                (r.open > 0).then(|| thousands(r.critical + r.high)),
+                match (r.open, r.overdue) {
                     (0, _) => "the register is empty".to_owned(),
                     (n, 0) => format!("of {} open", thousands(n)),
-                    (n, late) => format!("of {} open, {} past the review", thousands(n), thousands(late)),
-                }
-                href="/risks"/>
-        }.into_any());
+                    (n, late) => format!(
+                        "of {} open, {} past the review",
+                        thousands(n),
+                        thousands(late)
+                    ),
+                },
+                "/risks",
+            )
+        });
     }
-    let class = if cards.len() == 8 {
-        "tiles eight"
-    } else {
-        "tiles"
-    };
-    view! {
-        <div class=class>{cards}</div>
-        {limited.then(|| view! {
-            <p class="muted small">"Only what your role and host groups allow is shown."</p>
-        })}
-    }
-    .into_any()
+    all
 }
 
 fn next_windows(all: Vec<NextWindow>) -> AnyView {
@@ -398,7 +815,7 @@ fn Insights(tick: RwSignal<u32>) -> impl IntoView {
         }
     };
     view! {
-        <section class="card c7">
+        <section class="card c6">
             <div class="card-head"><h2>"AI insights"</h2><a class="more" href="/ai">"Ask AI"</a></div>
             {move || match (status.get(), list.get()) {
                 (None, _) | (_, None) => loading_block(),
@@ -418,50 +835,6 @@ fn Insights(tick: RwSignal<u32>) -> impl IntoView {
             }}
         </section>
     }
-}
-
-fn stats(f: &FleetOverview, live: Option<(i64, i64, i64)>) -> AnyView {
-    let n = |v: i64| Some(thousands(v));
-    let of = |v: i64| {
-        (f.hosts > 0).then(|| format!("{:.0}% of hosts", v as f64 * 100.0 / f.hosts as f64))
-    };
-    let (online, offline, reboot) = match live {
-        Some((a, b, c)) => (Some(a), Some(b), Some(c)),
-        None => (None, None, None),
-    };
-    let tone = |v: Option<i64>, t: &'static str| if v.unwrap_or(0) > 0 { t } else { "" };
-    let security_hint = match f.update_error + f.update_unknown {
-        0 => "across all hosts".to_owned(),
-        n => format!("{n} not reporting"),
-    };
-    let vulnerable_hint = if f.never_assessed > 0 {
-        format!("{} not assessed", f.never_assessed)
-    } else {
-        of(f.vulnerable_hosts).unwrap_or_default()
-    };
-    view! {
-        <div class="tiles nine">
-            <StatCard icon="server" label="Total hosts" value=n(f.hosts) tone="accent" hint="active agents" href="/hosts"/>
-            <StatCard icon="wifi" label="Online hosts" value=online.map(thousands) tone=tone(online, "ok")
-                hint=online.and_then(of).unwrap_or_default() href="/hosts?state=online"/>
-            <StatCard icon="wifi-off" label="Offline hosts" value=offline.map(thousands) tone=tone(offline, "bad")
-                hint=offline.and_then(of).unwrap_or_default() href="/hosts?state=offline"/>
-            <StatCard icon="check-circle" label="Up to date" value=n(f.up_to_date) tone="ok"
-                hint=of(f.up_to_date).unwrap_or_default() href="/hosts?updates=current"/>
-            <StatCard icon="alert" label="Needs updating" value=n(f.needs_updates) tone=tone(Some(f.needs_updates), "warn")
-                hint=of(f.needs_updates).unwrap_or_default() href="/hosts?updates=pending"/>
-            <StatCard icon="power" label="Needs reboots" value=reboot.map(thousands) tone=tone(reboot, "high")
-                hint=reboot.and_then(of).unwrap_or_default() href="/hosts?reboot=1"/>
-            <StatCard icon="package" label="Outdated packages" value=n(f.outdated_packages) tone="info"
-                hint=security_hint.clone() href="/packages?status=outdated"/>
-            <StatCard icon="shield-alert" label="Security updates" value=n(f.security_updates) tone=tone(Some(f.security_updates), "bad")
-                hint=security_hint href="/packages?status=security"/>
-            <StatCard icon="bug" label="Vulnerable hosts" value=n(f.vulnerable_hosts) tone=tone(Some(f.vulnerable_hosts), "bad")
-                hint=vulnerable_hint
-                href="/hosts?vulnerable=1&sort=risk"/>
-        </div>
-    }
-    .into_any()
 }
 
 fn update_status(f: &FleetOverview) -> AnyView {
@@ -556,7 +929,7 @@ fn PackageTrends(tick: RwSignal<u32>) -> impl IntoView {
         }
     });
     view! {
-        <section class="card c5">
+        <section class="card c6">
             <div class="card-head">
                 <h2>"Package trends"</h2>
                 <div class="page-actions">
@@ -583,11 +956,11 @@ fn PackageTrends(tick: RwSignal<u32>) -> impl IntoView {
                     };
                     let col = |f: fn(&PackageTrendPoint) -> i64| p.iter().map(|x| Some(f(x) as f64)).collect::<Vec<_>>();
                     let series = if what.get() == "total" {
-                        vec![Series { name: "Installed packages", slot: 1, values: col(|x| x.total_packages) }]
+                        vec![Series { name: "Installed packages".into(), slot: 1, values: col(|x| x.total_packages) }]
                     } else {
                         vec![
-                            Series { name: "Outdated", slot: 1, values: col(|x| x.outdated_packages) },
-                            Series { name: "Security", slot: 3, values: col(|x| x.security_updates) },
+                            Series { name: "Outdated".into(), slot: 1, values: col(|x| x.outdated_packages) },
+                            Series { name: "Security".into(), slot: 3, values: col(|x| x.security_updates) },
                         ]
                     };
                     let few = p.len() < 3;
@@ -627,7 +1000,7 @@ fn RecentJobs(tick: RwSignal<u32>) -> impl IntoView {
     let shell = use_shell();
     let jobs = load::<Page<PatchJob>>(tick, "/patch-jobs?limit=6");
     view! {
-        <section class="card c4">
+        <section class="card c6">
             <div class="card-head"><h2>"Recent patch jobs"
                 {move || shell.jobs.get().filter(|j| j.running > 0).map(|j| view! { <span class="count">{j.running}" running"</span> })}</h2>
                 <a class="more" href="/patching">"View all"</a></div>
@@ -656,7 +1029,7 @@ fn RecentJobs(tick: RwSignal<u32>) -> impl IntoView {
 fn RecentCollection(tick: RwSignal<u32>) -> impl IntoView {
     let hosts = load::<Page<Host>>(tick, "/hosts?sort=last_inventory&limit=6");
     view! {
-        <section class="card c4 last">
+        <section class="card c6">
             <div class="card-head"><h2>"Recent collection"</h2><a class="more" href="/hosts?sort=last_inventory">"View hosts"</a></div>
             {move || list_panel(hosts.get(), || view! {
                 <EmptyState icon="server" title="No inventory received yet"/>
@@ -693,13 +1066,13 @@ pub fn remediation_badge(r: &str) -> AnyView {
 fn NewestVulnerabilities(tick: RwSignal<u32>) -> impl IntoView {
     let vulns = load::<Page<FleetVulnerability>>(tick, "/vulnerabilities?sort=newest&limit=6");
     view! {
-        <section class="card c7">
+        <section class="card c6">
             <div class="card-head"><h2>"Newest vulnerabilities"</h2><a class="more" href="/vulnerabilities">"View vulnerabilities"</a></div>
             {move || match vulns.get() {
                 None => loading_block(),
                 Some(Err(e)) => error_box(&e),
                 Some(Ok(p)) if p.items.is_empty() => view! {
-                    <EmptyState icon="shield-check" title="No open vulnerabilities" text="Assessed hosts have no open findings."/>
+                    <EmptyState icon="shield-check" title="No open findings" text="Only hosts that were assessed are counted."/>
                 }.into_any(),
                 Some(Ok(p)) => view! {
                     <div class="table-scroll"><table>
@@ -725,7 +1098,7 @@ fn NewestVulnerabilities(tick: RwSignal<u32>) -> impl IntoView {
 fn RecentActivity(tick: RwSignal<u32>) -> impl IntoView {
     let log = load::<Page<AuditRecord>>(tick, "/audit-logs?limit=6");
     view! {
-        <section class="card c5">
+        <section class="card c6">
             <div class="card-head"><h2>"Recent activity"</h2><a class="more" href="/audit">"View audit log"</a></div>
             {move || list_panel(log.get(), || view! {
                 <EmptyState icon="log" title="No activity recorded yet"/>

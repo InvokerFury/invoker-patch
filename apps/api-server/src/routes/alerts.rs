@@ -269,17 +269,22 @@ pub async fn delete_rule(
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 pub struct AlertFilter {
-    /// open, acknowledged or resolved.
+    /// open, acknowledged, resolved, or unresolved for the first two.
     pub state: Option<String>,
     pub min_severity: Option<String>,
     pub kind: Option<String>,
     pub agent_id: Option<Uuid>,
-    /// vulnerability, host or patch.
+    /// vulnerability, host, patch, or monitoring for all that is watched.
     pub category: Option<String>,
     /// Match on title, summary or CVE id.
     pub search: Option<String>,
     /// Only alerts you have not read (or, with false, have read).
     pub unread: Option<bool>,
+    /// The most severe first, instead of the newest.
+    #[serde(default)]
+    pub worst_first: bool,
+    /// Whether a maintenance period holds back its notifications now.
+    pub held: Option<bool>,
 }
 
 #[utoipa::path(get, path = "/api/v1/alerts", tag = "notifications",
@@ -292,7 +297,7 @@ pub async fn list_alerts(
 ) -> ApiResult<Json<Page<alerts::AlertEvent>>> {
     principal.require(Permission::NotificationsRead)?;
     if let Some(s) = f.state.as_deref()
-        && !["open", "acknowledged", "resolved"].contains(&s)
+        && !["open", "acknowledged", "resolved", "unresolved"].contains(&s)
     {
         return Err(ApiError::Validation(format!("unknown state `{s}`")));
     }
@@ -302,7 +307,7 @@ pub async fn list_alerts(
         return Err(ApiError::Validation(format!("unknown severity `{s}`")));
     }
     if let Some(c) = f.category.as_deref()
-        && !["vulnerability", "host", "patch"].contains(&c)
+        && !["vulnerability", "host", "patch", "monitoring"].contains(&c)
     {
         return Err(ApiError::Validation(format!("unknown category `{c}`")));
     }
@@ -322,10 +327,38 @@ pub async fn list_alerts(
                 category: f.category.as_deref(),
                 search: f.search.as_deref(),
                 unread: f.unread,
+                worst_first: f.worst_first,
+                held: f.held,
             },
             page,
         )
         .await?,
+    ))
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct HistoryQuery {
+    /// 1 to 90, default 30. Alerts older than the retention are gone.
+    pub days: Option<i32>,
+    /// Only problems of this host.
+    pub agent_id: Option<Uuid>,
+}
+
+/// Problems the monitoring found, by day, and the newest 20 with their end.
+#[utoipa::path(get, path = "/api/v1/alerts/history", tag = "notifications",
+    params(HistoryQuery), responses((status = 200, body = alerts::ProblemHistory), (status = 422)))]
+pub async fn history(
+    State(state): State<AppState>,
+    principal: Principal,
+    Query(q): Query<HistoryQuery>,
+) -> ApiResult<Json<alerts::ProblemHistory>> {
+    principal.require(Permission::NotificationsRead)?;
+    let days = q.days.unwrap_or(30);
+    if !(1..=90).contains(&days) {
+        return Err(ApiError::validation("days must be between 1 and 90"));
+    }
+    Ok(Json(
+        alerts::problem_history(&state.pool, days, q.agent_id, 20).await?,
     ))
 }
 

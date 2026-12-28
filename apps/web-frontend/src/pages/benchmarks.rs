@@ -348,7 +348,7 @@ fn score_chart(scans: &[BenchmarkScan]) -> Option<AnyView> {
         let x: Vec<f64> = points.iter().map(|p| p.0).collect();
         let labels: Vec<String> = points.iter().map(|p| p.1.clone()).collect();
         let series = vec![Series {
-            name: "Score",
+            name: "Score".into(),
             slot: 1,
             values: points.iter().map(|p| Some(p.2)).collect(),
         }];

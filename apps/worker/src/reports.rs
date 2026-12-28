@@ -168,10 +168,12 @@ impl Mailer {
                 environment: s.environment.clone(),
                 ..Scope::default()
             },
-            from: s
-                .period_days
-                .map(|d| now - time::Duration::days(i64::from(d))),
+            // An availability report has whole days, and today is one of them.
+            from: s.period_days.map(|d| {
+                now - time::Duration::days(i64::from(d - i32::from(s.kind == "availability")))
+            }),
             severity: s.severity.clone(),
+            target: s.target,
             ..ReportFilter::default()
         };
         let limit = if pdf { build::PDF_LIMIT } else { CSV_LIMIT };

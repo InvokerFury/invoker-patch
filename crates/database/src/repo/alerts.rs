@@ -10,9 +10,38 @@ use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::maintenance;
 use crate::{DbError, DbResult, Page, PageRequest};
 
 pub const SEVERITIES: &[&str] = &["info", "low", "medium", "high", "critical"];
+
+/// Kinds about whether hosts, services, addresses and devices work now.
+pub const MONITORING: &[&str] = &[
+    "host.offline",
+    "host.service_failed",
+    "host.check_failed",
+    "host.container_unhealthy",
+    "host.cpu_high",
+    "host.load_high",
+    "host.memory_high",
+    "host.swap_high",
+    "host.limit_near",
+    "host.disk_full",
+    "host.disk_filling",
+    "host.inodes_low",
+    "host.disk_slow",
+    "host.disk_read_only",
+    "host.interface_down",
+    "host.interface_busy",
+    "host.interface_errors",
+    "host.clock_off",
+    "external.unavailable",
+    "external.certificate",
+    "external.domain",
+    "network.device_down",
+    "network.port_down",
+    "network.port_errors",
+];
 
 /// Event kinds raised by the platform, with what they mean.
 pub const KINDS: &[(&str, &str)] = &[
@@ -52,6 +81,10 @@ pub const KINDS: &[(&str, &str)] = &[
         "host.end_of_life",
         "A host's OS release or module stream no longer gets security fixes",
     ),
+    (
+        "host.offline",
+        "A host has not been heard of for some minutes",
+    ),
     ("host.service_failed", "A systemd service on a host failed"),
     (
         "host.check_failed",
@@ -73,10 +106,59 @@ pub const KINDS: &[(&str, &str)] = &[
         "host.memory_high",
         "The memory of a host was almost fully used for 15 minutes",
     ),
+    (
+        "host.load_high",
+        "More tasks than the processors of a host can handle waited for 15 minutes",
+    ),
     ("host.disk_full", "A filesystem on a host is almost full"),
     (
         "host.disk_filling",
         "At its present growth, a filesystem on a host will soon be full",
+    ),
+    (
+        "host.swap_high",
+        "The swap space of a host was almost fully used for 15 minutes",
+    ),
+    (
+        "host.limit_near",
+        "A host is close to the kernel's limit of processes or open files",
+    ),
+    (
+        "host.inodes_low",
+        "A filesystem on a host has almost no inodes left for new files",
+    ),
+    (
+        "host.disk_slow",
+        "Requests to a disk of a host took long for 15 minutes",
+    ),
+    (
+        "host.disk_read_only",
+        "A filesystem on a host became read-only, often after a disk error",
+    ),
+    (
+        "host.interface_down",
+        "A network card of a host that was in use lost its link",
+    ),
+    (
+        "host.interface_busy",
+        "A network card of a host was almost fully used for 15 minutes",
+    ),
+    (
+        "host.interface_errors",
+        "Packets on a network card of a host had errors for 15 minutes",
+    ),
+    (
+        "host.clock_off",
+        "The clock of a host differs from that of the server",
+    ),
+    ("host.rebooted", "A host was started again"),
+    (
+        "host.accounts_changed",
+        "The list of accounts on a host (/etc/passwd) changed",
+    ),
+    (
+        "host.system_changed",
+        "The name or the operating system version of a host changed",
     ),
     (
         "external.unavailable",
@@ -338,6 +420,32 @@ pub async fn resolve(
 
 // ---------------------------------------------------------------- routing
 
+/// Decide about alerts that a maintenance period held back and that none
+/// holds any more. Those of problems that are still there are routed again, by
+/// the rules and channels as they are now; the others are dropped. Returns how
+/// many are routed again.
+pub async fn release_held(pool: &PgPool) -> DbResult<u64> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE notification_deliveries d SET status = 'suppressed' FROM alert_events e \
+         WHERE e.id = d.event_id AND d.status = 'held' AND e.state = 'resolved'",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let released = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "WITH free AS (DELETE FROM notification_deliveries d USING alert_events e \
+             WHERE e.id = d.event_id AND d.status = 'held' AND e.state <> 'resolved' AND NOT {} RETURNING d.event_id) \
+         UPDATE alert_events SET routed_at = NULL, released_at = now() WHERE id IN (SELECT event_id FROM free)",
+        maintenance::held("$1")
+    )))
+    .bind(MONITORING)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(released)
+}
+
 /// Route events that have not been routed yet into deliveries. Returns
 /// (events routed, deliveries created).
 pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> {
@@ -356,7 +464,7 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
     let mut created = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO notification_deliveries (event_id, rule_id, channel_id, status) \
          SELECT DISTINCT ON (e.id, c.id) e.id, r.id, c.id, \
-           CASE WHEN COALESCE(r.muted_until > now(), FALSE) THEN 'suppressed' ELSE 'pending' END \
+           CASE WHEN COALESCE(r.muted_until > now(), FALSE) THEN 'suppressed' WHEN {} THEN 'held' ELSE 'pending' END \
          FROM alert_events e \
          JOIN alert_rules r ON r.enabled AND r.tenant_id = e.tenant_id \
            AND (cardinality(r.event_kinds) = 0 OR e.kind = ANY(r.event_kinds)) \
@@ -374,10 +482,12 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
          WHERE e.id = ANY($1) AND e.recovery_of IS NULL \
          ORDER BY e.id, c.id, COALESCE(r.muted_until > now(), FALSE) \
          ON CONFLICT DO NOTHING",
+        maintenance::held("$2"),
         rank("e.severity"),
         rank("r.min_severity")
     )))
     .bind(&ids)
+    .bind(MONITORING)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -413,22 +523,25 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
 /// once per channel. Returns the escalated event ids.
 pub async fn escalate_due(pool: &PgPool) -> DbResult<Vec<i64>> {
     let mut tx = pool.begin().await?;
-    let ids: Vec<i64> = sqlx::query_scalar(
+    let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "INSERT INTO notification_deliveries (event_id, rule_id, channel_id, purpose) \
          SELECT DISTINCT ON (e.id, ch) e.id, r.id, ch, 'escalation' \
          FROM alert_events e \
          JOIN notification_deliveries d ON d.event_id = e.id AND d.purpose = 'notify' \
-           AND d.status <> 'suppressed' \
+           AND d.status NOT IN ('suppressed', 'held') \
          JOIN alert_rules r ON r.id = d.rule_id AND r.enabled AND r.escalate_after_minutes IS NOT NULL \
            AND NOT COALESCE(r.muted_until > now(), FALSE) \
          CROSS JOIN LATERAL unnest(r.escalation_channel_ids) AS ch \
          JOIN notification_channels c ON c.id = ch AND c.enabled AND c.tenant_id = e.tenant_id \
          JOIN tenants x ON x.id = e.tenant_id AND x.is_active \
          WHERE e.state = 'open' AND e.recovery_of IS NULL \
-           AND e.created_at + make_interval(mins => r.escalate_after_minutes) < now() \
+           AND COALESCE(e.released_at, e.created_at) + make_interval(mins => r.escalate_after_minutes) < now() \
+           AND NOT {} \
          ORDER BY e.id, ch \
          ON CONFLICT DO NOTHING RETURNING event_id",
-    )
+        maintenance::held("$1")
+    )))
+    .bind(MONITORING)
     .fetch_all(&mut *tx)
     .await?;
     let mut ids = ids;
@@ -702,6 +815,8 @@ pub struct AlertEvent {
     /// Tickets opened for it: `[{"label": "OPS-12", "url": "https://..."}]`.
     #[schema(value_type = Vec<Object>)]
     pub tickets: Json<serde_json::Value>,
+    /// A maintenance period holds its notifications back now.
+    pub held: bool,
     /// Whether the requesting user has read it.
     pub read: bool,
 }
@@ -714,14 +829,95 @@ pub struct EventFilter<'a> {
     pub min_severity: Option<&'a str>,
     pub kind: Option<&'a str>,
     pub agent_id: Option<Uuid>,
-    /// First part of the kind: `vulnerability`, `host` or `patch`.
+    /// First part of the kind (`vulnerability`, `host` or `patch`), or
+    /// `monitoring` for [`MONITORING`].
     pub category: Option<&'a str>,
     /// Match on title, summary or CVE id.
     pub search: Option<&'a str>,
     pub unread: Option<bool>,
+    /// Whether a maintenance period holds it back now.
+    pub held: Option<bool>,
+    /// The most severe first, instead of the newest.
+    pub worst_first: bool,
 }
 
-/// Alerts, newest first, with the read state of `user`.
+/// What the monitoring found on one day, in UTC.
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct ProblemDay {
+    /// `2027-01-31`
+    pub day: String,
+    /// Problems that began on this day with high or critical severity.
+    pub severe: i64,
+    pub other: i64,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
+pub struct PastProblem {
+    pub id: i64,
+    pub kind: String,
+    pub severity: String,
+    pub title: String,
+    pub agent_id: Option<Uuid>,
+    #[serde(with = "time::serde::rfc3339")]
+    #[schema(value_type = String)]
+    pub created_at: OffsetDateTime,
+    /// Null while it lasts.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub resolved_at: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+pub struct ProblemHistory {
+    /// Every day of the period, also those without a problem.
+    pub days: Vec<ProblemDay>,
+    pub total: i64,
+    /// The newest ones.
+    pub problems: Vec<PastProblem>,
+}
+
+/// Problems of [`MONITORING`] that began in the last `days` days, today
+/// included, of one host or of everything.
+pub async fn problem_history(
+    pool: &PgPool,
+    days: i32,
+    agent_id: Option<Uuid>,
+    limit: i64,
+) -> DbResult<ProblemHistory> {
+    const FROM: &str = "FROM alert_events e WHERE e.recovery_of IS NULL AND e.kind = ANY($2) \
+         AND e.created_at >= (((now() AT TIME ZONE 'UTC')::date - ($1 - 1))::timestamp AT TIME ZONE 'UTC') \
+         AND ($3::uuid IS NULL OR e.agent_id = $3)";
+    let severe = format!("{} >= {}", rank("p.severity"), rank("'high'"));
+    let days: Vec<ProblemDay> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT to_char(d.day, 'YYYY-MM-DD') AS day, count(*) FILTER (WHERE {severe}) AS severe, \
+           count(*) FILTER (WHERE NOT {severe}) AS other \
+         FROM (SELECT (now() AT TIME ZONE 'UTC')::date - n AS day FROM generate_series(0, $1 - 1) n) d \
+         LEFT JOIN (SELECT (e.created_at AT TIME ZONE 'UTC')::date AS day, e.severity {FROM}) p ON p.day = d.day \
+         GROUP BY d.day ORDER BY d.day"
+    )))
+    .bind(days)
+    .bind(MONITORING)
+    .bind(agent_id)
+    .fetch_all(pool)
+    .await?;
+    let problems = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT e.id, e.kind, e.severity, e.title, e.agent_id, e.created_at, e.resolved_at {FROM} \
+         ORDER BY e.created_at DESC, e.id DESC LIMIT $4"
+    )))
+    .bind(days.len() as i32)
+    .bind(MONITORING)
+    .bind(agent_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+    Ok(ProblemHistory {
+        total: days.iter().map(|d| d.severe + d.other).sum(),
+        days,
+        problems,
+    })
+}
+
+/// Alerts, newest first unless asked otherwise, with the read state of `user`.
 pub async fn list_events(
     pool: &PgPool,
     user: Uuid,
@@ -729,19 +925,25 @@ pub async fn list_events(
     page: PageRequest,
 ) -> DbResult<Page<AlertEvent>> {
     let page = page.clamped();
+    let held = format!("(e.state <> 'resolved' AND {})", maintenance::held("$10"));
     let filter = format!(
         "($1::text IS NULL OR e.state = $1 OR ($1 = 'unresolved' AND e.state <> 'resolved')) \
          AND ($2::text IS NULL OR {} >= {}) \
          AND ($3::text IS NULL OR e.kind = $3) \
          AND ($4::uuid IS NULL OR e.agent_id = $4) \
-         AND ($5::text IS NULL OR split_part(e.kind, '.', 1) = $5) \
+         AND ($5::text IS NULL OR split_part(e.kind, '.', 1) = $5 OR ($5 = 'monitoring' AND e.kind = ANY($10))) \
          AND ($6::text IS NULL OR e.title ILIKE $6 OR e.summary ILIKE $6 OR e.cve_id ILIKE $6) \
          AND ($7::bool IS NULL OR $7 <> EXISTS (SELECT 1 FROM alert_reads r \
               WHERE r.alert_id = e.id AND r.user_id = $8)) \
-         AND ($9::bigint IS NULL OR e.id = $9)",
+         AND ($9::bigint IS NULL OR e.id = $9) \
+         AND ($11::bool IS NULL OR $11 = {held})",
         rank("e.severity"),
         rank("$2::text")
     );
+    let worst = match f.worst_first {
+        true => format!("{} DESC, ", rank("e.severity")),
+        false => String::new(),
+    };
     let pattern = f
         .search
         .map(str::trim)
@@ -759,6 +961,8 @@ pub async fn list_events(
     .bind(f.unread)
     .bind(user)
     .bind(f.id)
+    .bind(MONITORING)
+    .bind(f.held)
     .fetch_one(pool)
     .await?;
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -771,11 +975,11 @@ pub async fn list_events(
              AS deliveries_failed, \
            COALESCE((SELECT jsonb_agg(DISTINCT jsonb_build_object('label', d.ticket_label, 'url', d.ticket_url)) \
              FROM notification_deliveries d WHERE d.event_id = e.id AND d.ticket_label IS NOT NULL), '[]') \
-             AS tickets, \
+             AS tickets, {held} AS held, \
            EXISTS (SELECT 1 FROM alert_reads r WHERE r.alert_id = e.id AND r.user_id = $8) AS read \
          FROM alert_events e LEFT JOIN agents a ON a.id = e.agent_id \
          LEFT JOIN users u ON u.id = e.acknowledged_by \
-         WHERE {filter} ORDER BY e.created_at DESC, e.id DESC LIMIT $10 OFFSET $11"
+         WHERE {filter} ORDER BY {worst}e.created_at DESC, e.id DESC LIMIT $12 OFFSET $13"
     )))
     .bind(f.state)
     .bind(f.min_severity)
@@ -786,6 +990,8 @@ pub async fn list_events(
     .bind(f.unread)
     .bind(user)
     .bind(f.id)
+    .bind(MONITORING)
+    .bind(f.held)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)
@@ -900,6 +1106,82 @@ pub async fn purge_older_than(pool: &PgPool, days: i64) -> DbResult<u64> {
 }
 
 // ---------------------------------------------------------------- scanners
+
+/// Rows of `alert_scan_state` that say since when, and until when, hosts could
+/// reach a server.
+pub(super) const REACHABLE_SINCE: &str = "agents.reachable_since";
+pub(super) const REACHABLE_UNTIL: &str = "agents.reachable_until";
+/// A longer time without a server starts the count again.
+pub(super) const REACHABLE_GAP_SECS: f64 = 120.0;
+
+/// Note that hosts can reach this server now. Without it, every host would
+/// look silent after the server itself was away.
+pub async fn note_reachable(pool: &PgPool) -> DbResult<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO alert_scan_state (name, scanned_until) VALUES ($1, now()) \
+         ON CONFLICT (name) DO UPDATE SET scanned_until = now() \
+         WHERE NOT EXISTS (SELECT 1 FROM alert_scan_state u \
+           WHERE u.name = $2 AND u.scanned_until > now() - make_interval(secs => $3))",
+    )
+    .bind(REACHABLE_SINCE)
+    .bind(REACHABLE_UNTIL)
+    .bind(REACHABLE_GAP_SECS)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO alert_scan_state (name, scanned_until) VALUES ($1, now()) \
+         ON CONFLICT (name) DO UPDATE SET scanned_until = now()",
+    )
+    .bind(REACHABLE_UNTIL)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// An active host and how long it has been silent.
+#[derive(Debug, Clone, FromRow)]
+pub struct Contact {
+    pub agent_id: Uuid,
+    pub hostname: String,
+    /// The last heartbeat, or the enrollment before the first one.
+    pub last_seen: OffsetDateTime,
+    pub online: bool,
+    /// Seconds in which the host could have reported but did not: time
+    /// without a server does not count.
+    pub silent_secs: f64,
+}
+
+/// Every active host, or `None` when no server can be reached by hosts now,
+/// so that nothing can be said about them.
+pub async fn contacts(pool: &PgPool, offline_after_secs: i64) -> DbResult<Option<Vec<Contact>>> {
+    let since: Option<OffsetDateTime> = sqlx::query_scalar(
+        "SELECT s.scanned_until FROM alert_scan_state s JOIN alert_scan_state u ON u.name = $2 \
+         WHERE s.name = $1 AND u.scanned_until > now() - make_interval(secs => $3)",
+    )
+    .bind(REACHABLE_SINCE)
+    .bind(REACHABLE_UNTIL)
+    .bind(REACHABLE_GAP_SECS)
+    .fetch_optional(pool)
+    .await?;
+    let Some(since) = since else {
+        return Ok(None);
+    };
+    Ok(Some(
+        sqlx::query_as(
+            "SELECT id AS agent_id, hostname, seen AS last_seen, \
+               COALESCE(last_seen_at > now() - make_interval(secs => $2), false) AS online, \
+               extract(epoch FROM now() - greatest(seen, $1))::float8 AS silent_secs \
+             FROM (SELECT id, hostname, last_seen_at, COALESCE(last_seen_at, enrolled_at) AS seen \
+               FROM agents WHERE status = 'active') a",
+        )
+        .bind(since)
+        .bind(offline_after_secs as f64)
+        .fetch_all(pool)
+        .await?,
+    ))
+}
 
 /// An unresolved problem event, for reconciliation by a scanner.
 #[derive(Debug, Clone, FromRow)]

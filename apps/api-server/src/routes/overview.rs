@@ -5,7 +5,7 @@ use axum::extract::State;
 use invoker_database::PageRequest;
 use invoker_database::repo::compliance::Scope;
 use invoker_database::repo::overview::{self as repo, OpenIncidents, OpenRisks, Watched};
-use invoker_database::repo::{agents, decisions, forecast, metrics, patches, vulns};
+use invoker_database::repo::{agents, decisions, forecast, maintenance, metrics, patches, vulns};
 use invoker_rbac::Permission;
 use serde::Serialize;
 use time::OffsetDateTime;
@@ -23,6 +23,8 @@ pub struct Monitoring {
     pub hosts: metrics::MetricsOverview,
     /// Filesystems that are expected to be full within 90 days.
     pub filling: i64,
+    /// Hosts with an open maintenance period.
+    pub in_maintenance: i64,
     pub service_checks: Watched,
     /// Not for users limited to host groups, like the next one.
     pub external_checks: Option<Watched>,
@@ -59,6 +61,7 @@ async fn monitoring(state: &AppState, principal: &Principal) -> ApiResult<Monito
     Ok(Monitoring {
         hosts: metrics::overview(pool, &scope, stale).await?,
         filling: forecast::filling(pool, &scope, one, stale).await?.total,
+        in_maintenance: maintenance::hosts_now(pool, allowed).await?,
         service_checks: repo::service_checks(pool, allowed, stale).await?,
         external_checks: match everything {
             true => Some(repo::external_checks(pool).await?),
