@@ -32,7 +32,9 @@ import urllib.error
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-PG_PORT, WEB, AGENTS = 35432, 38080, 38443
+# Below the ports that Linux gives to outgoing connections (from 32768), which
+# could take one of them first.
+PG_PORT, WEB, AGENTS = 25433, 26080, 26443
 USER, PASSWORD = "load-admin", secrets.token_hex(16)
 
 
@@ -359,6 +361,8 @@ def main():
         if ok and not args.keep:
             shutil.rmtree(inst.run)
         else:
+            for f in [] if ok else sorted(inst.run.glob("*.log")):
+                print(f"== {f.name}", *f.read_text(errors="replace").splitlines()[-15:], sep="\n", file=sys.stderr)
             print(f"logs: {inst.run}", file=sys.stderr)
 
 
