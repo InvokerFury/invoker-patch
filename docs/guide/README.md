@@ -90,7 +90,7 @@ Do this once, in this order.
 
 *Overview* and *Monitoring* are always open. Click the name of another group to open it; the one that was open closes.
 
-The dashboard starts with one sentence: *Everything is running*, or how many problems need attention, with a list of them. Below it are the figures of the monitoring, your servers with the resources of the one you click, and charts of the past. Click a figure to open the page behind it. *Not available* means that nothing is set up or measured there yet, which is not the same as no problem.
+The dashboard starts with one sentence: *Everything is running*, or how many problems need attention, with a list of them. Below it are the figures of the monitoring, then updates and vulnerabilities with the open CVEs by severity, your servers with the resources of the one you click, and charts of the past. Click a figure to open the page behind it. *Not available* means that nothing is set up or measured there yet, which is not the same as no problem.
 
 **History** shows CPU and memory, load, network, disk traffic or the number of reporting hosts for 24 hours to 90 days. **Problem history** counts the problems of each day and shows how long the latest ones lasted.
 

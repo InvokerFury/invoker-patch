@@ -1150,7 +1150,8 @@ pub async fn list_fleet(
               p AS (SELECT g.*, c.severity, c.cvss_score::float8 AS cvss_score, c.epss_score, c.kev, \
                 count(*) OVER () AS total \
               FROM g JOIN cves c ON c.id = g.cve_id \
-              WHERE ($5::text IS NULL OR c.severity = $5 OR ($5 = 'unscored' AND c.severity IS NULL)) \
+              WHERE ($5::text IS NULL OR c.severity = $5 OR ($5 = 'unscored' AND c.severity IS NULL) \
+                  OR ($5 = 'low' AND c.severity = 'none')) \
                 AND ($6::bool IS NULL OR c.kev = $6) \
               ORDER BY {order} LIMIT $7 OFFSET $8) \
          SELECT p.*, d.packages[1:3] AS packages, COALESCE(cardinality(d.packages), 0)::bigint AS package_count, \

@@ -20,7 +20,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - `held` of an alert is also true while an outage in front holds its message back; the new `behind` names it.
 - *Availability (SLA)* has a tab each for servers, for websites and ports, and for applications, with the IP addresses of
   servers. PDF and CSV hold what the tab shows; the columns *Addresses* and *Applications* are new, at the end.
+- The dashboard shows updates and vulnerabilities right below the monitoring figures, with a new chart of the open CVEs
+  by severity. *Update status* is shown again, unless *Customize* was used in this browser before.
 - The table of servers replaces the cards of hosts and the list of fullest disks on the dashboard.
+
+### Fixed
+- The filter for vulnerabilities of low severity leaves out none that the figures count as low.
 
 ## [0.8.0] - 2026-12-28
 

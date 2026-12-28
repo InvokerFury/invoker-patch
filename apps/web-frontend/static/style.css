@@ -307,6 +307,7 @@ details.table-view { margin-top: .75rem; } details.table-view summary { color: v
 .donut-plot circle.track { stroke: var(--hover); }
 .donut-mid { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; text-align: center; }
 .donut-mid strong { font-size: 1.6rem; line-height: 1.15; font-weight: 650; font-variant-numeric: tabular-nums; }
+.donut-note { margin: .9rem 0 0; text-align: center; }
 .donut-mid span { font-size: .76rem; color: var(--muted); }
 .legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .3rem 1rem; font-size: .84rem; color: var(--text-2); }
 .donut .legend { flex-direction: column; flex: 1; min-width: 150px; max-width: 230px; gap: .1rem; }
