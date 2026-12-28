@@ -372,8 +372,22 @@ The scan for limits and changes, once a minute, with 1,000 hosts: reading the sa
 Which hosts are in maintenance, asked by that scan and by the overview, with 1,000 hosts and 200 open periods at once:
 175 ms. Comparing every host with every period, as first written, took 510 ms.
 
+### History of devices (measured 2026-12-28)
+
+1,000 hosts with 5 devices each (2 disks, 2 filesystems, 1 network card), 20 hours of 5-minute rows and 14 days of
+hourly rows, filled with SQL:
+
+| What | Result |
+|---|---|
+| Size of a row with its indexes | 218 bytes for 5 minutes, 253 bytes for an hour |
+| Growth | about 300 MB a day for 14 days, and 30 MB a day for 180 days: 10 GB in the end |
+| Chart of a device, 24 hours | 1.7 ms |
+| Chart of a device, 90 days (14 of them filled) | 1.2 ms |
+| Names a host has used in this hour, asked with each report | 0.2 ms |
+
 ## Not measured yet
 
+- Reports of 1,000 hosts arriving while they write the history of devices and containers.
 - Assessment of 5,000 hosts in one run (disk, see above).
 - API servers and PostgreSQL on separate machines, which several API servers are for.
 - Patch rollout of many hosts at once.

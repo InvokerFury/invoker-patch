@@ -10,11 +10,14 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::metrics::Range;
+use super::metrics::{Names, Range};
 use crate::DbResult;
 
 /// Width of a row in `container_metrics`.
 const STEP_SECS: i64 = 300;
+
+/// Different names of a host with figures in one hour.
+const MAX_NAMES: usize = 400;
 
 #[derive(Serialize)]
 struct Row<'a> {
@@ -34,7 +37,7 @@ pub(super) async fn store(
     new: &[OffsetDateTime],
 ) -> DbResult<()> {
     let mut new: HashSet<OffsetDateTime> = new.iter().copied().collect();
-    let rows: Vec<Row> = samples
+    let mut rows: Vec<Row> = samples
         .iter()
         // Of two samples in the same step the first one is stored.
         .filter(|(at, _)| new.remove(at))
@@ -50,6 +53,15 @@ pub(super) async fn store(
     if rows.is_empty() {
         return Ok(());
     }
+    let names = Names::admit(
+        conn,
+        "SELECT at, name FROM container_metrics_hourly WHERE agent_id = $1 AND at = ANY($2)",
+        agent_id,
+        MAX_NAMES,
+        rows.iter().map(|r| (r.sampled_at, r.name.to_owned())),
+    )
+    .await?;
+    rows.retain(|r| names.has(r.sampled_at, r.name));
     let sql = |table: &str| {
         format!(
             "INSERT INTO {table} AS m (agent_id, name, at, samples, cpu_sum, cpu_max, memory_sum, memory_max) \

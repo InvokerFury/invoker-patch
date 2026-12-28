@@ -11,6 +11,7 @@ use crate::components::{
 };
 use crate::live::every;
 use crate::pages::compliance::{Scope, ScopeFilters};
+use crate::pages::devices::{self, DevicePanel, Kind, name_button};
 use crate::pages::history::{DiskHistory, FleetHistory, Problems};
 use crate::pages::hosts::bytes;
 use crate::pages::short_time;
@@ -590,7 +591,11 @@ fn system_tiles(s: &MetricSample, clock: Option<i64>) -> impl IntoView + use<> {
     })
 }
 
-fn now_details(s: MetricSample, forecasts: Option<Vec<FilesystemForecast>>) -> impl IntoView {
+fn now_details(
+    s: MetricSample,
+    forecasts: Option<Vec<FilesystemForecast>>,
+    shown: devices::Shown,
+) -> impl IntoView {
     let cores = s
         .cpu
         .cores
@@ -624,9 +629,9 @@ fn now_details(s: MetricSample, forecasts: Option<Vec<FilesystemForecast>>) -> i
         <DataTable label="Filesystems">
             <thead><tr><th scope="col">"Mounted on"</th><th scope="col">"Used"</th><th scope="col" class="num">"Available"</th>
                 <th scope="col">"Expected full"</th><th scope="col" class="num hide-sm">"Size"</th><th scope="col" class="num hide-sm">"Inodes used"</th></tr></thead>
-            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.filesystems)), 6, "No filesystem reported.", |f| view! {
+            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.filesystems)), 6, "No filesystem reported.", move |f| view! {
                 <tr>
-                    <td><code>{f.mount_point.clone()}</code><div class="muted small">{f.filesystem.clone()}</div></td>
+                    <td>{name_button(shown, Kind::Filesystem, &f.mount_point)}<div class="muted small">{f.filesystem.clone()}</div></td>
                     <td>{meter(used_percent(&f), None)}</td>
                     <td class="num">{bytes(f.available_bytes)}</td>
                     <td>{match &forecasts {
@@ -644,9 +649,9 @@ fn now_details(s: MetricSample, forecasts: Option<Vec<FilesystemForecast>>) -> i
             <thead><tr><th scope="col">"Disk"</th><th scope="col">"Busy"</th><th scope="col" class="num">"Read"</th>
                 <th scope="col" class="num">"Written"</th><th scope="col" class="num hide-sm">"Requests per second"</th>
                 <th scope="col" class="num hide-sm">"Time per request"</th></tr></thead>
-            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.disks)), 6, "No disk visible to the host.", |d| view! {
+            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.disks)), 6, "No disk visible to the host.", move |d| view! {
                 <tr>
-                    <td><code>{d.name.clone()}</code></td>
+                    <td>{name_button(shown, Kind::Disk, &d.name)}</td>
                     <td>{meter(Some(d.busy), None)}</td>
                     <td class="num">{rate(d.read_bytes)}</td>
                     <td class="num">{rate(d.written_bytes)}</td>
@@ -661,9 +666,9 @@ fn now_details(s: MetricSample, forecasts: Option<Vec<FilesystemForecast>>) -> i
                 <th scope="col" class="num">"Sent"</th><th scope="col" class="num hide-sm">"Speed"</th>
                 <th scope="col" class="num hide-sm">"Errors per second"</th>
                 <th scope="col" class="num hide-sm">"Drops per second"</th></tr></thead>
-            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.interfaces)), 7, "No interface besides loopback.", |i| view! {
+            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.interfaces)), 7, "No interface besides loopback.", move |i| view! {
                 <tr>
-                    <td><code>{i.name.clone()}</code></td>
+                    <td>{name_button(shown, Kind::Interface, &i.name)}</td>
                     <td>{if i.up { badge("badge ok", "Up") } else { badge("badge", "Not up") }}</td>
                     <td class="num">{rate(i.rx_bytes)}</td>
                     <td class="num">{rate(i.tx_bytes)}</td>
@@ -713,6 +718,7 @@ pub fn MetricsTab(id: String) -> impl IntoView {
     let reload = RwSignal::new(0u32);
     every(60, move || reload.update(|n| *n += 1));
     let host = StoredValue::new(id.clone());
+    let shown: devices::Shown = RwSignal::new(None);
     let data = LocalResource::new(move || {
         reload.track();
         let r = range.get();
@@ -750,11 +756,12 @@ pub fn MetricsTab(id: String) -> impl IntoView {
                     } else {
                         view! { <div class="grid charts">{host_charts(&m, &r)}</div> }.into_any()
                     }}
-                    {now_details(s, forecasts)}
+                    {now_details(s, forecasts, shown)}
                 }.into_any(),
             },
         }}
         // Outside of the part that is drawn again every minute.
+        <DevicePanel agent_id=host.get_value() shown=shown/>
         <h2 class="section-title">"Disk history"</h2>
         <DiskHistory id=host.get_value()/>
         <Problems tick=reload agent_id=host.get_value()/>

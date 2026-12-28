@@ -142,6 +142,8 @@ Klik nama host untuk membukanya.
 
 **Resource usage** di menu *Monitoring* menampilkan pemakaian CPU, memori dan disk semua host, yang bermasalah lebih dulu. Host berstatus *Critical* mulai 90 % dan *Warning* mulai 80 %; untuk CPU dipakai rata-rata 15 menit. Klik host untuk melihat grafiknya, dari satu jam sampai 90 hari, serta filesystem, disk, antarmuka jaringan, dan masalah yang pernah terjadi.
 
+Di tab *Metrics* sebuah host, klik nama filesystem, disk, atau kartu jaringan untuk melihat history-nya sendiri.
+
 **Filesystems that will be full** menampilkan filesystem yang diperkirakan penuh dalam 90 hari, beserta rentang tanggal kemungkinannya. Host perlu riwayat 8 hari penuh lebih dulu. Alert muncul saat CPU atau memori bertahan di 90 % selama 15 menit, saat load bertahan di 2 per core prosesor, saat filesystem mencapai 90 %, dan saat filesystem diperkirakan penuh dalam 7 hari. Administrator dapat mengubah batas ini; lihat [host metrics](../operations/host-metrics.md).
 
 Halaman host juga menampilkan sudah berapa lama host menyala, jumlah proses, file yang terbuka, user yang login, dan apakah jamnya tepat. Alert dikirim untuk swap, inode, disk yang lambat, filesystem yang berubah menjadi read-only, kartu jaringan yang kehilangan koneksi, dan jam yang salah. Kalau host di-reboot atau daftar akunnya berubah, Anda diberi tahu satu kali. Fitur ini butuh agent versi 0.8 atau lebih baru.

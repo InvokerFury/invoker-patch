@@ -155,6 +155,7 @@ comes first, and of the SOC only the core with Wazuh. Slices 10a and 10b were ad
 | 20 | 2 | Maintenance periods for hosts, websites and devices | Alerts wait until the work is over, and downtime is planned ([ADR-0024](adr/0024-maintenance-periods.md), [maintenance](../operations/maintenance.md)) | done |
 | 21 | 2 | Alert limits in the dashboard, for all hosts and for groups | Changed without the server's file or a restart ([ADR-0025](adr/0025-alert-limits.md), [host metrics](../operations/host-metrics.md#settings)) | done |
 | 22 | 2 | CPU and memory of each container, with history | From control groups, by name, 5 minutes and hourly ([Docker](../operations/docker.md#cpu-and-memory)) | done |
+| 23 | 2 | History of each filesystem, disk and network card | From the samples agents already send ([host metrics](../operations/host-metrics.md#history-of-one-device)) | done |
 
 The dashboard part of phase 5 is not left to the end: each slice brings its own
 pages, and slice 14 brings them together.

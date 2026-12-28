@@ -1808,6 +1808,23 @@ pub struct ContainerPoint {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DevicePoint {
+    pub at: String,
+    pub used: Option<f64>,
+    pub used_max: Option<f64>,
+    pub inbound: f64,
+    pub outbound: f64,
+    pub detail: Option<f64>,
+    pub detail_max: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DeviceHistory {
+    pub bucket_secs: i64,
+    pub points: Vec<DevicePoint>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct ContainerHistory {
     pub bucket_secs: i64,
     pub points: Vec<ContainerPoint>,
