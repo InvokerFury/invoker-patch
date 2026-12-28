@@ -4,11 +4,20 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-29
+
+The first published version of 0.9. 0.9.0 was tagged but never published, because of the fault below.
+
+### Fixed
+- Every connection to the database now turns off the just-in-time compilation of PostgreSQL. It was left on in the
+  worker, and in the API of installations without the database role `invoker_tenant`, such as those upgraded from
+  before 0.7.0. There the list of alerts took 4 seconds in 0.9.0.
+
 ## [0.9.0] - 2026-12-29
 
 Servers in one table with their details, applications that group servers and websites, one message for one outage, and
 checks of log files. The dashboard shows monitoring and vulnerabilities together. 0.8.0 agents keep working.
-Three database migrations. Read [the upgrade notes](docs/deployment/README.md#from-080-to-090) first.
+Three database migrations. Read [the upgrade notes](docs/deployment/README.md#from-080-to-091) first.
 
 ### Added
 - *Applications*: give a name to the servers, websites and domains that belong together, and see their IP addresses,
