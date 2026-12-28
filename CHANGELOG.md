@@ -10,9 +10,14 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - A table of servers on the dashboard and on *Resource usage*: IP address, uptime, memory, load, CPU, free memory,
   fullest partition and whether the agent is heard of. It can be searched by name or IP and filtered by application.
   Click a server for its resources below: disk space, inodes and swap, with charts of CPU and memory.
+- *Notifications > Dependencies*: say what is reached through a switch, host or website. While that is down, messages
+  about what is behind it wait, so one outage is one message. See `docs/operations/alert-dependencies.md`.
 - Charts of a host show mean, highest and last point of each line. The memory chart also has the highest sample.
 
 ### Changed
+- The menu is shorter: *AIOps*, *Vulnerabilities & patching*, *Compliance* and *Platform* are closed until you click them
+  or open one of their pages.
+- `held` of an alert is also true while an outage in front holds its message back; the new `behind` names it.
 - *Availability (SLA)* has a tab each for servers, for websites and ports, and for applications, with the IP addresses of
   servers. PDF and CSV hold what the tab shows; the columns *Addresses* and *Applications* are new, at the end.
 - The table of servers replaces the cards of hosts and the list of fullest disks on the dashboard.

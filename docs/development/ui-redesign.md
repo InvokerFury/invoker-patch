@@ -31,7 +31,7 @@ figures for metrics.
 
 | File | Contents |
 |---|---|
-| `shell.rs` | Sidebar (one group for each module, only pages that exist), top bar with the assistant, breadcrumbs, global search, notification and user menus |
+| `shell.rs` | Sidebar (one group for each module, only pages that exist; *Overview* and *Monitoring* are always open, the others open one at a time, and the one of the page by itself), top bar with the assistant, breadcrumbs, global search, notification and user menus |
 | `ui.rs` | `PageHeader`, `StatCard`, `strip` of `Figure`s (figures in one card), badges, `DataTable`, `SortTh`, `Pager`, `SearchInput`, `FilterDropdown`, `FilterCheck`, `DateRangePicker`, `Segmented`, `TabNavigation`, empty, loading and error states |
 | `overlay.rs` | `ConfirmDialog`, `DetailPanel` (side drawer), `Menu`, toasts |
 | `charts.rs` | `Donut`, `HBars`, `LineChart`, `DayColumns` (counts per day) |
@@ -41,7 +41,7 @@ figures for metrics.
 
 | Group | Routes |
 |---|---|
-| Overview | `/`, `/approvals`, `/notifications` (alerts, channels, rules, deliveries) |
+| Overview | `/`, `/approvals`, `/notifications` (alerts, channels, rules, limits, dependencies, deliveries) |
 | Monitoring | `/aiops` (Resource usage), `/applications`, `/hosts`, `/hosts/{id}?tab=`, `/host-groups`, `/containers`, `/aiops/checks`, `/aiops/external`, `/availability`, `/aiops/network`, `/maintenance` |
 | AIOps | `/ai`, `/runbooks` |
 | Vulnerabilities & patching | `/vulnerabilities`, `/exceptions`, `/intel`, `/cves/{id}`, `/patching`, `/patching/{id}`, `/patch-schedules`, `/service-restarts`, `/maintenance-windows`, `/packages`, `/repositories` |

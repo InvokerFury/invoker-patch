@@ -60,6 +60,7 @@ who need evidence.
 - Applications: [operations/applications.md](operations/applications.md)
 - Availability (SLA): [operations/availability.md](operations/availability.md)
 - Maintenance periods: [operations/maintenance.md](operations/maintenance.md)
+- Alert dependencies: [operations/alert-dependencies.md](operations/alert-dependencies.md)
 - Network devices over SNMP:
   [operations/network-devices.md](operations/network-devices.md)
 - Security events: [operations/security-events.md](operations/security-events.md)

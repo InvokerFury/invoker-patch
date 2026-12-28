@@ -131,10 +131,11 @@ What the Linux template of Zabbix 7.0 watches, and where it is here:
 | Packages changed | *Changes* of the host, with every package by name |
 | systemd services, ports, processes, web pages, certificates | *Service checks*, *Websites & domains*, `host.service_failed` |
 | Network devices over SNMP | *Network devices* |
+| Dependencies between alerts | [*Notifications > Dependencies*](alert-dependencies.md) |
 | History of each filesystem, disk and network card | choose its name on the *Metrics* tab of a host |
 
 Not here: a history for each core; an alert when a card changes to a lower speed; checking
-log files for a text; dependencies between alerts; own scripts as a measurement, which is left
+log files for a text; own scripts as a measurement, which is left
 out on purpose because Invoker never runs free-form commands on a host.
 
 ## When a filesystem will be full

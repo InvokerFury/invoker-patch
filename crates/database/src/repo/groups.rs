@@ -177,6 +177,18 @@ pub async fn delete(conn: &mut PgConnection, id: Uuid) -> DbResult<Vec<String>> 
             "the maintenance \"{name}\" covers this group; change or delete it first"
         )));
     }
+    // The messages about its hosts would come one by one again.
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM alert_dependencies WHERE $1 = ANY(group_ids))",
+    )
+    .bind(id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if used {
+        return Err(DbError::Conflict(
+            "an alert dependency names this group; change or delete it first".into(),
+        ));
+    }
     let disabled: Vec<Option<String>> = sqlx::query_scalar(
         "UPDATE alert_rules SET group_ids = array_remove(group_ids, $1), \
            enabled = CASE WHEN group_ids = ARRAY[$1]::uuid[] THEN FALSE ELSE enabled END, \

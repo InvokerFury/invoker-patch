@@ -88,6 +88,8 @@ Do this once, in this order.
 | Compliance | Patch compliance, PCI DSS & ISO 27001 (with Evidence, Findings), Risk register, CIS Benchmarks, Reports |
 | Platform | Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
 
+*Overview* and *Monitoring* are always open. Click the name of another group to open it; the one that was open closes.
+
 The dashboard starts with one sentence: *Everything is running*, or how many problems need attention, with a list of them. Below it are the figures of the monitoring, your servers with the resources of the one you click, and charts of the past. Click a figure to open the page behind it. *Not available* means that nothing is set up or measured there yet, which is not the same as no problem.
 
 **History** shows CPU and memory, load, network, disk traffic or the number of reporting hosts for 24 hours to 90 days. **Problem history** counts the problems of each day and shows how long the latest ones lasted.
@@ -202,6 +204,10 @@ Plan maintenance before you work on a host, so that nobody is woken up for nothi
 3. Choose hosts, groups, environments, websites or network devices, or **Everything**.
 
 During that time problems show as *in maintenance* and no notification is sent. When it ends, you are told what is still broken. Finished early? Click **End now**. Alerts about accounts, vulnerabilities and patch jobs are always sent. More: [Maintenance periods](../operations/maintenance.md).
+
+### One outage, one message
+
+When a switch fails, everything behind it is silent too. Open **Notifications > Dependencies**, click **Add dependency**, choose the switch as *In front*, and then the servers, groups and websites that are reached through it. While the switch is down you are told about the switch only. The other alerts stay visible as *message waits*, and are sent if the problem is still there 5 minutes after the switch is back. Make sure that an alert rule covers the switch. More: [Alert dependencies](../operations/alert-dependencies.md).
 
 ### Network devices
 
