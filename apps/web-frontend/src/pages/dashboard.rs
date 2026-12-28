@@ -18,13 +18,13 @@ use crate::pages::{distro_name, short_time};
 use crate::theme;
 use crate::types::{
     AiQuestion, AiStatus, AlertEvent, AuditRecord, FleetOverview, FleetVulnerability, Host,
-    Monitoring, NextWindow, PackageTrendPoint, Page, PatchJob, PlatformOverview, Watched,
-    patch_badge,
+    Monitoring, NextWindow, PackageTrendPoint, Page, PatchJob, PlatformOverview, VulnSummary,
+    Watched, patch_badge,
 };
 
 const HIDDEN: &str = "invoker-dashboard-hidden";
 /// Hidden until the user asks for them: other pages show the same.
-const HIDDEN_AT_FIRST: &str = "update,os,compliance,collection";
+const HIDDEN_AT_FIRST: &str = "os,compliance,collection";
 /// Hosts and problems on the first page.
 const HOSTS_SHOWN: i64 = 8;
 const PROBLEMS_SHOWN: usize = 5;
@@ -34,13 +34,14 @@ const OVERVIEW: &str = "metrics.read|security_events.read|vulnerabilities.read|r
 
 /// Panels that can be switched off, with the permission each one needs.
 const PANELS: &[(&str, &str, &str)] = &[
+    ("severity", "Open vulnerabilities", "vulnerabilities.read"),
+    ("security", "Newest vulnerabilities", "vulnerabilities.read"),
     ("update", "Update status", "hosts.read"),
     ("os", "OS distribution", "hosts.read"),
     ("trend", "Package trends", "hosts.read"),
     ("compliance", "Host compliance", "hosts.read"),
     ("jobs", "Recent patch jobs", "patches.read"),
     ("collection", "Recent collection", "hosts.read"),
-    ("security", "Newest vulnerabilities", "vulnerabilities.read"),
     ("activity", "Recent activity", "audit.read"),
     ("windows", "Maintenance windows", "patches.read"),
     ("insights", "AI insights", "ai.use"),
@@ -174,12 +175,6 @@ pub fn DashboardPage() -> impl IntoView {
             Some(Some(Err(e))) => error_box(&e),
             Some(Some(Ok(o))) => o.monitoring.map(|m| monitoring(&m, contact())).into_any(),
         }}
-        {session.can("metrics.read").then(|| view! {
-            <Servers tick=tick rows=HOSTS_SHOWN/>
-            <div class="dash"><FleetHistory reload=tick wide=true/></div>
-        })}
-        <Problems tick=tick/>
-
         {move || {
             let o = platform.get().flatten().and_then(Result::ok);
             let f = match fleet.get().flatten() {
@@ -187,17 +182,38 @@ pub fn DashboardPage() -> impl IntoView {
                 other => other.and_then(Result::ok),
             };
             let reboots = shell.hosts.get().map(|h| h.reboot_required);
-            view! {
-                {section("Updates and vulnerabilities", 6, updates(f.as_ref(), o.as_ref(), reboots))}
-                {section("Compliance", 4, governance(f.as_ref(), o.as_ref()))}
-            }.into_any()
+            section("Updates and vulnerabilities", 6, updates(f.as_ref(), o.as_ref(), reboots))
         }}
+        <Show when=move || shown("severity") || shown("security")>
+            <div class="dash">
+                {move || shown("severity").then(|| view! {
+                    <section class="card c5"><div class="card-head"><h2>"Open vulnerabilities"</h2>
+                        <a class="more" href="/vulnerabilities">"View all"</a></div>
+                        {move || match platform.get().flatten() {
+                            None => loading_block(),
+                            Some(Err(e)) => error_box(&e),
+                            Some(Ok(o)) => o.vulnerabilities.as_ref().map(by_severity).into_any(),
+                        }}</section>
+                })}
+                {move || shown("security").then(|| view! { <NewestVulnerabilities tick=findings/> })}
+            </div>
+        </Show>
+        {session.can("metrics.read").then(|| view! {
+            <Servers tick=tick rows=HOSTS_SHOWN/>
+            <div class="dash"><FleetHistory reload=tick wide=true/></div>
+        })}
+        <Problems tick=tick/>
+
+        {move || section("Compliance", 4, governance(
+            fleet.get().flatten().and_then(Result::ok).as_ref(),
+            platform.get().flatten().and_then(Result::ok).as_ref(),
+        ))}
         {move || (!session.can("hosts.read") && !session.shows(OVERVIEW)).then(|| view! {
             <EmptyState icon="shield" title="No fleet data for your role"
                 text="Your role does not include access to hosts. Use the menu for the pages you can open."/>
         })}
 
-        <Show when=move || PANELS.iter().any(|(k, ..)| shown(k))><h2 class="section-title">"Activity"</h2></Show>
+        <Show when=move || PANELS.iter().any(|(k, ..)| !["severity", "security"].contains(k) && shown(k))><h2 class="section-title">"Activity"</h2></Show>
         <div class="dash">
             {move || shown("update").then(|| view! {
                 <section class="card c6"><div class="card-head"><h2>"Update status"</h2></div>
@@ -215,7 +231,6 @@ pub fn DashboardPage() -> impl IntoView {
             })}
             {move || shown("jobs").then(|| view! { <RecentJobs tick=tick/> })}
             {move || shown("collection").then(|| view! { <RecentCollection tick=tick/> })}
-            {move || shown("security").then(|| view! { <NewestVulnerabilities tick=findings/> })}
             {move || shown("activity").then(|| view! { <RecentActivity tick=tick/> })}
             {move || shown("windows").then(|| view! {
                 <section class="card c6"><div class="card-head"><h2>"Maintenance windows"</h2>
@@ -581,9 +596,9 @@ fn updates(
         all.push(Figure {
             tone: when(v.critical + v.kev, "bad"),
             ..figure(
-                "Critical vulnerabilities",
-                (v.hosts_assessed > 0).then(|| thousands(v.critical)),
-                match v.hosts_assessed {
+                "Critical CVEs",
+                (v.hosts_assessed + v.cves > 0).then(|| thousands(v.critical)),
+                match v.hosts_assessed + v.cves {
                     0 => "no host is assessed yet".to_owned(),
                     _ => format!("{} known to be exploited", thousands(v.kev)),
                 },
@@ -607,6 +622,47 @@ fn updates(
         });
     }
     all
+}
+
+/// CVEs with open findings, by CVSS severity.
+fn by_severity(v: &VulnSummary) -> AnyView {
+    // The last assessment of a host can fail while its findings stay open.
+    if v.cves == 0 && v.hosts_assessed == 0 {
+        return view! {
+            <EmptyState icon="shield" title="No host is assessed yet" text="Hosts are assessed after they report their packages."/>
+        }
+        .into_any();
+    }
+    if v.cves == 0 {
+        return view! {
+            <EmptyState icon="shield-check" title="No open findings" text="Only hosts that were assessed are counted."/>
+        }
+        .into_any();
+    }
+    let slice = |label, value, tone, severity: &str| Slice {
+        label,
+        value,
+        tone,
+        href: Some(format!("/vulnerabilities?severity={severity}")),
+    };
+    let mut s = vec![
+        slice("Critical", v.critical, "bad", "critical"),
+        slice("High", v.high, "high", "high"),
+        slice("Medium", v.medium, "warn", "medium"),
+        slice("Low", v.low, "info", "low"),
+    ];
+    if v.unscored > 0 {
+        s.push(slice("Not scored yet", v.unscored, "none", "unscored"));
+    }
+    let facts = [
+        (v.kev, "known to be exploited"),
+        (v.fixable, "with a fix"),
+        (v.resolved_30d, "findings closed in 30 days"),
+    ]
+    .map(|(n, what)| format!("{} {what}", thousands(n)))
+    .join(" · ");
+    view! { <Donut slices=s center="open CVEs"/><p class="muted small donut-note">{facts}</p> }
+        .into_any()
 }
 
 fn governance(f: Option<&FleetOverview>, o: Option<&PlatformOverview>) -> Vec<Figure> {
@@ -982,7 +1038,7 @@ pub fn remediation_badge(r: &str) -> AnyView {
 fn NewestVulnerabilities(tick: RwSignal<u32>) -> impl IntoView {
     let vulns = load::<Page<FleetVulnerability>>(tick, "/vulnerabilities?sort=newest&limit=6");
     view! {
-        <section class="card c6">
+        <section class="card c7">
             <div class="card-head"><h2>"Newest vulnerabilities"</h2><a class="more" href="/vulnerabilities">"View vulnerabilities"</a></div>
             {move || match vulns.get() {
                 None => loading_block(),

@@ -91,7 +91,7 @@ Lakukan sekali, dengan urutan ini.
 
 *Overview* dan *Monitoring* selalu terbuka. Klik nama grup lain untuk membukanya; grup yang tadinya terbuka akan tertutup.
 
-Dashboard diawali satu kalimat: *Everything is running*, atau berapa masalah yang perlu diperhatikan, beserta daftarnya. Di bawahnya ada angka monitoring, tabel server beserta pemakaian server yang Anda klik, dan grafik riwayat. Klik sebuah angka untuk membuka halamannya. *Not available* berarti belum ada yang dipasang atau diukur di sana, jadi bukan berarti tidak ada masalah.
+Dashboard diawali satu kalimat: *Everything is running*, atau berapa masalah yang perlu diperhatikan, beserta daftarnya. Di bawahnya ada angka monitoring, lalu update dan vulnerability beserta CVE yang masih terbuka menurut tingkat keparahannya, tabel server beserta pemakaian server yang Anda klik, dan grafik riwayat. Klik sebuah angka untuk membuka halamannya. *Not available* berarti belum ada yang dipasang atau diukur di sana, jadi bukan berarti tidak ada masalah.
 
 **History** menampilkan CPU dan memori, load, jaringan, disk, atau jumlah host yang melapor, dari 24 jam sampai 90 hari. **Problem history** menghitung masalah per hari dan menunjukkan berapa lama masalah terakhir berlangsung.
 
