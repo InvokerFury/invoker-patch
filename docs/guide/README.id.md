@@ -536,7 +536,7 @@ Buka **Users > Add user**, isi password sementara dan pilih role. User harus men
 | Administrator | Semuanya | Menyetujui permintaannya sendiri |
 | Patch operator | Merencanakan dan menjalankan patch job, scan | Menyetujui, melihat laporan |
 | Security analyst | Menilai kerentanan, menerima risiko CVE (dengan orang kedua), merencanakan job, scan, laporan | Menyetujui atau menjalankan patch job |
-| Auditor | Membaca semuanya, termasuk audit log | Mengubah apa pun |
+| Auditor | Membaca semuanya kecuali runbook, termasuk audit log | Mengubah apa pun |
 
 **Awalnya hanya administrator yang bisa menyetujui patch job.** Untuk penyetuju tanpa hak penuh, buka **Roles > Add role** dan centang minimal: melihat host, inventaris paket, kerentanan dan patch job; *Approve patch jobs*; serta *Authorize host reboots* kalau ia boleh mengizinkan reboot. Anda hanya bisa memberi hak yang Anda miliki sendiri.
 

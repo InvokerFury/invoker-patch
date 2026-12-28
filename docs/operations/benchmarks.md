@@ -1,6 +1,6 @@
 # CIS benchmark scans
 
-*Operations > CIS Benchmarks* shows how far each host follows the recommendations of the Center for Internet Security for its system. The check is done on the host by [OpenSCAP](https://www.open-scap.org/) with the rules of the [SCAP Security Guide](https://github.com/ComplianceAsCode/content). Two profiles are available: **Level 1 Server** (the sensible base) and **Level 2 Server** (stricter, can get in the way of applications).
+*Compliance > CIS Benchmarks* shows how far each host follows the recommendations of the Center for Internet Security for its system. The check is done on the host by [OpenSCAP](https://www.open-scap.org/) with the rules of the [SCAP Security Guide](https://github.com/ComplianceAsCode/content). Two profiles are available: **Level 1 Server** (the sensible base) and **Level 2 Server** (stricter, can get in the way of applications).
 
 **A scan only checks.** Invoker Patch has no operation that changes a host to pass a rule. Fix what you decide to fix yourself, test it first, and scan again.
 

@@ -51,9 +51,9 @@ their own card, so the page never scrolls sideways.
 ## Live updates
 
 `GET /api/v1/events` is a stream of server-sent events that name what changed
-(`hosts`, `vulnerabilities`, `patch_jobs`, `alerts`, `intel`, `integrations`)
-and never carry data. Database triggers raise them, so changes by the worker
-count too, and a user hears only topics they may read. A page subscribes with
+(`hosts`, `vulnerabilities`, `patch_jobs`, `alerts`, `intel`, `integrations`,
+`runbooks`) and never carry data. Database triggers raise them, so changes by the
+worker count too, and a user hears only topics they may read. A page subscribes with
 `use_live().on(topics, min_secs, reload)`, which loads at most once per
 `min_secs` and waits while a menu, a dialog or a form field is in use.
 

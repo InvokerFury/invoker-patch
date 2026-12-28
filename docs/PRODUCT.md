@@ -40,8 +40,8 @@ who need evidence.
 
 ## Out of scope
 
-- Monitoring of network devices beyond what operations needs. Reading them over
-  SNMP is planned; changing them is not.
+- Monitoring of network devices beyond what operations needs. They are read over
+  SNMP and never changed.
 - Browser SSH, remote desktop or any free-form command on a host.
 - Changing containers, scanning inside images, and fixing CIS findings on a host.
 - Windows, FreeBSD and package managers other than dnf, yum and apt.

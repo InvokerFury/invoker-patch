@@ -1,6 +1,6 @@
 # Docker monitoring
 
-Hosts with Docker report their containers and images with every inventory. *Assets > Containers* lists the containers of all hosts, and the *Docker* tab of a host adds its images. There is nothing to configure; the host needs the agent of 0.5.0 or later.
+Hosts with Docker report their containers and images with every inventory. The *Containers* page lists the containers of all hosts, and the *Docker* tab of a host adds its images. There is nothing to configure; the host needs the agent of 0.5.0 or later.
 
 It is read-only. Invoker Patch never starts, stops, pulls or removes anything in Docker. A Docker service that was stopped stays stopped: the agent asks systemd first and does not touch the socket, which would start it. The last known containers then stay in the list, marked as possibly out of date.
 
