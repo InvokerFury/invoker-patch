@@ -535,7 +535,7 @@ Open **Users > Add user**, set a temporary password and choose a role. The user 
 | Administrator | Everything | Approve their own requests |
 | Patch operator | Plan and start patch jobs, scan | Approve, see reports |
 | Security analyst | Judge vulnerabilities, accept CVEs (with a second person), plan jobs, scan, reports | Approve or start patch jobs |
-| Auditor | Read everything, including the audit log | Change anything |
+| Auditor | Read everything except runbooks, including the audit log | Change anything |
 
 **Only administrators can approve patch jobs at first.** For approvers without full rights, open **Roles > Add role** and tick at least: view hosts, package inventory, vulnerabilities and patch jobs; *Approve patch jobs*; and *Authorize host reboots* if they may allow reboots. You can only grant rights that you hold yourself.
 

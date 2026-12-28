@@ -199,6 +199,8 @@ agent refuses to apply a transaction that differs from the approved plan.
 | `crates/external-checks` | Checks of websites, ports, certificates and domains |
 | `crates/snmp` | Reading of network devices over SNMP |
 | `crates/hostile-input`, `fuzz` | Broken input for everything that reads data from outside; tests only |
+| `crates/ai` | Connections to AI providers and the closed list of tools a model may use |
+| `crates/policy` | Rules that decide how an action on hosts is approved |
 | `crates/compliance` | Controls of PCI DSS and ISO 27001 in our own words |
 | `crates/reporting`, `crates/integrations` | CSV and PDF reports; Zabbix and Wazuh clients |
 | `migrations/` | SQL migrations, applied on start |
