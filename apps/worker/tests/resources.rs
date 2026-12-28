@@ -7,7 +7,7 @@ use invoker_database::repo::{alerts, compliance::Scope, forecast as repo, metric
 use invoker_worker::alerting::ScanStats;
 use invoker_worker::forecast;
 use invoker_worker::hostwatch::WatchLimits;
-use invoker_worker::resources::{Limits, scan};
+use invoker_worker::resources::{Book, Limits, scan, scan_with};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -798,4 +798,41 @@ async fn uptime_counts_only_what_was_measured(pool: PgPool) {
         .await
         .expect("days");
     assert!(most <= 86_400.0, "{most}");
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_group_can_be_silent_for_longer(pool: PgPool) {
+    host(&pool, "web01").await;
+    let lab = host(&pool, "lab01").await;
+    alerts::note_reachable(&pool).await.expect("note");
+    sqlx::raw_sql(
+        "UPDATE agents SET last_seen_at = now() - interval '1 hour'; \
+         UPDATE alert_scan_state SET scanned_until = now() - interval '1 day' WHERE name = 'agents.reachable_since'; \
+         INSERT INTO host_groups (name) VALUES ('lab'); \
+         INSERT INTO alert_limits (group_id, limits, updater_name) \
+           SELECT id, '{\"offline_alert_minutes\": 120}', 'x' FROM host_groups",
+    )
+    .execute(&pool)
+    .await
+    .expect("setup");
+    sqlx::query(
+        "INSERT INTO host_group_members (group_id, agent_id) SELECT id, $1 FROM host_groups",
+    )
+    .bind(lab)
+    .execute(&pool)
+    .await
+    .expect("member");
+    let cfg = AppConfig::default();
+    let run = async || {
+        let book = Book::load(&pool, &cfg).await.expect("limits");
+        scan_with(&pool, &book).await.expect("scan");
+    };
+    run().await;
+    assert_eq!(open(&pool).await, ["web01 is offline"]);
+    sqlx::query("UPDATE agents SET last_seen_at = now() - interval '3 hours'")
+        .execute(&pool)
+        .await
+        .expect("seen");
+    run().await;
+    assert_eq!(open(&pool).await, ["lab01 is offline", "web01 is offline"]);
 }

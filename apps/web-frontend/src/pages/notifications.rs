@@ -26,7 +26,10 @@ const PAGE: i64 = 25;
 const SEVERITIES: [&str; 5] = ["info", "low", "medium", "high", "critical"];
 
 #[component]
-fn SubNav(subtitle: &'static str, #[prop(optional)] children: Option<Children>) -> impl IntoView {
+pub(crate) fn SubNav(
+    subtitle: &'static str,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
     let session = use_session();
     view! {
         <div class="page-head">
@@ -37,6 +40,9 @@ fn SubNav(subtitle: &'static str, #[prop(optional)] children: Option<Children>) 
             <A href="/notifications" exact=true attr:class="tab">"Alerts"</A>
             <A href="/notifications/channels" attr:class="tab">"Channels"</A>
             <A href="/notifications/rules" attr:class="tab">"Alert rules"</A>
+            <Show when=move || session.can("notifications.read")>
+                <A href="/notifications/limits" attr:class="tab">"Alert limits"</A>
+            </Show>
             <Show when=move || session.can("notifications.read")>
                 <A href="/notifications/deliveries" attr:class="tab">"Delivery history"</A>
             </Show>

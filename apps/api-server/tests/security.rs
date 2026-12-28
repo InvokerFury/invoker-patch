@@ -1279,6 +1279,7 @@ async fn rest_of_a_customer(h: &Harness, pool: &PgPool) {
          SELECT md5(id::text), id, md5(id::text) || md5(id::text), now(), now() + interval '1 day' FROM agents",
         "INSERT INTO maintenance_windows (name, days_of_week, start_time, duration_minutes) VALUES ('zzhidden', '{1}', '01:00', 60)",
         "INSERT INTO notification_channels (name, kind) VALUES ('zzhidden', 'webhook')",
+        "INSERT INTO alert_limits (group_id, limits, updater_name) SELECT id, '{\"cpu_alert_percent\": 77}', 'zzhidden' FROM host_groups LIMIT 1",
         "INSERT INTO alert_rules (name, channel_ids) SELECT 'zzhidden', ARRAY[id] FROM notification_channels",
         "INSERT INTO notification_deliveries (event_id, rule_id, channel_id, status) \
          SELECT e.id, r.id, c.id, 'failed' FROM alert_events e, alert_rules r, notification_channels c",

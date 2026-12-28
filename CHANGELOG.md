@@ -23,8 +23,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - *Maintenance*: periods, once or every week, for hosts, groups, environments, websites and network devices. Monitoring
   alerts are recorded but wait until the period is over, and only what is still broken is sent. Downtime counts as
   planned in the SLA report. See `docs/operations/maintenance.md`.
+- *Notifications > Alert limits*: the limits of the alerts on hosts, for all hosts or for a host group, without a restart.
+  The configuration of the server has the defaults. See `docs/operations/host-metrics.md`.
 - `retention.availability_days` (800). The hourly figures of websites and ports are now kept as long, instead of 180 days.
-- API: `GET /availability`, `GET /reports/availability`, `/maintenance-periods`; `held` of alerts.
+- API: `GET /availability`, `GET /reports/availability`, `/maintenance-periods`, `/alert-limits`; `held` of alerts.
 - API: `GET /alerts/history`, `GET /hosts/{id}/filesystems/history`; `/alerts` takes `state=unresolved`,
   `category=monitoring` and `worst_first=true`; `/aiops/metrics` also has load, disk and network.
 

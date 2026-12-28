@@ -290,6 +290,7 @@ fn child_title(path: &str) -> Option<&'static str> {
         "/maintenance-windows" => "Maintenance windows",
         "/notifications/channels" => "Channels",
         "/notifications/rules" => "Alert rules",
+        "/notifications/limits" => "Alert limits",
         "/notifications/deliveries" => "Delivery history",
         _ => return None,
     })

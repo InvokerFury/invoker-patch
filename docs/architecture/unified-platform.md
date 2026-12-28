@@ -153,6 +153,7 @@ comes first, and of the SOC only the core with Wazuh. Slices 10a and 10b were ad
 | 18 | 2 | SLA report of hosts and websites, to download | Availability is counted only while it was measured; downtime during patching is shown apart ([ADR-0023](adr/0023-availability.md), [availability](../operations/availability.md)) | done |
 | 19 | 2 | Linux monitoring as complete as operators know it from Zabbix: compare, then add what is missing | Written comparison; each new figure has its source and a test ([host metrics](../operations/host-metrics.md#compared-with-zabbix)) | done |
 | 20 | 2 | Maintenance periods for hosts, websites and devices | Alerts wait until the work is over, and downtime is planned ([ADR-0024](adr/0024-maintenance-periods.md), [maintenance](../operations/maintenance.md)) | done |
+| 21 | 2 | Alert limits in the dashboard, for all hosts and for groups | Changed without the server's file or a restart ([ADR-0025](adr/0025-alert-limits.md), [host metrics](../operations/host-metrics.md#settings)) | done |
 
 The dashboard part of phase 5 is not left to the end: each slice brings its own
 pages, and slice 14 brings them together.

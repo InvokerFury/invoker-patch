@@ -1268,6 +1268,33 @@ pub struct TestResult {
     pub error: Option<String>,
 }
 
+/// A limit of the alerts on hosts. 0 turns the alert off.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct LimitSetting {
+    pub name: String,
+    pub min: f64,
+    pub max: f64,
+    pub whole: bool,
+    pub default: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct LimitSet {
+    pub group_id: Option<String>,
+    pub group_name: Option<String>,
+    pub limits: std::collections::BTreeMap<String, f64>,
+    pub updater_name: String,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AlertLimits {
+    pub settings: Vec<LimitSetting>,
+    pub measured: bool,
+    pub general: Option<LimitSet>,
+    pub groups: Vec<LimitSet>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct AlertKind {
     pub kind: String,

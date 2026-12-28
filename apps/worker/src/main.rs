@@ -11,7 +11,7 @@ use invoker_secrets::SecretBox;
 use invoker_secrets::source::{self, KeySource};
 use invoker_worker::sync::{NvdOptions, OsvOptions};
 use invoker_worker::{
-    Feed, Syncer, alerting, assess, benchmarks, compliance, forecast, health, hostwatch, notify,
+    Feed, Syncer, alerting, assess, benchmarks, compliance, forecast, health, notify,
     patch_schedules, patching, reports, resources, retention, sync,
 };
 
@@ -225,8 +225,7 @@ async fn main() -> anyhow::Result<()> {
             ));
             let resources = tokio::spawn(resources::run_loop(
                 pool.clone(),
-                resources::Limits::new(&cfg),
-                hostwatch::WatchLimits::new(&cfg),
+                std::sync::Arc::new(cfg.clone()),
                 stop_rx.clone(),
             ));
             let forecasts = tokio::spawn(forecast::run_loop(

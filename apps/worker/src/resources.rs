@@ -9,7 +9,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use invoker_config::AppConfig;
+use invoker_config::{ALERT_LIMITS, AppConfig};
+use invoker_database::repo::alert_limits;
 use invoker_database::repo::alerts::{self, Emitted, NewEvent};
 use invoker_database::repo::availability;
 use invoker_database::repo::forecast::{self, Expected, FilesystemUse, HostUse};
@@ -64,11 +65,7 @@ impl Limits {
     pub fn new(cfg: &AppConfig) -> Self {
         let n = &cfg.notifications;
         let measured = cfg.agent.metrics_interval_secs > 0;
-        // One heartbeat may be late or lost, whatever the interval is.
-        let offline_after_secs = cfg
-            .agent
-            .offline_after_secs
-            .max(3 * i64::from(cfg.agent.heartbeat_interval_secs));
+        let offline_after_secs = cfg.agent.silent_secs();
         let on = |v: u32| (measured && v > 0).then_some(f64::from(v));
         Self {
             cpu: on(n.cpu_alert_percent),
@@ -83,6 +80,59 @@ impl Limits {
             offline_after_secs,
             stale_secs: cfg.agent.metrics_stale_secs(),
         }
+    }
+}
+
+/// The limits of each host.
+pub struct Book {
+    /// The first ones are for hosts without their own.
+    sets: Vec<(Limits, WatchLimits)>,
+    hosts: HashMap<Uuid, usize>,
+}
+
+impl Book {
+    pub fn same(limits: Limits, watch: WatchLimits) -> Self {
+        Self {
+            sets: vec![(limits, watch)],
+            hosts: HashMap::new(),
+        }
+    }
+
+    /// Those of the configuration, with what was set in the dashboard.
+    pub async fn load(pool: &PgPool, cfg: &AppConfig) -> anyhow::Result<Self> {
+        let mut book = Self::same(Limits::new(cfg), WatchLimits::new(cfg));
+        // Most hosts share the same few sets.
+        let mut known: Vec<alert_limits::Limits> = Vec::new();
+        for (host, set) in alert_limits::by_host(pool).await? {
+            let at = match known.iter().position(|k| *k == set) {
+                Some(i) => i,
+                None => {
+                    let mut own = cfg.clone();
+                    for l in &ALERT_LIMITS {
+                        if let Some(v) = set.get(l.name).filter(|v| l.allows(**v)) {
+                            own.notifications.set_limit(l, *v);
+                        }
+                    }
+                    book.sets.push((Limits::new(&own), WatchLimits::new(&own)));
+                    known.push(set);
+                    known.len() - 1
+                }
+            };
+            book.hosts.insert(host, at + 1);
+        }
+        Ok(book)
+    }
+
+    fn set(&self, host: Uuid) -> &(Limits, WatchLimits) {
+        &self.sets[self.hosts.get(&host).copied().unwrap_or(0)]
+    }
+
+    pub(crate) fn of(&self, host: Uuid) -> &Limits {
+        &self.set(host).0
+    }
+
+    pub(crate) fn watch(&self, host: Uuid) -> &WatchLimits {
+        &self.set(host).1
     }
 }
 
@@ -308,31 +358,45 @@ pub async fn scan(
     limits: &Limits,
     watch: &WatchLimits,
 ) -> anyhow::Result<ScanStats> {
+    scan_with(pool, &Book::same(*limits, watch.clone())).await
+}
+
+pub async fn scan_with(pool: &PgPool, book: &Book) -> anyhow::Result<ScanStats> {
+    // The times are the same in all sets.
+    let times = &book.sets[0].0;
     let mut stats = ScanStats::default();
-    availability::record(pool, limits.offline_after_secs).await?;
-    silence(pool, limits, &mut stats).await?;
-    let days = limits.disk_full_days.unwrap_or(0.0) * RELEASE_DAYS;
-    let s = forecast::snapshot(pool, limits.stale_secs, days, FILLING).await?;
+    availability::record(pool, times.offline_after_secs).await?;
+    silence(pool, book, &mut stats).await?;
+    let days = book
+        .sets
+        .iter()
+        .filter_map(|(l, _)| l.disk_full_days)
+        .fold(0.0, f64::max)
+        * RELEASE_DAYS;
+    let s = forecast::snapshot(pool, times.stale_secs, days, FILLING).await?;
     let names: HashMap<Uuid, &str> = s
         .hosts
         .iter()
         .map(|h| (h.agent_id, h.hostname.as_str()))
         .collect();
-    // An alert that is turned off watches no host.
-    let all = |limit: Option<f64>| match limit {
-        None => Findings::default(),
-        Some(_) => Findings {
-            unknown: s.silent.iter().copied().collect(),
-            watched: names.keys().chain(&s.silent).copied().collect(),
-            ..Findings::default()
-        },
+    // A host is not watched by an alert that is turned off for it.
+    let all = |limit: fn(&Limits) -> Option<f64>| Findings {
+        unknown: s.silent.iter().copied().collect(),
+        watched: names
+            .keys()
+            .chain(&s.silent)
+            .copied()
+            .filter(|id| limit(book.of(*id)).is_some())
+            .collect(),
+        ..Findings::default()
     };
 
-    let mut cpu = all(limits.cpu);
-    let mut memory = all(limits.memory);
-    let mut tasks = all(limits.load);
-    let mut swap = all(limits.swap);
+    let mut cpu = all(|l| l.cpu);
+    let mut memory = all(|l| l.memory);
+    let mut tasks = all(|l| l.load);
+    let mut swap = all(|l| l.swap);
     for h in &s.hosts {
+        let limits = book.of(h.agent_id);
         if let Some(limit) = limits.cpu {
             load(&mut cpu, h, CPU, h.cpu, limit);
         }
@@ -353,8 +417,8 @@ pub async fn scan(
     reconcile(pool, LOAD, tasks, &mut stats).await?;
     reconcile(pool, SWAP, swap, &mut stats).await?;
 
-    let mut full = all(limits.disk);
-    let mut filling = all(limits.disk_full_days);
+    let mut full = all(|l| l.disk);
+    let mut filling = all(|l| l.disk_full_days);
     for f in &s.filesystems {
         let Some(host) = names.get(&f.agent_id) else {
             continue;
@@ -363,7 +427,7 @@ pub async fn scan(
             .measured
             .insert(mount_key(FILLING, f.agent_id, &f.mount_point));
         let key = mount_key(FULL, f.agent_id, &f.mount_point);
-        if let Some(limit) = limits.disk
+        if let Some(limit) = book.of(f.agent_id).disk
             && let Some(found) = fullness(host, f, limit)
         {
             full.found.insert(key.clone(), found);
@@ -372,21 +436,20 @@ pub async fn scan(
     }
     reconcile(pool, FULL, full, &mut stats).await?;
 
-    if let Some(days) = limits.disk_full_days {
-        for x in &s.expected {
-            let Some(host) = names.get(&x.agent_id) else {
-                continue;
-            };
-            if !x.current {
-                filling.unknown.insert(x.agent_id);
-            } else if let Some(found) = outlook(host, x, days, limits.disk) {
-                let key = mount_key(FILLING, x.agent_id, &x.forecast.mount_point);
-                filling.found.insert(key, found);
-            }
+    for x in &s.expected {
+        let limits = book.of(x.agent_id);
+        let (Some(host), Some(days)) = (names.get(&x.agent_id), limits.disk_full_days) else {
+            continue;
+        };
+        if !x.current {
+            filling.unknown.insert(x.agent_id);
+        } else if let Some(found) = outlook(host, x, days, limits.disk) {
+            let key = mount_key(FILLING, x.agent_id, &x.forecast.mount_point);
+            filling.found.insert(key, found);
         }
     }
     reconcile(pool, FILLING, filling, &mut stats).await?;
-    crate::hostwatch::scan(pool, watch, limits.stale_secs, &mut stats).await?;
+    crate::hostwatch::scan(pool, book, times.stale_secs, &mut stats).await?;
     Ok(stats)
 }
 
@@ -465,13 +528,16 @@ fn waiting(out: &mut Findings, h: &HostUse, limit: f64) {
 
 /// Hosts that are not heard of. While no server can be reached by them, all
 /// open problems stay as they are and none begins.
-async fn silence(pool: &PgPool, limits: &Limits, stats: &mut ScanStats) -> anyhow::Result<()> {
+async fn silence(pool: &PgPool, book: &Book, stats: &mut ScanStats) -> anyhow::Result<()> {
     let mut f = Findings::default();
-    if let Some(limit) = limits.offline_secs {
-        let Some(hosts) = alerts::contacts(pool, limits.offline_after_secs).await? else {
+    if book.sets.iter().any(|(l, _)| l.offline_secs.is_some()) {
+        let Some(hosts) = alerts::contacts(pool, book.sets[0].0.offline_after_secs).await? else {
             return Ok(());
         };
         for h in hosts {
+            let Some(limit) = book.of(h.agent_id).offline_secs else {
+                continue;
+            };
             f.watched.insert(h.agent_id);
             if h.online {
                 continue;
@@ -590,12 +656,15 @@ fn outlook(host: &str, x: &Expected, days: f64, disk: Option<f64>) -> Option<Fou
 
 pub async fn run_loop(
     pool: PgPool,
-    limits: Limits,
-    signs: WatchLimits,
+    cfg: std::sync::Arc<AppConfig>,
     mut stop: watch::Receiver<bool>,
 ) {
     loop {
-        match scan(&pool, &limits, &signs).await {
+        let done = match Book::load(&pool, &cfg).await {
+            Ok(book) => scan_with(&pool, &book).await,
+            Err(e) => Err(e),
+        };
+        match done {
             Ok(s) if s != ScanStats::default() => tracing::info!(?s, "resource alert scan"),
             Ok(_) => {}
             Err(e) => tracing::error!(error = %format!("{e:#}"), "resource alert scan failed"),

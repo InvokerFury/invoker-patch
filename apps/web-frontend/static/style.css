@@ -476,6 +476,7 @@ dialog.drawer[open] { display: flex; flex-direction: column; animation: slide 20
 .form-grid.wide { max-width: none; }
 ul.plain { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: .5rem; }
 fieldset.one { display: flex; flex-direction: column; } fieldset.one .search { flex: none; }
+.limit-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: .85rem; align-items: end; }
 fieldset.numbers { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: .75rem; }
 .pick { max-height: 15rem; overflow-y: auto; display: flex; flex-direction: column; gap: .15rem; } .pick .sk.block { min-height: 80px; }
 .pick label { padding: .3rem .25rem; } .pick .grow { flex: 1; }

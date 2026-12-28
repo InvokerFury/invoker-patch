@@ -18,7 +18,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 
 use crate::alerting::{ScanStats, is_ignored};
-use crate::resources::{Findings, Found, mount_key, reconcile, short};
+use crate::resources::{Book, Findings, Found, mount_key, reconcile, short};
 
 const LIMIT: &str = "host.limit_near";
 const INODES: &str = "host.inodes_low";
@@ -561,7 +561,7 @@ fn changes(h: &Watched, before: &Memory) -> Vec<(Change, NewEvent)> {
 /// remembered of it.
 pub(crate) async fn scan(
     pool: &PgPool,
-    limits: &WatchLimits,
+    book: &Book,
     stale_secs: i64,
     stats: &mut ScanStats,
 ) -> anyhow::Result<()> {
@@ -576,30 +576,31 @@ pub(crate) async fn scan(
     let hosts = host_watch::hosts(&mut tx, stale_secs).await?;
     let silent = host_watch::silent(&mut tx, stale_secs).await?;
     let all: HashSet<_> = hosts.iter().map(|h| h.agent_id).collect();
-    let on = |active: bool| {
-        if !active {
-            return Findings::default();
-        }
-        Findings {
-            unknown: silent.iter().copied().collect(),
-            watched: all.iter().chain(&silent).copied().collect(),
-            ..Findings::default()
-        }
+    let on = |active: fn(&WatchLimits) -> bool| Findings {
+        unknown: silent.iter().copied().collect(),
+        watched: all
+            .iter()
+            .chain(&silent)
+            .copied()
+            .filter(|id| active(book.watch(*id)))
+            .collect(),
+        ..Findings::default()
     };
     let mut scan = Scan {
         kinds: BTreeMap::from([
-            (LIMIT, on(limits.kernel.is_some())),
-            (INODES, on(limits.inodes.is_some())),
-            (SLOW, on(limits.disk_latency_ms.is_some())),
-            (READ_ONLY, on(limits.measured)),
-            (DOWN, on(limits.measured)),
-            (BUSY, on(limits.interface.is_some())),
-            (ERRORS, on(limits.interface_errors.is_some())),
-            (CLOCK, on(limits.clock_secs.is_some())),
+            (LIMIT, on(|l| l.kernel.is_some())),
+            (INODES, on(|l| l.inodes.is_some())),
+            (SLOW, on(|l| l.disk_latency_ms.is_some())),
+            (READ_ONLY, on(|l| l.measured)),
+            (DOWN, on(|l| l.measured)),
+            (BUSY, on(|l| l.interface.is_some())),
+            (ERRORS, on(|l| l.interface_errors.is_some())),
+            (CLOCK, on(|l| l.clock_secs.is_some())),
         ]),
     };
     let mut memories = Vec::new();
     for h in &hosts {
+        let limits = book.watch(h.agent_id);
         let mut before = h.memory.as_ref().map(|m| m.0.clone()).unwrap_or_default();
         let at = h.sampled_at.unix_timestamp();
         // Nobody knows how it was in a gap, so the time over a limit starts

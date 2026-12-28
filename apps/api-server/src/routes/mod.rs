@@ -7,6 +7,7 @@ use crate::state::AppState;
 pub mod agent_releases;
 pub mod ai;
 pub mod aiops;
+pub mod alert_limits;
 pub mod alerts;
 pub mod audit;
 pub mod audit_forwarding;
@@ -423,6 +424,10 @@ pub fn api_v1() -> Router<AppState> {
         .route("/policies/{id}/approve", post(policies::approve))
         .route("/policies/{id}/reject", post(policies::reject))
         .route("/alert-kinds", get(alerts::kinds))
+        .route(
+            "/alert-limits",
+            get(alert_limits::get).put(alert_limits::save),
+        )
         .route(
             "/alert-rules",
             get(alerts::list_rules).post(alerts::create_rule),

@@ -513,6 +513,15 @@ Open **Alert rules > New rule**. Good rules to start with:
 
 An empty choice means everything. *Also send recoveries* tells you when a problem is over. *Escalate* informs another channel when nobody reacts.
 
+### Change the limits
+
+**Alert limits** shows from which figure on a host raises an alert, for example CPU at 90%.
+
+- **Change** sets another value for all hosts. An empty field uses the value of the server, and 0 turns the alert off.
+- **Limits for a group** is for hosts that need other limits, such as database servers that use most of their memory.
+
+A change applies within a minute.
+
 ### Work with alerts
 
 - **Acknowledge** says that someone is on it and stops the escalation. The problem stays open until it is really solved.
