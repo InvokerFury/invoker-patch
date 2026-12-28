@@ -82,13 +82,13 @@ Do this once, in this order.
 | Menu | Pages |
 |---|---|
 | Overview | Dashboard, Approvals, Notifications |
-| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Availability (SLA), Network devices, Maintenance |
+| Monitoring | Resource usage, Applications, Hosts, Containers, Service checks, Websites & domains, Availability (SLA), Network devices, Maintenance |
 | AIOps | Ask AI, Runbooks |
 | Vulnerabilities & patching | Vulnerabilities (with Accepted CVEs), CVE Intelligence, Patch Jobs (with Service restarts, Schedules, Maintenance windows), Packages, Repositories |
 | Compliance | Patch compliance, PCI DSS & ISO 27001 (with Evidence, Findings), Risk register, CIS Benchmarks, Reports |
 | Platform | Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
 
-The dashboard starts with one sentence: *Everything is running*, or how many problems need attention, with a list of them. Below it are the figures of the monitoring, charts of the past, the fullest disks and your hosts, those with a problem first. Click a figure or a host to open the page behind it. *Not available* means that nothing is set up or measured there yet, which is not the same as no problem.
+The dashboard starts with one sentence: *Everything is running*, or how many problems need attention, with a list of them. Below it are the figures of the monitoring, your servers with the resources of the one you click, and charts of the past. Click a figure to open the page behind it. *Not available* means that nothing is set up or measured there yet, which is not the same as no problem.
 
 **History** shows CPU and memory, load, network, disk traffic or the number of reporting hosts for 24 hours to 90 days. **Problem history** counts the problems of each day and shows how long the latest ones lasted.
 
@@ -139,7 +139,7 @@ Click a host name to open it.
 
 ![Resource use of all hosts](../images/guide/infrastructure.png)
 
-**Resource usage** in the *Monitoring* menu shows the CPU, memory and disk use of all hosts, those with a problem first. A host is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. Click a host for its charts, from one hour to 90 days, its filesystems, disks and network interfaces, and the problems it had.
+**Resource usage** in the *Monitoring* menu lists your servers with IP address, uptime, memory, load, CPU, free memory, fullest partition and status; the fullest partition is on top. Click a column title to sort, or pick an application to see only its servers. Click a server for its resources below the table. A server is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. **All figures** opens the page of the server, with charts from one hour to 90 days, its filesystems, disks and network interfaces, and the problems it had.
 
 On the *Metrics* tab of a host, choose the name of a filesystem, disk or network card to see its own history.
 
@@ -173,9 +173,19 @@ Here the Invoker server itself checks what your users see from outside: websites
 
 The first result comes within a minute. The alert comes after two failures in a row and ends by itself. **History** shows uptime and time to answer of a website or port. *Unknown* means that the registry of a domain gives no answer or no end date; it raises no alert. More: [External checks](../operations/external-checks.md).
 
+### Applications
+
+Give a name to the servers, websites and domains that belong together, such as *Online shop*.
+
+1. Open **Monitoring > Applications** and click **Add application**.
+2. Enter a name, search for its servers and tick them, and tick its websites and domains.
+3. Click **Save**.
+
+The page then shows the state of the whole application, the IP address of each server, and the uptime of this month. Deleting an application removes only the grouping. More: [Applications](../operations/applications.md).
+
 ### Availability (SLA)
 
-**Monitoring > Availability (SLA)** answers how long each host, website and port was up.
+**Monitoring > Availability (SLA)** answers how long each server, website and port was up. They have separate tabs; the third one shows your applications.
 
 1. Choose the month and your target, for example 99.9%.
 2. Read the list: the worst is on top. *Met* and *Missed* compare the downtime with what the target allows. Each mark under *By day* is one day.

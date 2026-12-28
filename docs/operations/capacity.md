@@ -400,6 +400,19 @@ SQL: 180 days of uptime and 14 days of hourly container figures.
 | Overview | 74 ms |
 | Every chart of one host | below 10 ms |
 
+### Applications and the servers table (measured 2026-12-28)
+
+3,012 hosts with 27 days of uptime and 151 applications, nearly all of 100 hosts, added with SQL on 4 cores while other
+tests ran; best of 4, unoptimized build.
+
+| What | Result |
+|---|---|
+| Servers table, by fullest partition | 83 ms |
+| The same, searched by IP address, and of one application | 25 ms and 16 ms |
+| All applications with their hosts (1.6 MB) | 191 ms |
+| Availability of hosts, and of the parts of applications | 407 ms and 485 ms |
+| Availability of each application | 760 ms |
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

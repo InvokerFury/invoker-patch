@@ -42,7 +42,7 @@ figures for metrics.
 | Group | Routes |
 |---|---|
 | Overview | `/`, `/approvals`, `/notifications` (alerts, channels, rules, deliveries) |
-| Monitoring | `/aiops` (Resource usage), `/hosts`, `/hosts/{id}?tab=`, `/host-groups`, `/containers`, `/aiops/checks`, `/aiops/external`, `/availability`, `/aiops/network`, `/maintenance` |
+| Monitoring | `/aiops` (Resource usage), `/applications`, `/hosts`, `/hosts/{id}?tab=`, `/host-groups`, `/containers`, `/aiops/checks`, `/aiops/external`, `/availability`, `/aiops/network`, `/maintenance` |
 | AIOps | `/ai`, `/runbooks` |
 | Vulnerabilities & patching | `/vulnerabilities`, `/exceptions`, `/intel`, `/cves/{id}`, `/patching`, `/patching/{id}`, `/patch-schedules`, `/service-restarts`, `/maintenance-windows`, `/packages`, `/repositories` |
 | Compliance | `/compliance`, `/frameworks`, `/frameworks/{framework}`, `/frameworks/{framework}/{control}`, `/evidence`, `/findings`, `/risks`, `/risks/{id}`, `/benchmarks`, `/reports` |

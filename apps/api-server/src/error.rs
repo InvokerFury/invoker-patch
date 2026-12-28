@@ -176,6 +176,7 @@ fn conflict_message(constraint: &str) -> String {
         "notification_channels_name_key" => "a channel with this name already exists".into(),
         "alert_rules_name_key" => "an alert rule with this name already exists".into(),
         "action_policies_name_key" => "a policy with this name already exists".into(),
+        "applications_name_key" => "an application with this name already exists".into(),
         "service_checks_name_key" => "a check with this name already exists".into(),
         "ai_providers_name_key" => "a provider with this name already exists".into(),
         "security_sources_name_key" => "a source with this name already exists".into(),

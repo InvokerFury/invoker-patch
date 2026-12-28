@@ -116,6 +116,13 @@ const NAV: &[(&str, &[NavItem])] = &[
         "Monitoring",
         &[
             item("/aiops", "activity", "Resource usage", "metrics.read", &[]),
+            item(
+                "/applications",
+                "layers",
+                "Applications",
+                "metrics.read",
+                &[],
+            ),
             item("/hosts", "server", "Hosts", "hosts.read", &["/host-groups"]),
             item(
                 "/containers",

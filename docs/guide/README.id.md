@@ -83,13 +83,13 @@ Lakukan sekali, dengan urutan ini.
 | Menu | Halaman |
 |---|---|
 | Overview | Dashboard, Approvals, Notifications |
-| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Availability (SLA), Network devices, Maintenance |
+| Monitoring | Resource usage, Applications, Hosts, Containers, Service checks, Websites & domains, Availability (SLA), Network devices, Maintenance |
 | AIOps | Ask AI, Runbooks |
 | Vulnerabilities & patching | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence, Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Packages, Repositories |
 | Compliance | Patch compliance, PCI DSS & ISO 27001 (termasuk Evidence, Findings), Risk register, CIS Benchmarks, Reports |
 | Platform | Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
 
-Dashboard diawali satu kalimat: *Everything is running*, atau berapa masalah yang perlu diperhatikan, beserta daftarnya. Di bawahnya ada angka monitoring, grafik riwayat, disk yang paling penuh, dan host Anda, yang bermasalah lebih dulu. Klik sebuah angka atau host untuk membuka halamannya. *Not available* berarti belum ada yang dipasang atau diukur di sana, jadi bukan berarti tidak ada masalah.
+Dashboard diawali satu kalimat: *Everything is running*, atau berapa masalah yang perlu diperhatikan, beserta daftarnya. Di bawahnya ada angka monitoring, tabel server beserta pemakaian server yang Anda klik, dan grafik riwayat. Klik sebuah angka untuk membuka halamannya. *Not available* berarti belum ada yang dipasang atau diukur di sana, jadi bukan berarti tidak ada masalah.
 
 **History** menampilkan CPU dan memori, load, jaringan, disk, atau jumlah host yang melapor, dari 24 jam sampai 90 hari. **Problem history** menghitung masalah per hari dan menunjukkan berapa lama masalah terakhir berlangsung.
 
@@ -140,7 +140,7 @@ Klik nama host untuk membukanya.
 
 ![Pemakaian resource semua host](../images/guide/infrastructure.png)
 
-**Resource usage** di menu *Monitoring* menampilkan pemakaian CPU, memori dan disk semua host, yang bermasalah lebih dulu. Host berstatus *Critical* mulai 90 % dan *Warning* mulai 80 %; untuk CPU dipakai rata-rata 15 menit. Klik host untuk melihat grafiknya, dari satu jam sampai 90 hari, serta filesystem, disk, antarmuka jaringan, dan masalah yang pernah terjadi.
+**Resource usage** di menu *Monitoring* menampilkan daftar server dengan alamat IP, uptime, memori, load, CPU, memori bebas, partisi terpenuh dan status; partisi yang paling penuh ada di atas. Klik judul kolom untuk mengurutkan, atau pilih aplikasi untuk melihat server miliknya saja. Klik sebuah server untuk melihat pemakaiannya di bawah tabel. Server berstatus *Critical* mulai 90 % dan *Warning* mulai 80 %; untuk CPU dipakai rata-rata 15 menit. **All figures** membuka halaman server itu, dengan grafik dari satu jam sampai 90 hari, filesystem, disk, antarmuka jaringan, dan masalah yang pernah terjadi.
 
 Di tab *Metrics* sebuah host, klik nama filesystem, disk, atau kartu jaringan untuk melihat history-nya sendiri.
 
@@ -174,9 +174,19 @@ Di sini server Invoker sendiri yang memeriksa apa yang dilihat pengguna Anda dar
 
 Hasil pertama muncul dalam satu menit. Alert muncul setelah dua kali gagal berturut-turut dan selesai sendiri. **History** menampilkan uptime dan waktu respons website atau port. *Unknown* berarti registry domain tidak menjawab atau tidak memberi tanggal berakhir; status ini tidak mengirim alert. Selengkapnya: [External checks](../operations/external-checks.md).
 
+### Applications
+
+Beri satu nama untuk server, website dan domain yang saling terkait, misalnya *Toko online*.
+
+1. Buka **Monitoring > Applications**, lalu klik **Add application**.
+2. Isi nama, cari dan centang servernya, lalu centang website dan domainnya.
+3. Klik **Save**.
+
+Halaman itu menampilkan status seluruh aplikasi, alamat IP setiap server, dan uptime bulan ini. Menghapus aplikasi hanya menghapus pengelompokannya. Selengkapnya: [Applications](../operations/applications.md).
+
 ### Availability (SLA)
 
-**Monitoring > Availability (SLA)** menunjukkan berapa lama setiap host, website dan port aktif.
+**Monitoring > Availability (SLA)** menunjukkan berapa lama setiap server, website dan port aktif. Masing-masing punya tab sendiri; tab ketiga menampilkan aplikasi Anda.
 
 1. Pilih bulan dan target Anda, misalnya 99.9%.
 2. Baca daftarnya: yang paling buruk ada di atas. *Met* dan *Missed* membandingkan downtime dengan batas dari target. Setiap garis di *By day* adalah satu hari.

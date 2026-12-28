@@ -8,6 +8,7 @@ use sqlx::{FromRow, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::availability::Select;
 use super::compliance::{HOSTS, SCOPE, Scope};
 use crate::DbResult;
 
@@ -25,6 +26,9 @@ pub struct ReportFilter {
     pub status: Option<String>,
     /// Percent, for availability.
     pub target: Option<f64>,
+    /// For availability.
+    #[serde(skip)]
+    pub which: Select,
 }
 
 impl ReportFilter {
@@ -37,6 +41,7 @@ impl ReportFilter {
             && self.from.is_none()
             && self.to.is_none()
             && self.target.is_none()
+            && self.which.is_empty()
             && [
                 &s.environment,
                 &s.os_distro,
