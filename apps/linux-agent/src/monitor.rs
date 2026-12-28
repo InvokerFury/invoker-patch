@@ -1,6 +1,7 @@
 //! The checks of the service monitoring. They run beside the main loop, a few
 //! seconds before each heartbeat, and only ever connect to this host.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,7 +13,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Semaphore;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
+use uuid::Uuid;
 
+use crate::logs::Logs;
 use crate::{client, health};
 
 /// How long before a heartbeat the checks start, or longer if they need it.
@@ -39,6 +42,7 @@ struct Finished {
 #[derive(Default)]
 pub struct Monitor {
     plan: CheckPlan,
+    logs: Arc<Logs>,
     running: Option<JoinHandle<Finished>>,
     /// The last run, until it is delivered.
     finished: Option<Finished>,
@@ -46,6 +50,14 @@ pub struct Monitor {
 }
 
 impl Monitor {
+    /// `log_dirs`: where checks may look into files.
+    pub fn new(log_dirs: Vec<PathBuf>, state_dir: &Path) -> Self {
+        Self {
+            logs: Arc::new(Logs::new(log_dirs, state_dir.join("log-checks.json"))),
+            ..Self::default()
+        }
+    }
+
     /// When to start so that the results are there at `heartbeat`. `None`
     /// without checks.
     pub fn before(&self, heartbeat: Instant) -> Option<Instant> {
@@ -60,6 +72,7 @@ impl Monitor {
             old.abort();
         }
         self.finished = None;
+        self.logs.set_plan(&plan);
         self.plan = plan;
     }
 
@@ -69,11 +82,11 @@ impl Monitor {
         if self.plan.checks.is_empty() || self.running.is_some() {
             return;
         }
-        let plan = self.plan.clone();
+        let (plan, logs) = (self.plan.clone(), self.logs.clone());
         self.running = Some(tokio::spawn(async move {
             let started = Instant::now();
             let id = time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
-            let results = run(plan).await;
+            let results = run(plan, logs).await;
             Finished {
                 run: id as i64,
                 at: Instant::now(),
@@ -106,6 +119,7 @@ impl Monitor {
             version: self.plan.version.clone(),
             run: fresh.map_or(0, |f| f.run),
             results: fresh.map(|f| f.results.clone()),
+            reads_logs: true,
         }
     }
 
@@ -114,19 +128,19 @@ impl Monitor {
     }
 }
 
-async fn run(plan: CheckPlan) -> Vec<CheckResult> {
+async fn run(plan: CheckPlan, logs: Arc<Logs>) -> Vec<CheckResult> {
     let slots = Arc::new(Semaphore::new(PARALLEL));
     let mut tasks = JoinSet::new();
     for c in plan.checks {
-        let slots = slots.clone();
+        let (slots, logs) = (slots.clone(), logs.clone());
         tasks.spawn(async move {
             let _slot = slots.acquire_owned().await;
             let found = match c.probe() {
-                Some(p) => check(&p).await,
+                Some(p) => check(c.id, &p, &logs).await,
                 None => Err("this version of the agent does not know the check".into()),
             };
             let (ok, detail, expires_at) = match found {
-                Ok(expires_at) => (true, None, expires_at),
+                Ok(Good { note, expires_at }) => (true, note, expires_at),
                 Err(Failed { why, expires_at }) => (false, Some(why), expires_at),
             };
             CheckResult {
@@ -138,6 +152,7 @@ async fn run(plan: CheckPlan) -> Vec<CheckResult> {
         });
     }
     let mut out = tasks.join_all().await;
+    logs.save();
     out.sort_by_key(|r| r.id);
     out
 }
@@ -162,11 +177,18 @@ impl From<&str> for Failed {
     }
 }
 
-/// `Ok` with the end of the certificate, if the check looks at one.
-type Found = Result<Option<i64>, Failed>;
+#[derive(Default)]
+struct Good {
+    /// What to know although it works.
+    note: Option<String>,
+    /// End of the certificate, if the check looks at one.
+    expires_at: Option<i64>,
+}
 
-async fn check(p: &Probe) -> Found {
-    let once = async || match tokio::time::timeout(ATTEMPT, probe(p)).await {
+type Found = Result<Good, Failed>;
+
+async fn check(id: Uuid, p: &Probe, logs: &Arc<Logs>) -> Found {
+    let once = async || match tokio::time::timeout(ATTEMPT, probe(id, p, logs)).await {
         Ok(r) => r,
         Err(_) => Err(format!("no answer within {} seconds", ATTEMPT.as_secs()).into()),
     };
@@ -179,13 +201,13 @@ async fn check(p: &Probe) -> Found {
     }
 }
 
-async fn probe(p: &Probe) -> Found {
+async fn probe(id: Uuid, p: &Probe, logs: &Arc<Logs>) -> Found {
     match p {
-        Probe::Service { name } => Ok(health::service(name).await.map(|_| None)?),
-        Probe::Port { port } => Ok(health::connect(port.get()).await.map(|_| None)?),
+        Probe::Service { name } => Ok(health::service(name).await.map(|_| Good::default())?),
+        Probe::Port { port } => Ok(health::connect(port.get()).await.map(|_| Good::default())?),
         Probe::Process { name } => {
             if process_runs(name.as_str()) {
-                Ok(None)
+                Ok(Good::default())
             } else if hides_processes(
                 &std::fs::read_to_string("/proc/self/mounts").unwrap_or_default(),
             ) {
@@ -217,7 +239,7 @@ async fn probe(p: &Probe) -> Found {
             };
             let good = status.map_or((200..400).contains(&got), |s| s == got);
             if good {
-                Ok(None)
+                Ok(Good::default())
             } else {
                 Err(format!("answered with status {got}").into())
             }
@@ -241,12 +263,25 @@ async fn probe(p: &Probe) -> Found {
             } else if left <= i64::from(*days) * 86_400 {
                 format!("the certificate expires on {}", end.date())
             } else {
-                return Ok(Some(at));
+                return Ok(Good {
+                    expires_at: Some(at),
+                    ..Good::default()
+                });
             };
             // No certificate of today; the server takes no such date.
             Err(Failed {
                 why,
                 expires_at: (at >= 0).then_some(at),
+            })
+        }
+        Probe::Log { .. } => {
+            let (logs, p) = (logs.clone(), p.clone());
+            let note = tokio::task::spawn_blocking(move || logs.look(id, &p))
+                .await
+                .map_err(|e| format!("cannot be checked: {e}"))??;
+            Ok(Good {
+                note,
+                ..Good::default()
             })
         }
     }
@@ -442,17 +477,20 @@ mod tests {
                 "path": "/up?x=1", "status": status})
         };
         let me = std::fs::read_to_string("/proc/self/comm").expect("comm");
-        let r = run(plan(&[
-            http(up, None),
-            http(up, Some(200)),
-            http(down, None),
-            http(down, Some(503)),
-            http(other, None),
-            json!({"kind": "port", "port": up}),
-            json!({"kind": "process", "name": me.trim()}),
-            json!({"kind": "process", "name": "no-such-process"}),
-            json!({"kind": "made_up_later"}),
-        ]))
+        let r = run(
+            plan(&[
+                http(up, None),
+                http(up, Some(200)),
+                http(down, None),
+                http(down, Some(503)),
+                http(other, None),
+                json!({"kind": "port", "port": up}),
+                json!({"kind": "process", "name": me.trim()}),
+                json!({"kind": "process", "name": "no-such-process"}),
+                json!({"kind": "made_up_later"}),
+            ]),
+            Arc::default(),
+        )
         .await;
         let got: Vec<_> = r.iter().map(|r| r.detail.as_deref()).collect();
         assert_eq!(
@@ -527,12 +565,15 @@ mod tests {
         }
         let port = ports[0];
         let plain = web("HTTP/1.1 200 OK\r\n\r\n").await;
-        let r = run(plan(&[
-            json!({"kind": "certificate", "port": port, "days": 14}),
-            json!({"kind": "certificate", "port": port, "host": "www.example.com", "days": 30}),
-            json!({"kind": "http", "port": port, "tls": true, "path": "/"}),
-            json!({"kind": "certificate", "port": ports[1], "days": 14}),
-        ]))
+        let r = run(
+            plan(&[
+                json!({"kind": "certificate", "port": port, "days": 14}),
+                json!({"kind": "certificate", "port": port, "host": "www.example.com", "days": 30}),
+                json!({"kind": "http", "port": port, "tls": true, "path": "/"}),
+                json!({"kind": "certificate", "port": ports[1], "days": 14}),
+            ]),
+            Arc::default(),
+        )
         .await;
         let in_20_days = client::now_unix() + 20 * 86_400;
         let near = |t: Option<i64>| (t.expect("end") - in_20_days).abs() < 60;
@@ -556,7 +597,11 @@ mod tests {
         };
         let mut m = Monitor::default();
         m.start().await;
-        assert_eq!(m.report().await, CheckReport::default(), "nothing to run");
+        let nothing = CheckReport {
+            reads_logs: true,
+            ..CheckReport::default()
+        };
+        assert_eq!(m.report().await, nothing, "nothing to run");
         m.set_plan(plan(&[json!({"kind": "process", "name": "no-such"})]));
         m.start().await;
         assert_eq!(m.report().await.results, None, "still running");
@@ -583,7 +628,7 @@ mod tests {
 
         m.set_plan(CheckPlan::default());
         assert_eq!(m.before(Instant::now()), None);
-        assert_eq!(m.report().await, CheckReport::default());
+        assert_eq!(m.report().await, nothing);
     }
 
     #[test]

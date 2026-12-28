@@ -159,10 +159,10 @@ Halaman host juga menampilkan sudah berapa lama host menyala, jumlah proses, fil
 Service check menentukan apa yang harus berfungsi, dan mengirim alert kalau tidak. Tanpa check, hanya service yang crash yang mengirim alert, bukan service yang dihentikan.
 
 1. Buka **Monitoring > Service checks > Add check**.
-2. Isi nama dan pilih yang diperiksa: service, proses, port, halaman web atau sertifikat TLS.
+2. Isi nama dan pilih yang diperiksa: service, proses, port, halaman web, sertifikat TLS, atau teks di file log.
 3. Pilih grup host atau environment, atau kosongkan keduanya untuk semua host. Klik **Save**.
 
-Host mengambil check itu dalam satu sampai dua menit. Alert muncul setelah dua kali gagal berturut-turut dan selesai sendiri. *Agent too old* berarti host perlu agent 0.7. Selengkapnya: [Service checks](../operations/service-checks.md).
+Host mengambil check itu dalam satu sampai dua menit. Alert muncul setelah dua kali gagal berturut-turut dan selesai sendiri. *Agent too old* berarti agent di host belum mengenal check ini; perbarui agent-nya. Untuk file log, misalnya `Out of memory` di `/var/log/messages`, hanya baris baru yang dihitung, dan alert selesai kalau teks itu tidak ditulis lagi selama jumlah menit yang Anda tentukan. Selengkapnya: [Service checks](../operations/service-checks.md).
 
 ### Websites & domains
 

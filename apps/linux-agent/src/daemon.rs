@@ -104,6 +104,7 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         version = env!("CARGO_PKG_VERSION"),
         "agent starting"
     );
+    let monitor = monitor::Monitor::new(cfg.log_dirs.clone(), &cfg.state_dir);
     let now = Instant::now();
     let executed = jobs::Executed::load(&state.dir);
     let pending_result = jobs::pending::load(&state.dir);
@@ -168,7 +169,7 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         next_renew_check: now,
         next_sample: None,
         metrics: collect::metrics::Recorder::default(),
-        monitor: monitor::Monitor::default(),
+        monitor,
         next_checks: None,
     };
     agent.schedule_metrics();

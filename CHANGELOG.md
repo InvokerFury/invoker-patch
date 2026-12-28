@@ -12,6 +12,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   Click a server for its resources below: disk space, inodes and swap, with charts of CPU and memory.
 - *Notifications > Dependencies*: say what is reached through a switch, host or website. While that is down, messages
   about what is behind it wait, so one outage is one message. See `docs/operations/alert-dependencies.md`.
+- *Service checks* can look for a text in a log file and raise an alert when it is written. The agent opens only files in
+  `/var/log`, or in the directories of the new setting `log_dirs` in `agent.toml`, and sends no line of them. Needs the
+  new agent. See `docs/operations/service-checks.md`.
 - Charts of a host show mean, highest and last point of each line. The memory chart also has the highest sample.
 
 ### Changed

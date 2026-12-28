@@ -48,6 +48,7 @@ fn found(version: &str, results: Vec<CheckResult>) -> Option<CheckReport> {
         version: version.into(),
         run: RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         results: Some(results),
+        reads_logs: false,
     })
 }
 
@@ -126,7 +127,7 @@ async fn a_check_reaches_the_host_and_its_result_comes_back(pool: PgPool) {
     host.beat(Some(CheckReport {
         version: v.into(),
         run: 0,
-        results: None,
+        ..CheckReport::default()
     }))
     .await;
     let one = &get(&h, &format!("{CHECKS}/results?state=failing&search=data")).await["items"][0];
@@ -177,6 +178,40 @@ async fn a_check_reaches_the_host_and_its_result_comes_back(pool: PgPool) {
             "service_check.delete"
         ]
     );
+}
+
+/// An agent that does not know the check would report it as failing.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn log_files_are_checked_only_by_agents_that_can(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let host = Host::new(&h).await;
+    let log = json!({"name": "Memory", "probe": {"kind": "log", "path": "/var/log/messages",
+        "text": "Out of memory", "ignore_case": true}});
+    let log = create(&h, log).await;
+    assert_eq!(log["probe"]["minutes"], 15);
+    let old = Some(CheckReport::default());
+    assert_eq!(host.beat(old.clone()).await.checks, None);
+    assert_eq!(state(&h).await, "unsupported");
+    // Its other checks go on.
+    let db = create(&h, port("Database", 5432)).await;
+    let plan = host.beat(old).await.checks.expect("checks");
+    assert_eq!(plan.checks.len(), 1);
+    assert_eq!(json!(plan.checks[0].id), db["id"]);
+
+    // After an update of the agent.
+    let new = |version: &str, results| CheckReport {
+        reads_logs: true,
+        ..found(version, results).expect("report")
+    };
+    let plan = host.beat(Some(new(&plan.version, vec![]))).await.checks;
+    let plan = plan.expect("checks");
+    assert_eq!(plan.checks.len(), 2);
+    let sent = vec![result(&log["id"], false), result(&db["id"], true)];
+    let sent = new(&plan.version, sent);
+    assert_eq!(host.beat(Some(sent)).await.checks, None);
+    let failing = get(&h, &format!("{CHECKS}/results?state=failing")).await;
+    assert_eq!(failing["total"], 1);
+    assert_eq!(failing["items"][0]["name"], "Memory");
 }
 
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
@@ -256,6 +291,14 @@ async fn bad_checks_and_readers_are_refused(pool: PgPool) {
         (
             "probe",
             json!({"kind": "certificate", "port": 1, "days": 999}),
+        ),
+        (
+            "probe",
+            json!({"kind": "log", "path": "/var/log/../../etc/shadow", "text": "root"}),
+        ),
+        (
+            "probe",
+            json!({"kind": "log", "path": "/var/log/messages", "text": "error", "minutes": 1}),
         ),
     ] {
         let mut body = port("x", 1);

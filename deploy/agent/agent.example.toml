@@ -19,6 +19,11 @@ command_timeout_secs = 300
 # dnf and apt may ignore them.
 # no_proxy = ["localhost", "mirror.example.com"]
 
+# Directories in which service checks may look for a text in a log file. The
+# server learns whether the text was found, never a line of the file, and
+# cannot change this list. An empty list turns these checks off.
+# log_dirs = ["/var/log"]
+
 # Self-update. Public Ed25519 keys (base64) allowed to sign agent releases,
 # from `invoker-api agent-release keygen`. Leave empty to disable
 # self-update. The server cannot change this list: it can only offer
