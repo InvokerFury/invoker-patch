@@ -31,6 +31,9 @@ services, checks, websites, certificates, domains and network devices. Alerts ab
 host, vulnerabilities, incidents, patch jobs and integrations are sent as always. An attacker, or a mistake, must not
 be hidden by planned work.
 
+While a switch or another [thing in front](alert-dependencies.md) is down during its period, messages that what is behind
+it cannot be reached wait too.
+
 To silence one alert rule instead, whatever it is about, [mute it](notifications.md#alert-rules).
 
 ## Uptime
@@ -57,6 +60,6 @@ A host group that a period names cannot be deleted before the period is over.
 
 Each change is audited (`maintenance_period.create`, `.update`, `.end`, `.delete`). Users limited to host groups cannot
 see or change periods, but see that one of their hosts is in maintenance. `GET /api/v1/alerts?held=true` lists what is
-held back now, and deliveries have the status `held`.
+held back now, also by an [outage in front](alert-dependencies.md), and deliveries have the status `held`.
 
 A customer can have 200 periods that are not over. The list shows the last 50 that are.

@@ -23,7 +23,9 @@ never silently lost.
    A rule that is muted (`muted_until` in the future) records its
    deliveries as `suppressed`: visible, never sent. During a
    [maintenance period](maintenance.md) of the host, website or device, a
-   monitoring alert waits as `held` until the period is over.
+   monitoring alert waits as `held` until the period is over. So does an
+   alert that something cannot be reached while what is
+   [in front of it](alert-dependencies.md) is down.
 4. **Delivery.** Due deliveries are claimed with `FOR UPDATE SKIP LOCKED`
    (several workers can run) and sent. On failure:
    - Network errors, HTTP 5xx and rate limits are retried with exponential

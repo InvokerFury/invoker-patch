@@ -1052,11 +1052,30 @@ pub fn weekly_summary(days: &[i16], start: &str, minutes: i32, off: i32) -> Stri
     )
 }
 
-/// Something that a maintenance period names.
+/// Something that a maintenance period or dependency names.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Named {
     pub id: String,
     pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Front {
+    /// `host`, `check` or `device`.
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub down: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Dependency {
+    pub id: String,
+    pub front: Front,
+    pub hosts: Vec<Named>,
+    pub groups: Vec<Named>,
+    pub checks: Vec<Named>,
+    pub devices: Vec<Named>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1113,6 +1132,8 @@ pub struct AlertEvent {
     #[serde(default)]
     pub tickets: Vec<TicketLink>,
     pub held: bool,
+    /// What is in front, while its messages wait for that.
+    pub behind: Option<String>,
     pub read: bool,
 }
 

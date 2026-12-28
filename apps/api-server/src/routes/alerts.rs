@@ -283,7 +283,8 @@ pub struct AlertFilter {
     /// The most severe first, instead of the newest.
     #[serde(default)]
     pub worst_first: bool,
-    /// Whether a maintenance period holds back its notifications now.
+    /// Whether its notifications are held back now, by a maintenance period
+    /// or by an outage of what is in front of it.
     pub held: Option<bool>,
 }
 

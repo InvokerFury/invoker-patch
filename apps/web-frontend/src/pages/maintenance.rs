@@ -91,6 +91,11 @@ fn covers(p: &MaintenancePeriod) -> AnyView {
     all.extend(p.groups.iter().map(|n| format!("Group {}", n.name)));
     all.extend(p.environments.iter().map(|e| format!("Environment {e}")));
     all.extend(p.checks.iter().chain(&p.devices).map(|n| n.name.clone()));
+    tags(all)
+}
+
+/// The first few names, and how many more there are.
+pub(crate) fn tags(mut all: Vec<String>) -> AnyView {
     if all.is_empty() {
         return view! { <span class="muted">"Nothing any more"</span> }.into_any();
     }

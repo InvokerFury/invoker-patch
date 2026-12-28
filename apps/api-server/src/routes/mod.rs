@@ -18,6 +18,7 @@ pub mod benchmarks;
 pub mod branding;
 pub mod checks;
 pub mod compliance;
+pub mod dependencies;
 pub mod events;
 pub mod exceptions;
 pub mod external_checks;
@@ -378,6 +379,14 @@ pub fn api_v1() -> Router<AppState> {
                 .delete(patch_schedules::remove),
         )
         .route("/patch-schedules/{id}/run", post(patch_schedules::run_now))
+        .route(
+            "/alert-dependencies",
+            get(dependencies::list).post(dependencies::create),
+        )
+        .route(
+            "/alert-dependencies/{id}",
+            put(dependencies::update).delete(dependencies::delete),
+        )
         .route(
             "/maintenance-periods",
             get(maintenance::list).post(maintenance::create),

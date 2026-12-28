@@ -78,6 +78,15 @@ pre { background: var(--bg-deep); border: 1px solid var(--border); border-radius
 .nav-group { margin-top: 1.15rem; }
 .nav-group:first-child { margin-top: 0; }
 .nav-label { display: block; padding: 0 .65rem .35rem; font-size: .75rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.nav-group.folds { margin-top: .15rem; }
+.nav-group:not(.folds) + .nav-group.folds { margin-top: .9rem; padding-top: .7rem; border-top: 1px solid var(--border); }
+.nav-group.shut .nav-items { display: none; }
+button.nav-fold { width: 100%; min-height: 33px; padding: .28rem .65rem; justify-content: flex-start; background: transparent; color: var(--text-2); font-size: .85rem; }
+button.nav-fold:hover { background: var(--hover); color: var(--text); }
+button.nav-fold .text { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+button.nav-fold .icon { color: var(--muted); transition: transform var(--t); }
+button.nav-fold[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.nav-group.shut button.nav-fold.current { color: var(--text); font-weight: 600; background: var(--accent-soft); }
 .nav-item { position: relative; display: flex; align-items: center; gap: .7rem; min-height: 33px; padding: .28rem .65rem; margin-bottom: 1px; border-radius: var(--radius); color: var(--text-2); font-weight: 500; white-space: nowrap; transition: background var(--t), color var(--t); }
 .nav-item:hover { background: var(--hover); color: var(--text); text-decoration: none; }
 .nav-item[aria-current="page"] { background: var(--accent-soft); color: var(--text); font-weight: 600; }
@@ -97,6 +106,9 @@ pre { background: var(--bg-deep); border: 1px solid var(--border); border-radius
 .layout.collapsed { --sidebar-w: 66px; }
 .collapsed .nav-label, .collapsed .nav-item .text, .collapsed .brand .word, .collapsed .side-user .who, .collapsed .side-user button { display: none; }
 .collapsed .nav-item { justify-content: center; padding: .4rem; }
+/* Without labels there is nothing to open: every page keeps its icon. */
+.collapsed button.nav-fold { display: none; }
+.collapsed .nav-group.shut .nav-items { display: block; }
 .collapsed .nav-item .count { position: absolute; top: 1px; right: 1px; height: .95rem; min-width: .95rem; padding: 0 .2rem; font-size: .6rem; }
 .collapsed .collapse .icon { transform: rotate(180deg); }
 .topbar { position: sticky; top: 0; z-index: 30; display: flex; gap: .75rem; align-items: center; height: var(--topbar-h); padding: 0 2rem; }
@@ -424,11 +436,12 @@ dialog.drawer[open] { display: flex; flex-direction: column; animation: slide 20
   .nav-open .scrim { display: block; position: fixed; inset: 0; z-index: 35; background: var(--scrim); border-radius: 0; padding: 0; min-height: 0; }
   .collapse { display: none; }
   .collapsed .nav-label, .collapsed .nav-item .text, .collapsed .brand .word, .collapsed .side-user .who { display: block; }
-  .collapsed .side-user button { display: inline-flex; }
+  .collapsed .side-user button, .collapsed button.nav-fold { display: inline-flex; }
+  .collapsed .nav-group.shut .nav-items { display: none; }
   .collapsed .nav-item { justify-content: flex-start; padding: .4rem .65rem; }
   .collapsed .nav-item .count { position: static; height: 1.25rem; min-width: 1.35rem; font-size: .72rem; }
   .only-mobile { display: inline-flex; }
-  .nav-item { min-height: 42px; }
+  .nav-item, button.nav-fold { min-height: 42px; }
 }
 @media (max-width: 720px) {
   h1 { font-size: 1.45rem; }

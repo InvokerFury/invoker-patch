@@ -12,6 +12,7 @@ pub mod checks;
 pub mod compliance;
 pub mod customers;
 pub mod dashboard;
+pub mod dependencies;
 pub mod devices;
 pub mod docker;
 pub mod enrollment;

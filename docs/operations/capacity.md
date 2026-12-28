@@ -413,6 +413,23 @@ tests ran; best of 4, unoptimized build.
 | Availability of hosts, and of the parts of applications | 407 ms and 485 ms |
 | Availability of each application | 760 ms |
 
+### Alert dependencies (measured 2026-12-28)
+
+3,000 silent hosts behind one switch, 200 dependencies and 100,000 old alerts, added with SQL on 4 cores; second of two
+runs, unoptimized build. Limit: half a second for each. The first version looked through all outages again for each host;
+the sets are now hashed, and chains are followed only through things that are in front of something.
+
+| What | First version | Now |
+|---|---|---|
+| Open alerts, first page | 8.6 s | 84 ms |
+| Problems on the dashboard | 21.5 s | 172 ms |
+| All alerts, first page | 8.6 s | 139 ms |
+| List of dependencies | 187 ms | 79 ms |
+| Finding the alerts that wait, also done by the worker | not measured | 76 ms |
+
+The connections of the product turn off the just-in-time compilation of PostgreSQL. With it, this query takes seconds in a
+database without statistics. `.cargo/config.toml` sets the same for the tests.
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

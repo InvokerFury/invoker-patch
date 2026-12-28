@@ -89,6 +89,8 @@ Lakukan sekali, dengan urutan ini.
 | Compliance | Patch compliance, PCI DSS & ISO 27001 (termasuk Evidence, Findings), Risk register, CIS Benchmarks, Reports |
 | Platform | Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (hanya operator), Users, Roles, Audit Log, My Account, Settings |
 
+*Overview* dan *Monitoring* selalu terbuka. Klik nama grup lain untuk membukanya; grup yang tadinya terbuka akan tertutup.
+
 Dashboard diawali satu kalimat: *Everything is running*, atau berapa masalah yang perlu diperhatikan, beserta daftarnya. Di bawahnya ada angka monitoring, tabel server beserta pemakaian server yang Anda klik, dan grafik riwayat. Klik sebuah angka untuk membuka halamannya. *Not available* berarti belum ada yang dipasang atau diukur di sana, jadi bukan berarti tidak ada masalah.
 
 **History** menampilkan CPU dan memori, load, jaringan, disk, atau jumlah host yang melapor, dari 24 jam sampai 90 hari. **Problem history** menghitung masalah per hari dan menunjukkan berapa lama masalah terakhir berlangsung.
@@ -203,6 +205,10 @@ Jadwalkan maintenance sebelum mengerjakan sebuah host, supaya tidak ada notifika
 3. Pilih host, grup, environment, website atau perangkat jaringan, atau **Everything** untuk semuanya.
 
 Selama waktu itu, masalah tampil dengan tanda *in maintenance* dan notifikasinya ditahan. Setelah selesai, Anda diberi tahu apa yang masih bermasalah. Selesai lebih cepat? Klik **End now**. Alert tentang akun, kerentanan dan patch job selalu dikirim. Selengkapnya: [Maintenance periods](../operations/maintenance.md).
+
+### Satu gangguan, satu notifikasi
+
+Kalau sebuah switch mati, semua yang ada di belakangnya ikut tidak terjangkau. Buka **Notifications > Dependencies**, klik **Add dependency**, pilih switch itu sebagai *In front*, lalu pilih server, grup dan website yang dijangkau lewat switch itu. Selama switch mati, Anda hanya diberi tahu tentang switch itu. Alert lain tetap terlihat dengan tanda *message waits*, dan dikirim kalau masalahnya masih ada 5 menit setelah switch hidup lagi. Pastikan ada alert rule yang mencakup switch itu. Selengkapnya: [Alert dependencies](../operations/alert-dependencies.md).
 
 ### Network devices
 

@@ -15,6 +15,7 @@ pub mod compliance;
 pub mod container_metrics;
 pub mod cves;
 pub mod decisions;
+pub mod dependencies;
 pub mod device_metrics;
 pub mod docker;
 pub mod enrollment_tokens;

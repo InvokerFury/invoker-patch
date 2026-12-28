@@ -42,6 +42,7 @@ pub(crate) fn SubNav(
             <A href="/notifications/rules" attr:class="tab">"Alert rules"</A>
             <Show when=move || session.can("notifications.read")>
                 <A href="/notifications/limits" attr:class="tab">"Alert limits"</A>
+                <A href="/notifications/dependencies" attr:class="tab">"Dependencies"</A>
             </Show>
             <Show when=move || session.can("notifications.read")>
                 <A href="/notifications/deliveries" attr:class="tab">"Delivery history"</A>
@@ -63,6 +64,7 @@ fn alert_state(a: &AlertEvent) -> AnyView {
         badge("badge ok", "Recovery")
     } else {
         match a.state.as_str() {
+            "open" if a.behind.is_some() => badge("badge info", "Open, message waits"),
             "open" if a.held => badge("badge info", "Open, in maintenance"),
             "open" => badge("badge warn", "Open"),
             "acknowledged" => badge("badge info", "Acknowledged"),
@@ -262,6 +264,8 @@ pub fn AlertsPage() -> impl IntoView {
                         {a.acknowledged_at.clone().map(|t| view! { <dt>"Acknowledged"</dt><dd>{ago(Some(&t))}{a.acknowledged_by_name.clone().map(|n| format!(" by {n}"))}</dd> })}
                         {a.escalated_at.clone().map(|t| view! { <dt>"Escalated"</dt><dd>{ago(Some(&t))}</dd> })}
                         {(!a.tickets.is_empty()).then(|| view! { <dt>"Tickets"</dt><dd>{a.tickets.iter().map(|t| view! { {ticket_link(&t.label, t.url.as_deref())}" " }).collect_view()}</dd> })}
+                        {a.behind.clone().map(|b| view! { <dt>"Reached through"</dt>
+                            <dd>{b}". It is down, came back a moment ago or was not checked yet, so messages wait."</dd> })}
                         <dt>"Messages"</dt><dd>{format!("{} sent", a.deliveries_sent)}
                             {(a.deliveries_failed > 0).then(|| view! { " "{badge("badge bad", format!("{} failed", a.deliveries_failed))} })}</dd>
                     </dl>
@@ -1007,7 +1011,7 @@ pub fn DeliveriesPage() -> impl IntoView {
         "dead" => badge("badge bad", "Not delivered"),
         "failed" => badge("badge warn", "Retrying"),
         "pending" => badge("badge info", "Waiting"),
-        "held" => badge("badge info", "Held by maintenance"),
+        "held" => badge("badge info", "Held back"),
         other => badge("badge", capital(&humanize(other))),
     };
 
@@ -1015,7 +1019,7 @@ pub fn DeliveriesPage() -> impl IntoView {
         <SubNav subtitle="Each message to each channel. Failed sends are retried with growing delays; what still fails can be queued again once the channel is fixed."/>
         <div class="toolbar">
             <FilterDropdown label="Status" value=status offset=offset options=options(&[
-                ("", "Any status"), ("pending", "Waiting"), ("failed", "Retrying"), ("dead", "Not delivered"), ("sent", "Sent"), ("held", "Held by maintenance"), ("suppressed", "Suppressed")])/>
+                ("", "Any status"), ("pending", "Waiting"), ("failed", "Retrying"), ("dead", "Not delivered"), ("sent", "Sent"), ("held", "Held back"), ("suppressed", "Suppressed")])/>
         </div>
         <DataTable label="Delivery history" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
             <thead><tr><th scope="col">"Alert"</th><th scope="col">"Channel"</th><th scope="col">"Status"</th>
