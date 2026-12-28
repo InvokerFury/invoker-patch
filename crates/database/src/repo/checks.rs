@@ -24,6 +24,12 @@ pub const ASSIGNED: &str = "(c.enabled AND c.tenant_id = a.tenant_id \
 /// Whether the agent of `a` can run `c`. Log files came later than the rest.
 const SUPPORTED: &str = "(a.runs_checks AND (a.reads_logs OR c.probe->>'kind' <> 'log'))";
 
+/// The result of `c` on the host `a`, as `r`. PostgreSQL expects a handful of
+/// pairs and gets thousands. As a plain join it then reads all results again
+/// for each pair; `OFFSET 0` keeps this a lookup by primary key.
+pub(super) const RESULT: &str = "LEFT JOIN LATERAL (SELECT * FROM service_check_results o \
+    WHERE o.agent_id = a.id AND o.check_id = c.id OFFSET 0) r ON true";
+
 pub const STATES: &[&str] = &["failing", "waiting", "stale", "unsupported", "ok"];
 
 /// State of the check on a host; `{stale}` is a parameter with seconds.
@@ -157,7 +163,7 @@ fn select() -> String {
          CROSS JOIN LATERAL (SELECT count(*) AS hosts, count(*) FILTER (WHERE s.state = 'ok') AS ok, \
              count(*) FILTER (WHERE s.state = 'failing') AS failing \
            FROM (SELECT {} AS state FROM agents a \
-             LEFT JOIN service_check_results r ON r.agent_id = a.id AND r.check_id = c.id \
+             {RESULT} \
              WHERE a.status = 'active' AND {ASSIGNED} AND ($2::uuid[] IS NULL OR a.id = ANY ($2))) s) n",
         state("$1")
     )
@@ -311,7 +317,7 @@ pub async fn results(
         "FROM (SELECT a.id AS agent_id, a.hostname, a.environment, c.id AS check_id, c.name, c.probe, c.severity, \
              {} AS state, r.detail, r.since, r.expires_at, a.checks_at AS checked_at \
            FROM service_checks c JOIN agents a ON a.status = 'active' AND {ASSIGNED} \
-           LEFT JOIN service_check_results r ON r.agent_id = a.id AND r.check_id = c.id \
+           {RESULT} \
            WHERE ($2::uuid[] IS NULL OR a.id = ANY ($2)) AND ($3::uuid IS NULL OR c.id = $3) \
              AND ($4::uuid IS NULL OR a.id = $4)) x \
          WHERE ($5::text IS NULL OR x.state = $5) \
@@ -377,7 +383,7 @@ pub async fn not_working(conn: &mut PgConnection) -> DbResult<Vec<FailedCheck>> 
         "SELECT a.id AS agent_id, a.hostname, c.id AS check_id, c.name, c.severity, r.detail, \
            COALESCE(r.since, now()) AS since, COALESCE(r.failures >= $1, false) AS certain \
          FROM service_checks c JOIN agents a ON a.status = 'active' AND {ASSIGNED} \
-         LEFT JOIN service_check_results r ON r.agent_id = a.id AND r.check_id = c.id \
+         {RESULT} \
          WHERE r.ok IS NOT TRUE AND (c.probe->>'kind' <> 'log' OR a.reads_logs)"
     )))
     .bind(FAILURES)

@@ -430,6 +430,29 @@ the sets are now hashed, and chains are followed only through things that are in
 The connections of the product turn off the just-in-time compilation of PostgreSQL. With it, this query takes seconds in a
 database without statistics. `.cargo/config.toml` sets the same for the tests.
 
+### Release 0.9.0 (measured 2026-12-29)
+
+1,000 simulated hosts and a real agent for 200 seconds on 4 cores, 800,000 packages, 3 service checks on every host;
+release build, best of 3 for pages.
+
+| What | Result |
+|---|---|
+| Heartbeat | 48 ms, 95 % within 53 ms, slowest 57 ms; no error |
+| Storing an inventory | 49 ms, 95 % within 56 ms, slowest 130 ms; no error in 1,000 |
+| Storing a report with metrics | 19 ms, 95 % within 29 ms, slowest 41 ms; no error in 3,330 |
+| Processor time of the API server | 25 s, with enrollment |
+| Packages | 0.40 s |
+| 100 other reads of the dashboard, except those below | below 40 ms |
+
+Results of service checks were slow at times: PostgreSQL expected a handful of results and, depending on its statistics,
+read all of them again for each host. They are now always looked up by key.
+
+| What | Before, with the bad plan | Now, 3,000 results | Now, 99,000 results |
+|---|---|---|---|
+| Failing results | 465 ms | 14 ms | 265 ms |
+| List of service checks | 65 ms | 8 ms | 228 ms |
+| Overview | 198 ms | 42 ms | 163 ms |
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

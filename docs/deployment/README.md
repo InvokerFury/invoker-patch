@@ -19,7 +19,7 @@ docker compose -f deploy/docker/docker-compose.yml exec -T api \
 ```
 
 To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
-and `INVOKER_VERSION=v0.8.0` in `.env` and start with `up -d --no-build`. To upgrade, change
+and `INVOKER_VERSION=v0.9.0` in `.env` and start with `up -d --no-build`. To upgrade, change
 `INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
@@ -177,6 +177,21 @@ start-up (set `database.run_migrations = false` to run `invoker-api migrate` man
 
 Upgrade the server and the worker first, then the agents: a newer server
 accepts older agents, while an older server does not know what newer agents report.
+
+### From 0.8.0 to 0.9.0
+
+Back up the database and the folders `pki` and `secrets`, see [Backup and restore](#backup-and-restore). Upgrade the
+server and the worker first and together. Three migrations run at start-up. They add tables and one column and keep all
+data. There is no way back except the backup.
+
+- **People stay signed in.** Passwords, API tokens and settings stay valid.
+- **Docker Compose and systemd:** no changes to `docker-compose.yml` or to the units.
+- **Agents:** 0.8.0 agents keep working. Only checks of log files need the 0.9.0 agent; until then the page shows
+  *Agent too old* for them and no alert is raised. The agent opens only files in `/var/log` unless `log_dirs` in
+  `agent.toml` says otherwise.
+- **Dashboard:** what each browser chose with *Customize* stays. New parts can be shown there.
+- **Availability as CSV:** the columns *Addresses* and *Applications* are new, at the end.
+- **Alerts:** nothing changes until you set a dependency under *Notifications > Dependencies*.
 
 ### From 0.7.0 to 0.8.0
 

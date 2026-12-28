@@ -77,7 +77,7 @@ Do this once, in this order.
 
 ## 3. Find your way around
 
-![Dashboard with a card for every module, host counts and update status](../images/dashboard.png)
+![Dashboard with monitoring figures, open CVEs by severity and the table of servers](../images/dashboard.png)
 
 | Menu | Pages |
 |---|---|
@@ -139,7 +139,7 @@ Click a host name to open it.
 
 ### Resource use
 
-![Resource use of all hosts](../images/guide/infrastructure.png)
+![Table of servers with the resources of the chosen one](../images/guide/infrastructure.png)
 
 **Resource usage** in the *Monitoring* menu lists your servers with IP address, uptime, memory, load, CPU, free memory, fullest partition and status; the fullest partition is on top. Click a column title to sort, or pick an application to see only its servers. Click a server for its resources below the table. A server is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. **All figures** opens the page of the server, with charts from one hour to 90 days, its filesystems, disks and network interfaces, and the problems it had.
 
@@ -176,6 +176,8 @@ Here the Invoker server itself checks what your users see from outside: websites
 The first result comes within a minute. The alert comes after two failures in a row and ends by itself. **History** shows uptime and time to answer of a website or port. *Unknown* means that the registry of a domain gives no answer or no end date; it raises no alert. More: [External checks](../operations/external-checks.md).
 
 ### Applications
+
+![Applications with their servers, IP addresses and state](../images/guide/applications.png)
 
 Give a name to the servers, websites and domains that belong together, such as *Online shop*.
 
