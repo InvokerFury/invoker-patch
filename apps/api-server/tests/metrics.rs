@@ -9,7 +9,7 @@ use invoker_agent_protocol::telemetry::{
     MetricsAck, MetricsReport, SystemUsage,
 };
 use invoker_agent_protocol::{EnrollResponse, paths};
-use invoker_database::repo::{container_metrics, metrics};
+use invoker_database::repo::{container_metrics, device_metrics, metrics};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -503,4 +503,151 @@ async fn containers_have_figures_and_a_history(pool: PgPool) {
         .expect("age");
     let purged = container_metrics::purge_hourly_older_than(&pool, 365).await;
     assert!(purged.expect("purge") > 0);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn each_device_has_a_history(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let id = host(&pool, "db-01").await;
+    let at = now();
+    let with = |ago: i64, disk: u64, busy: f32, latency: Option<f32>| {
+        let mut s = sample(at - ago, 10.0, disk);
+        (s.disks[0].busy, s.disks[0].latency_ms) = (busy, latency);
+        s.interfaces[0].errors = 1.5;
+        s.interfaces.push(InterfaceRate {
+            name: "eth1".into(),
+            rx_bytes: u64::MAX,
+            speed_mbps: Some(10),
+            ..Default::default()
+        });
+        // The database cannot index such a name. The rest still counts.
+        s.filesystems.push(FilesystemUsage {
+            mount_point: format!("/{}", "x".repeat(4000)),
+            ..s.filesystems[0].clone()
+        });
+        s
+    };
+    let samples = [
+        with(120, 50, 10.0, None),
+        with(60, 60, 20.0, Some(4.0)),
+        with(0, 70, 60.0, None),
+    ];
+    let mut c = pool.acquire().await.expect("connection");
+    metrics::store(&mut c, id, &samples[..2])
+        .await
+        .expect("store");
+    let ack = metrics::store(&mut c, id, &samples).await.expect("store");
+    assert_eq!((ack.stored, ack.skipped), (1, 2));
+
+    let get = async |kind: &str, name: &str, range: &str| -> Vec<Value> {
+        let url =
+            format!("/api/v1/hosts/{id}/devices/history?kind={kind}&name={name}&range={range}");
+        ok(&h, &url).await["points"]
+            .as_array()
+            .expect("points")
+            .clone()
+    };
+    let max = |points: &[Value], k: &str| {
+        let values: Vec<f64> = points.iter().filter_map(|p| p[k].as_f64()).collect();
+        values.into_iter().reduce(f64::max)
+    };
+    for range in ["1h", "7d"] {
+        let var = get("filesystem", "%2Fvar", range).await;
+        assert_eq!(max(&var, "used_max"), Some(70.0), "{range}");
+        assert_eq!(max(&var, "detail"), None, "no fixed number of inodes");
+        let sda = get("disk", "sda", range).await;
+        assert_eq!(max(&sda, "used_max"), Some(60.0));
+        assert_eq!(max(&sda, "inbound"), Some(100.0));
+        assert_eq!(max(&sda, "outbound"), Some(200.0));
+        // Only the samples with a request count.
+        assert_eq!(max(&sda, "detail"), Some(4.0));
+        let eth0 = get("interface", "eth0", range).await;
+        assert_eq!(max(&eth0, "inbound"), Some(10.0));
+        assert_eq!(max(&eth0, "used"), None, "speed not known");
+        assert_eq!(max(&eth0, "detail"), Some(1.5));
+        let eth1 = get("interface", "eth1", range).await;
+        assert_eq!(max(&eth1, "used"), Some(100.0), "never more than all");
+        assert!(get("disk", "eth0", range).await.is_empty());
+    }
+    for table in ["device_metrics", "device_metrics_hourly"] {
+        let total: (i64, f64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT sum(samples), sum(use_sum), (SELECT count(DISTINCT name) FROM {table}) \
+             FROM {table} WHERE kind = 'disk'"
+        )))
+        .fetch_one(&pool)
+        .await
+        .expect("total");
+        assert_eq!(total, (3, 90.0, 4), "{table}: each sample once");
+    }
+
+    for bad in [
+        "kind=disk".to_owned(),
+        "kind=disk&name=".into(),
+        "kind=disk&name=a%00".into(),
+        "kind=disk&name=sda&range=2y".into(),
+        "kind=cpu&name=sda".into(),
+        "name=sda".into(),
+        format!("kind=disk&name={}", "x".repeat(1025)),
+    ] {
+        let url = format!("/api/v1/hosts/{id}/devices/history?{bad}");
+        let (s, v) = h.admin("GET", &url, None).await;
+        assert!(s.is_client_error(), "{bad}: {s} {v}");
+    }
+
+    device_metrics::create_partitions(&pool)
+        .await
+        .expect("again");
+    let dropped = device_metrics::drop_older_than(&pool, 14).await;
+    assert_eq!(dropped.expect("drop"), 0);
+    sqlx::query("UPDATE device_metrics_hourly SET at = at - interval '400 days'")
+        .execute(&pool)
+        .await
+        .expect("age");
+    let purged = device_metrics::purge_hourly_older_than(&pool, 365).await;
+    assert!(purged.expect("purge") > 0);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_host_cannot_fill_the_database_with_names(pool: PgPool) {
+    let id = host(&pool, "bad-01").await;
+    let at = now();
+    let mut c = pool.acquire().await.expect("connection");
+    for n in 0..10 {
+        let mut s = sample(at - n * 10, 10.0, 50);
+        for i in 0..200 {
+            s.containers.push(ContainerUse {
+                id: format!("{n}-{i}"),
+                name: format!("c{n}-{i}"),
+                ..Default::default()
+            });
+        }
+        for i in 0..60 {
+            s.disks.push(DiskRate {
+                name: format!("d{n}-{i}"),
+                ..Default::default()
+            });
+        }
+        let ack = metrics::store(&mut c, id, &[s]).await.expect("store");
+        assert_eq!(ack.stored, 1, "the host's own figures still count");
+    }
+    for (table, limit) in [
+        ("container_metrics_hourly", 400),
+        ("device_metrics_hourly", 256),
+    ] {
+        let most: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT max(n) FROM (SELECT count(*) AS n FROM {table} GROUP BY at) t"
+        )))
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+        assert!((limit / 2..=limit).contains(&most), "{table}: {most}");
+    }
+    // Known names go on when the hour is full.
+    let known: i64 = sqlx::query_scalar(
+        "SELECT sum(samples) FROM device_metrics_hourly WHERE kind = 'disk' AND name = 'sda'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("known");
+    assert_eq!(known, 10);
 }

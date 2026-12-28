@@ -25,8 +25,23 @@ their hosts.
 | Users | `/run/systemd/sessions` | Open sessions of users. Not available without systemd-logind |
 | Accounts | SHA-256 of `/etc/passwd` | Only to notice a change. The content is never sent |
 
-Containers have [figures of their own](docker.md#cpu-and-memory). Not measured yet: SMART, disk temperature. Disks, network cards and cores have no history of their own;
-the charts show their totals.
+Containers have [figures of their own](docker.md#cpu-and-memory). Not measured yet: SMART, disk temperature. Cores have no history of their own.
+
+### History of one device
+
+Choose the name of a filesystem, disk or network card on the *Metrics* tab of a host to see it over 1 hour to 90 days:
+
+| Device | Charts |
+|---|---|
+| Filesystem | Space used, inodes used |
+| Disk | Time busy, read and written, time per request |
+| Network card | Received and sent, use of its speed where the driver knows it, errors per second |
+
+The server keeps means and the highest sample for 5 minutes and for each hour, as long as the
+metrics of the host ([retention](retention.md)). It uses what agents from 0.7 on already send, so
+only the server needs the new version. The history starts with that upgrade. A host
+keeps figures of at most 256 devices in one hour, and none of a device with a name longer than 1,024 bytes. API: `GET /api/v1/hosts/{id}/devices/history?kind=&name=&range=`
+with `metrics.read`.
 
 What the kernel does not offer is shown as not available, never as 0.
 
@@ -116,8 +131,9 @@ What the Linux template of Zabbix 7.0 watches, and where it is here:
 | Packages changed | *Changes* of the host, with every package by name |
 | systemd services, ports, processes, web pages, certificates | *Service checks*, *Websites & domains*, `host.service_failed` |
 | Network devices over SNMP | *Network devices* |
+| History of each filesystem, disk and network card | choose its name on the *Metrics* tab of a host |
 
-Not here: a history for each disk, network card and core; an alert when a card changes to a lower speed; checking
+Not here: a history for each core; an alert when a card changes to a lower speed; checking
 log files for a text; dependencies between alerts; own scripts as a measurement, which is left
 out on purpose because Invoker never runs free-form commands on a host.
 

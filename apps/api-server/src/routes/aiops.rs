@@ -3,7 +3,7 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use invoker_database::repo::compliance::Scope;
-use invoker_database::repo::{container_metrics, forecast, metrics};
+use invoker_database::repo::{container_metrics, device_metrics, forecast, metrics};
 use invoker_database::{Page, PageRequest};
 use invoker_rbac::Permission;
 use serde::Deserialize;
@@ -83,6 +83,39 @@ pub async fn container(
     let range = RangeQuery { range: q.range }.get()?;
     Ok(Json(
         container_metrics::history(&state.pool, id, &name, range).await?,
+    ))
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct DeviceQuery {
+    /// `filesystem`, `disk` or `interface`. Required.
+    pub kind: Option<device_metrics::DeviceKind>,
+    /// Mount point, or name of the device. Required.
+    pub name: Option<String>,
+    /// `1h`, `6h`, `24h` (default), `7d`, `30d` or `90d`.
+    pub range: Option<String>,
+}
+
+/// What one filesystem, disk or network card of a host did over time.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/devices/history", tag = "aiops", params(DeviceQuery),
+    responses((status = 200, body = device_metrics::DeviceHistory), (status = 422)))]
+pub async fn device(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Query(q): Query<DeviceQuery>,
+) -> ApiResult<Json<device_metrics::DeviceHistory>> {
+    principal.require_host(Permission::MetricsRead, id)?;
+    let kind = q
+        .kind
+        .ok_or_else(|| ApiError::validation("kind must be filesystem, disk or interface"))?;
+    let name = q.name.unwrap_or_default();
+    if name.is_empty() || name.len() > device_metrics::MAX_NAME || name.contains('\0') {
+        return Err(ApiError::validation("name must have 1 to 1024 bytes"));
+    }
+    let range = RangeQuery { range: q.range }.get()?;
+    Ok(Json(
+        device_metrics::history(&state.pool, id, kind, &name, range).await?,
     ))
 }
 

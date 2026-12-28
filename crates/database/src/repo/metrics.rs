@@ -3,6 +3,8 @@
 //! Every query on the metric tables is in this module, so that they could
 //! move to another store without changing the API (see ADR 0008).
 
+use std::collections::{HashMap, HashSet};
+
 use invoker_agent_protocol::telemetry::{MetricSample, MetricsAck};
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
@@ -11,7 +13,7 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use super::compliance::{HOSTS, SCOPE, Scope};
-use super::container_metrics;
+use super::{container_metrics, device_metrics};
 use crate::{DbResult, Page, PageRequest, like_pattern};
 
 /// Older samples are not stored. An agent that could not reach the server
@@ -106,6 +108,50 @@ impl Raw {
     }
 }
 
+fn hour(at: OffsetDateTime) -> OffsetDateTime {
+    at - Duration::seconds(at.unix_timestamp().rem_euclid(3600))
+        - Duration::nanoseconds(at.nanosecond().into())
+}
+
+/// The names of containers or devices that a host may store, by hour. New
+/// names count until there are `limit` in an hour, so that a host that sends
+/// other names all the time cannot fill the database.
+pub(super) struct Names(HashMap<OffsetDateTime, HashSet<String>>);
+
+impl Names {
+    /// `known_sql` selects hour and name for the host `$1` and the hours `$2`.
+    pub(super) async fn admit(
+        conn: &mut PgConnection,
+        known_sql: &'static str,
+        agent_id: Uuid,
+        limit: usize,
+        wanted: impl Iterator<Item = (OffsetDateTime, String)>,
+    ) -> DbResult<Self> {
+        let wanted: Vec<_> = wanted.map(|(at, name)| (hour(at), name)).collect();
+        let hours: HashSet<OffsetDateTime> = wanted.iter().map(|(h, _)| *h).collect();
+        let known: Vec<(OffsetDateTime, String)> = sqlx::query_as(known_sql)
+            .bind(agent_id)
+            .bind(hours.into_iter().collect::<Vec<_>>())
+            .fetch_all(conn)
+            .await?;
+        let mut names: HashMap<_, HashSet<String>> = HashMap::new();
+        for (h, name) in known {
+            names.entry(h).or_default().insert(name);
+        }
+        for (h, name) in wanted {
+            let of_hour = names.entry(h).or_default();
+            if of_hour.len() < limit {
+                of_hour.insert(name);
+            }
+        }
+        Ok(Self(names))
+    }
+
+    pub(super) fn has(&self, at: OffsetDateTime, name: &str) -> bool {
+        self.0.get(&hour(at)).is_some_and(|n| n.contains(name))
+    }
+}
+
 /// Store the samples of a host. A sample that is already there is skipped,
 /// so an agent can send a report again.
 pub async fn store(
@@ -182,6 +228,7 @@ pub async fn store(
     .await?;
     if !new.is_empty() {
         container_metrics::store(conn, agent_id, &taken, &new).await?;
+        device_metrics::store(conn, agent_id, &taken, &new).await?;
         let disk = newest.fullest_filesystem();
         sqlx::query(
             "INSERT INTO host_metrics_latest AS l (agent_id, sampled_at, sample, cpu, memory, disk, disk_mount) \

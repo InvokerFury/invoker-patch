@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use invoker_config::RetentionConfig;
 use invoker_database::repo::{
-    ai, alerts, availability, compliance, container_metrics, cves, external_checks, fleet,
-    forecast, frameworks, integrations, inventory, metrics as host_metrics, network_devices,
+    ai, alerts, availability, compliance, container_metrics, cves, device_metrics, external_checks,
+    fleet, forecast, frameworks, integrations, inventory, metrics as host_metrics, network_devices,
     runbooks, security_events, vulns,
 };
 use sqlx::PgPool;
@@ -37,6 +37,8 @@ pub struct Purged {
     pub metrics_hourly: u64,
     /// Hourly figures of containers (same period).
     pub container_hours: u64,
+    /// Hourly figures of disks, filesystems and network cards (same period).
+    pub device_hours: u64,
     /// Daily figures of filesystems (same period as the hourly metrics).
     pub filesystem_days: u64,
     /// Daily uptime of hosts.
@@ -89,6 +91,7 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
     if cfg.metrics_days > 0 {
         p.metric_days = host_metrics::drop_older_than(pool, cfg.metrics_days).await?;
         container_metrics::drop_older_than(pool, cfg.metrics_days).await?;
+        device_metrics::drop_older_than(pool, cfg.metrics_days).await?;
         p.snmp_traffic =
             network_devices::purge_traffic(pool, 10, i64::from(cfg.metrics_days)).await?;
     }
@@ -97,6 +100,9 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
             host_metrics::purge_hourly_older_than(pool, i64::from(cfg.metrics_hourly_days)).await?;
         p.container_hours =
             container_metrics::purge_hourly_older_than(pool, i64::from(cfg.metrics_hourly_days))
+                .await?;
+        p.device_hours =
+            device_metrics::purge_hourly_older_than(pool, i64::from(cfg.metrics_hourly_days))
                 .await?;
         p.snmp_traffic +=
             network_devices::purge_traffic(pool, 60, i64::from(cfg.metrics_hourly_days)).await?;
@@ -139,6 +145,7 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
         ("integration_events", p.integration_events),
         ("host_metrics_hourly", p.metrics_hourly),
         ("container_metrics_hourly", p.container_hours),
+        ("device_metrics_hourly", p.device_hours),
         ("host_filesystem_daily", p.filesystem_days),
         ("external_check_hours", p.external_check_hours),
         ("host_availability_daily", p.availability),

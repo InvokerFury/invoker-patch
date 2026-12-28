@@ -264,6 +264,7 @@ pub fn api_v1() -> Router<AppState> {
         .route("/hosts/{id}/docker", get(hosts::docker))
         .route("/hosts/{id}/metrics", get(aiops::host))
         .route("/hosts/{id}/containers/history", get(aiops::container))
+        .route("/hosts/{id}/devices/history", get(aiops::device))
         .route("/hosts/{id}/forecasts", get(aiops::host_forecasts))
         .route(
             "/hosts/{id}/filesystems/history",

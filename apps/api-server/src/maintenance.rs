@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use invoker_database::repo::{
-    alerts, container_metrics, metrics as host_metrics, security_events, sessions,
+    alerts, container_metrics, device_metrics, metrics as host_metrics, security_events, sessions,
 };
 use invoker_database::scope;
 use invoker_observability::names;
@@ -52,6 +52,9 @@ pub fn spawn(state: AppState) {
             }
             if let Err(e) = container_metrics::create_partitions(&state.pool).await {
                 tracing::warn!(error = %e, "creating partitions for containers failed");
+            }
+            if let Err(e) = device_metrics::create_partitions(&state.pool).await {
+                tracing::warn!(error = %e, "creating partitions for devices failed");
             }
             if let Err(e) = security_events::create_partitions(&state.pool).await {
                 tracing::warn!(error = %e, "creating partitions for security events failed");

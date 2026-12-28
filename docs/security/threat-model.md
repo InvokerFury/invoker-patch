@@ -58,6 +58,7 @@ the ability to change packages on every managed server.
 | Replay of agent requests | ±300 s timestamp + per-agent nonce cache | same test (replayed nonce → 403) |
 | Malicious inventory payload | Size limits, control-char rejection, decompressed body limit (32 MiB), typed parsing | `agent-protocol` unit tests |
 | Made-up or oversized metrics from a compromised host | A host writes only its own rows; values, lengths and counts are checked; one sample per 10 s and none older than a day or ahead of the clock; writes have their own limit on database connections | `samples_are_validated`, `bad_reports_and_questions_are_refused`, `samples_of_an_agent_reach_the_dashboard` |
+| A compromised agent sending new names of devices or containers all the time to fill the database | At most 256 devices and 400 containers of a host get figures in one hour; those already known go on | `a_host_cannot_fill_the_database_with_names` |
 | Metrics telling more about a host than needed | Of `/etc/passwd` only a SHA-256 is sent, to notice a change; processes by name without arguments; sessions as a number without names | `samples_are_validated`, `is_user_session` in `system_files_are_parsed` |
 | Metrics showing hosts of another team | `metrics.read` with the limit to host groups on every route | `limited_users_see_only_their_hosts` |
 | A compromised agent inventing full filesystems to flood the notification channels | At most 10 open alerts of a kind per host; a filesystem that disappears ends its alert only after 30 minutes | `one_host_cannot_flood_the_channels` |
