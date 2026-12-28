@@ -288,18 +288,18 @@ fn charts(h: &[CheckHour], days: i64) -> impl IntoView + use<> {
         index.iter().map(|i| i.and_then(|i| f(&h[i]))).collect()
     };
     let up = vec![Series {
-        name: "Uptime",
+        name: "Uptime".into(),
         slot: 1,
         values: values(|b| b.uptime),
     }];
     let time = vec![
         Series {
-            name: "Mean",
+            name: "Mean".into(),
             slot: 1,
             values: values(|b| b.response_ms.map(f64::round)),
         },
         Series {
-            name: "Slowest",
+            name: "Slowest".into(),
             slot: 3,
             values: values(|b| b.response_max_ms),
         },

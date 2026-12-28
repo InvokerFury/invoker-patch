@@ -339,6 +339,20 @@ two runs each in turn, no errors:
 | First inventory, typical / 99th percentile | 58 to 77 / 765 to 1,106 ms | 61 to 66 / 111 to 896 ms |
 | CPU of the API | 14.7 to 15.8 s | 14.8 to 15.5 s |
 
+### History charts (measured 2026-12-27)
+
+In the database alone, 1,000 hosts with 90 days of hourly figures and 250,000 alerts, one call each:
+
+| Query | Time |
+|---|---|
+| Fleet over 90 days, CPU and memory only (before) | 1.00 s |
+| Fleet over 90 days, also load, disk and network | 1.26 s |
+| Problems by day, 90 days | 47 ms |
+| Newest 20 problems | under 1 ms |
+| Filesystems of one host by day, 90 days | 2 ms |
+
+The 90 days of the whole fleet are only read when somebody chooses that period; the dashboard starts with 24 hours.
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

@@ -217,6 +217,8 @@ send_timeout_secs = 30
 | `host.services_outdated` | Running services still use files that an update replaced; one alert per host | medium | Problem |
 | `host.service_failed` | A systemd service is in the `failed` state; one alert per service | high | Problem |
 | `host.container_unhealthy` | A Docker container fails its health check or keeps restarting; one alert per container | high | Problem |
+| `host.offline` | A host has not been heard of for `offline_alert_minutes`. Time in which the Invoker server itself was away does not count | high | Problem |
+| `host.load_high` | The mean load of 15 minutes reaches `load_alert_per_core` for each processor core | medium | Problem |
 | `host.cpu_high` | The mean processor use of 15 minutes reaches `cpu_alert_percent` | medium | Problem |
 | `host.memory_high` | The mean memory use of 15 minutes reaches `memory_alert_percent` | high | Problem |
 | `host.check_failed` | A [service check](service-checks.md) failed twice in a row; one alert per check and host | of the check | Problem |

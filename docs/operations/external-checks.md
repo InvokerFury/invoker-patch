@@ -1,7 +1,7 @@
 # External checks
 
 The server itself checks websites, TCP ports, SSL certificates and the registration
-of domains. Find them under *Infrastructure → Websites & domains*. No agent is needed. For
+of domains. Find them under *Monitoring → Websites & domains*. No agent is needed. For
 what runs inside a host, use [service checks](service-checks.md).
 
 ## What can be checked

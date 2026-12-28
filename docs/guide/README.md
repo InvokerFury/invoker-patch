@@ -82,14 +82,15 @@ Do this once, in this order.
 | Menu | Pages |
 |---|---|
 | Overview | Dashboard, Approvals, Notifications |
-| Infrastructure | Resource usage, Hosts, Containers, Service checks, Websites & domains, Network devices |
+| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Network devices |
 | AIOps | Ask AI, Runbooks |
-| Security operations | Incidents, Security events, Event sources |
 | Vulnerabilities & patching | Vulnerabilities (with Accepted CVEs), CVE Intelligence, Patch Jobs (with Service restarts, Schedules, Maintenance windows), Packages, Repositories |
 | Compliance | Patch compliance, PCI DSS & ISO 27001 (with Evidence, Findings), Risk register, CIS Benchmarks, Reports |
 | Platform | Enroll Hosts, Agent Updates, Integrations, AI Settings, Customers (operator only), Users, Roles, Audit Log, My Account, Settings |
 
-The cards on top of the dashboard sum up every module: hosts short of resources, failing checks, open incidents, critical vulnerabilities, requests that wait for approval, PCI DSS, ISO 27001 and risks. Click a card to open the page behind it. *Not available* means that nothing is set up or measured there yet, which is not the same as no problem.
+The dashboard starts with one sentence: *Everything is running*, or how many problems need attention, with a list of them. Below it are the figures of the monitoring, charts of the past, the fullest disks and your hosts, those with a problem first. Click a figure or a host to open the page behind it. *Not available* means that nothing is set up or measured there yet, which is not the same as no problem.
+
+**History** shows CPU and memory, load, network, disk traffic or the number of reporting hosts for 24 hours to 90 days. **Problem history** counts the problems of each day and shows how long the latest ones lasted.
 
 - You see only the pages and buttons your role allows.
 - **Ctrl K** searches hosts, packages, CVEs and patch jobs.
@@ -138,11 +139,11 @@ Click a host name to open it.
 
 ![Resource use of all hosts](../images/guide/infrastructure.png)
 
-**Resource usage** in the *Infrastructure* menu shows the CPU, memory and disk use of all hosts, those with a problem first. A host is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. Click a host for its charts, from one hour to 90 days, and its filesystems, disks and network interfaces.
+**Resource usage** in the *Monitoring* menu shows the CPU, memory and disk use of all hosts, those with a problem first. A host is *Critical* from 90 % use and *Warning* from 80 %; CPU counts as the mean of 15 minutes. Click a host for its charts, from one hour to 90 days, its filesystems, disks and network interfaces, and the problems it had.
 
-**Filesystems that will be full** lists what is expected to run out of space within 90 days, with the dates between which that will probably happen. A host needs 8 full days of history first. An alert is raised when CPU or memory stays at 90 % for 15 minutes, when a filesystem reaches 90 %, and when one is expected to be full within 7 days. The administrator can change these limits; see [host metrics](../operations/host-metrics.md).
+**Filesystems that will be full** lists what is expected to run out of space within 90 days, with the dates between which that will probably happen. A host needs 8 full days of history first. An alert is raised when CPU or memory stays at 90 % for 15 minutes, when the load stays at 2 for each processor core, when a filesystem reaches 90 %, and when one is expected to be full within 7 days. The administrator can change these limits; see [host metrics](../operations/host-metrics.md).
 
-*Not reporting* means that the host runs an agent older than 0.7. *No recent data* means that the host is off or its agent cannot connect. These states do not send alerts yet. More: [Host metrics](../operations/host-metrics.md).
+*Not reporting* means that the host runs an agent older than 0.7. *No recent data* means that the host is off or its agent cannot connect. When a host is not heard of for 5 minutes, an alert is raised; it ends by itself when the host is back. More: [Host metrics](../operations/host-metrics.md).
 
 ### Service checks
 
@@ -150,7 +151,7 @@ Click a host name to open it.
 
 A service check says what must work, and raises an alert when it does not. Without one, only services that crash raise an alert, not services that were stopped.
 
-1. Open **Infrastructure > Service checks > Add check**.
+1. Open **Monitoring > Service checks > Add check**.
 2. Enter a name and choose what to check: a service, a process, a port, a web page or a TLS certificate.
 3. Choose a host group or an environment, or leave both empty for all hosts. Click **Save**.
 
@@ -162,7 +163,7 @@ Hosts take the check over within a minute or two. The alert comes after two fail
 
 Here the Invoker server itself checks what your users see from outside: websites, ports, SSL certificates and domain registrations.
 
-1. Open **Infrastructure > Websites & domains > Add check**.
+1. Open **Monitoring > Websites & domains > Add check**.
 2. Choose what to check, and enter a name and the address. For a domain, enter it as registered, such as `example.com`, without `www`.
 3. For a certificate or domain, choose how many days before the end you want the alert. Click **Save**.
 
@@ -175,7 +176,7 @@ The first result comes within a minute. The alert comes after two failures in a 
 The Invoker server reads switches, routers, firewalls and access points over SNMP. It changes nothing on them.
 
 1. On the device, turn on SNMP with a login that can only read, and allow the address of the Invoker server.
-2. Open **Infrastructure > Network devices > Add device**. Enter a name, the address and the login. Use version 3 if the device has it. Click **Save**.
+2. Open **Monitoring > Network devices > Add device**. Enter a name, the address and the login. Use version 3 if the device has it. Click **Save**.
 3. Open the device and click **Watch** for the ports that matter, such as uplinks. **Watch all ports that are up** chooses all of them at once.
 
 You get an alert when the device does not answer twice in a row, and when a watched port goes down or has many errors. Other ports raise no alert. **Traffic** shows what went through a port, up to 30 days back; it needs two readings. No answer? See [Network devices](../operations/network-devices.md#no-answer).
@@ -276,32 +277,6 @@ A finding closes only when a new inventory shows the fixed version. **Reassess n
 ### Keep the data current
 
 **CVE Intelligence** lists each source with its last success. *Stale* or *Failed* means that new CVEs may be missing. **Sync now** starts a source at once. Sources: [CVE intelligence](../operations/cve-intelligence.md).
-
-### Security events
-
-![Security events with figures, filters and list](../images/guide/security-events.png)
-
-Alerts of Wazuh, Suricata, firewalls and your own programs in one list.
-
-1. Connect a source: open **Security operations > Event sources > Add source**, choose the format, save, and copy the token. It is shown once. Run the command on the page to try it. Wazuh alerts appear by themselves when the Wazuh integration has an indexer.
-2. Open **Security events**. Choose a period, search for text, or filter by severity, category and source.
-3. **Details** shows everything about an event. **Find events with this** searches for the same address, user or rule.
-
-An event is what its source claims. Severe ones open an incident, see below. Syslog, for firewalls, first needs a port in the server configuration. More: [Security events](../operations/security-events.md).
-
-### Security incidents
-
-![An incident with summary, priority, events and record](../images/guide/incident.png)
-
-Severe events that belong together become one incident. **Event sources > Open incidents** sets from which severity on.
-
-1. Open **Security operations > Incidents**. The most urgent ones are on top. Open one: **Priority** lists why it is urgent, and each event says why it is there.
-2. Choose a person under **Assigned to**, then click **Investigate**. Write what you find as a comment.
-3. Click **Close**, choose *Real attack*, *False alarm* or *Harmless activity*, and say what you found.
-
-If AI is turned on, **Ask the AI** suggests what the incident is and links the events that show it. **Needs a person** means that the records do not decide it. The AI never closes an incident.
-
-If a rule only makes noise, click **Mute rule** next to the event, for one host and a short time if possible. Invoker blocks nothing by itself. More: [Security incidents](../operations/incidents.md).
 
 ## 7. Accept a CVE
 

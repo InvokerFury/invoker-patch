@@ -626,6 +626,13 @@ pub struct FleetPoint {
     /// Percent, mean over these hosts.
     pub cpu: f64,
     pub memory: f64,
+    /// Load of one minute, mean over these hosts.
+    pub load1: f64,
+    /// Bytes per second, all these hosts together.
+    pub disk_read: f64,
+    pub disk_write: f64,
+    pub net_rx: f64,
+    pub net_tx: f64,
 }
 
 /// Mean load of the hosts in scope over time, from the hourly figures. A
@@ -643,9 +650,14 @@ pub async fn trend(pool: &PgPool, s: &Scope, range: Range) -> DbResult<Vec<Fleet
     .fetch_all(pool)
     .await?;
     Ok(sqlx::query_as(
-        "SELECT at, count(*) AS hosts, avg(cpu) AS cpu, avg(memory) AS memory FROM ( \
+        "SELECT at, count(*) AS hosts, avg(cpu) AS cpu, avg(memory) AS memory, avg(load1) AS load1, \
+           sum(disk_read) AS disk_read, sum(disk_write) AS disk_write, sum(net_rx) AS net_rx, sum(net_tx) AS net_tx \
+         FROM ( \
            SELECT date_bin(make_interval(secs => $3), hour, 'epoch') AS at, \
-             sum(cpu_sum) / sum(samples) AS cpu, sum(memory_sum) / sum(samples) AS memory \
+             sum(cpu_sum) / sum(samples) AS cpu, sum(memory_sum) / sum(samples) AS memory, \
+             sum(load1_sum) / sum(samples) AS load1, sum(disk_read_sum) / sum(samples) AS disk_read, \
+             sum(disk_write_sum) / sum(samples) AS disk_write, sum(net_rx_sum) / sum(samples) AS net_rx, \
+             sum(net_tx_sum) / sum(samples) AS net_tx \
            FROM host_metrics_hourly \
            WHERE agent_id = ANY($1) AND hour > now() - make_interval(secs => $2) \
            GROUP BY 1, agent_id) h \

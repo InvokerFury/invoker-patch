@@ -60,6 +60,16 @@ fn sample(at: i64, cpu: f32, disk: u64) -> MetricSample {
     }
 }
 
+async fn host(pool: &PgPool, name: &str) -> uuid::Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO agents (machine_id, hostname, agent_version) VALUES (md5($1), $1, '0.1.0') RETURNING id",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .expect("host")
+}
+
 async fn enrolled(h: &Harness) -> (EnrollResponse, reqwest::Client, u16) {
     let t = h.new_token(1).await;
     let (s, v, key) = h.enroll(t["secret"].as_str().expect("token")).await;
@@ -163,6 +173,13 @@ async fn samples_of_an_agent_reach_the_dashboard(pool: PgPool) {
     assert_eq!(ok(&h, "/api/v1/aiops/hosts?level=ok").await["total"], 0);
     let trend = ok(&h, "/api/v1/aiops/metrics?range=24h").await;
     assert_eq!(trend[0]["hosts"], 1);
+    for (field, value) in [
+        ("load1", &points[0]["load1"]),
+        ("disk_write", &json!(200.0)),
+        ("net_rx", &points[0]["net_rx"]),
+    ] {
+        assert_eq!(&trend[0][field], value, "{field}");
+    }
 
     // An older sample arriving late does not become the newest one.
     send(vec![sample(t - 1800, 99.0, 10)]).await;
@@ -206,6 +223,8 @@ async fn bad_reports_and_questions_are_refused(pool: PgPool) {
     let host = format!("/api/v1/hosts/{}/metrics", e.agent_id);
     for uri in [
         format!("{host}?range=2h"),
+        format!("/api/v1/hosts/{}/filesystems/history?days=0", e.agent_id),
+        "/api/v1/alerts/history?days=91".into(),
         "/api/v1/aiops/metrics?range=x".into(),
         "/api/v1/aiops/hosts?level=bad".into(),
         "/api/v1/aiops/hosts?sort=hostname;drop".into(),
@@ -265,4 +284,73 @@ async fn partitions_come_and_go(pool: PgPool) {
     assert_eq!(metrics::drop_older_than(&pool, 14).await.expect("drop"), 1);
     assert_eq!(metrics::drop_older_than(&pool, 14).await.expect("drop"), 0);
     assert_eq!(days().await, 5);
+}
+
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn disks_and_problems_have_a_history(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let id = host(&pool, "db-01").await;
+    let other = host(&pool, "web-01").await;
+    // Five filesystems; one of them is no longer mounted.
+    sqlx::query(
+        "INSERT INTO host_filesystem_daily (agent_id, mount_point, day, sampled_at, used_bytes, available_bytes) \
+         SELECT $1, m.mount, (now() AT TIME ZONE 'UTC')::date - d, now(), m.used - d, 100 - m.used + d \
+         FROM (VALUES ('/', 50), ('/a', 90), ('/b', 70), ('/c', 10), ('/gone', 99)) m(mount, used), \
+           generate_series(0, 40) d WHERE m.mount <> '/gone' OR d > 5",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .expect("days");
+    let days = ok(&h, &format!("/api/v1/hosts/{id}/filesystems/history")).await;
+    let rows = days.as_array().expect("rows");
+    let mut mounts: Vec<_> = rows.iter().map(|r| r["mount_point"].as_str()).collect();
+    mounts.dedup();
+    assert_eq!(mounts, [Some("/a"), Some("/b"), Some("/")]);
+    assert_eq!(rows.len(), 90, "30 days of three filesystems");
+    assert_eq!(rows[29]["used_bytes"], 90, "the last day comes last");
+
+    sqlx::query(
+        "INSERT INTO alert_events (kind, severity, dedup_key, title, summary, agent_id, state, created_at, resolved_at) \
+         VALUES ('host.offline', 'high', 'a', 'over', '', $1, 'resolved', now() - interval '3 days', now() - interval '2 days'), \
+           ('host.cpu_high', 'medium', 'b', 'lasts', '', $2, 'open', now(), NULL), \
+           ('host.cpu_high', 'medium', 'c', 'too old', '', $1, 'resolved', now() - interval '31 days', now()), \
+           ('vulnerability.kev', 'critical', 'd', 'no monitoring', '', $1, 'open', now(), NULL)",
+    )
+    .bind(id)
+    .bind(other)
+    .execute(&pool)
+    .await
+    .expect("alerts");
+    // The news that a problem is over is no problem itself.
+    sqlx::query(
+        "INSERT INTO alert_events (kind, severity, dedup_key, title, summary, state, recovery_of) \
+         SELECT kind, 'info', 'a', 'recovered', '', 'resolved', id FROM alert_events WHERE title = 'over'",
+    )
+    .execute(&pool)
+    .await
+    .expect("recovery");
+    let all = ok(&h, "/api/v1/alerts/history").await;
+    let d = all["days"].as_array().expect("days");
+    assert_eq!((d.len(), &all["total"]), (30, &json!(2)));
+    assert_eq!((&d[29]["severe"], &d[29]["other"]), (&json!(0), &json!(1)));
+    assert_eq!((&d[26]["severe"], &d[26]["other"]), (&json!(1), &json!(0)));
+    assert_eq!(all["problems"][0]["title"], "lasts");
+    assert_eq!(all["problems"][0]["resolved_at"], Value::Null);
+    let one = ok(&h, &format!("/api/v1/alerts/history?agent_id={id}")).await;
+    assert_eq!(one["total"], 1);
+    assert_eq!(one["problems"][0]["title"], "over");
+
+    // The list behind the dashboard.
+    let list = ok(
+        &h,
+        "/api/v1/alerts?state=unresolved&category=monitoring&worst_first=true",
+    )
+    .await;
+    assert_eq!(
+        (&list["total"], &list["items"][0]["title"]),
+        (&json!(1), &json!("lasts"))
+    );
+    let list = ok(&h, "/api/v1/alerts?state=unresolved&worst_first=true").await;
+    assert_eq!(list["items"][0]["title"], "no monitoring");
 }

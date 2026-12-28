@@ -4,6 +4,25 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- Alert when a host is not heard of for 5 minutes (`notifications.offline_alert_minutes`). It ends by itself, and time in
+  which the server itself was away does not count.
+- Alert when the load stays at 2 or more for each processor core for 15 minutes (`notifications.load_alert_per_core`).
+- History on the dashboard and on *Resource usage*: CPU and memory, load, network, disk traffic and reporting hosts, for
+  24 hours to 90 days. Each host also has charts of its load and of its fullest filesystems by day.
+- Problem history: the problems of each day, and how long the latest ones lasted, for all hosts and for one host.
+- API: `GET /alerts/history`, `GET /hosts/{id}/filesystems/history`; `/alerts` takes `state=unresolved`,
+  `category=monitoring` and `worst_first=true`; `/aiops/metrics` also has load, disk and network.
+
+### Changed
+- The dashboard starts with the state in one sentence and the open problems, then monitoring, history and all hosts.
+- Calmer design in both themes: colour marks problems only, fewer borders, larger figures. Monitoring is the first group
+  of the menu after Overview.
+
+### Removed
+- The menu *Security operations* with its pages, the *Events* tab of a host and the AI triage of incidents in the
+  dashboard. The API, the collection and all stored data stay.
+
 ## [0.7.0] - 2026-12-28
 
 Invoker Patch becomes Invoker Unified Platform. New next to patching: monitoring of hosts, services, network devices,

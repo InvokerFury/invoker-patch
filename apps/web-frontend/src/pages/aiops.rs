@@ -5,23 +5,24 @@ use leptos::prelude::*;
 use crate::api;
 use crate::app::use_session;
 use crate::components::{
-    DataTable, Donut, EmptyState, FilterDropdown, HBar, HBars, LineChart, PageHeader, Pager,
-    SearchInput, Segmented, Series, Slice, SortTh, StatCard, ago, badge, capital, epoch_ms,
-    error_box, loading_block, now_ms, options, stat_skeletons, table_rows, thousands,
+    DataTable, Donut, EmptyState, Figure, FilterDropdown, HBar, HBars, LineChart, PageHeader,
+    Pager, SearchInput, Segmented, Series, Slice, SortTh, StatCard, ago, badge, capital, epoch_ms,
+    error_box, loading_block, now_ms, options, stat_skeletons, strip, table_rows, thousands,
 };
 use crate::live::every;
 use crate::pages::compliance::{Scope, ScopeFilters};
+use crate::pages::history::{DiskHistory, FleetHistory, Problems};
 use crate::pages::hosts::bytes;
 use crate::pages::short_time;
 use crate::types::{
-    FilesystemForecast, FilesystemUsage, FillingFilesystem, FleetPoint, HostLoad, HostMetrics,
-    HostPoint, MetricSample, MetricsOverview, Page,
+    FilesystemForecast, FilesystemUsage, FillingFilesystem, HostLoad, HostMetrics, HostPoint,
+    MetricSample, MetricsOverview, Page,
 };
 
 const PAGE: i64 = 25;
 
 /// Length and point width in seconds of the periods the API offers.
-fn window(range: &str) -> (i64, i64) {
+pub(crate) fn window(range: &str) -> (i64, i64) {
     match range {
         "1h" => (3600, 60),
         "6h" => (6 * 3600, 300),
@@ -43,7 +44,7 @@ fn level_badge(level: &str) -> AnyView {
 }
 
 /// The colour that goes with a use in percent, by the limits of the server.
-fn tone(percent: f64) -> &'static str {
+pub(crate) fn tone(percent: f64) -> &'static str {
     if percent >= 90.0 {
         "bad"
     } else if percent >= 80.0 {
@@ -58,7 +59,7 @@ fn meter(percent: Option<f64>, note: Option<String>) -> AnyView {
     match percent {
         None => view! { <span class="muted">"No data"</span> }.into_any(),
         Some(p) => view! {
-            <div class="meter"><div class=format!("bar tone-{}", tone(p)) aria-hidden="true">
+            <div class="meter"><div class=format!("bar tone-{}", match tone(p) { "ok" => "calm", t => t }) aria-hidden="true">
                 <span style:width=format!("{:.1}%", p.clamp(0.0, 100.0))></span></div>
                 <span class="tnum">{format!("{:.0}%", p.floor())}</span></div>
             {note.map(|n| view! { <div class="muted small">{n}</div> })}
@@ -114,7 +115,7 @@ pub(crate) fn periods(ats: &[&str], secs: i64, bucket: i64) -> Periods {
 }
 
 /// A unit for rates up to `max` bytes per second, and what one of it is.
-fn rate_unit(max: f64) -> (f64, &'static str) {
+pub(crate) fn rate_unit(max: f64) -> (f64, &'static str) {
     const K: f64 = 1024.0;
     if max >= K * K * K {
         (K * K * K, " GiB/s")
@@ -138,77 +139,74 @@ const RANGES: &[(&str, &str)] = &[
 
 // ----------------------------------------------------------------- fleet
 
-fn fleet_tiles(o: &MetricsOverview) -> impl IntoView + use<> {
+fn fleet_figures(o: &MetricsOverview) -> AnyView {
     let reporting = o.ok + o.warning + o.critical;
     let when = |n: i64, tone: &'static str| if n > 0 { tone } else { "" };
     let mean = |v: Option<f64>| v.map(|v| format!("{v:.0}%"));
-    view! {
-        <div class="tiles">
-            <StatCard icon="server" label="Reporting hosts" value=Some(thousands(reporting))
-                hint=format!("of {}", thousands(o.hosts)) tone="accent"/>
-            <StatCard icon="alert" label="Critical" value=Some(thousands(o.critical)) tone=when(o.critical, "bad")
-                hint=format!("{} in warning", thousands(o.warning))/>
-            <StatCard icon="cpu" label="Mean CPU use" value=mean(o.cpu)/>
-            <StatCard icon="layers" label="Mean memory use" value=mean(o.memory)/>
-            <StatCard icon="wifi-off" label="No recent data" value=Some(thousands(o.stale)) tone=when(o.stale, "warn")/>
-            <StatCard icon="settings" label="Failed services" value=Some(thousands(o.failed_services))
-                tone=when(o.failed_services, "bad") hint="reported by systemd"/>
-        </div>
-    }
-}
-
-fn fleet_chart(points: Vec<FleetPoint>, range: &str) -> impl IntoView + use<> {
-    let (secs, bucket) = window(range);
-    let ats: Vec<&str> = points.iter().map(|p| p.at.as_str()).collect();
-    let Periods {
-        x,
-        labels,
-        short,
-        index,
-    } = periods(&ats, secs, bucket.max(3600));
-    let values = |f: fn(&FleetPoint) -> f64| -> Vec<Option<f64>> {
-        index.iter().map(|i| i.map(|i| f(&points[i]))).collect()
+    let figure = |label: &str, value, hint: String, tone| Figure {
+        label: label.into(),
+        value,
+        hint,
+        tone,
+        href: None,
     };
-    let series = vec![
-        Series {
-            name: "CPU",
-            slot: 1,
-            values: values(|p| p.cpu),
-        },
-        Series {
-            name: "Memory",
-            slot: 2,
-            values: values(|p| p.memory),
-        },
-    ];
-    let notes = index
-        .iter()
-        .map(|i| i.map_or(String::new(), |i| format!("{} hosts", points[i].hosts)))
-        .collect();
-    view! { <LineChart label="Mean CPU and memory use of the hosts over time" suffix="%" x=x x_labels=labels axis_labels=short series=series notes=notes/> }
+    let short: Vec<String> = [
+        (o.critical_cpu, "CPU"),
+        (o.critical_memory, "memory"),
+        (o.critical_disk, "disk"),
+    ]
+    .iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{} {what}", thousands(*n)))
+    .collect();
+    strip(
+        6,
+        vec![
+            figure(
+                "Reporting hosts",
+                Some(thousands(reporting)),
+                match o.stale {
+                    0 => format!("of {}", thousands(o.hosts)),
+                    n => format!("of {}, {} without recent data", thousands(o.hosts), n),
+                },
+                when(o.stale, "warn"),
+            ),
+            figure("Mean CPU use", mean(o.cpu), "15 minutes".into(), ""),
+            figure("Mean memory use", mean(o.memory), "now".into(), ""),
+            figure(
+                "At least 90% used",
+                Some(thousands(o.critical)),
+                match short.is_empty() {
+                    true => "no host".into(),
+                    false => short.join(", "),
+                },
+                when(o.critical, "bad"),
+            ),
+            figure(
+                "At least 80% used",
+                Some(thousands(o.warning)),
+                "CPU, memory or disk".into(),
+                when(o.warning, "warn"),
+            ),
+            figure(
+                "Failed services",
+                Some(thousands(o.failed_services)),
+                "reported by systemd".into(),
+                when(o.failed_services, "bad"),
+            ),
+        ],
+    )
 }
 
 #[component]
 pub fn AiopsPage() -> impl IntoView {
     let scope = Scope::new();
-    let range = RwSignal::new("24h".to_owned());
     let reload = RwSignal::new(0u32);
     every(60, move || reload.update(|n| *n += 1));
     let overview = LocalResource::new(move || {
         reload.track();
         let q = scope.query();
         async move { api::get::<MetricsOverview>(&format!("/aiops/overview?{q}")).await }
-    });
-    let trend = LocalResource::new(move || {
-        let (q, r) = (scope.query(), range.get());
-        // The longer charts hardly change within a minute.
-        if r == "24h" {
-            reload.track();
-        }
-        async move {
-            let points = api::get::<Vec<FleetPoint>>(&format!("/aiops/metrics?range={r}{q}")).await;
-            points.map(|p| (r, p))
-        }
     });
     view! {
         <PageHeader title="Resource usage" subtitle="CPU, memory and disk use as the agents measure it.">
@@ -218,54 +216,29 @@ pub fn AiopsPage() -> impl IntoView {
             None => stat_skeletons(6),
             Some(Err(e)) => error_box(&e),
             Some(Ok(o)) => view! {
-                {fleet_tiles(&o)}
-                <div class="grid">
-                    <section class="card">
-                        <div class="card-head"><h2>"Host state"</h2></div>
-                        {if o.hosts == 0 {
-                            view! { <EmptyState icon="server" title="No hosts in this scope"/> }.into_any()
-                        } else {
-                            view! { <Donut center="hosts" slices=vec![
-                                Slice { label: "Normal", value: o.ok, tone: "ok", href: None },
-                                Slice { label: "Warning", value: o.warning, tone: "warn", href: None },
-                                Slice { label: "Critical", value: o.critical, tone: "bad", href: None },
-                                Slice { label: "No recent data", value: o.stale, tone: "info", href: None },
-                                Slice { label: "Not reporting", value: o.none, tone: "none", href: None },
-                            ]/> }.into_any()
-                        }}
-                    </section>
-                    <section class="card">
-                        <div class="card-head"><h2>"What is short on critical hosts"</h2></div>
-                        {if o.critical == 0 {
-                            view! { <EmptyState icon="check-circle" title="No critical host"
-                                text="Critical means that CPU, memory or a filesystem is at least 90% used. A warning starts at 80%."/> }.into_any()
-                        } else {
-                            view! {
-                                <HBars bars=[("CPU, mean of 15 minutes", o.critical_cpu), ("Memory", o.critical_memory),
-                                    ("Fullest filesystem", o.critical_disk)].into_iter()
-                                    .map(|(l, v)| HBar { label: l.into(), value: v, text: None, tone: "bad", href: None }).collect()/>
-                                <p class="muted small">"Hosts with at least 90% in use. A warning starts at 80%."</p>
-                            }.into_any()
-                        }}
-                    </section>
-                </div>
+                {fleet_figures(&o)}
             }.into_any(),
         }}
-        <section class="card">
-            <div class="card-head"><h2>"Mean use over time"</h2>
-                <Segmented label="Period" value=range options=&[("24h", "24 h"), ("7d", "7 days"), ("30d", "30 days"), ("90d", "90 days")]/></div>
-            {move || match trend.get() {
+        <div class="dash">
+        <section class="card c4">
+            <div class="card-head"><h2>"Host state"</h2></div>
+            {move || match overview.get() {
                 None => loading_block(),
                 Some(Err(e)) => error_box(&e),
-                Some(Ok((_, p))) if p.is_empty() => view! {
-                    <EmptyState icon="activity" title="No samples in this period"
-                        text="Agents of version 0.7 and later send them every minute."/>
-                }.into_any(),
-                Some(Ok((r, p))) => fleet_chart(p, &r).into_any(),
+                Some(Ok(o)) if o.hosts == 0 => view! { <EmptyState icon="server" title="No hosts in this scope"/> }.into_any(),
+                Some(Ok(o)) => view! { <Donut center="hosts" slices=vec![
+                    Slice { label: "Normal", value: o.ok, tone: "ok", href: None },
+                    Slice { label: "Warning", value: o.warning, tone: "warn", href: None },
+                    Slice { label: "Critical", value: o.critical, tone: "bad", href: None },
+                    Slice { label: "No recent data", value: o.stale, tone: "info", href: None },
+                    Slice { label: "Not reporting", value: o.none, tone: "none", href: None },
+                ]/> }.into_any(),
             }}
         </section>
-        <FillingTable scope=scope reload=reload/>
+        <FleetHistory scope=scope reload=reload/>
+        </div>
         <HostTable scope=scope reload=reload/>
+        <FillingTable scope=scope reload=reload/>
     }
 }
 
@@ -431,7 +404,11 @@ fn host_charts(m: &HostMetrics, range: &str) -> impl IntoView + use<> {
             .map(|i| i.and_then(|i| f(&m.points[i])).map(|v| v / scale))
             .collect()
     };
-    let line = |name, slot, values| Series { name, slot, values };
+    let line = |name: &str, slot, values| Series {
+        name: name.into(),
+        slot,
+        values,
+    };
     let mut memory = vec![line("Memory", 1, values(1.0, |p| Some(p.memory)))];
     if m.points.iter().any(|p| p.swap.is_some()) {
         memory.push(line("Swap", 2, values(1.0, |p| p.swap)));
@@ -450,6 +427,11 @@ fn host_charts(m: &HostMetrics, range: &str) -> impl IntoView + use<> {
             ],
         ),
         ("Memory use", "%", memory),
+        (
+            "Load",
+            "",
+            vec![line("Mean of 1 minute", 1, values(1.0, |p| Some(p.load1)))],
+        ),
         (
             "Disk traffic",
             disk_unit,
@@ -472,7 +454,7 @@ fn host_charts(m: &HostMetrics, range: &str) -> impl IntoView + use<> {
         view! {
             <section class="card">
                 <div class="card-head"><h2>{title}</h2></div>
-                <LineChart label=format!("{title} over time") suffix=unit x=x.clone() x_labels=labels.clone() axis_labels=short.clone() series=series/>
+                <LineChart label=format!("{title} over time") suffix=unit decimals=unit.is_empty() x=x.clone() x_labels=labels.clone() axis_labels=short.clone() series=series/>
             </section>
         }
     })
@@ -643,6 +625,7 @@ pub fn MetricsTab(id: String) -> impl IntoView {
     let range = RwSignal::new("24h".to_owned());
     let reload = RwSignal::new(0u32);
     every(60, move || reload.update(|n| *n += 1));
+    let host = StoredValue::new(id.clone());
     let data = LocalResource::new(move || {
         reload.track();
         let r = range.get();
@@ -683,6 +666,10 @@ pub fn MetricsTab(id: String) -> impl IntoView {
                 }.into_any(),
             },
         }}
+        // Outside of the part that is drawn again every minute.
+        <h2 class="section-title">"Disk history"</h2>
+        <DiskHistory id=host.get_value()/>
+        <Problems tick=reload agent_id=host.get_value()/>
     }
     .into_any()
 }

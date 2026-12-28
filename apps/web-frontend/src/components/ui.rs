@@ -137,6 +137,42 @@ pub fn StatCard(
     }
 }
 
+/// One number of a [`strip`]. `value: None` shows "Not available".
+pub struct Figure {
+    pub label: String,
+    pub value: Option<String>,
+    pub hint: String,
+    /// `warn` or `bad` for what needs a person, else empty.
+    pub tone: &'static str,
+    pub href: Option<String>,
+}
+
+/// Numbers that belong together, on one surface. Only a problem has a colour,
+/// and its hint says what it is.
+pub fn strip(columns: u8, figures: Vec<Figure>) -> AnyView {
+    if figures.is_empty() {
+        return ().into_any();
+    }
+    view! {
+        <div class=format!("strip cols-{columns}")>
+            {figures.into_iter().map(|f| {
+                let class = match f.tone { "" => "fig".to_owned(), t => format!("fig tone-{t}") };
+                let class = if f.value.is_none() { class + " na" } else { class };
+                let body = view! {
+                    <span class="label">{f.label}</span>
+                    <span class="num">{f.value.unwrap_or_else(|| "Not available".into())}</span>
+                    <span class="hint">{f.hint}</span>
+                };
+                match f.href {
+                    Some(h) => view! { <a class=class href=h>{body}</a> }.into_any(),
+                    None => view! { <div class=class>{body}</div> }.into_any(),
+                }
+            }).collect_view()}
+        </div>
+    }
+    .into_any()
+}
+
 /// Placeholder cards while numbers load.
 pub fn stat_skeletons(n: usize) -> AnyView {
     view! {
@@ -294,7 +330,7 @@ pub fn SortTh(
 #[component]
 pub fn Pager(#[prop(into)] total: Signal<i64>, offset: RwSignal<i64>, limit: i64) -> impl IntoView {
     view! {
-        <div class="pager">
+        <div class="pager" class:one=move || { offset.get() == 0 && total.get() <= limit }>
             <span class="muted tnum">{move || {
                 let t = total.get();
                 let start = if t == 0 { 0 } else { offset.get() + 1 };

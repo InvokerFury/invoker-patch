@@ -3,13 +3,28 @@
 
 use std::time::Duration;
 
-use invoker_database::repo::{metrics as host_metrics, security_events, sessions};
+use invoker_database::repo::{alerts, metrics as host_metrics, security_events, sessions};
 use invoker_database::scope;
 use invoker_observability::names;
 
 use crate::state::AppState;
 
+/// How often the server notes that hosts can reach it.
+const REACHABLE: Duration = Duration::from_secs(30);
+
 pub fn spawn(state: AppState) {
+    if state.agents.is_some() {
+        let pool = state.pool.clone();
+        tokio::spawn(scope::platform(async move {
+            let mut tick = tokio::time::interval(REACHABLE);
+            loop {
+                tick.tick().await;
+                if let Err(e) = alerts::note_reachable(&pool).await {
+                    tracing::warn!(error = %e, "noting that hosts can reach the server failed");
+                }
+            }
+        }));
+    }
     let proxied = state.clone();
     tokio::spawn(scope::platform(async move {
         let mut tick = tokio::time::interval(crate::routes::proxy::REFRESH);
