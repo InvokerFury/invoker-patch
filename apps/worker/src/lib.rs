@@ -22,6 +22,7 @@ pub mod fleet_metrics;
 pub mod forecast;
 pub mod frameworks;
 pub mod health;
+pub mod hostwatch;
 pub mod incidents;
 pub mod integrations;
 pub mod network;

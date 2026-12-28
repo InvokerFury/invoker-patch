@@ -11,6 +11,7 @@ pub mod alerts;
 pub mod audit;
 pub mod audit_forwarding;
 pub mod auth;
+pub mod availability;
 pub mod benchmarks;
 pub mod branding;
 pub mod checks;
@@ -266,6 +267,7 @@ pub fn api_v1() -> Router<AppState> {
             get(aiops::host_filesystems),
         )
         .route("/aiops/forecasts", get(aiops::forecasts))
+        .route("/availability", get(availability::get))
         .route("/aiops/overview", get(aiops::overview))
         .route("/aiops/hosts", get(aiops::hosts))
         .route("/aiops/metrics", get(aiops::trend))

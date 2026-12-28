@@ -82,7 +82,7 @@ Do this once, in this order.
 | Menu | Pages |
 |---|---|
 | Overview | Dashboard, Approvals, Notifications |
-| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Network devices |
+| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Availability (SLA), Network devices |
 | AIOps | Ask AI, Runbooks |
 | Vulnerabilities & patching | Vulnerabilities (with Accepted CVEs), CVE Intelligence, Patch Jobs (with Service restarts, Schedules, Maintenance windows), Packages, Repositories |
 | Compliance | Patch compliance, PCI DSS & ISO 27001 (with Evidence, Findings), Risk register, CIS Benchmarks, Reports |
@@ -143,6 +143,8 @@ Click a host name to open it.
 
 **Filesystems that will be full** lists what is expected to run out of space within 90 days, with the dates between which that will probably happen. A host needs 8 full days of history first. An alert is raised when CPU or memory stays at 90 % for 15 minutes, when the load stays at 2 for each processor core, when a filesystem reaches 90 %, and when one is expected to be full within 7 days. The administrator can change these limits; see [host metrics](../operations/host-metrics.md).
 
+The page of a host also shows since when it runs, its processes, open files, logged-in users and whether its clock is right. Alerts are raised for swap, inodes, slow disks, a filesystem that became read-only, a network card without a link, and a clock that is wrong. When a host was rebooted, or its list of accounts changed, you are told once. This needs an agent of version 0.8 or later.
+
 *Not reporting* means that the host runs an agent older than 0.7. *No recent data* means that the host is off or its agent cannot connect. When a host is not heard of for 5 minutes, an alert is raised; it ends by itself when the host is back. More: [Host metrics](../operations/host-metrics.md).
 
 ### Service checks
@@ -168,6 +170,16 @@ Here the Invoker server itself checks what your users see from outside: websites
 3. For a certificate or domain, choose how many days before the end you want the alert. Click **Save**.
 
 The first result comes within a minute. The alert comes after two failures in a row and ends by itself. **History** shows uptime and time to answer of a website or port. *Unknown* means that the registry of a domain gives no answer or no end date; it raises no alert. More: [External checks](../operations/external-checks.md).
+
+### Availability (SLA)
+
+**Monitoring > Availability (SLA)** answers how long each host, website and port was up.
+
+1. Choose the month and your target, for example 99.9%.
+2. Read the list: the worst is on top. *Met* and *Missed* compare the downtime with what the target allows. Each mark under *By day* is one day.
+3. Click **Download PDF** for the report, or **CSV** for a spreadsheet.
+
+To send it every month, open **Reports**, click **New schedule** and choose *Availability (SLA)*. Downtime while Invoker patches a host is shown as planned and does not lower the uptime. Hosts are measured from the version that has this page; time that was not measured is never shown as uptime. More: [Availability](../operations/availability.md).
 
 ### Network devices
 
@@ -412,7 +424,7 @@ If nobody approves, nothing is installed, and the next run replaces the job. An 
 
 **Reports** exports the data:
 
-1. Choose the report: vulnerabilities, compliance, CIS benchmarks, PCI DSS, ISO 27001, risk register, host inventory or patch execution.
+1. Choose the report: vulnerabilities, compliance, CIS benchmarks, availability (SLA), PCI DSS, ISO 27001, risk register, host inventory or patch execution.
 2. Set the dates, group, environment or severity.
 3. Click **Export CSV** (all rows, for Excel) or **Export PDF** (up to 2,000 rows, for people).
 

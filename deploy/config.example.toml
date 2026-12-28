@@ -133,6 +133,8 @@ security_events_days = 30
 # Every metric sample (at least 2), and their hourly figures.
 metrics_days = 14
 metrics_hourly_days = 180
+# Uptime of hosts, websites and ports, for availability (SLA) reports.
+availability_days = 800
 # Questions to the AI and their answers.
 ai_questions_days = 90
 # What the steps of runbooks printed, such as log lines.
@@ -198,6 +200,22 @@ disk_full_alert_days = 7
 load_alert_per_core = 2.0
 # Alert when a host has not been heard of for this many minutes (0 = off).
 offline_alert_minutes = 5
+# Alert when the mean use of swap in 15 minutes reaches this percentage, when
+# this much of the processes or open files that the kernel allows is in use,
+# and when a network card uses this much of its speed for 15 minutes
+# (50 to 100, 0 = off).
+swap_alert_percent = 80
+kernel_limit_alert_percent = 80
+interface_alert_percent = 90
+# Alert when a network card has this many errors a second for 15 minutes (0 = off).
+interface_errors_alert = 2.0
+# Network cards that never raise an alert; * only at the end.
+ignored_interfaces = []
+# Alert when requests to a disk take this long for 15 minutes (0 = off).
+disk_latency_alert_ms = 50
+# Alert when the clock of a host is this many seconds away from that of this
+# server (5 to 240, 0 = off).
+clock_alert_secs = 30
 
 # Channel credentials (Telegram bot tokens, SMTP passwords) are encrypted in
 # the database with a master key. It is taken from the first source set:

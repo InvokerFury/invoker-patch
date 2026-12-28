@@ -182,6 +182,8 @@ pub async fn enroll(
 pub struct AgentPrincipal {
     pub agent_id: Uuid,
     pub serial_hex: String,
+    /// Seconds that its clock is ahead of ours.
+    pub clock_offset: i32,
     pub ctx: RequestContext,
 }
 
@@ -204,7 +206,7 @@ impl FromRequestParts<AppState> for AgentPrincipal {
         }
         let now = OffsetDateTime::now_utc().unix_timestamp();
         let replay_err = |e: ReplayError| ApiError::Denied(format!("replay protection: {e}"));
-        replay::check_timestamp(header(headers::TIMESTAMP), now).map_err(replay_err)?;
+        let sent = replay::check_timestamp(header(headers::TIMESTAMP), now).map_err(replay_err)?;
         let nonce = replay::check_nonce_format(header(headers::NONCE)).map_err(replay_err)?;
         let tenant = scope::platform(agents::authenticate_certificate(
             &state.pool,
@@ -228,6 +230,8 @@ impl FromRequestParts<AppState> for AgentPrincipal {
         Ok(AgentPrincipal {
             agent_id: ident.agent_id,
             serial_hex: ident.serial_hex,
+            // The check above keeps it small.
+            clock_offset: i32::try_from(sent - now).unwrap_or(0),
             ctx,
         })
     }
@@ -346,6 +350,7 @@ async fn metrics_report(
     };
     let mut tx = state.pool.begin().await?;
     let ack = host_metrics::store(&mut tx, agent.agent_id, &report.samples).await?;
+    host_metrics::note_clock(&mut tx, agent.agent_id, agent.clock_offset).await?;
     tx.commit().await?;
     metrics::counter!("invoker_metric_samples_total", "result" => "stored")
         .increment(ack.stored as u64);

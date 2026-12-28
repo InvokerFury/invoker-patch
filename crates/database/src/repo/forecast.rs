@@ -276,6 +276,9 @@ pub struct HostUse {
     pub memory: Option<f64>,
     /// Waiting and running tasks for each processor core.
     pub load_per_core: Option<f64>,
+    /// `None` also without swap.
+    pub swap: Option<f64>,
+    pub has_swap: bool,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -339,12 +342,14 @@ pub async fn snapshot(
            CASE WHEN m.span + w.period >= 600 THEN m.cpu END AS cpu, \
            CASE WHEN m.span >= 600 THEN m.memory END AS memory, \
            CASE WHEN m.span >= 600 THEN m.load \
-             / nullif(jsonb_array_length(l.sample->'cpu'->'cores'), 0) END AS load_per_core \
+             / nullif(jsonb_array_length(l.sample->'cpu'->'cores'), 0) END AS load_per_core, \
+           CASE WHEN m.span >= 600 THEN m.swap END AS swap, \
+           COALESCE((l.sample->'memory'->>'swap_total_bytes')::numeric > 0, false) AS has_swap \
          FROM agents a JOIN host_metrics_latest l ON l.agent_id = a.id \
          CROSS JOIN LATERAL (SELECT least((l.sample->>'period_secs')::float8, 3600) AS period, \
            greatest(900, 2 * least((l.sample->>'period_secs')::float8, 3600) + 60) AS secs) w \
          CROSS JOIN LATERAL ( \
-           SELECT avg(h.cpu) AS cpu, avg(h.memory) AS memory, avg(h.load1) AS load, \
+           SELECT avg(h.cpu) AS cpu, avg(h.memory) AS memory, avg(h.load1) AS load, avg(h.swap) AS swap, \
              extract(epoch FROM max(h.sampled_at) - min(h.sampled_at))::float8 AS span \
            FROM host_metrics h WHERE h.agent_id = a.id AND h.sampled_at <= l.sampled_at \
              AND h.sampled_at > l.sampled_at - make_interval(secs => w.secs) \

@@ -353,6 +353,22 @@ In the database alone, 1,000 hosts with 90 days of hourly figures and 250,000 al
 
 The 90 days of the whole fleet are only read when somebody chooses that period; the dashboard starts with 24 hours.
 
+### Availability (measured 2026-12-28)
+
+1,000 hosts with 400 days and 100 websites with 9,600 hours each, on the same machine, one run of each query:
+
+| Query | Time |
+|---|---|
+| Counting the last minute for all hosts, once a minute | 81 ms |
+| Report of 30 days | 30 ms |
+| Report of 366 days | 190 ms |
+| Days of the 25 rows of a page | 1 ms |
+
+### Newest samples (measured 2026-12-28)
+
+The scan for limits and changes, once a minute, with 1,000 hosts: reading the samples 19 ms, writing what is remembered
+10 ms.
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

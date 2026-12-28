@@ -169,6 +169,46 @@ fn read_only_devices(mountinfo: &str) -> HashSet<&str> {
         .collect()
 }
 
+/// Mount points in `fstab` whose filesystem is read-only although their line
+/// does not ask for it. The kernel does that after a disk error.
+fn parse_unexpected_read_only(mountinfo: &str, fstab: &str) -> Vec<String> {
+    let writable: HashSet<(String, &str)> = fstab
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .filter_map(|l| {
+            let mut f = l.split_whitespace().skip(1);
+            let (mount, fs, options) = (f.next()?, f.next()?, f.next().unwrap_or("defaults"));
+            (DISK_FILESYSTEMS.contains(&fs)
+                && !NETWORK_FILESYSTEMS.contains(&fs)
+                && !options.split(',').any(|o| o == "ro"))
+            .then(|| (unescape_mount(mount), fs))
+        })
+        .collect();
+    let mut out: Vec<String> = mountinfo
+        .lines()
+        .filter_map(|l| {
+            let (mount, fs) = l.split_once(" - ")?;
+            let mount = unescape_mount(mount.split_whitespace().nth(4)?);
+            let mut f = fs.split_whitespace();
+            let (kind, options) = (f.next()?, f.nth(1)?);
+            // Another filesystem can be mounted there: an image, or the
+            // overlay of a system that is read-only by design.
+            let wanted = (mount, kind);
+            (options.split(',').any(|o| o == "ro") && writable.contains(&wanted))
+                .then_some(wanted.0)
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out.truncate(MAX_DISKS);
+    out
+}
+
+pub fn unexpected_read_only() -> Vec<String> {
+    let read = |p| fs::read_to_string(p).unwrap_or_default();
+    parse_unexpected_read_only(&read("/proc/self/mountinfo"), &read("/etc/fstab"))
+}
+
 /// Local filesystems that can fill up. Asking a network filesystem can hang
 /// for as long as its server is away, and a read-only one is full by design.
 pub fn local_writable() -> Vec<(String, String, rustix::fs::StatVfs, u64)> {
@@ -268,6 +308,21 @@ pub fn rss_bytes() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filesystem_that_turned_read_only_is_told_from_one_that_should_be() {
+        let mountinfo = "22 1 8:1 / / rw - ext4 /dev/sda1 ro,errors=remount-ro\n\
+            23 1 8:2 / /my\\040data ro - xfs /dev/sdb1 rw\n\
+            24 1 8:3 / /srv rw - xfs /dev/sdc1 ro\n\
+            25 1 8:4 / /usr rw - ext4 /dev/sdd1 ro\n\
+            26 1 8:5 / /mnt rw - ext4 /dev/sde1 ro\n\
+            27 1 0:9 / /image rw - overlay composefs ro\n";
+        let fstab = "# / is here\nUUID=1 / ext4 errors=remount-ro 0 1\n/dev/sdb1 /my\\040data xfs defaults 0 0\n\
+            /dev/sdc1 /srv xfs\n/dev/sdd1 /usr ext4 defaults,ro 0 0\n#/dev/sde1 /mnt ext4 defaults 0 0\n\
+            /dev/sdf1 /image xfs defaults 0 0\n";
+        assert_eq!(parse_unexpected_read_only(mountinfo, fstab), ["/", "/srv"]);
+        assert!(parse_unexpected_read_only(mountinfo, "").is_empty());
+    }
 
     #[test]
     fn cpuinfo_x86_and_arm() {

@@ -1104,6 +1104,7 @@ pub struct ReportSchedule {
     pub environment: Option<String>,
     pub severity: Option<String>,
     pub period_days: Option<i32>,
+    pub target: Option<f64>,
     pub frequency: String,
     pub weekday: Option<i32>,
     pub month_day: Option<i32>,
@@ -1925,6 +1926,10 @@ pub struct HostPoint {
     pub disk_write: f64,
     pub net_rx: f64,
     pub net_tx: f64,
+    pub tasks: Option<f64>,
+    pub open_files: Option<f64>,
+    pub context_switches: Option<f64>,
+    pub interrupts: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1932,6 +1937,7 @@ pub struct HostMetrics {
     pub sampled_at: Option<String>,
     pub level: String,
     pub sample: Option<MetricSample>,
+    pub clock_offset: Option<i64>,
     pub bucket_secs: i64,
     pub points: Vec<HostPoint>,
 }
@@ -1973,6 +1979,22 @@ pub struct MetricSample {
     /// Missing from agents that do not report them.
     #[serde(default)]
     pub processes: Vec<ProcessUse>,
+    pub system: Option<SystemUsage>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SystemUsage {
+    pub tasks: u32,
+    pub tasks_max: u32,
+    pub tasks_running: u32,
+    pub tasks_blocked: u32,
+    pub processes: u32,
+    pub open_files: u64,
+    pub open_files_max: u64,
+    pub booted_at: i64,
+    pub users: Option<u32>,
+    #[serde(default)]
+    pub read_only: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -2038,6 +2060,7 @@ pub struct InterfaceRate {
     pub tx_bytes: u64,
     pub errors: f64,
     pub drops: f64,
+    pub speed_mbps: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -2680,4 +2703,40 @@ pub struct PlatformOverview {
     pub risks: Option<OpenRisks>,
     pub approvals: Option<i64>,
     pub windows: Option<Vec<NextWindow>>,
+}
+
+/// How a host, website or port did in a period.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AvailabilityItem {
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    pub environment: Option<String>,
+    pub down_secs: f64,
+    pub planned_secs: f64,
+    pub outages: Option<i64>,
+    pub measured_percent: f64,
+    pub uptime: Option<f64>,
+    pub status: String,
+    pub allowed_secs: f64,
+    pub days: Vec<Option<f64>>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AvailabilityTotals {
+    pub met: i64,
+    pub missed: i64,
+    pub not_measured: i64,
+    pub uptime: Option<f64>,
+    pub down_secs: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AvailabilityReport {
+    pub from: String,
+    pub target: f64,
+    pub since: Option<String>,
+    pub total: i64,
+    pub totals: AvailabilityTotals,
+    pub items: Vec<AvailabilityItem>,
 }

@@ -6,10 +6,10 @@ use leptos_router::path;
 use crate::api;
 use crate::components::{EmptyState, Shell, ToastHost, Toasts};
 use crate::pages::{
-    account, agent_updates, ai, aiops, approvals, audit, benchmarks, checks, compliance, customers,
-    dashboard, docker, enrollment, exceptions, external, frameworks, hosts, integrations, intel,
-    inventory, login, network, notifications, patch_schedules, patching, restarts, risks, roles,
-    runbooks, settings, two_factor, users, vulns,
+    account, agent_updates, ai, aiops, approvals, audit, availability, benchmarks, checks,
+    compliance, customers, dashboard, docker, enrollment, exceptions, external, frameworks, hosts,
+    integrations, intel, inventory, login, network, notifications, patch_schedules, patching,
+    restarts, risks, roles, runbooks, settings, two_factor, users, vulns,
 };
 use crate::theme;
 use crate::types::{Branding, Me};
@@ -126,6 +126,7 @@ fn Frame() -> impl IntoView {
                     <Route path=path!("/ai") view=ai::AskPage/>
                     <Route path=path!("/ai/settings") view=ai::AiSettingsPage/>
                     <Route path=path!("/aiops") view=aiops::AiopsPage/>
+                    <Route path=path!("/availability") view=availability::AvailabilityPage/>
                     <Route path=path!("/aiops/external") view=external::ExternalPage/>
                     <Route path=path!("/aiops/network") view=network::NetworkPage/>
                     <Route path=path!("/aiops/network/:id") view=network::NetworkDevicePage/>

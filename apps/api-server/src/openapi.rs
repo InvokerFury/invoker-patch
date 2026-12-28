@@ -36,7 +36,7 @@ use crate::routes;
         routes::fleet::overview, routes::fleet::package_trend, routes::fleet::packages,
         routes::fleet::package_hosts, routes::fleet::repositories, routes::fleet::containers,
         routes::overview::overview,
-        routes::aiops::overview, routes::aiops::hosts, routes::aiops::trend, routes::aiops::host,
+        routes::availability::get, routes::aiops::overview, routes::aiops::hosts, routes::aiops::trend, routes::aiops::host,
         routes::aiops::host_forecasts, routes::aiops::host_filesystems, routes::aiops::forecasts,
         routes::checks::list, routes::checks::create, routes::checks::update, routes::checks::delete,
         routes::checks::results,

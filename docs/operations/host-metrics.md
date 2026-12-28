@@ -19,7 +19,14 @@ their hosts.
 | TCP | `/proc/net/snmp` | Open connections, and the share of segments sent again |
 | Processes | `/proc/<pid>` | The 8 that use the most CPU and the 8 that use the most memory, at most 20 in all, by name. Arguments are never read: they can hold passwords. Only the newest list is kept |
 
-Not measured yet: SMART, disk temperature, containers.
+| Kernel | `/proc/stat`, `/proc/loadavg`, `/proc/sys/fs/file-nr` | Processes and threads, open files and their limits; context switches, interrupts and new processes per second. Agents from 0.8 on, like the four rows below |
+| Start | `btime`, `boot_id` | Since when the host runs |
+| Clock | the time in the agent's request | Difference to the clock of the Invoker server, whole seconds. Good to about 1 second |
+| Users | `/run/systemd/sessions` | Open sessions of users. Not available without systemd-logind |
+| Accounts | SHA-256 of `/etc/passwd` | Only to notice a change. The content is never sent |
+
+Not measured yet: SMART, disk temperature, containers. Disks, network cards and cores have no history of their own;
+the charts show their totals.
 
 What the kernel does not offer is shown as not available, never as 0.
 
@@ -43,8 +50,33 @@ fixed; those of the alerts can be set.
 | `host.cpu_high` (medium) | the mean of 15 minutes is at least 90 % | below 85 % |
 | `host.load_high` (medium) | the mean load of 15 minutes is at least 2 for each processor core | below 1.8 |
 | `host.memory_high` (high) | the mean of 15 minutes is at least 90 % | below 85 % |
+| `host.swap_high` (medium) | the mean use of swap in 15 minutes is at least 80 % | below 75 % |
 | `host.disk_full` (high) | a filesystem is at least 90 % used | below 85 % |
 | `host.disk_filling` (medium) | a filesystem is expected to be full within 7 days | expected later than 10.5 days, or no longer expected |
+
+These look at the newest sample, one scan a minute:
+
+| Kind | When | Ends |
+|---|---|---|
+| `host.limit_near` (high) | processes with their threads, or open files, are at 80 % of what the kernel allows for 5 minutes | below 75 % for 5 minutes |
+| `host.inodes_low` (high) | a filesystem has used 90 % of its inodes (`disk_alert_percent`) | below 85 % |
+| `host.disk_slow` (medium) | a request to a disk takes 50 ms or more for 15 minutes, or none comes to an end | below 40 ms for 5 minutes |
+| `host.disk_read_only` (high) | a filesystem is read-only, and its line in `/etc/fstab` does not ask for that | writable again |
+| `host.interface_down` (medium) | a network card that was up in the last 7 days has no link in two samples, or is gone | up again, or after the 7 days |
+| `host.interface_busy` (medium) | a network card uses 90 % of its speed in one direction for 15 minutes. Only where the driver knows the speed; most virtual machines do not | below 85 % for 5 minutes |
+| `host.interface_errors` (medium) | 2 or more errors a second on a network card for 15 minutes. Dropped packets do not count | below 1.6 for 5 minutes |
+| `host.clock_off` (medium) | the clock differs by 30 seconds or more for 5 minutes. From 5 minutes on, the server refuses the agent and the host becomes offline | below 15 seconds for 5 minutes |
+
+And these are told once, without an end, and at most one of a kind every 10 minutes for each host; a change in between is told when they are over:
+
+| Kind | When |
+|---|---|
+| `host.rebooted` | the host was started again. Medium, or info when Invoker patched it in the last hour |
+| `host.accounts_changed` | `/etc/passwd` is not the same as in the sample before. Medium, or info around patching, because packages bring accounts |
+| `host.system_changed` (info) | the name or the version of the operating system changed |
+
+Cards without a device (bridges, bonds, containers) raise no alert. Name others in `ignored_interfaces`. After a gap in
+the samples the 5 and 15 minutes start again.
 
 `host.offline` (high) is about the host itself: it has not been heard of for 5 minutes. It ends with the next
 heartbeat. After the Invoker server was away the count starts again, so its restart or upgrade does not report
@@ -65,6 +97,29 @@ Open alerts show the present figures; a changed figure sends no new message.
 - A host has at most 10 open alerts of a kind.
 
 Rules without a choice of event kinds send these alerts too.
+
+## Compared with Zabbix
+
+What the Linux template of Zabbix 7.0 watches, and where it is here:
+
+| Zabbix watches | Here |
+|---|---|
+| Agent available, host reachable | `host.offline`, *Availability (SLA)* |
+| CPU use, times by kind, load per core | charts, `host.cpu_high`, `host.load_high` |
+| Memory, swap | charts, `host.memory_high`, `host.swap_high` |
+| Space and inodes of filesystems, read-only | *Filesystems*, `host.disk_full`, `host.inodes_low`, `host.disk_read_only`, and a forecast |
+| Disk traffic, use, queue, waiting time | *Disks*, `host.disk_slow` |
+| Network traffic, errors, drops, speed, link | *Network interfaces*, `host.interface_*` |
+| Processes, open files, context switches, interrupts | charts, `host.limit_near` |
+| Uptime, reboot, clock, logged-in users | tiles, `host.rebooted`, `host.clock_off` |
+| `/etc/passwd`, name and system changed | `host.accounts_changed`, `host.system_changed` |
+| Packages changed | *Changes* of the host, with every package by name |
+| systemd services, ports, processes, web pages, certificates | *Service checks*, *Websites & domains*, `host.service_failed` |
+| Network devices over SNMP | *Network devices* |
+
+Not here: a history for each disk, network card and core; an alert when a card changes to a lower speed; checking
+log files for a text; maintenance periods and dependencies between alerts; own scripts as a measurement, which is left
+out on purpose because Invoker never runs free-form commands on a host.
 
 ## When a filesystem will be full
 
@@ -99,6 +154,13 @@ memory_alert_percent = 90
 disk_alert_percent = 90
 disk_full_alert_days = 7      # at most 60, 0 = off
 load_alert_per_core = 2.0     # 0.5 to 100, 0 = off
+swap_alert_percent = 80       # 50 to 100, 0 = off
+kernel_limit_alert_percent = 80
+interface_alert_percent = 90
+interface_errors_alert = 2.0  # per second, 0 = off
+ignored_interfaces = []       # names, * only at the end
+disk_latency_alert_ms = 50    # 0 = off
+clock_alert_secs = 30         # 5 to 240, 0 = off
 offline_alert_minutes = 5     # at most 1440, 0 = off
 
 [retention]

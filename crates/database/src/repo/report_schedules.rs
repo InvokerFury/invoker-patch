@@ -20,6 +20,8 @@ pub struct Schedule {
     pub environment: Option<String>,
     pub severity: Option<String>,
     pub period_days: Option<i32>,
+    /// Percent, for availability.
+    pub target: Option<f64>,
     /// daily, weekly or monthly.
     pub frequency: String,
     /// 1 = Monday.
@@ -56,6 +58,8 @@ pub struct Definition {
     pub environment: Option<String>,
     pub severity: Option<String>,
     pub period_days: Option<i32>,
+    /// Percent, for availability.
+    pub target: Option<f64>,
     pub frequency: String,
     pub weekday: Option<i32>,
     pub month_day: Option<i32>,
@@ -67,7 +71,7 @@ pub struct Definition {
 }
 
 const COLS: &str = "s.id, s.tenant_id, s.name, s.enabled, s.kind, s.format, s.group_id, s.environment, s.severity, \
-    s.period_days, s.frequency, s.weekday, s.month_day, s.hour, s.minute, s.timezone, s.channel_id, \
+    s.period_days, s.target, s.frequency, s.weekday, s.month_day, s.hour, s.minute, s.timezone, s.channel_id, \
     c.name AS channel_name, s.recipients, s.next_run_at, s.last_run_at, s.last_status, s.last_error, \
     s.attempts";
 
@@ -112,12 +116,12 @@ pub async fn save(
     let sql = if created_by.is_some() {
         "INSERT INTO report_schedules (id, name, enabled, kind, format, group_id, environment, severity, \
            period_days, frequency, weekday, month_day, hour, minute, timezone, channel_id, recipients, \
-           created_by, next_run_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, \
+           created_by, target, next_run_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, \
            schedule_next_run($10, $11, $12, $13, $14, $15, now()))"
     } else {
         "UPDATE report_schedules SET name = $2, enabled = $3, kind = $4, format = $5, group_id = $6, \
-           environment = $7, severity = $8, period_days = $9, frequency = $10, weekday = $11, \
+           environment = $7, severity = $8, period_days = $9, target = $19, frequency = $10, weekday = $11, \
            month_day = $12, hour = $13, minute = $14, timezone = $15, channel_id = $16, \
            recipients = $17, created_by = COALESCE($18, created_by), attempts = 0, updated_at = now(), \
            next_run_at = schedule_next_run($10, $11, $12, $13, $14, $15, now()) \
@@ -142,6 +146,7 @@ pub async fn save(
         .bind(d.channel_id)
         .bind(&d.recipients)
         .bind(created_by)
+        .bind(d.target)
         .execute(conn)
         .await
         .map_err(DbError::classify)?

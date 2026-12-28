@@ -580,3 +580,10 @@ a.fig:hover { background: var(--raised); text-decoration: none; }
   .problems { padding: .2rem 1rem; } .problems .list > li { flex-wrap: wrap; gap: .3rem .6rem; } .problems .list .grow { flex: 1 1 100%; order: 2; } .problems .line { white-space: normal; }
   .wall { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* One mark for each day of an availability period. */
+.days { display: flex; gap: 1px; height: 24px; min-width: 200px; max-width: 420px; }
+.days i { flex: 1 1 0; min-width: 1px; border-radius: 2px; background: var(--hover); }
+.days i.ok { background: color-mix(in srgb, var(--ok) 55%, transparent); }
+.days i.warn { background: var(--warn); }
+.days i.bad { background: var(--bad); }

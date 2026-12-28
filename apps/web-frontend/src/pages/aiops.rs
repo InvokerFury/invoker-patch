@@ -413,10 +413,12 @@ fn host_charts(m: &HostMetrics, range: &str) -> impl IntoView + use<> {
     if m.points.iter().any(|p| p.swap.is_some()) {
         memory.push(line("Swap", 2, values(1.0, |p| p.swap)));
     }
+    // Agents before 0.8 do not report these.
+    let system = m.points.iter().any(|p| p.tasks.is_some());
     let max = |f: fn(&HostPoint) -> f64| m.points.iter().map(f).fold(0.0, f64::max);
     let (disk, disk_unit) = rate_unit(max(|p| p.disk_read.max(p.disk_write)));
     let (net, net_unit) = rate_unit(max(|p| p.net_rx.max(p.net_tx)));
-    [
+    let mut charts = vec![
         (
             "CPU use",
             "%",
@@ -448,8 +450,30 @@ fn host_charts(m: &HostMetrics, range: &str) -> impl IntoView + use<> {
                 line("Sent", 2, values(net, |p| Some(p.net_tx))),
             ],
         ),
-    ]
-    .into_iter()
+    ];
+    if system {
+        charts.extend([
+            (
+                "Processes and threads",
+                "",
+                vec![line("All", 1, values(1.0, |p| p.tasks))],
+            ),
+            (
+                "Open files",
+                "",
+                vec![line("All", 1, values(1.0, |p| p.open_files))],
+            ),
+            (
+                "Work of the kernel",
+                "/s",
+                vec![
+                    line("Context switches", 1, values(1.0, |p| p.context_switches)),
+                    line("Interrupts", 2, values(1.0, |p| p.interrupts)),
+                ],
+            ),
+        ]);
+    }
+    charts.into_iter()
     .map(|(title, unit, series)| {
         view! {
             <section class="card">
@@ -507,6 +531,63 @@ fn now_tiles(s: &MetricSample) -> impl IntoView + use<> {
             {tcp}
         </div>
     }
+}
+
+/// Seconds as days and hours, or shorter.
+fn long_time(secs: i64) -> String {
+    let (d, h, m) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60);
+    match (d, h) {
+        (0, 0) => format!("{m} min"),
+        (0, _) => format!("{h} h {m} min"),
+        _ => format!("{d} d {h} h"),
+    }
+}
+
+/// The host as a whole: since when it runs, and the limits of its kernel.
+fn system_tiles(s: &MetricSample, clock: Option<i64>) -> impl IntoView + use<> {
+    let y = s.system.clone()?;
+    let percent = |used: u64, max: u64| (used as f64 * 100.0 / max.max(1) as f64).floor();
+    let count = |v: u64| thousands(i64::try_from(v).unwrap_or(i64::MAX));
+    let tasks = percent(y.tasks.into(), y.tasks_max.into());
+    let files = percent(y.open_files, y.open_files_max);
+    // The kernel's own figure for "no limit" says nothing to a reader.
+    let of_files = if y.open_files_max > 1 << 40 {
+        "no limit set".to_owned()
+    } else {
+        format!("{files:.0}% of {}", count(y.open_files_max))
+    };
+    let since = js_sys::Date::now() as i64 / 1000 - y.booted_at;
+    let booted = js_sys::Date::new(&(y.booted_at as f64 * 1000.0).into());
+    let booted = booted.to_iso_string().as_string().unwrap_or_default();
+    let blocked = if y.tasks_blocked > 0 {
+        format!(", {} waiting for a disk", y.tasks_blocked)
+    } else {
+        String::new()
+    };
+    let clock = clock.map(|c| {
+        let (value, tone, hint) = match c {
+            -4..=4 => ("Right".to_owned(), "", "Same as the Invoker server"),
+            ..=-5 => (format!("{} s", -c), "warn", "Behind the Invoker server"),
+            _ => (format!("{c} s"), "warn", "Ahead of the Invoker server"),
+        };
+        view! { <StatCard icon="clock" label="Clock" value=Some(value) tone=tone hint=hint/> }
+    });
+    Some(view! {
+        {(!y.read_only.is_empty()).then(|| view! {
+            <div class="notice warn" role="alert">
+                {format!("Read-only, although /etc/fstab asks for a writable one: {}. The kernel does this after a disk error.", y.read_only.join(", "))}
+            </div>
+        })}
+        <div class="tiles">
+            <StatCard icon="server" label="Running for" value=Some(long_time(since.max(0)))
+                hint=format!("since {} UTC", booted.get(..16).unwrap_or_default().replace('T', " "))/>
+            <StatCard icon="layers" label="Processes" value=Some(count(y.processes.into())) tone=tone(tasks)
+                hint=format!("{} running{blocked}; {} with threads, {tasks:.0}% of the limit", y.tasks_running, count(y.tasks.into()))/>
+            <StatCard icon="report" label="Open files" value=Some(count(y.open_files)) tone=tone(files) hint=of_files/>
+            {y.users.map(|u| view! { <StatCard icon="users" label="Logged-in users" value=Some(u.to_string()) hint="Open sessions"/> })}
+            {clock}
+        </div>
+    })
 }
 
 fn now_details(s: MetricSample, forecasts: Option<Vec<FilesystemForecast>>) -> impl IntoView {
@@ -577,14 +658,20 @@ fn now_details(s: MetricSample, forecasts: Option<Vec<FilesystemForecast>>) -> i
         <h2 class="section-title">"Network interfaces"</h2>
         <DataTable label="Network interfaces">
             <thead><tr><th scope="col">"Interface"</th><th scope="col">"State"</th><th scope="col" class="num">"Received"</th>
-                <th scope="col" class="num">"Sent"</th><th scope="col" class="num hide-sm">"Errors per second"</th>
+                <th scope="col" class="num">"Sent"</th><th scope="col" class="num hide-sm">"Speed"</th>
+                <th scope="col" class="num hide-sm">"Errors per second"</th>
                 <th scope="col" class="num hide-sm">"Drops per second"</th></tr></thead>
-            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.interfaces)), 6, "No interface besides loopback.", |i| view! {
+            <tbody>{table_rows(Some(Ok::<_, api::ApiError>(s.interfaces)), 7, "No interface besides loopback.", |i| view! {
                 <tr>
                     <td><code>{i.name.clone()}</code></td>
                     <td>{if i.up { badge("badge ok", "Up") } else { badge("badge", "Not up") }}</td>
                     <td class="num">{rate(i.rx_bytes)}</td>
                     <td class="num">{rate(i.tx_bytes)}</td>
+                    <td class="num hide-sm">{match i.speed_mbps {
+                        None => "not known".to_owned(),
+                        Some(v) if v >= 1000 && v % 1000 == 0 => format!("{} Gbit/s", v / 1000),
+                        Some(v) => format!("{v} Mbit/s"),
+                    }}</td>
                     <td class="num hide-sm">{format!("{:.2}", i.errors)}</td>
                     <td class="num hide-sm">{format!("{:.2}", i.drops)}</td>
                 </tr>
@@ -657,6 +744,7 @@ pub fn MetricsTab(id: String) -> impl IntoView {
                         <div class="notice warn">"The host has sent no sample for a while. The figures below are its last ones."</div>
                     })}
                     {now_tiles(&s)}
+                    {system_tiles(&s, m.clock_offset)}
                     {if m.points.is_empty() {
                         view! { <section class="card"><EmptyState icon="chart" title="No samples in this period"/></section> }.into_any()
                     } else {

@@ -25,7 +25,8 @@ pub struct ScheduleBody {
     pub name: String,
     #[serde(default = "yes")]
     pub enabled: bool,
-    /// vulnerabilities, compliance, patches, inventory or benchmark.
+    /// vulnerabilities, compliance, patches, inventory, benchmark,
+    /// availability, pci_dss, iso_27001 or risks.
     pub kind: String,
     /// csv or pdf.
     pub format: String,
@@ -33,8 +34,11 @@ pub struct ScheduleBody {
     pub environment: Option<String>,
     /// CVE severity, for vulnerabilities and compliance.
     pub severity: Option<String>,
-    /// Only the last days, for vulnerabilities and patches.
+    /// Only the last days, for vulnerabilities, patches and availability
+    /// (30 when omitted).
     pub period_days: Option<i32>,
+    /// Percent, for availability (99.9 when omitted).
+    pub target: Option<f64>,
     /// daily, weekly or monthly.
     pub frequency: String,
     /// 1 (Monday) to 7, for weekly.
@@ -127,12 +131,21 @@ async fn validate(state: &AppState, b: ScheduleBody) -> ApiResult<Definition> {
         }
     }
     if let Some(d) = b.period_days {
-        if !matches!(b.kind.as_str(), "vulnerabilities" | "patches") {
-            return bad("a period applies to vulnerabilities and patches only");
+        if !matches!(
+            b.kind.as_str(),
+            "vulnerabilities" | "patches" | "availability"
+        ) {
+            return bad("a period applies to vulnerabilities, patches and availability only");
         }
         if !(1..=366).contains(&d) {
             return bad("the period must be 1 to 366 days");
         }
+    }
+    if let Some(t) = b.target {
+        if b.kind != "availability" {
+            return bad("a target applies to availability only");
+        }
+        crate::routes::availability::valid_target(t)?;
     }
     let (weekday, month_day) = timing(
         state,
@@ -172,6 +185,7 @@ async fn validate(state: &AppState, b: ScheduleBody) -> ApiResult<Definition> {
         environment: scope.environment,
         severity,
         period_days: b.period_days,
+        target: b.target,
         frequency: b.frequency,
         weekday,
         month_day,

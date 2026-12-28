@@ -23,8 +23,17 @@ pub const MONITORING: &[&str] = &[
     "host.cpu_high",
     "host.load_high",
     "host.memory_high",
+    "host.swap_high",
+    "host.limit_near",
     "host.disk_full",
     "host.disk_filling",
+    "host.inodes_low",
+    "host.disk_slow",
+    "host.disk_read_only",
+    "host.interface_down",
+    "host.interface_busy",
+    "host.interface_errors",
+    "host.clock_off",
     "external.unavailable",
     "external.certificate",
     "external.domain",
@@ -104,6 +113,51 @@ pub const KINDS: &[(&str, &str)] = &[
     (
         "host.disk_filling",
         "At its present growth, a filesystem on a host will soon be full",
+    ),
+    (
+        "host.swap_high",
+        "The swap space of a host was almost fully used for 15 minutes",
+    ),
+    (
+        "host.limit_near",
+        "A host is close to the kernel's limit of processes or open files",
+    ),
+    (
+        "host.inodes_low",
+        "A filesystem on a host has almost no inodes left for new files",
+    ),
+    (
+        "host.disk_slow",
+        "Requests to a disk of a host took long for 15 minutes",
+    ),
+    (
+        "host.disk_read_only",
+        "A filesystem on a host became read-only, often after a disk error",
+    ),
+    (
+        "host.interface_down",
+        "A network card of a host that was in use lost its link",
+    ),
+    (
+        "host.interface_busy",
+        "A network card of a host was almost fully used for 15 minutes",
+    ),
+    (
+        "host.interface_errors",
+        "Packets on a network card of a host had errors for 15 minutes",
+    ),
+    (
+        "host.clock_off",
+        "The clock of a host differs from that of the server",
+    ),
+    ("host.rebooted", "A host was started again"),
+    (
+        "host.accounts_changed",
+        "The list of accounts on a host (/etc/passwd) changed",
+    ),
+    (
+        "host.system_changed",
+        "The name or the operating system version of a host changed",
     ),
     (
         "external.unavailable",
@@ -1015,10 +1069,10 @@ pub async fn purge_older_than(pool: &PgPool, days: i64) -> DbResult<u64> {
 
 /// Rows of `alert_scan_state` that say since when, and until when, hosts could
 /// reach a server.
-const REACHABLE_SINCE: &str = "agents.reachable_since";
-const REACHABLE_UNTIL: &str = "agents.reachable_until";
+pub(super) const REACHABLE_SINCE: &str = "agents.reachable_since";
+pub(super) const REACHABLE_UNTIL: &str = "agents.reachable_until";
 /// A longer time without a server starts the count again.
-const REACHABLE_GAP_SECS: f64 = 120.0;
+pub(super) const REACHABLE_GAP_SECS: f64 = 120.0;
 
 /// Note that hosts can reach this server now. Without it, every host would
 /// look silent after the server itself was away.
