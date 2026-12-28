@@ -1926,6 +1926,10 @@ pub struct HostPoint {
     pub disk_write: f64,
     pub net_rx: f64,
     pub net_tx: f64,
+    pub tasks: Option<f64>,
+    pub open_files: Option<f64>,
+    pub context_switches: Option<f64>,
+    pub interrupts: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1933,6 +1937,7 @@ pub struct HostMetrics {
     pub sampled_at: Option<String>,
     pub level: String,
     pub sample: Option<MetricSample>,
+    pub clock_offset: Option<i64>,
     pub bucket_secs: i64,
     pub points: Vec<HostPoint>,
 }
@@ -1974,6 +1979,22 @@ pub struct MetricSample {
     /// Missing from agents that do not report them.
     #[serde(default)]
     pub processes: Vec<ProcessUse>,
+    pub system: Option<SystemUsage>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SystemUsage {
+    pub tasks: u32,
+    pub tasks_max: u32,
+    pub tasks_running: u32,
+    pub tasks_blocked: u32,
+    pub processes: u32,
+    pub open_files: u64,
+    pub open_files_max: u64,
+    pub booted_at: i64,
+    pub users: Option<u32>,
+    #[serde(default)]
+    pub read_only: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -2039,6 +2060,7 @@ pub struct InterfaceRate {
     pub tx_bytes: u64,
     pub errors: f64,
     pub drops: f64,
+    pub speed_mbps: Option<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

@@ -20,6 +20,7 @@ pub mod fleet;
 pub mod forecast;
 pub mod frameworks;
 pub mod groups;
+pub mod host_watch;
 pub mod identities;
 pub mod incidents;
 pub mod integrations;

@@ -20,7 +20,7 @@ use clap::Parser;
 use invoker_agent_protocol::monitor::{CheckPlan, CheckReport, CheckResult};
 use invoker_agent_protocol::telemetry::{
     CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MemoryUsage, MetricSample, MetricsReport,
-    ProcessUse, TcpUsage,
+    ProcessUse, SystemUsage, TcpUsage,
 };
 use invoker_agent_protocol::{
     AgentHealth, CpuInfo, EnrollRequest, EnrollResponse, Heartbeat, HeartbeatResponse, HostFacts,
@@ -612,6 +612,7 @@ async fn send_metrics(a: &Agent, period_secs: u64) -> anyhow::Result<()> {
             tx_packets: 90.0,
             errors: 0.0,
             drops: 0.0,
+            speed_mbps: Some(1000),
         }],
         tcp: Some(TcpUsage {
             established: 40,
@@ -623,6 +624,21 @@ async fn send_metrics(a: &Agent, period_secs: u64) -> anyhow::Result<()> {
             cpu: used * 0.8,
             memory_bytes: GIB / 2,
         }],
+        system: Some(SystemUsage {
+            tasks: 180 + used as u32,
+            tasks_max: 32_768,
+            tasks_running: 1,
+            processes: 120,
+            context_switches: 900.0 + used * 40.0,
+            interrupts: 400.0 + used * 15.0,
+            open_files: 1_500 + used as u64 * 10,
+            open_files_max: 400_000,
+            boot_id: format!("{:08x}", a.index),
+            booted_at: 1_790_000_000,
+            users: Some(1),
+            accounts_sha256: Some("0".repeat(64)),
+            ..Default::default()
+        }),
     };
     let json = serde_json::to_vec(&MetricsReport {
         samples: vec![sample],

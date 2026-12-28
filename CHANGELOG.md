@@ -14,6 +14,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - *Availability (SLA)*: uptime of every host, website and port by month against a target, with downtime, outages and each
   day. As PDF and CSV, and by email on a schedule. Downtime during patching is shown apart, and time that was not
   measured never counts. Hosts are measured from this version on. See `docs/operations/availability.md`.
+- Hosts with an agent from this version on also show since when they run, processes, open files, logged-in users, the
+  difference of the clock and the speed of network cards, with charts of processes, open files and the kernel's work.
+- Alerts for swap, inodes, slow disks, filesystems that became read-only, network cards (link, errors, use), the
+  kernel's limits of processes and open files, and the clock. A host that was rebooted, or whose accounts, name or
+  operating system changed, is told once. Alert rules without a choice of event kinds send these too.
+  See `docs/operations/host-metrics.md`, which also compares with Zabbix.
 - `retention.availability_days` (800). The hourly figures of websites and ports are now kept as long, instead of 180 days.
 - API: `GET /availability`, `GET /reports/availability`.
 - API: `GET /alerts/history`, `GET /hosts/{id}/filesystems/history`; `/alerts` takes `state=unresolved`,

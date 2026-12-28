@@ -224,6 +224,18 @@ send_timeout_secs = 30
 | `host.check_failed` | A [service check](service-checks.md) failed twice in a row; one alert per check and host | of the check | Problem |
 | `host.disk_full` | A filesystem reaches `disk_alert_percent`; one alert per filesystem | high | Problem |
 | `host.disk_filling` | A filesystem is expected to be full within `disk_full_alert_days`; one alert per filesystem. See [host metrics](host-metrics.md#alerts) | medium | Problem |
+| `host.swap_high` | The mean use of swap in 15 minutes reaches `swap_alert_percent` | medium | Problem |
+| `host.limit_near` | Processes or open files reach `kernel_limit_alert_percent` of what the kernel allows | high | Problem |
+| `host.inodes_low` | A filesystem has used `disk_alert_percent` of its inodes | high | Problem |
+| `host.disk_slow` | Requests to a disk take `disk_latency_alert_ms` or longer for 15 minutes | medium | Problem |
+| `host.disk_read_only` | A filesystem became read-only although `/etc/fstab` does not ask for it | high | Problem |
+| `host.interface_down` | A network card that was in use has no link | medium | Problem |
+| `host.interface_busy` | A network card uses `interface_alert_percent` of its speed for 15 minutes | medium | Problem |
+| `host.interface_errors` | A network card has `interface_errors_alert` errors a second for 15 minutes | medium | Problem |
+| `host.clock_off` | The clock of a host differs by `clock_alert_secs` from that of the server | medium | Problem |
+| `host.rebooted` | A host was started again | medium, info around patching | Fact |
+| `host.accounts_changed` | `/etc/passwd` of a host changed | medium, info around patching | Fact |
+| `host.system_changed` | The name or the operating system version of a host changed | info | Fact |
 | `external.unavailable` | A website or port under [external checks](external-checks.md) failed twice in a row; one alert per check | of the check | Problem |
 | `external.certificate` | A checked certificate ends soon, has ended, is not trusted or cannot be read | of the check | Problem |
 | `external.domain` | A checked domain registration ends soon, has ended or is not known to the registry | of the check | Problem |

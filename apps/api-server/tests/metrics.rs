@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use common::{Harness, agent_post, client, nonce};
 use invoker_agent_protocol::telemetry::{
     CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MemoryUsage, MetricSample, MetricsAck,
-    MetricsReport,
+    MetricsReport, SystemUsage,
 };
 use invoker_agent_protocol::{EnrollResponse, paths};
 use invoker_database::repo::metrics;
@@ -56,6 +56,15 @@ fn sample(at: i64, cpu: f32, disk: u64) -> MetricSample {
             tx_bytes: 20,
             ..Default::default()
         }],
+        system: Some(SystemUsage {
+            tasks: 300,
+            tasks_max: 1000,
+            open_files: 2000,
+            open_files_max: u64::MAX,
+            context_switches: 500.0,
+            boot_id: "aa".into(),
+            ..Default::default()
+        }),
         ..Default::default()
     }
 }
@@ -144,6 +153,10 @@ async fn samples_of_an_agent_reach_the_dashboard(pool: PgPool) {
     assert_eq!(points[0]["memory"], 50.0);
     assert_eq!(points[0]["swap"], Value::Null, "no swap is not 0 %");
     assert_eq!(points[0]["disk_write"], 200.0);
+    assert_eq!(points[0]["tasks"], 300.0);
+    assert_eq!(points[0]["open_files"], 2000.0);
+    let clock = m["clock_offset"].as_i64().expect("clock");
+    assert!(clock.abs() <= 2, "{clock}");
 
     // Beyond a day the hourly figures answer; sent twice, counted once.
     let samples: i64 = sqlx::query_scalar("SELECT sum(samples) FROM host_metrics_hourly")
@@ -159,6 +172,8 @@ async fn samples_of_an_agent_reach_the_dashboard(pool: PgPool) {
         .filter_map(|p| p["cpu_max"].as_f64())
         .fold(0.0, f64::max);
     assert_eq!(peak, 60.0);
+    let last = week["points"].as_array().and_then(|p| p.last());
+    assert_eq!(last.expect("point")["context_switches"], 500.0);
 
     let o = ok(&h, "/api/v1/aiops/overview").await;
     assert_eq!(
@@ -181,8 +196,15 @@ async fn samples_of_an_agent_reach_the_dashboard(pool: PgPool) {
         assert_eq!(&trend[0][field], value, "{field}");
     }
 
-    // An older sample arriving late does not become the newest one.
-    send(vec![sample(t - 1800, 99.0, 10)]).await;
+    // An older sample arriving late does not become the newest one. It is of
+    // an agent that knows less, which is no zero.
+    send(vec![MetricSample {
+        system: None,
+        ..sample(t - 1800, 99.0, 10)
+    }])
+    .await;
+    let m = ok(&h, &format!("{host}?range=1h")).await;
+    assert_eq!(m["points"][0]["tasks"], Value::Null);
     assert_eq!(ok(&h, &host).await["sample"]["cpu"]["used"], 60.0);
 
     // Nothing says "ok" once the host is silent.

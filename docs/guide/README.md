@@ -143,6 +143,8 @@ Click a host name to open it.
 
 **Filesystems that will be full** lists what is expected to run out of space within 90 days, with the dates between which that will probably happen. A host needs 8 full days of history first. An alert is raised when CPU or memory stays at 90 % for 15 minutes, when the load stays at 2 for each processor core, when a filesystem reaches 90 %, and when one is expected to be full within 7 days. The administrator can change these limits; see [host metrics](../operations/host-metrics.md).
 
+The page of a host also shows since when it runs, its processes, open files, logged-in users and whether its clock is right. Alerts are raised for swap, inodes, slow disks, a filesystem that became read-only, a network card without a link, and a clock that is wrong. When a host was rebooted, or its list of accounts changed, you are told once. This needs an agent of version 0.8 or later.
+
 *Not reporting* means that the host runs an agent older than 0.7. *No recent data* means that the host is off or its agent cannot connect. When a host is not heard of for 5 minutes, an alert is raised; it ends by itself when the host is back. More: [Host metrics](../operations/host-metrics.md).
 
 ### Service checks

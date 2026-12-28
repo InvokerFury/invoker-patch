@@ -820,6 +820,27 @@ pub struct NotificationConfig {
     /// Raise `host.offline` when a host has not been heard of for this many
     /// minutes, but never before `agent.offline_after_secs` or three heartbeats. 0 turns it off.
     pub offline_alert_minutes: u32,
+    /// Raise `host.swap_high` when the mean use of 15 minutes reaches this
+    /// percentage. 0 turns it off.
+    pub swap_alert_percent: u32,
+    /// Raise `host.disk_slow` when a request to a disk takes this many
+    /// milliseconds for 15 minutes. 0 turns it off.
+    pub disk_latency_alert_ms: u32,
+    /// Raise `host.interface_busy` when a network card uses this percentage
+    /// of its speed for 15 minutes. 0 turns it off.
+    pub interface_alert_percent: u32,
+    /// Raise `host.interface_errors` when a network card has this many
+    /// errors a second for 15 minutes. 0 turns it off.
+    pub interface_errors_alert: f64,
+    /// Network cards that never raise an alert. A trailing `*` matches any
+    /// ending.
+    pub ignored_interfaces: Vec<String>,
+    /// Raise `host.limit_near` when this percentage of the processes or open
+    /// files that the kernel allows is in use. 0 turns it off.
+    pub kernel_limit_alert_percent: u32,
+    /// Raise `host.clock_off` when the clock of a host is this many seconds
+    /// away from that of the server. 0 turns it off.
+    pub clock_alert_secs: u32,
 }
 
 impl Default for NotificationConfig {
@@ -840,6 +861,13 @@ impl Default for NotificationConfig {
             disk_full_alert_days: 7,
             load_alert_per_core: 2.0,
             offline_alert_minutes: 5,
+            swap_alert_percent: 80,
+            disk_latency_alert_ms: 50,
+            interface_alert_percent: 90,
+            interface_errors_alert: 2.0,
+            ignored_interfaces: Vec::new(),
+            kernel_limit_alert_percent: 80,
+            clock_alert_secs: 30,
         }
     }
 }
@@ -1030,11 +1058,12 @@ impl AppConfig {
             n.cpu_alert_percent,
             n.memory_alert_percent,
             n.disk_alert_percent,
+            n.swap_alert_percent,
+            n.interface_alert_percent,
+            n.kernel_limit_alert_percent,
         ] {
             if !matches!(percent, 0 | 50..=100) {
-                return invalid(
-                    "notifications.cpu_alert_percent, memory_alert_percent and disk_alert_percent must be 0 or between 50 and 100",
-                );
+                return invalid("notifications.*_alert_percent must be 0 or between 50 and 100");
             }
         }
         if n.disk_full_alert_days > 60 {
@@ -1045,6 +1074,19 @@ impl AppConfig {
         }
         if n.offline_alert_minutes > 1440 {
             return invalid("notifications.offline_alert_minutes must be at most 1440");
+        }
+        if !(0.0..=1_000_000.0).contains(&n.interface_errors_alert) {
+            return invalid("notifications.interface_errors_alert must be between 0 and 1000000");
+        }
+        // Requests with a clock further away are refused.
+        if !matches!(n.clock_alert_secs, 0 | 5..=240) {
+            return invalid("notifications.clock_alert_secs must be 0 or between 5 and 240");
+        }
+        if n.ignored_interfaces
+            .iter()
+            .any(|s| s.is_empty() || s.strip_suffix('*').unwrap_or(s).contains('*'))
+        {
+            return invalid("notifications.ignored_interfaces takes names, with * only at the end");
         }
         if n.ignored_services.iter().any(|s| {
             let name = s.strip_suffix('*').unwrap_or(s);

@@ -144,6 +144,8 @@ Klik nama host untuk membukanya.
 
 **Filesystems that will be full** menampilkan filesystem yang diperkirakan penuh dalam 90 hari, beserta rentang tanggal kemungkinannya. Host perlu riwayat 8 hari penuh lebih dulu. Alert muncul saat CPU atau memori bertahan di 90 % selama 15 menit, saat load bertahan di 2 per core prosesor, saat filesystem mencapai 90 %, dan saat filesystem diperkirakan penuh dalam 7 hari. Administrator dapat mengubah batas ini; lihat [host metrics](../operations/host-metrics.md).
 
+Halaman host juga menampilkan sudah berapa lama host menyala, jumlah proses, file yang terbuka, user yang login, dan apakah jamnya tepat. Alert dikirim untuk swap, inode, disk yang lambat, filesystem yang berubah menjadi read-only, kartu jaringan yang kehilangan koneksi, dan jam yang salah. Kalau host di-reboot atau daftar akunnya berubah, Anda diberi tahu satu kali. Fitur ini butuh agent versi 0.8 atau lebih baru.
+
 *Not reporting* berarti host memakai agent yang lebih lama dari 0.7. *No recent data* berarti host mati atau agent-nya tidak bisa terhubung. Kalau host tidak terdengar selama 5 menit, alert dikirim, dan alert itu selesai sendiri saat host kembali. Selengkapnya: [Host metrics](../operations/host-metrics.md).
 
 ### Service check

@@ -364,6 +364,11 @@ The 90 days of the whole fleet are only read when somebody chooses that period; 
 | Report of 366 days | 190 ms |
 | Days of the 25 rows of a page | 1 ms |
 
+### Newest samples (measured 2026-12-28)
+
+The scan for limits and changes, once a minute, with 1,000 hosts: reading the samples 19 ms, writing what is remembered
+10 ms.
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

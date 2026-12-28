@@ -6,6 +6,7 @@ use invoker_config::AppConfig;
 use invoker_database::repo::{alerts, compliance::Scope, forecast as repo, metrics};
 use invoker_worker::alerting::ScanStats;
 use invoker_worker::forecast;
+use invoker_worker::hostwatch::WatchLimits;
 use invoker_worker::resources::{Limits, scan};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -98,7 +99,9 @@ async fn a_host_over_its_limit_alerts_once_and_recovers(pool: PgPool) {
 
     // A load of a few minutes is no news; a full disk is.
     report(&pool, web, 5, (99.0, 99), &full).await;
-    let s = scan(&pool, &limits).await.expect("scan");
+    let s = scan(&pool, &limits, &WatchLimits::default())
+        .await
+        .expect("scan");
     assert_eq!((s.raised, s.resolved), (2, 0));
     assert!(
         open(&pool)
@@ -107,14 +110,22 @@ async fn a_host_over_its_limit_alerts_once_and_recovers(pool: PgPool) {
     );
 
     report(&pool, web, 15, (99.0, 95), &full).await;
-    assert_eq!(scan(&pool, &limits).await.expect("scan").raised, 2);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan")
+            .raised,
+        2
+    );
     let titles = open(&pool).await;
     assert_eq!(titles.len(), 4);
     assert!(titles.contains(&"web01: 99% of the processor time in use".to_owned()));
     assert!(titles.contains(&"web01: 95% of the memory in use".to_owned()));
     // Unchanged: nothing new, also for the mount point longer than a key.
     assert_eq!(
-        scan(&pool, &limits).await.expect("scan"),
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan"),
         ScanStats::default()
     );
 
@@ -122,7 +133,9 @@ async fn a_host_over_its_limit_alerts_once_and_recovers(pool: PgPool) {
     // after a new start, and while the host is silent.
     let near = [fs("/var", 87), fs(&long, 87)];
     report(&pool, web, 15, (87.0, 87), &near).await;
-    let s = scan(&pool, &limits).await.expect("scan");
+    let s = scan(&pool, &limits, &WatchLimits::default())
+        .await
+        .expect("scan");
     assert_eq!((s.raised, s.updated, s.resolved), (0, 4, 0));
     assert!(
         open(&pool)
@@ -131,19 +144,25 @@ async fn a_host_over_its_limit_alerts_once_and_recovers(pool: PgPool) {
     );
     report(&pool, web, 2, (1.0, 1), &near).await;
     assert_eq!(
-        scan(&pool, &limits).await.expect("scan"),
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan"),
         ScanStats::default()
     );
     report(&pool, web, 15, (1.0, 1), &[]).await;
     silence(&pool).await;
     assert_eq!(
-        scan(&pool, &limits).await.expect("scan"),
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan"),
         ScanStats::default()
     );
 
     // Clearly below, and one filesystem is no longer mounted.
     report(&pool, web, 15, (20.0, 40), &[fs("/var", 50)]).await;
-    let s = scan(&pool, &limits).await.expect("scan");
+    let s = scan(&pool, &limits, &WatchLimits::default())
+        .await
+        .expect("scan");
     assert_eq!(
         (s.raised, s.resolved),
         (0, 3),
@@ -156,7 +175,13 @@ async fn a_host_over_its_limit_alerts_once_and_recovers(pool: PgPool) {
     .execute(&pool)
     .await
     .expect("half an hour");
-    assert_eq!(scan(&pool, &limits).await.expect("scan").resolved, 1);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan")
+            .resolved,
+        1
+    );
     assert!(open(&pool).await.is_empty());
     let last: String =
         sqlx::query_scalar("SELECT title FROM alert_events ORDER BY id DESC LIMIT 1")
@@ -168,7 +193,9 @@ async fn a_host_over_its_limit_alerts_once_and_recovers(pool: PgPool) {
     // Between the two limits nothing starts.
     report(&pool, web, 15, (87.0, 87), &near).await;
     assert_eq!(
-        scan(&pool, &limits).await.expect("scan"),
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan"),
         ScanStats::default()
     );
 }
@@ -200,37 +227,86 @@ async fn a_silent_host_alerts_but_not_after_the_server_was_away(pool: PgPool) {
     seen(db, 0).await;
     let quiet = ScanStats::default();
     // No server was ever reachable, and then one has just started.
-    assert_eq!(scan(&pool, &limits).await.expect("scan"), quiet);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan"),
+        quiet
+    );
     alerts::note_reachable(&pool).await.expect("note");
-    assert_eq!(scan(&pool, &limits).await.expect("scan"), quiet);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan"),
+        quiet
+    );
 
     shift("agents.reachable_since", 10).await;
-    assert_eq!(scan(&pool, &limits).await.expect("scan").raised, 1);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan")
+            .raised,
+        1
+    );
     assert_eq!(open(&pool).await, ["web01 is offline"]);
-    assert_eq!(scan(&pool, &limits).await.expect("scan"), quiet);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan"),
+        quiet
+    );
 
     // The server is away for a while: nothing begins, and nothing ends.
     seen(db, 30).await;
     shift("agents.reachable_until", 30).await;
-    assert_eq!(scan(&pool, &limits).await.expect("scan"), quiet);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan"),
+        quiet
+    );
     alerts::note_reachable(&pool).await.expect("note");
-    assert_eq!(scan(&pool, &limits).await.expect("scan"), quiet);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan"),
+        quiet
+    );
     assert_eq!(open(&pool).await, ["web01 is offline"]);
 
     seen(web, 0).await;
     seen(db, 0).await;
-    assert_eq!(scan(&pool, &limits).await.expect("scan").resolved, 1);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan")
+            .resolved,
+        1
+    );
     assert!(open(&pool).await.is_empty());
 
     // Off: open problems end.
     seen(web, 60).await;
     shift("agents.reachable_since", 90).await;
-    assert_eq!(scan(&pool, &limits).await.expect("scan").raised, 1);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan")
+            .raised,
+        1
+    );
     let off = Limits {
         offline_secs: None,
         ..limits
     };
-    assert_eq!(scan(&pool, &off).await.expect("scan").resolved, 1);
+    assert_eq!(
+        scan(&pool, &off, &WatchLimits::default())
+            .await
+            .expect("scan")
+            .resolved,
+        1
+    );
 }
 
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
@@ -250,7 +326,9 @@ async fn load_counts_for_each_core(pool: PgPool) {
         .execute(&pool)
         .await
         .expect("cores");
-        scan(&pool, &limits).await.expect("scan")
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan")
     };
     // Six tasks are much for one core, not for four.
     assert_eq!(load(6.0).await, ScanStats::default());
@@ -272,7 +350,9 @@ async fn one_host_cannot_flood_the_channels(pool: PgPool) {
         let names: Vec<FilesystemUsage> =
             (0..100).map(|i| fs(&format!("/{round}-{i}"), 99)).collect();
         report(&pool, bad, 1, (1.0, 1), &names).await;
-        scan(&pool, &limits).await.expect("scan");
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan");
     }
     let events: i64 = sqlx::query_scalar("SELECT count(*) FROM alert_events")
         .fetch_one(&pool)
@@ -294,7 +374,13 @@ async fn rare_samples_do_not_alert_on_a_moment(pool: PgPool) {
         .execute(&pool)
         .await
         .expect("period");
-    assert_eq!(scan(&pool, &limits).await.expect("scan").raised, 0);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan")
+            .raised,
+        0
+    );
     sqlx::query(
         "INSERT INTO host_metrics (agent_id, sampled_at, cpu, iowait, steal, load1, memory, disk_read, disk_write, \
            net_rx, net_tx, net_problems) \
@@ -304,7 +390,13 @@ async fn rare_samples_do_not_alert_on_a_moment(pool: PgPool) {
     .execute(&pool)
     .await
     .expect("an hour before");
-    assert_eq!(scan(&pool, &limits).await.expect("scan").raised, 1);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan")
+            .raised,
+        1
+    );
 }
 
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
@@ -315,7 +407,10 @@ async fn alerts_end_when_turned_off_or_the_host_is_revoked(pool: PgPool) {
         report(&pool, id, 15, (99.0, 1), &[fs("/", 99)]).await;
     }
     assert_eq!(
-        scan(&pool, &Limits::new(&cfg)).await.expect("scan").raised,
+        scan(&pool, &Limits::new(&cfg), &WatchLimits::default())
+            .await
+            .expect("scan")
+            .raised,
         4
     );
     sqlx::query("UPDATE agents SET status = 'revoked' WHERE id = $1")
@@ -324,7 +419,7 @@ async fn alerts_end_when_turned_off_or_the_host_is_revoked(pool: PgPool) {
         .await
         .expect("revoke");
     assert_eq!(
-        scan(&pool, &Limits::new(&cfg))
+        scan(&pool, &Limits::new(&cfg), &WatchLimits::default())
             .await
             .expect("scan")
             .resolved,
@@ -332,7 +427,7 @@ async fn alerts_end_when_turned_off_or_the_host_is_revoked(pool: PgPool) {
     );
     cfg.notifications.cpu_alert_percent = 0;
     assert_eq!(
-        scan(&pool, &Limits::new(&cfg))
+        scan(&pool, &Limits::new(&cfg), &WatchLimits::default())
             .await
             .expect("scan")
             .resolved,
@@ -341,7 +436,7 @@ async fn alerts_end_when_turned_off_or_the_host_is_revoked(pool: PgPool) {
     // Without metrics there is nothing to say at all.
     cfg.agent.metrics_interval_secs = 0;
     assert_eq!(
-        scan(&pool, &Limits::new(&cfg))
+        scan(&pool, &Limits::new(&cfg), &WatchLimits::default())
             .await
             .expect("scan")
             .resolved,
@@ -430,18 +525,32 @@ async fn a_filling_filesystem_is_foreseen(pool: PgPool) {
         .await
         .expect("list");
     assert_eq!((list.total, list.items[0].hostname.as_str()), (1, "db01"));
-    assert_eq!(scan(&pool, &limits).await.expect("scan").raised, 0);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan")
+            .raised,
+        0
+    );
 
     // 12 GB left: about six days.
     report(&pool, db, 1, (1.0, 1), &[fs("/data", 88)]).await;
     forecast::run_once(&pool, stale).await.expect("run");
-    assert_eq!(scan(&pool, &limits).await.expect("scan").raised, 1);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan")
+            .raised,
+        1
+    );
     assert_eq!(
         open(&pool).await,
         ["db01: /data will be full in about 6 days"]
     );
     assert_eq!(
-        scan(&pool, &limits).await.expect("scan"),
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan"),
         ScanStats::default()
     );
 
@@ -450,7 +559,9 @@ async fn a_filling_filesystem_is_foreseen(pool: PgPool) {
     forecast::run_once(&pool, stale).await.expect("run");
     assert_eq!(repo::of_host(&pool, db).await.expect("kept").len(), 1);
     assert_eq!(
-        scan(&pool, &limits).await.expect("scan"),
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan"),
         ScanStats::default()
     );
     let list = repo::filling(&pool, &scope, Default::default(), stale)
@@ -469,7 +580,9 @@ async fn a_filling_filesystem_is_foreseen(pool: PgPool) {
     .await
     .expect("old");
     assert_eq!(
-        scan(&pool, &limits).await.expect("scan"),
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan"),
         ScanStats::default()
     );
 
@@ -483,14 +596,22 @@ async fn a_filling_filesystem_is_foreseen(pool: PgPool) {
     .await
     .expect("unclear");
     assert_eq!(
-        scan(&pool, &limits).await.expect("scan"),
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan"),
         ScanStats::default()
     );
 
     // Cleaned up.
     report(&pool, db, 1, (1.0, 1), &[fs("/data", 40)]).await;
     forecast::run_once(&pool, stale).await.expect("run");
-    assert_eq!(scan(&pool, &limits).await.expect("scan").resolved, 1);
+    assert_eq!(
+        scan(&pool, &limits, &WatchLimits::default())
+            .await
+            .expect("scan")
+            .resolved,
+        1
+    );
     assert!(open(&pool).await.is_empty());
 }
 

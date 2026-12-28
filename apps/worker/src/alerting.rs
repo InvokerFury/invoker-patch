@@ -483,7 +483,7 @@ struct FailedService {
 }
 
 /// `getty@*` matches `getty@tty1`; without `*` the whole name must match.
-fn is_ignored(name: &str, ignored: &[String]) -> bool {
+pub(crate) fn is_ignored(name: &str, ignored: &[String]) -> bool {
     ignored.iter().any(|p| match p.strip_suffix('*') {
         Some(prefix) => name.starts_with(prefix),
         None => name == p,

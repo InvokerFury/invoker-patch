@@ -47,6 +47,10 @@ struct Raw {
     net_problems: f32,
     tcp: Option<i32>,
     oom_kills: Option<i32>,
+    tasks: Option<i32>,
+    open_files: Option<i64>,
+    context_switches: Option<f32>,
+    interrupts: Option<f32>,
 }
 
 /// A sum that stays inside BIGINT whatever an agent sends.
@@ -68,6 +72,7 @@ fn memory_used(s: &MetricSample) -> f32 {
 impl Raw {
     fn new(sampled_at: OffsetDateTime, s: &MetricSample) -> Self {
         let p = s.pressure.as_ref();
+        let y = s.system.as_ref();
         let int = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
         Self {
             sampled_at,
@@ -92,6 +97,10 @@ impl Raw {
                 .min(f32::MAX),
             tcp: s.tcp.as_ref().map(|t| int(t.established)),
             oom_kills: s.memory.oom_kills.map(int),
+            tasks: y.map(|y| int(y.tasks)),
+            open_files: y.map(|y| total(std::iter::once(y.open_files))),
+            context_switches: y.map(|y| y.context_switches),
+            interrupts: y.map(|y| y.interrupts),
         }
     }
 }
@@ -127,23 +136,27 @@ pub async fn store(
         "WITH new AS ( \
            INSERT INTO host_metrics (agent_id, sampled_at, cpu, iowait, steal, load1, memory, swap, \
              pressure_cpu, pressure_memory, pressure_io, disk_read, disk_write, disk_busy, \
-             net_rx, net_tx, net_problems, tcp, oom_kills) \
+             net_rx, net_tx, net_problems, tcp, oom_kills, tasks, open_files, context_switches, interrupts) \
            SELECT $1, sampled_at, cpu, iowait, steal, load1, memory, swap, \
              pressure_cpu, pressure_memory, pressure_io, disk_read, disk_write, disk_busy, \
-             net_rx, net_tx, net_problems, tcp, oom_kills \
+             net_rx, net_tx, net_problems, tcp, oom_kills, tasks, open_files, context_switches, interrupts \
            FROM jsonb_to_recordset($2) AS r(sampled_at timestamptz, cpu real, iowait real, steal real, \
              load1 real, memory real, swap real, pressure_cpu real, pressure_memory real, pressure_io real, \
              disk_read bigint, disk_write bigint, disk_busy real, net_rx bigint, net_tx bigint, \
-             net_problems real, tcp integer, oom_kills integer) \
+             net_problems real, tcp integer, oom_kills integer, tasks integer, open_files bigint, \
+             context_switches real, interrupts real) \
            ON CONFLICT DO NOTHING RETURNING *), \
          hours AS ( \
            INSERT INTO host_metrics_hourly AS h (agent_id, hour, samples, cpu_sum, cpu_max, iowait_sum, \
              steal_sum, load1_sum, memory_sum, memory_max, swap_sum, disk_read_sum, disk_write_sum, \
-             disk_busy_max, net_rx_sum, net_tx_sum) \
+             disk_busy_max, net_rx_sum, net_tx_sum, \
+             system_samples, tasks_sum, open_files_sum, context_switches_sum, interrupts_sum) \
            SELECT $1, date_trunc('hour', sampled_at, 'UTC'), count(*), sum(cpu::float8), max(cpu), \
              sum(iowait::float8), sum(steal::float8), sum(load1::float8), sum(memory::float8), max(memory), \
              sum(swap::float8), sum(disk_read::float8), sum(disk_write::float8), max(disk_busy), \
-             sum(net_rx::float8), sum(net_tx::float8) \
+             sum(net_rx::float8), sum(net_tx::float8), \
+             count(tasks), COALESCE(sum(tasks::float8), 0), COALESCE(sum(open_files::float8), 0), \
+             COALESCE(sum(context_switches::float8), 0), COALESCE(sum(interrupts::float8), 0) \
            FROM new GROUP BY 2 \
            ON CONFLICT (agent_id, hour) DO UPDATE SET samples = h.samples + EXCLUDED.samples, \
              cpu_sum = h.cpu_sum + EXCLUDED.cpu_sum, cpu_max = greatest(h.cpu_max, EXCLUDED.cpu_max), \
@@ -154,7 +167,12 @@ pub async fn store(
              disk_read_sum = h.disk_read_sum + EXCLUDED.disk_read_sum, \
              disk_write_sum = h.disk_write_sum + EXCLUDED.disk_write_sum, \
              disk_busy_max = greatest(h.disk_busy_max, EXCLUDED.disk_busy_max), \
-             net_rx_sum = h.net_rx_sum + EXCLUDED.net_rx_sum, net_tx_sum = h.net_tx_sum + EXCLUDED.net_tx_sum) \
+             net_rx_sum = h.net_rx_sum + EXCLUDED.net_rx_sum, net_tx_sum = h.net_tx_sum + EXCLUDED.net_tx_sum, \
+             system_samples = h.system_samples + EXCLUDED.system_samples, \
+             tasks_sum = h.tasks_sum + EXCLUDED.tasks_sum, \
+             open_files_sum = h.open_files_sum + EXCLUDED.open_files_sum, \
+             context_switches_sum = h.context_switches_sum + EXCLUDED.context_switches_sum, \
+             interrupts_sum = h.interrupts_sum + EXCLUDED.interrupts_sum) \
          SELECT count(*) FROM new",
     )
     .bind(agent_id)
@@ -185,6 +203,20 @@ pub async fn store(
         stored,
         skipped: samples.len() - stored,
     })
+}
+
+/// Note how far the clock of a host is from that of this server, in seconds.
+/// Mostly it is the same as before, and nothing is written.
+pub async fn note_clock(conn: &mut PgConnection, agent_id: Uuid, offset: i32) -> DbResult<()> {
+    sqlx::query(
+        "UPDATE host_metrics_latest SET clock_offset = $2 \
+         WHERE agent_id = $1 AND clock_offset IS DISTINCT FROM $2",
+    )
+    .bind(agent_id)
+    .bind(offset)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// A period to look back over, and the width of its points.
@@ -263,6 +295,13 @@ pub struct HostPoint {
     pub disk_busy_max: Option<f32>,
     pub net_rx: f64,
     pub net_tx: f64,
+    /// Processes and threads. Null, like the ones below, for agents before
+    /// 0.8.
+    pub tasks: Option<f64>,
+    pub open_files: Option<f64>,
+    /// Per second.
+    pub context_switches: Option<f64>,
+    pub interrupts: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize, utoipa::ToSchema)]
@@ -276,6 +315,9 @@ pub struct HostMetrics {
     /// As sent by the agent: `MetricSample` in `crates/agent-protocol`.
     #[schema(value_type = Option<Object>)]
     pub sample: Option<Json<MetricSample>>,
+    /// Seconds that the clock of the host is ahead of the server's; negative:
+    /// behind.
+    pub clock_offset: Option<i32>,
     /// Seconds between two points. A period without samples has no point.
     pub bucket_secs: i64,
     pub points: Vec<HostPoint>,
@@ -298,16 +340,21 @@ pub async fn host(
     stale_secs: i64,
 ) -> DbResult<Option<HostMetrics>> {
     let level = LEVEL.replace("$5", "$2");
-    let latest: Option<(String, Option<OffsetDateTime>, Option<Json<MetricSample>>)> =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT {level}, l.sampled_at, l.sample FROM agents a \
-             LEFT JOIN host_metrics_latest l ON l.agent_id = a.id WHERE a.id = $1"
-        )))
-        .bind(agent_id)
-        .bind(stale_secs as f64)
-        .fetch_optional(pool)
-        .await?;
-    let Some((level, sampled_at, sample)) = latest else {
+    type Latest = (
+        String,
+        Option<OffsetDateTime>,
+        Option<Json<MetricSample>>,
+        Option<i32>,
+    );
+    let latest: Option<Latest> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {level}, l.sampled_at, l.sample, l.clock_offset FROM agents a \
+         LEFT JOIN host_metrics_latest l ON l.agent_id = a.id WHERE a.id = $1"
+    )))
+    .bind(agent_id)
+    .bind(stale_secs as f64)
+    .fetch_optional(pool)
+    .await?;
+    let Some((level, sampled_at, sample, clock_offset)) = latest else {
         return Ok(None);
     };
     let sql = if range.uses_samples() {
@@ -315,7 +362,9 @@ pub async fn host(
            avg(cpu) AS cpu, max(cpu) AS cpu_max, avg(iowait) AS iowait, avg(steal) AS steal, \
            avg(load1) AS load1, avg(memory) AS memory, max(memory) AS memory_max, avg(swap) AS swap, \
            avg(disk_read)::float8 AS disk_read, avg(disk_write)::float8 AS disk_write, \
-           max(disk_busy) AS disk_busy_max, avg(net_rx)::float8 AS net_rx, avg(net_tx)::float8 AS net_tx \
+           max(disk_busy) AS disk_busy_max, avg(net_rx)::float8 AS net_rx, avg(net_tx)::float8 AS net_tx, \
+           avg(tasks)::float8 AS tasks, avg(open_files)::float8 AS open_files, \
+           avg(context_switches) AS context_switches, avg(interrupts) AS interrupts \
          FROM host_metrics WHERE agent_id = $1 AND sampled_at > now() - make_interval(secs => $2) \
          GROUP BY 1 ORDER BY 1"
     } else {
@@ -326,7 +375,11 @@ pub async fn host(
            sum(swap_sum) / sum(samples) FILTER (WHERE swap_sum IS NOT NULL) AS swap, \
            sum(disk_read_sum) / sum(samples) AS disk_read, sum(disk_write_sum) / sum(samples) AS disk_write, \
            max(disk_busy_max) AS disk_busy_max, sum(net_rx_sum) / sum(samples) AS net_rx, \
-           sum(net_tx_sum) / sum(samples) AS net_tx \
+           sum(net_tx_sum) / sum(samples) AS net_tx, \
+           sum(tasks_sum) / nullif(sum(system_samples), 0) AS tasks, \
+           sum(open_files_sum) / nullif(sum(system_samples), 0) AS open_files, \
+           sum(context_switches_sum) / nullif(sum(system_samples), 0) AS context_switches, \
+           sum(interrupts_sum) / nullif(sum(system_samples), 0) AS interrupts \
          FROM host_metrics_hourly WHERE agent_id = $1 AND hour > now() - make_interval(secs => $2) \
          GROUP BY 1 ORDER BY 1"
     };
@@ -340,6 +393,7 @@ pub async fn host(
         sampled_at,
         level,
         sample,
+        clock_offset,
         bucket_secs: range.bucket_secs,
         points,
     }))

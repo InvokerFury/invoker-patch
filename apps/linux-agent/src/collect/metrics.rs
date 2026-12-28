@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 
 use invoker_agent_protocol::telemetry::{
     CpuUsage, DiskRate, FilesystemUsage, InterfaceRate, MAX_CORES, MAX_DEVICES, MAX_SAMPLES,
-    MemoryUsage, MetricSample, Pressure, ProcessUse, TcpUsage,
+    MemoryUsage, MetricSample, Pressure, ProcessUse, SystemUsage, TcpUsage,
 };
+
+use sha2::{Digest, Sha256};
 
 use super::system;
 
@@ -394,8 +396,98 @@ pub async fn busiest(sample: Duration, top: usize) -> String {
     out
 }
 
+/// What the kernel counted since boot, from `/proc/stat`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct KernelCounters {
+    context_switches: u64,
+    interrupts: u64,
+    processes_started: u64,
+    booted_at: i64,
+    blocked: u32,
+}
+
+fn parse_kernel(stat: &str) -> Option<KernelCounters> {
+    // The first number of `intr` is the total; one for each interrupt follows.
+    let first = |name: &str| {
+        stat.lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
+            .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+    };
+    Some(KernelCounters {
+        context_switches: first("ctxt")?,
+        interrupts: first("intr")?,
+        processes_started: first("processes")?,
+        booted_at: first("btime")?.try_into().ok()?,
+        blocked: first("procs_blocked")?.try_into().ok()?,
+    })
+}
+
+/// (running, all) processes and threads: the fourth field of `/proc/loadavg`.
+fn parse_tasks(loadavg: &str) -> Option<(u32, u32)> {
+    let (running, all) = loadavg.split_whitespace().nth(3)?.split_once('/')?;
+    Some((running.parse().ok()?, all.parse().ok()?))
+}
+
+/// (open, most) files, from `/proc/sys/fs/file-nr`.
+fn parse_open_files(text: &str) -> Option<(u64, u64)> {
+    let mut f = text.split_whitespace().map(|v| v.parse().ok());
+    let (open, unused, max) = (f.next()??, f.next()??, f.next()??);
+    Some((u64::saturating_sub(open, unused), max))
+}
+
+/// Sessions of people, from the files of systemd-logind. Its own, those of
+/// services and those that are closing do not count.
+fn is_user_session(file: &str) -> bool {
+    let has = |line: &str| file.lines().any(|l| l == line);
+    (has("CLASS=user") || has("CLASS=user-early")) && !has("STATE=closing")
+}
+
+fn users(dir: &Path) -> Option<u32> {
+    let n = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        // Next to each session there can be a named pipe, and reading that
+        // would wait until the user logs out.
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|e| fs::read_to_string(e.path()).is_ok_and(|t| is_user_session(&t)))
+        .count();
+    n.try_into().ok()
+}
+
+/// `None` when the kernel does not offer one of the figures.
+fn system_usage(now: &Reading, prev: &Reading, secs: f64) -> Option<SystemUsage> {
+    let read = |p: &str| fs::read_to_string(p).ok();
+    let limit = |p: &str| read(p)?.trim().parse::<u32>().ok();
+    let (n, p) = (now.kernel?, prev.kernel?);
+    let (tasks_running, tasks) = parse_tasks(&read("/proc/loadavg")?)?;
+    let (open_files, open_files_max) = parse_open_files(&read("/proc/sys/fs/file-nr")?)?;
+    let per_sec = |a: u64, b: u64| round(a.saturating_sub(b) as f64 / secs);
+    Some(SystemUsage {
+        tasks,
+        // Whichever is reached first.
+        tasks_max: limit("/proc/sys/kernel/pid_max")?
+            .min(limit("/proc/sys/kernel/threads-max").unwrap_or(u32::MAX)),
+        tasks_running,
+        tasks_blocked: n.blocked,
+        processes: now.processes.len().try_into().ok()?,
+        processes_started: per_sec(n.processes_started, p.processes_started),
+        context_switches: per_sec(n.context_switches, p.context_switches),
+        interrupts: per_sec(n.interrupts, p.interrupts),
+        open_files,
+        open_files_max,
+        boot_id: read("/proc/sys/kernel/random/boot_id")?.trim().to_owned(),
+        booted_at: n.booted_at,
+        users: users(Path::new("/run/systemd/sessions")),
+        accounts_sha256: fs::read("/etc/passwd")
+            .ok()
+            .map(|t| hex::encode(Sha256::digest(t))),
+        read_only: system::unexpected_read_only(),
+    })
+}
+
 struct Reading {
     at: Instant,
+    kernel: Option<KernelCounters>,
     cpu: CpuTicks,
     cores: HashMap<u32, CpuTicks>,
     disks: HashMap<String, DiskCounters>,
@@ -408,13 +500,15 @@ struct Reading {
 impl Reading {
     fn now() -> Option<Self> {
         let read = |p: &str| fs::read_to_string(p).unwrap_or_default();
-        let (cpu, cores) = parse_stat(&read("/proc/stat"))?;
+        let stat = read("/proc/stat");
+        let (cpu, cores) = parse_stat(&stat)?;
         let mut disks = parse_diskstats(&read("/proc/diskstats"));
         disks.retain(|name, _| is_disk(name));
         let mut interfaces = parse_net_dev(&read("/proc/net/dev"));
         interfaces.retain(|name, _| is_shown_interface(name));
         Some(Self {
             at: Instant::now(),
+            kernel: parse_kernel(&stat),
             cpu,
             cores,
             disks,
@@ -472,6 +566,11 @@ fn interface_rates(now: &Reading, prev: &Reading, secs: f64) -> Vec<InterfaceRat
                 tx_packets: round(d(n.tx_packets, p.tx_packets)),
                 errors: round(d(n.errors, p.errors)),
                 drops: round(d(n.drops, p.drops)),
+                // -1 or an error when there is no link, or no known speed.
+                speed_mbps: fs::read_to_string(sys.join("speed"))
+                    .ok()
+                    .and_then(|s| s.trim().parse().ok())
+                    .filter(|s| *s > 0),
             })
         })
         .collect();
@@ -522,6 +621,7 @@ fn sample(now: &Reading, prev: &Reading, at: i64) -> Option<MetricSample> {
             }),
         }),
         processes: top_processes(&now.processes, &prev.processes, cpu.total()),
+        system: system_usage(now, prev, secs),
     })
 }
 
@@ -613,6 +713,7 @@ mod tests {
     fn disk_counters_become_rates() {
         let read = |secs: u64, stats: &str| Reading {
             at: start() + std::time::Duration::from_secs(secs),
+            kernel: None,
             cpu: CpuTicks::default(),
             cores: HashMap::new(),
             disks: parse_diskstats(stats),
@@ -727,6 +828,44 @@ mod tests {
     }
 
     #[test]
+    fn system_files_are_parsed() {
+        let stat = "cpu 1 2 3 4 5 6 7 8\nintr 900 1 2 3\nctxt 5000\nbtime 1700000000\n\
+            processes 70\nprocs_running 2\nprocs_blocked 1\nsoftirq 5 1\n";
+        assert_eq!(
+            parse_kernel(stat),
+            Some(KernelCounters {
+                context_switches: 5000,
+                interrupts: 900,
+                processes_started: 70,
+                booted_at: 1_700_000_000,
+                blocked: 1
+            })
+        );
+        assert_eq!(parse_kernel("ctxt 1\n"), None);
+        assert_eq!(parse_tasks("0.1 0.2 0.3 3/412 999\n"), Some((3, 412)));
+        assert_eq!(parse_tasks("0.1 0.2 0.3\n"), None);
+        assert_eq!(
+            parse_open_files("2100\t100\t9223372036854775807\n"),
+            Some((2000, i64::MAX as u64))
+        );
+        assert_eq!(parse_open_files("x\n"), None);
+        assert!(is_user_session("UID=0\nSTATE=active\nCLASS=user\n"));
+        assert!(!is_user_session("STATE=closing\nCLASS=user\n"));
+        assert!(!is_user_session("STATE=active\nCLASS=greeter\n"));
+        assert!(!is_user_session("STATE=active\nCLASS=manager\n"));
+    }
+
+    #[test]
+    fn sessions_are_counted_without_waiting_for_their_pipes() {
+        let dir = tempfile::tempdir().expect("dir");
+        fs::write(dir.path().join("5"), "STATE=active\nCLASS=user\n").expect("session");
+        let pipe = dir.path().join("5.ref");
+        rustix::fs::mkfifoat(rustix::fs::CWD, &pipe, rustix::fs::Mode::RWXU).expect("pipe");
+        assert_eq!(users(dir.path()), Some(1));
+        assert_eq!(users(&dir.path().join("none")), None);
+    }
+
+    #[test]
     fn records_the_build_host_and_keeps_undelivered_samples() {
         let mut r = Recorder::default();
         r.record(1);
@@ -737,6 +876,10 @@ mod tests {
         assert_eq!(s.validate(), Ok(()));
         assert!(s.memory.total_bytes > 0 && !s.cpu.cores.is_empty());
         assert!(!s.processes.is_empty(), "this test runs in one");
+        let y = s.system.as_ref().expect("system");
+        assert!(y.tasks > 0 && y.tasks <= y.tasks_max && y.processes > 0);
+        assert!(y.booted_at > 0 && y.boot_id.len() == 36);
+        assert_eq!(y.accounts_sha256.as_ref().map(String::len), Some(64));
         for at in 0..200 {
             r.waiting.push_back(MetricSample { at, ..s.clone() });
             if r.waiting.len() > MAX_SAMPLES {
