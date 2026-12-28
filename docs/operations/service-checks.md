@@ -4,7 +4,7 @@ A service check says what must work on which hosts. Each host checks itself with
 every heartbeat (every 60 seconds by default), and an alert is raised when a check
 fails twice in a row. Find them under *Monitoring → Service checks*, and on the
 *Services* tab of a host. Agents of version 0.7 and later run them; a check of a log
-file needs a version after 0.8.
+file needs version 0.9 or later.
 
 Without a check, only services that systemd reports as *failed* raise an alert
 (`host.service_failed`). A service that somebody stopped, or that hangs, does not.

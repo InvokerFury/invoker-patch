@@ -78,7 +78,7 @@ Lakukan sekali, dengan urutan ini.
 
 ## 3. Mengenal dashboard
 
-![Dashboard dengan kartu untuk setiap modul, jumlah host dan status update](../images/dashboard.png)
+![Dashboard dengan angka monitoring, CVE menurut tingkat keparahan dan tabel server](../images/dashboard.png)
 
 | Menu | Halaman |
 |---|---|
@@ -140,7 +140,7 @@ Klik nama host untuk membukanya.
 
 ### Pemakaian resource
 
-![Pemakaian resource semua host](../images/guide/infrastructure.png)
+![Tabel server dengan resource server yang dipilih](../images/guide/infrastructure.png)
 
 **Resource usage** di menu *Monitoring* menampilkan daftar server dengan alamat IP, uptime, memori, load, CPU, memori bebas, partisi terpenuh dan status; partisi yang paling penuh ada di atas. Klik judul kolom untuk mengurutkan, atau pilih aplikasi untuk melihat server miliknya saja. Klik sebuah server untuk melihat pemakaiannya di bawah tabel. Server berstatus *Critical* mulai 90 % dan *Warning* mulai 80 %; untuk CPU dipakai rata-rata 15 menit. **All figures** membuka halaman server itu, dengan grafik dari satu jam sampai 90 hari, filesystem, disk, antarmuka jaringan, dan masalah yang pernah terjadi.
 
@@ -177,6 +177,8 @@ Di sini server Invoker sendiri yang memeriksa apa yang dilihat pengguna Anda dar
 Hasil pertama muncul dalam satu menit. Alert muncul setelah dua kali gagal berturut-turut dan selesai sendiri. **History** menampilkan uptime dan waktu respons website atau port. *Unknown* berarti registry domain tidak menjawab atau tidak memberi tanggal berakhir; status ini tidak mengirim alert. Selengkapnya: [External checks](../operations/external-checks.md).
 
 ### Applications
+
+![Aplikasi dengan server, alamat IP dan statusnya](../images/guide/applications.png)
 
 Beri satu nama untuk server, website dan domain yang saling terkait, misalnya *Toko online*.
 

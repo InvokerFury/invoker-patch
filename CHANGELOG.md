@@ -4,6 +4,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-29
+
+Servers in one table with their details, applications that group servers and websites, one message for one outage, and
+checks of log files. The dashboard shows monitoring and vulnerabilities together. 0.8.0 agents keep working.
+Three database migrations. Read [the upgrade notes](docs/deployment/README.md#from-080-to-090) first.
+
 ### Added
 - *Applications*: give a name to the servers, websites and domains that belong together, and see their IP addresses,
   state and uptime in one place. See `docs/operations/applications.md`.
@@ -28,7 +34,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - The table of servers replaces the cards of hosts and the list of fullest disks on the dashboard.
 
 ### Fixed
+- Every connection to the database now turns off the just-in-time compilation of PostgreSQL. It was left on in the
+  worker, and in the API of installations without the database role `invoker_tenant`, such as those upgraded from
+  before 0.7.0. There, larger queries could take seconds.
 - The filter for vulnerabilities of low severity leaves out none that the figures count as low.
+- The pages with results of service checks stay fast on a new installation and with many checks.
+- The table of servers fits on a laptop screen, with its status.
 
 ## [0.8.0] - 2026-12-28
 

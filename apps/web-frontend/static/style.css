@@ -479,6 +479,8 @@ dialog.drawer[open] { display: flex; flex-direction: column; animation: slide 20
 .reach { display: flex; align-items: center; gap: .5rem; white-space: nowrap; }
 .reach .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex: none; }
 .meter { display: flex; align-items: center; gap: .75rem; } .meter .bar { flex: 1; min-width: 80px; }
+/* The table of servers fits on a laptop, with its status. */
+@media (max-width: 1500px) { .meter { gap: .5rem; } .meter .bar { min-width: 40px; } }
 .change { display: grid; grid-template-columns: 1fr auto; gap: .15rem 1rem; }
 .day { font-weight: 600; font-size: .84rem; color: var(--text-2); margin: 1rem 0 .4rem; }
 .alert-list > li { align-items: flex-start; padding: .8rem 0; }

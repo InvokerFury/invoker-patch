@@ -49,10 +49,11 @@ pub async fn service_checks(
         "SELECT count(*) AS total, count(*) FILTER (WHERE state = 'failing') AS failing, \
            count(*) FILTER (WHERE state NOT IN ('failing', 'ok')) AS unknown \
          FROM (SELECT {} AS state FROM service_checks c JOIN agents a ON a.status = 'active' AND {} \
-           LEFT JOIN service_check_results r ON r.agent_id = a.id AND r.check_id = c.id \
+           {} \
            WHERE $2::uuid[] IS NULL OR a.id = ANY ($2)) x",
         checks::state("$1"),
-        checks::ASSIGNED
+        checks::ASSIGNED,
+        checks::RESULT
     );
     Ok(sqlx::query_as(AssertSqlSafe(sql))
         .bind(stale_secs as f64)
