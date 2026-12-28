@@ -11,14 +11,15 @@ as 99.9%. The same figures can be downloaded as PDF or CSV there and under *Repo
 |---|---|
 | The host sent heartbeats | up |
 | The host was silent for longer than `agent.offline_after_secs` | down, from its last heartbeat on |
-| The host was silent while Invoker was patching or restarting it | planned: shown, but not part of the uptime |
+| The host was silent while Invoker was patching or restarting it, or during a [maintenance period](maintenance.md) | planned: shown, but not part of the uptime |
 | No API server could be reached, or no worker was running | not measured: neither up nor down |
 
 - A silence shorter than `agent.offline_after_secs` (at least three heartbeats) is not seen as an outage.
 - A host is also down when only its network or its agent fails: the server cannot tell the difference.
 - When a patch job gives up on a host that does not come back, the time from then on is an outage.
 - Websites and ports use the results of the [external checks](external-checks.md). A failure lasts until the next good
-  answer, so a check every minute is more exact than one every 15 minutes. They have no planned time.
+  answer, so a check every minute is more exact than one every 15 minutes. A failure
+  during a [maintenance period](maintenance.md) is planned time.
 - *Not measured* is never shown as 100%. Each row says how much of the period was measured when it is below 99%.
 - Counting starts with the version that has this page. Earlier months stay empty for hosts.
 - A host that is revoked later stays in the months in which it was measured, so a finished month does not change.

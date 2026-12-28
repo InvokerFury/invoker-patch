@@ -82,7 +82,7 @@ Do this once, in this order.
 | Menu | Pages |
 |---|---|
 | Overview | Dashboard, Approvals, Notifications |
-| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Availability (SLA), Network devices |
+| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Availability (SLA), Network devices, Maintenance |
 | AIOps | Ask AI, Runbooks |
 | Vulnerabilities & patching | Vulnerabilities (with Accepted CVEs), CVE Intelligence, Patch Jobs (with Service restarts, Schedules, Maintenance windows), Packages, Repositories |
 | Compliance | Patch compliance, PCI DSS & ISO 27001 (with Evidence, Findings), Risk register, CIS Benchmarks, Reports |
@@ -179,7 +179,17 @@ The first result comes within a minute. The alert comes after two failures in a 
 2. Read the list: the worst is on top. *Met* and *Missed* compare the downtime with what the target allows. Each mark under *By day* is one day.
 3. Click **Download PDF** for the report, or **CSV** for a spreadsheet.
 
-To send it every month, open **Reports**, click **New schedule** and choose *Availability (SLA)*. Downtime while Invoker patches a host is shown as planned and does not lower the uptime. Hosts are measured from the version that has this page; time that was not measured is never shown as uptime. More: [Availability](../operations/availability.md).
+To send it every month, open **Reports**, click **New schedule** and choose *Availability (SLA)*. Downtime during maintenance, or while Invoker patches a host, is shown as planned and does not lower the uptime. Hosts are measured from the version that has this page; time that was not measured is never shown as uptime. More: [Availability](../operations/availability.md).
+
+### Maintenance
+
+Plan maintenance before you work on a host, so that nobody is woken up for nothing.
+
+1. Open **Monitoring > Maintenance** and click **Plan maintenance**. For one host, the menu of its page has the same button.
+2. Give it a name, choose **Once** or **Every week**, and set the times.
+3. Choose hosts, groups, environments, websites or network devices, or **Everything**.
+
+During that time problems show as *in maintenance* and no notification is sent. When it ends, you are told what is still broken. Finished early? Click **End now**. Alerts about accounts, vulnerabilities and patch jobs are always sent. More: [Maintenance periods](../operations/maintenance.md).
 
 ### Network devices
 

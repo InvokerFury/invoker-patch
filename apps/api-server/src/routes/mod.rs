@@ -27,6 +27,7 @@ pub mod hosts;
 pub mod incidents;
 pub mod integrations;
 pub mod intel;
+pub mod maintenance;
 pub mod network_devices;
 pub mod notifications;
 pub mod oidc;
@@ -361,6 +362,15 @@ pub fn api_v1() -> Router<AppState> {
                 .delete(patch_schedules::remove),
         )
         .route("/patch-schedules/{id}/run", post(patch_schedules::run_now))
+        .route(
+            "/maintenance-periods",
+            get(maintenance::list).post(maintenance::create),
+        )
+        .route(
+            "/maintenance-periods/{id}",
+            put(maintenance::update).delete(maintenance::delete),
+        )
+        .route("/maintenance-periods/{id}/end", post(maintenance::end))
         .route(
             "/maintenance-windows",
             get(patches::list_windows).post(patches::create_window),

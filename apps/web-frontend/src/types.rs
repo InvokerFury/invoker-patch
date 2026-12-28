@@ -194,6 +194,8 @@ pub struct Host {
     pub kernel_version: Option<String>,
     pub architecture: Option<String>,
     pub package_manager: Option<String>,
+    #[serde(default)]
+    pub maintenance_until: Option<String>,
     pub reboot_required: bool,
     #[serde(default)]
     pub services_to_restart: Option<i64>,
@@ -1024,24 +1026,60 @@ pub struct MaintenanceWindow {
 
 impl MaintenanceWindow {
     pub fn summary(&self) -> String {
-        const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-        let days: Vec<&str> = self
-            .days_of_week
-            .iter()
-            .filter_map(|d| DAYS.get((*d as usize).wrapping_sub(1)).copied())
-            .collect();
-        let off = self.utc_offset_minutes;
-        let sign = if off < 0 { '-' } else { '+' };
-        format!(
-            "{} {} for {} h {:02} min (UTC{sign}{:02}:{:02})",
-            days.join(", "),
-            self.start_time,
-            self.duration_minutes / 60,
-            self.duration_minutes % 60,
-            off.abs() / 60,
-            off.abs() % 60
+        weekly_summary(
+            &self.days_of_week,
+            &self.start_time,
+            self.duration_minutes,
+            self.utc_offset_minutes,
         )
     }
+}
+
+pub fn weekly_summary(days: &[i16], start: &str, minutes: i32, off: i32) -> String {
+    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let days: Vec<&str> = days
+        .iter()
+        .filter_map(|d| DAYS.get((*d as usize).wrapping_sub(1)).copied())
+        .collect();
+    let sign = if off < 0 { '-' } else { '+' };
+    format!(
+        "{} {start} for {} h {:02} min (UTC{sign}{:02}:{:02})",
+        days.join(", "),
+        minutes / 60,
+        minutes % 60,
+        off.abs() / 60,
+        off.abs() % 60
+    )
+}
+
+/// Something that a maintenance period names.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Named {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MaintenancePeriod {
+    pub id: String,
+    pub name: String,
+    pub reason: String,
+    pub starts_at: Option<String>,
+    pub ends_at: Option<String>,
+    pub days_of_week: Option<Vec<i16>>,
+    pub start_time: Option<String>,
+    pub duration_minutes: Option<i32>,
+    pub utc_offset_minutes: Option<i32>,
+    pub everything: bool,
+    pub hosts: Vec<Named>,
+    pub groups: Vec<Named>,
+    pub environments: Vec<String>,
+    pub checks: Vec<Named>,
+    pub devices: Vec<Named>,
+    pub created_by_name: String,
+    pub open_until: Option<String>,
+    pub next_at: Option<String>,
+    pub over: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1074,6 +1112,7 @@ pub struct AlertEvent {
     pub deliveries_failed: i64,
     #[serde(default)]
     pub tickets: Vec<TicketLink>,
+    pub held: bool,
     pub read: bool,
 }
 
@@ -2670,6 +2709,7 @@ pub struct Watched {
 pub struct Monitoring {
     pub hosts: MetricsOverview,
     pub filling: i64,
+    pub in_maintenance: i64,
     pub service_checks: Watched,
     pub external_checks: Option<Watched>,
     pub network_devices: Option<Watched>,

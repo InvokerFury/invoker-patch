@@ -83,7 +83,7 @@ Lakukan sekali, dengan urutan ini.
 | Menu | Halaman |
 |---|---|
 | Overview | Dashboard, Approvals, Notifications |
-| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Availability (SLA), Network devices |
+| Monitoring | Resource usage, Hosts, Containers, Service checks, Websites & domains, Availability (SLA), Network devices, Maintenance |
 | AIOps | Ask AI, Runbooks |
 | Vulnerabilities & patching | Vulnerabilities (termasuk Accepted CVEs), CVE Intelligence, Patch Jobs (termasuk Service restarts, Schedules, Maintenance windows), Packages, Repositories |
 | Compliance | Patch compliance, PCI DSS & ISO 27001 (termasuk Evidence, Findings), Risk register, CIS Benchmarks, Reports |
@@ -180,7 +180,17 @@ Hasil pertama muncul dalam satu menit. Alert muncul setelah dua kali gagal bertu
 2. Baca daftarnya: yang paling buruk ada di atas. *Met* dan *Missed* membandingkan downtime dengan batas dari target. Setiap garis di *By day* adalah satu hari.
 3. Klik **Download PDF** untuk laporan, atau **CSV** untuk spreadsheet.
 
-Supaya terkirim setiap bulan, buka **Reports**, klik **New schedule**, lalu pilih *Availability (SLA)*. Downtime saat Invoker melakukan patching ditampilkan sebagai *planned* dan tidak menurunkan uptime. Host diukur sejak versi yang punya halaman ini; waktu yang tidak terukur tidak pernah dihitung sebagai uptime. Selengkapnya: [Availability](../operations/availability.md).
+Supaya terkirim setiap bulan, buka **Reports**, klik **New schedule**, lalu pilih *Availability (SLA)*. Downtime selama maintenance atau saat Invoker melakukan patching ditampilkan sebagai *planned* dan tidak menurunkan uptime. Host diukur sejak versi yang punya halaman ini; waktu yang tidak terukur tidak pernah dihitung sebagai uptime. Selengkapnya: [Availability](../operations/availability.md).
+
+### Maintenance
+
+Jadwalkan maintenance sebelum mengerjakan sebuah host, supaya tidak ada notifikasi yang tidak perlu.
+
+1. Buka **Monitoring > Maintenance**, lalu klik **Plan maintenance**. Untuk satu host, tombol yang sama ada di menu halaman host itu.
+2. Isi nama, pilih **Once** (sekali) atau **Every week** (setiap minggu), lalu atur waktunya.
+3. Pilih host, grup, environment, website atau perangkat jaringan, atau **Everything** untuk semuanya.
+
+Selama waktu itu, masalah tampil dengan tanda *in maintenance* dan notifikasinya ditahan. Setelah selesai, Anda diberi tahu apa yang masih bermasalah. Selesai lebih cepat? Klik **End now**. Alert tentang akun, kerentanan dan patch job selalu dikirim. Selengkapnya: [Maintenance periods](../operations/maintenance.md).
 
 ### Network devices
 

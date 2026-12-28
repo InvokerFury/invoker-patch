@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::alerts::{REACHABLE_GAP_SECS, REACHABLE_SINCE, REACHABLE_UNTIL};
 use super::compliance::{HOSTS, SCOPE, Scope};
+use super::maintenance;
 use crate::DbResult;
 
 /// The target, in percent, when none is given.
@@ -22,7 +23,8 @@ const COUNTED: &str = "availability.counted";
 
 /// Count the time since the last call for every active host. A host is down
 /// from its last heartbeat on, once it has been silent for
-/// `offline_after_secs`. While Invoker patches it, that is planned.
+/// `offline_after_secs`. While Invoker patches it, or during a maintenance
+/// period, that is planned.
 ///
 /// Nothing is counted for the time before the first call, nor for a time in
 /// which no server or no worker ran.
@@ -51,7 +53,7 @@ pub async fn record(pool: &PgPool, offline_after_secs: i64) -> DbResult<()> {
     .await?;
     // `seen` minus `counted` is long only when a host went silent and came
     // back between two calls.
-    sqlx::query(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH w AS (SELECT s.scanned_until AS since FROM alert_scan_state s \
              JOIN alert_scan_state u ON u.name = $2 \
              WHERE s.name = $1 AND u.scanned_until > now() - make_interval(secs => $3)), \
@@ -60,7 +62,7 @@ pub async fn record(pool: &PgPool, offline_after_secs: i64) -> DbResult<()> {
                  ELSE now() END AS counted, \
                COALESCE(c.down, false) AS was_down, \
                EXISTS (SELECT 1 FROM patch_job_targets t WHERE t.agent_id = a.id \
-                 AND t.status IN ('running', 'verifying', 'checking')) AS patching \
+                 AND t.status IN ('running', 'verifying', 'checking')) OR a.id IN ({}) AS patching \
              FROM agents a CROSS JOIN w LEFT JOIN host_availability_state c ON c.agent_id = a.id \
              WHERE a.status = 'active'), \
          h AS (SELECT *, greatest(seen, since) <= now() - make_interval(secs => $4) AS silent, \
@@ -88,10 +90,11 @@ pub async fn record(pool: &PgPool, offline_after_secs: i64) -> DbResult<()> {
                outages = x.outages + EXCLUDED.outages) \
          INSERT INTO host_availability_state AS c (agent_id, counted_until, down) \
          SELECT id, CASE WHEN silent THEN now() ELSE greatest(counted, seen) END, \
-           CASE WHEN silent AND counted < now() THEN NOT patching ELSE still_down END FROM h \
+           CASE WHEN silent AND counted < now() THEN NOT patching OR still_down ELSE still_down END FROM h \
          ON CONFLICT (agent_id) DO UPDATE SET down = EXCLUDED.down, \
            counted_until = greatest(c.counted_until, EXCLUDED.counted_until)",
-    )
+        maintenance::HOSTS
+    )))
     .bind(REACHABLE_SINCE)
     .bind(REACHABLE_UNTIL)
     .bind(REACHABLE_GAP_SECS)
@@ -114,7 +117,8 @@ pub struct Availability {
     pub up_secs: f64,
     /// Unplanned.
     pub down_secs: f64,
-    /// Down while Invoker was patching the host. Not part of the uptime.
+    /// Down while Invoker was patching the host, or during a maintenance period.
+    /// Not part of the uptime.
     pub planned_secs: f64,
     /// Unplanned ones that began in the period. Not counted for websites and
     /// ports.
@@ -212,11 +216,12 @@ pub async fn list(pool: &PgPool, s: &Scope, from: Date, to: Date) -> DbResult<Ve
              FROM host_availability_daily WHERE day BETWEEN $5 AND $6 GROUP BY agent_id) d ON d.agent_id = a.id \
            WHERE {scope} \
            UNION ALL \
-           SELECT c.target->>'kind', c.id, c.name, NULL, COALESCE(h.up, 0), COALESCE(h.down, 0), 0, NULL, \
-             COALESCE(least(100, 100 * (h.up + h.down) / nullif(extract(epoch FROM \
+           SELECT c.target->>'kind', c.id, c.name, NULL, COALESCE(h.up, 0), COALESCE(h.down, 0), COALESCE(h.planned, 0), NULL, \
+             COALESCE(least(100, 100 * (h.up + h.down + h.planned) / nullif(extract(epoch FROM \
                least(now(), ($6::date + 1)::timestamp AT TIME ZONE 'UTC') \
                - $5::date::timestamp AT TIME ZONE 'UTC')::float8, 0)), 0) \
-           FROM external_checks c LEFT JOIN (SELECT check_id, sum(up_secs)::float8 AS up, sum(down_secs)::float8 AS down \
+           FROM external_checks c LEFT JOIN (SELECT check_id, sum(up_secs)::float8 AS up, sum(down_secs)::float8 AS down, \
+               sum(planned_secs)::float8 AS planned \
              FROM external_check_hours WHERE hour >= $5::date::timestamp AT TIME ZONE 'UTC' \
                AND hour < ($6::date + 1)::timestamp AT TIME ZONE 'UTC' GROUP BY check_id) h ON h.check_id = c.id \
            WHERE $7 AND c.target->>'kind' IN ('website', 'port')) x \

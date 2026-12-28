@@ -10,6 +10,7 @@ use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::maintenance;
 use crate::{DbError, DbResult, Page, PageRequest};
 
 pub const SEVERITIES: &[&str] = &["info", "low", "medium", "high", "critical"];
@@ -419,6 +420,32 @@ pub async fn resolve(
 
 // ---------------------------------------------------------------- routing
 
+/// Decide about alerts that a maintenance period held back and that none
+/// holds any more. Those of problems that are still there are routed again, by
+/// the rules and channels as they are now; the others are dropped. Returns how
+/// many are routed again.
+pub async fn release_held(pool: &PgPool) -> DbResult<u64> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE notification_deliveries d SET status = 'suppressed' FROM alert_events e \
+         WHERE e.id = d.event_id AND d.status = 'held' AND e.state = 'resolved'",
+    )
+    .execute(&mut *tx)
+    .await?;
+    let released = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "WITH free AS (DELETE FROM notification_deliveries d USING alert_events e \
+             WHERE e.id = d.event_id AND d.status = 'held' AND e.state <> 'resolved' AND NOT {} RETURNING d.event_id) \
+         UPDATE alert_events SET routed_at = NULL, released_at = now() WHERE id IN (SELECT event_id FROM free)",
+        maintenance::held("$1")
+    )))
+    .bind(MONITORING)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(released)
+}
+
 /// Route events that have not been routed yet into deliveries. Returns
 /// (events routed, deliveries created).
 pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> {
@@ -437,7 +464,7 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
     let mut created = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO notification_deliveries (event_id, rule_id, channel_id, status) \
          SELECT DISTINCT ON (e.id, c.id) e.id, r.id, c.id, \
-           CASE WHEN COALESCE(r.muted_until > now(), FALSE) THEN 'suppressed' ELSE 'pending' END \
+           CASE WHEN COALESCE(r.muted_until > now(), FALSE) THEN 'suppressed' WHEN {} THEN 'held' ELSE 'pending' END \
          FROM alert_events e \
          JOIN alert_rules r ON r.enabled AND r.tenant_id = e.tenant_id \
            AND (cardinality(r.event_kinds) = 0 OR e.kind = ANY(r.event_kinds)) \
@@ -455,10 +482,12 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
          WHERE e.id = ANY($1) AND e.recovery_of IS NULL \
          ORDER BY e.id, c.id, COALESCE(r.muted_until > now(), FALSE) \
          ON CONFLICT DO NOTHING",
+        maintenance::held("$2"),
         rank("e.severity"),
         rank("r.min_severity")
     )))
     .bind(&ids)
+    .bind(MONITORING)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -494,22 +523,25 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
 /// once per channel. Returns the escalated event ids.
 pub async fn escalate_due(pool: &PgPool) -> DbResult<Vec<i64>> {
     let mut tx = pool.begin().await?;
-    let ids: Vec<i64> = sqlx::query_scalar(
+    let ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "INSERT INTO notification_deliveries (event_id, rule_id, channel_id, purpose) \
          SELECT DISTINCT ON (e.id, ch) e.id, r.id, ch, 'escalation' \
          FROM alert_events e \
          JOIN notification_deliveries d ON d.event_id = e.id AND d.purpose = 'notify' \
-           AND d.status <> 'suppressed' \
+           AND d.status NOT IN ('suppressed', 'held') \
          JOIN alert_rules r ON r.id = d.rule_id AND r.enabled AND r.escalate_after_minutes IS NOT NULL \
            AND NOT COALESCE(r.muted_until > now(), FALSE) \
          CROSS JOIN LATERAL unnest(r.escalation_channel_ids) AS ch \
          JOIN notification_channels c ON c.id = ch AND c.enabled AND c.tenant_id = e.tenant_id \
          JOIN tenants x ON x.id = e.tenant_id AND x.is_active \
          WHERE e.state = 'open' AND e.recovery_of IS NULL \
-           AND e.created_at + make_interval(mins => r.escalate_after_minutes) < now() \
+           AND COALESCE(e.released_at, e.created_at) + make_interval(mins => r.escalate_after_minutes) < now() \
+           AND NOT {} \
          ORDER BY e.id, ch \
          ON CONFLICT DO NOTHING RETURNING event_id",
-    )
+        maintenance::held("$1")
+    )))
+    .bind(MONITORING)
     .fetch_all(&mut *tx)
     .await?;
     let mut ids = ids;
@@ -783,6 +815,8 @@ pub struct AlertEvent {
     /// Tickets opened for it: `[{"label": "OPS-12", "url": "https://..."}]`.
     #[schema(value_type = Vec<Object>)]
     pub tickets: Json<serde_json::Value>,
+    /// A maintenance period holds its notifications back now.
+    pub held: bool,
     /// Whether the requesting user has read it.
     pub read: bool,
 }
@@ -801,6 +835,8 @@ pub struct EventFilter<'a> {
     /// Match on title, summary or CVE id.
     pub search: Option<&'a str>,
     pub unread: Option<bool>,
+    /// Whether a maintenance period holds it back now.
+    pub held: Option<bool>,
     /// The most severe first, instead of the newest.
     pub worst_first: bool,
 }
@@ -889,6 +925,7 @@ pub async fn list_events(
     page: PageRequest,
 ) -> DbResult<Page<AlertEvent>> {
     let page = page.clamped();
+    let held = format!("(e.state <> 'resolved' AND {})", maintenance::held("$10"));
     let filter = format!(
         "($1::text IS NULL OR e.state = $1 OR ($1 = 'unresolved' AND e.state <> 'resolved')) \
          AND ($2::text IS NULL OR {} >= {}) \
@@ -898,7 +935,8 @@ pub async fn list_events(
          AND ($6::text IS NULL OR e.title ILIKE $6 OR e.summary ILIKE $6 OR e.cve_id ILIKE $6) \
          AND ($7::bool IS NULL OR $7 <> EXISTS (SELECT 1 FROM alert_reads r \
               WHERE r.alert_id = e.id AND r.user_id = $8)) \
-         AND ($9::bigint IS NULL OR e.id = $9)",
+         AND ($9::bigint IS NULL OR e.id = $9) \
+         AND ($11::bool IS NULL OR $11 = {held})",
         rank("e.severity"),
         rank("$2::text")
     );
@@ -924,6 +962,7 @@ pub async fn list_events(
     .bind(user)
     .bind(f.id)
     .bind(MONITORING)
+    .bind(f.held)
     .fetch_one(pool)
     .await?;
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -936,11 +975,11 @@ pub async fn list_events(
              AS deliveries_failed, \
            COALESCE((SELECT jsonb_agg(DISTINCT jsonb_build_object('label', d.ticket_label, 'url', d.ticket_url)) \
              FROM notification_deliveries d WHERE d.event_id = e.id AND d.ticket_label IS NOT NULL), '[]') \
-             AS tickets, \
+             AS tickets, {held} AS held, \
            EXISTS (SELECT 1 FROM alert_reads r WHERE r.alert_id = e.id AND r.user_id = $8) AS read \
          FROM alert_events e LEFT JOIN agents a ON a.id = e.agent_id \
          LEFT JOIN users u ON u.id = e.acknowledged_by \
-         WHERE {filter} ORDER BY {worst}e.created_at DESC, e.id DESC LIMIT $11 OFFSET $12"
+         WHERE {filter} ORDER BY {worst}e.created_at DESC, e.id DESC LIMIT $12 OFFSET $13"
     )))
     .bind(f.state)
     .bind(f.min_severity)
@@ -952,6 +991,7 @@ pub async fn list_events(
     .bind(user)
     .bind(f.id)
     .bind(MONITORING)
+    .bind(f.held)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)

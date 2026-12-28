@@ -20,4 +20,4 @@ the server sees hosts only through their heartbeats.
 ## Consequences
 
 - Outages shorter than `agent.offline_after_secs` are not seen.
-- Maintenance by hand counts as downtime until hosts can have planned maintenance periods.
+- Maintenance by hand counts as downtime unless a [maintenance period](0024-maintenance-periods.md) was planned.

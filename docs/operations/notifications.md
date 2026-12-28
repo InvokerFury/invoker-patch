@@ -21,7 +21,9 @@ never silently lost.
    rules (event kind, minimum severity, host criticality, specific hosts,
    KEV only) and creates one `notification_deliveries` row per channel.
    A rule that is muted (`muted_until` in the future) records its
-   deliveries as `suppressed`: visible, never sent.
+   deliveries as `suppressed`: visible, never sent. During a
+   [maintenance period](maintenance.md) of the host, website or device, a
+   monitoring alert waits as `held` until the period is over.
 4. **Delivery.** Due deliveries are claimed with `FOR UPDATE SKIP LOCKED`
    (several workers can run) and sent. On failure:
    - Network errors, HTTP 5xx and rate limits are retried with exponential
@@ -308,7 +310,7 @@ A rule sends matching alerts to 1–20 channels:
 | `kev_only` | Only alerts about CISA KEV vulnerabilities |
 | `notify_recovery` | Also send the recovery when a problem ends |
 | `escalate_after_minutes` + `escalation_channel_ids` | Still open (not acknowledged or resolved) after this delay: notify these channels too, once |
-| `muted_until` | Suppress until then: alerts are recorded (`suppressed` in the history) but not sent; use it for maintenance |
+| `muted_until` | Suppress until then: alerts are recorded (`suppressed` in the history) but not sent. For planned work use a [maintenance period](maintenance.md) |
 
 An alert that matches several rules is sent to each channel once.
 Acknowledging an alert (`POST /api/v1/alerts/{id}/acknowledge`) stops its

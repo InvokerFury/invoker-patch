@@ -309,7 +309,7 @@ fn charts(h: &[CheckHour], days: i64) -> impl IntoView + use<> {
         <LineChart label="Uptime in percent" x=x.clone() x_labels=labels.clone() axis_labels=short.clone() series=up suffix="%"/>
         <h3>"Time to answer"</h3>
         <LineChart label="Time to answer in milliseconds" x=x x_labels=labels axis_labels=short series=time suffix=" ms"/>
-        <p class="muted small">"Measured from the Invoker server. A gap means that no check was made."</p>
+        <p class="muted small">"Measured from the Invoker server. A gap means that no check was made, or that it failed during maintenance."</p>
     }
 }
 

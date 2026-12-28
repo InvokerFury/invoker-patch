@@ -283,6 +283,8 @@ pub struct AlertFilter {
     /// The most severe first, instead of the newest.
     #[serde(default)]
     pub worst_first: bool,
+    /// Whether a maintenance period holds back its notifications now.
+    pub held: Option<bool>,
 }
 
 #[utoipa::path(get, path = "/api/v1/alerts", tag = "notifications",
@@ -326,6 +328,7 @@ pub async fn list_alerts(
                 search: f.search.as_deref(),
                 unread: f.unread,
                 worst_first: f.worst_first,
+                held: f.held,
             },
             page,
         )

@@ -57,6 +57,7 @@ fn alert_state(a: &AlertEvent) -> AnyView {
         badge("badge ok", "Recovery")
     } else {
         match a.state.as_str() {
+            "open" if a.held => badge("badge info", "Open, in maintenance"),
             "open" => badge("badge warn", "Open"),
             "acknowledged" => badge("badge info", "Acknowledged"),
             "resolved" => badge("badge ok", "Resolved"),
@@ -1000,6 +1001,7 @@ pub fn DeliveriesPage() -> impl IntoView {
         "dead" => badge("badge bad", "Not delivered"),
         "failed" => badge("badge warn", "Retrying"),
         "pending" => badge("badge info", "Waiting"),
+        "held" => badge("badge info", "Held by maintenance"),
         other => badge("badge", capital(&humanize(other))),
     };
 
@@ -1007,7 +1009,7 @@ pub fn DeliveriesPage() -> impl IntoView {
         <SubNav subtitle="Each message to each channel. Failed sends are retried with growing delays; what still fails can be queued again once the channel is fixed."/>
         <div class="toolbar">
             <FilterDropdown label="Status" value=status offset=offset options=options(&[
-                ("", "Any status"), ("pending", "Waiting"), ("failed", "Retrying"), ("dead", "Not delivered"), ("sent", "Sent"), ("suppressed", "Suppressed")])/>
+                ("", "Any status"), ("pending", "Waiting"), ("failed", "Retrying"), ("dead", "Not delivered"), ("sent", "Sent"), ("held", "Held by maintenance"), ("suppressed", "Suppressed")])/>
         </div>
         <DataTable label="Delivery history" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
             <thead><tr><th scope="col">"Alert"</th><th scope="col">"Channel"</th><th scope="col">"Status"</th>

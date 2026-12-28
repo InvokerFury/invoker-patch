@@ -21,6 +21,7 @@ pub mod integrations;
 pub mod intel;
 pub mod inventory;
 pub mod login;
+pub mod maintenance;
 pub mod network;
 pub mod notifications;
 pub mod patch_schedules;

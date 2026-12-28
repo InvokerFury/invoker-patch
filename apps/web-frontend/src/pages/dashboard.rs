@@ -117,7 +117,7 @@ pub fn DashboardPage() -> impl IntoView {
         tick.track();
         let allowed = session.can("notifications.read");
         let url = format!(
-            "/alerts?state=unresolved&category=monitoring&worst_first=true&limit={PROBLEMS_SHOWN}"
+            "/alerts?state=unresolved&category=monitoring&held=false&worst_first=true&limit={PROBLEMS_SHOWN}"
         );
         async move {
             if allowed {
@@ -276,6 +276,7 @@ fn headline(
     let services = m.as_ref().map_or(0, |m| m.hosts.failed_services);
     let near = m.as_ref().map_or(0, |m| m.hosts.warning + m.filling);
     let silent = m.as_ref().map_or(0, |m| m.hosts.stale + m.hosts.none);
+    let maintained = m.as_ref().map_or(0, |m| m.in_maintenance);
     let offline = contact.map_or(0, |c| c.1);
     // An offline host has no figures either.
     let silent = (silent - offline).max(0);
@@ -292,6 +293,8 @@ fn headline(
         OpenProblems::Unknown => ("none", "activity", "Dashboard".to_owned()),
         _ if m.is_none() || contact.is_none() => ("none", "activity", "Dashboard".to_owned()),
         _ if watched == 0 => ("none", "server", "Nothing is watched yet".to_owned()),
+        // What is broken may well be what is worked on.
+        _ if maintained > 0 => ("warn", "wrench", "Maintenance in progress".to_owned()),
         _ if short + services + failing + offline > 0 => {
             ("warn", "alert", "Something needs a look".to_owned())
         }
@@ -315,6 +318,7 @@ fn headline(
         (services, "failed service", "failed services"),
         (near, "close to a limit", "close to a limit"),
         (silent, "host without figures", "hosts without figures"),
+        (maintained, "host in maintenance", "hosts in maintenance"),
     ] {
         if n > 0 {
             parts.push(plural(n, one, many));

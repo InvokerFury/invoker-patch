@@ -118,7 +118,7 @@ What the Linux template of Zabbix 7.0 watches, and where it is here:
 | Network devices over SNMP | *Network devices* |
 
 Not here: a history for each disk, network card and core; an alert when a card changes to a lower speed; checking
-log files for a text; maintenance periods and dependencies between alerts; own scripts as a measurement, which is left
+log files for a text; dependencies between alerts; own scripts as a measurement, which is left
 out on purpose because Invoker never runs free-form commands on a host.
 
 ## When a filesystem will be full

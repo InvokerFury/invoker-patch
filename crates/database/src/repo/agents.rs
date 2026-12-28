@@ -3,6 +3,7 @@ use sqlx::{FromRow, PgExecutor, PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::maintenance::HOST_UNTIL;
 use crate::{DbError, DbResult, Page, PageRequest, like_pattern};
 
 /// Installed module stream that no longer receives security fixes.
@@ -31,6 +32,9 @@ pub struct Host {
     pub kernel_version: Option<String>,
     pub architecture: Option<String>,
     pub package_manager: Option<String>,
+    /// In maintenance until then.
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub maintenance_until: Option<OffsetDateTime>,
     pub reboot_required: bool,
     /// Running services that still use files an update replaced; null when
     /// the agent did not check.
@@ -105,8 +109,7 @@ const HOST_SELECT: &str = "SELECT a.id, a.hostname, a.fqdn, \
           THEN a.facts->'ip_addresses' ELSE '[]' END)) AS ip_addresses, a.status, \
     COALESCE(a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $1), false) AS online, \
     a.agent_version, os.distro_id AS os_distro, os.version_id AS os_version, os.name AS os_name, \
-    a.kernel_version, a.architecture, a.package_manager, a.reboot_required, a.package_count, \
-    a.update_count, a.security_update_count, a.updates_state, a.updates_refreshed_at, a.updates_error, \
+    a.kernel_version, a.architecture, a.package_manager, a.reboot_required, a.package_count, a.update_count, a.security_update_count, a.updates_state, a.updates_refreshed_at, a.updates_error, \
     a.vulnerability_count, a.accepted_count, a.cve_count, a.assessment_state, a.assessment_detail, a.assessed_at, \
     a.criticality, a.internet_exposed, a.max_risk_score, a.risk_critical_count, a.risk_high_count, \
     a.sla_overdue_count, a.environment, \
@@ -210,7 +213,7 @@ pub async fn list(
         _ => "lower(a.hostname), a.id",
     };
     let items = sqlx::query_as::<_, Host>(sqlx::AssertSqlSafe(format!(
-        "{HOST_SELECT}{WHERE} ORDER BY {order} LIMIT $13 OFFSET $14"
+        "{HOST_SELECT}, {HOST_UNTIL} AS maintenance_until{WHERE} ORDER BY {order} LIMIT $13 OFFSET $14"
     )))
     .bind(secs)
     .bind(&pattern)
@@ -253,7 +256,7 @@ pub async fn list(
 
 pub async fn get(pool: &PgPool, id: Uuid, offline_after_secs: i64) -> DbResult<HostDetail> {
     sqlx::query_as::<_, HostDetail>(sqlx::AssertSqlSafe(format!(
-        "{HOST_SELECT}, a.machine_id, a.facts, a.health FROM agents a \
+        "{HOST_SELECT}, {HOST_UNTIL} AS maintenance_until, a.machine_id, a.facts, a.health FROM agents a \
          LEFT JOIN operating_systems os ON os.id = a.operating_system_id WHERE a.id = $2"
     )))
     .bind(offline_after_secs as f64)

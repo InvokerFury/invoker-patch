@@ -354,7 +354,7 @@ pub async fn test_channel(
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 pub struct DeliveryFilter {
-    /// pending, sending, sent, failed, dead or suppressed.
+    /// pending, sending, sent, failed, dead, suppressed or held.
     pub status: Option<String>,
     pub channel_id: Option<Uuid>,
 }
@@ -369,7 +369,15 @@ pub async fn list_deliveries(
     Query(page): Query<PageRequest>,
 ) -> ApiResult<Json<Page<channels::Delivery>>> {
     principal.require(Permission::NotificationsRead)?;
-    const STATUSES: &[&str] = &["pending", "sending", "sent", "failed", "dead", "suppressed"];
+    const STATUSES: &[&str] = &[
+        "pending",
+        "sending",
+        "sent",
+        "failed",
+        "dead",
+        "suppressed",
+        "held",
+    ];
     if let Some(s) = filter.status.as_deref()
         && !STATUSES.contains(&s)
     {

@@ -148,6 +148,7 @@ form:not([class]) > label:not(.check) + :is(label, button, .actions) { margin-to
 label.check { flex-direction: row; align-items: center; gap: .45rem; font-weight: 400; cursor: pointer; }
 fieldset { border: 1px solid var(--border); border-radius: var(--radius); display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: .4rem; padding: .65rem .85rem .85rem; margin: 0; min-width: 0; }
 legend { font-weight: 500; font-size: .86rem; padding: 0 .35rem; }
+fieldset > .whole { grid-column: 1 / -1; width: 100%; }
 fieldset.inline-checks { display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
 input, select, textarea { font: inherit; font-weight: 400; min-height: 36px; padding: .4rem .7rem; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg-deep); color: var(--text); transition: border-color var(--t); max-width: 100%; }
 [data-theme="light"] input, [data-theme="light"] select, [data-theme="light"] textarea { background: var(--panel); }
@@ -495,6 +496,7 @@ button.report-kind[aria-pressed="true"] { border-color: var(--accent); backgroun
 .filters .pair { display: contents; }
 a.back { display: inline-flex; align-items: center; gap: .35rem; color: var(--muted); font-size: .86rem; }
 .row-actions { display: flex; gap: .35rem; justify-content: flex-end; }
+@media (max-width: 640px) { td > .row-actions { flex-wrap: wrap; } }
 button.link.title { display: inline; text-align: left; white-space: normal; color: var(--text); font-weight: 500; } button.link.title:hover { color: var(--accent); }
 tr.unread button.link.title { font-weight: 650; }
 td .unread-dot { display: inline-block; margin: 0 .55rem 1px 0; }

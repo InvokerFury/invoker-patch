@@ -369,6 +369,9 @@ The 90 days of the whole fleet are only read when somebody chooses that period; 
 The scan for limits and changes, once a minute, with 1,000 hosts: reading the samples 19 ms, writing what is remembered
 10 ms.
 
+Which hosts are in maintenance, asked by that scan and by the overview, with 1,000 hosts and 200 open periods at once:
+175 ms. Comparing every host with every period, as first written, took 510 ms.
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).
