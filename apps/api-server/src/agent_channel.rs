@@ -262,6 +262,7 @@ async fn heartbeat(
         hb.reboot_required,
         &health,
         hb.checks.is_some(),
+        hb.checks.as_ref().is_some_and(|c| c.reads_logs),
     )
     .await?;
     let checks = match &hb.checks {

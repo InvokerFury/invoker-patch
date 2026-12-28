@@ -1859,6 +1859,7 @@ dependencies = [
  "invoker-egress",
  "invoker-package-inventory",
  "invoker-pki",
+ "memchr",
  "quick-xml",
  "reqwest",
  "rustix",

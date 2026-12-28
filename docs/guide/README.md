@@ -158,10 +158,10 @@ The page of a host also shows since when it runs, its processes, open files, log
 A service check says what must work, and raises an alert when it does not. Without one, only services that crash raise an alert, not services that were stopped.
 
 1. Open **Monitoring > Service checks > Add check**.
-2. Enter a name and choose what to check: a service, a process, a port, a web page or a TLS certificate.
+2. Enter a name and choose what to check: a service, a process, a port, a web page, a TLS certificate, or a text in a log file.
 3. Choose a host group or an environment, or leave both empty for all hosts. Click **Save**.
 
-Hosts take the check over within a minute or two. The alert comes after two failures in a row and ends by itself. *Agent too old* means that the host needs agent 0.7. More: [Service checks](../operations/service-checks.md).
+Hosts take the check over within a minute or two. The alert comes after two failures in a row and ends by itself. *Agent too old* means that the agent of the host does not know this check yet; update it. For a log file, for example `Out of memory` in `/var/log/messages`, only new lines count, and the alert ends when the text was not written again for the minutes you set. More: [Service checks](../operations/service-checks.md).
 
 ### Websites & domains
 

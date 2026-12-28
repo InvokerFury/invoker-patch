@@ -533,6 +533,7 @@ fn check_report(a: &Agent) -> CheckReport {
         version: plan.version.clone(),
         run: time::OffsetDateTime::now_utc().unix_timestamp(),
         results: (!plan.checks.is_empty()).then(|| results.collect()),
+        reads_logs: true,
     }
 }
 

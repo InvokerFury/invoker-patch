@@ -2218,6 +2218,13 @@ pub enum Probe {
         host: Option<String>,
         days: u16,
     },
+    Log {
+        path: String,
+        text: String,
+        #[serde(default)]
+        ignore_case: bool,
+        minutes: u16,
+    },
 }
 
 impl Probe {
@@ -2245,6 +2252,12 @@ impl Probe {
                     .unwrap_or_default();
                 format!("Certificate on port {port}{host} lasts more than {days} days")
             }
+            Probe::Log {
+                path,
+                text,
+                minutes,
+                ..
+            } => format!("“{text}” not in {path} for {minutes} minutes"),
         }
     }
 }

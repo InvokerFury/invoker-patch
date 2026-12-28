@@ -21,12 +21,15 @@ pub const ASSIGNED: &str = "(c.enabled AND c.tenant_id = a.tenant_id \
     AND (c.group_id IS NULL OR EXISTS (SELECT 1 FROM host_group_members m \
       WHERE m.group_id = c.group_id AND m.agent_id = a.id)))";
 
+/// Whether the agent of `a` can run `c`. Log files came later than the rest.
+const SUPPORTED: &str = "(a.runs_checks AND (a.reads_logs OR c.probe->>'kind' <> 'log'))";
+
 pub const STATES: &[&str] = &["failing", "waiting", "stale", "unsupported", "ok"];
 
 /// State of the check on a host; `{stale}` is a parameter with seconds.
 pub(super) fn state(stale: &str) -> String {
     format!(
-        "CASE WHEN NOT a.runs_checks THEN 'unsupported' WHEN r.check_id IS NULL THEN 'waiting' \
+        "CASE WHEN NOT {SUPPORTED} THEN 'unsupported' WHEN r.check_id IS NULL THEN 'waiting' \
            WHEN a.checks_at IS NULL OR a.checks_at < now() - make_interval(secs => {stale}) THEN 'stale' \
            WHEN r.ok THEN 'ok' ELSE 'failing' END"
     )
@@ -37,7 +40,7 @@ pub(super) fn state(stale: &str) -> String {
 /// The checks of a host. The version changes with any of them.
 async fn plan(pool: &PgPool, agent: Uuid) -> DbResult<CheckPlan> {
     let rows: Vec<(Uuid, Json<serde_json::Value>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT c.id, c.probe FROM agents a JOIN service_checks c ON {ASSIGNED} WHERE a.id = $1 ORDER BY c.id"
+        "SELECT c.id, c.probe FROM agents a JOIN service_checks c ON {ASSIGNED} AND {SUPPORTED} WHERE a.id = $1 ORDER BY c.id"
     )))
     .bind(agent)
     .fetch_all(pool)
@@ -126,7 +129,7 @@ pub async fn exchange(
 pub struct ServiceCheck {
     pub id: Uuid,
     pub name: String,
-    /// `kind` is `service`, `port`, `process`, `http` or `certificate`.
+    /// `kind` is `service`, `port`, `process`, `http`, `certificate` or `log`.
     #[schema(value_type = Object)]
     pub probe: Json<serde_json::Value>,
     /// Of the alert: `low`, `medium`, `high` or `critical`.
@@ -264,7 +267,7 @@ pub struct ResultFilter {
     pub check_id: Option<Uuid>,
     pub agent_id: Option<Uuid>,
     /// `failing`, `ok`, `waiting` (no result yet), `stale` (the host is
-    /// silent) or `unsupported` (its agent is older than 0.7).
+    /// silent) or `unsupported` (its agent is too old for the check).
     pub state: Option<String>,
     /// Part of the name of the host or check.
     pub search: Option<String>,
@@ -375,7 +378,7 @@ pub async fn not_working(conn: &mut PgConnection) -> DbResult<Vec<FailedCheck>> 
            COALESCE(r.since, now()) AS since, COALESCE(r.failures >= $1, false) AS certain \
          FROM service_checks c JOIN agents a ON a.status = 'active' AND {ASSIGNED} \
          LEFT JOIN service_check_results r ON r.agent_id = a.id AND r.check_id = c.id \
-         WHERE r.ok IS NOT TRUE"
+         WHERE r.ok IS NOT TRUE AND (c.probe->>'kind' <> 'log' OR a.reads_logs)"
     )))
     .bind(FAILURES)
     .fetch_all(conn)

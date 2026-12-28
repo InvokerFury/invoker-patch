@@ -15,6 +15,7 @@ mod enroll;
 mod exec;
 mod health;
 mod jobs;
+mod logs;
 mod monitor;
 mod patch;
 mod restart;

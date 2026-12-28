@@ -21,6 +21,9 @@ pub struct AgentConfigFile {
     pub package_proxy: Option<String>,
     /// Names, addresses and networks reached without either proxy.
     pub no_proxy: Vec<String>,
+    /// Directories in which service checks may look into files. The server
+    /// cannot change this list; empty turns such checks off.
+    pub log_dirs: Vec<PathBuf>,
 }
 
 impl Default for AgentConfigFile {
@@ -33,6 +36,7 @@ impl Default for AgentConfigFile {
             proxy: None,
             package_proxy: None,
             no_proxy: Vec::new(),
+            log_dirs: vec![PathBuf::from("/var/log")],
         }
     }
 }

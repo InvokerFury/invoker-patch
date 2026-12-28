@@ -26,8 +26,10 @@ pub struct CheckBody {
     /// One of `{"kind": "service", "name": "nginx"}`,
     /// `{"kind": "port", "port": 5432}`, `{"kind": "process", "name": "java"}`,
     /// `{"kind": "http", "port": 443, "tls": true, "host": "www.example.com",
-    /// "path": "/health", "status": 200}` and
-    /// `{"kind": "certificate", "port": 443, "host": "www.example.com", "days": 14}`.
+    /// "path": "/health", "status": 200}`,
+    /// `{"kind": "certificate", "port": 443, "host": "www.example.com", "days": 14}` and
+    /// `{"kind": "log", "path": "/var/log/messages", "text": "Out of memory",
+    /// "ignore_case": true, "minutes": 15}`.
     #[schema(value_type = Object)]
     pub probe: serde_json::Value,
     /// Of the alert: `low`, `medium`, `high` or `critical`.

@@ -1,6 +1,7 @@
 //! Checks that a host runs all the time, so that a stopped service raises an
 //! alert. Like [`crate::health`] they only look at the host itself: no check
-//! names another address, and nothing a program answers is sent on.
+//! names another address, and nothing a program answers or a log file holds is
+//! sent on.
 //!
 //! The server sends the checks with the answer to a heartbeat, and only when
 //! the agent has other ones. Results come with the next heartbeat.
@@ -71,6 +72,31 @@ checked_text!(
     |s| s.starts_with('/') && s.len() <= 500 && s.bytes().all(|b| b.is_ascii_graphic())
 );
 
+checked_text!(
+    /// A log file. Where it may be is decided on the host, in `agent.toml`.
+    LogPath,
+    "path",
+    "must be the full path of one file, with at most 500 characters",
+    |s| s.len() <= 500
+        && !s.chars().any(char::is_control)
+        && s.strip_prefix('/').is_some_and(|rest| {
+            rest.split('/').all(|part| !matches!(part, "" | "." | ".."))
+        })
+);
+checked_text!(
+    /// Text to look for in a line. Not a pattern.
+    LogText,
+    "text",
+    "must have 3 to 200 characters in one line",
+    |s| (3..=200).contains(&s.chars().count())
+        && !s.trim().is_empty()
+        && !s.chars().any(char::is_control)
+);
+
+fn quarter() -> u16 {
+    15
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Probe {
@@ -99,6 +125,17 @@ pub enum Probe {
         host: Option<HostName>,
         days: u16,
     },
+    /// Nothing wrote this text into the log file during the last `minutes`
+    /// minutes. Agents that can do it say so with [`CheckReport::reads_logs`].
+    Log {
+        path: LogPath,
+        text: LogText,
+        /// Upper and lower case of the letters A to Z are the same.
+        #[serde(default)]
+        ignore_case: bool,
+        #[serde(default = "quarter")]
+        minutes: u16,
+    },
 }
 
 impl Probe {
@@ -109,6 +146,10 @@ impl Probe {
             } if !(100..=599).contains(s) => Err(invalid("status", "must be 100 to 599")),
             Probe::Certificate { days, .. } if *days > 365 => {
                 Err(invalid("days", "must be at most 365"))
+            }
+            // Two runs in a row have to see it for an alert.
+            Probe::Log { minutes, .. } if !(5..=1440).contains(minutes) => {
+                Err(invalid("minutes", "must be 5 to 1440"))
             }
             _ => Ok(()),
         }
@@ -161,6 +202,9 @@ pub struct CheckReport {
     /// `None` until these checks have run, and when nothing is new.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub results: Option<Vec<CheckResult>>,
+    /// The agent knows [`Probe::Log`]. Others are not given such checks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_logs: bool,
 }
 
 impl CheckReport {
@@ -203,6 +247,8 @@ mod tests {
             r#"{"kind":"process","name":"php-fpm"}"#,
             r#"{"kind":"http","port":443,"tls":true,"host":"www.example.com","path":"/health?full=1","status":204}"#,
             r#"{"kind":"certificate","port":443,"host":"localhost","days":30}"#,
+            r#"{"kind":"log","path":"/var/log/app/my app.log","text":"Out of memory"}"#,
+            r#"{"kind":"log","path":"/var/log/messages","text":"gagal é","ignore_case":true,"minutes":60}"#,
         ] {
             assert!(probe(good).is_some(), "{good}");
         }
@@ -218,6 +264,16 @@ mod tests {
             r#"{"kind":"http","port":80,"path":"/","status":99}"#,
             r#"{"kind":"http","port":80,"path":"/","method":"POST"}"#,
             r#"{"kind":"certificate","port":443,"days":9999}"#,
+            r#"{"kind":"log","path":"var/log/messages","text":"error"}"#,
+            r#"{"kind":"log","path":"/var/log/../../etc/shadow","text":"root"}"#,
+            r#"{"kind":"log","path":"/var/log/","text":"error"}"#,
+            r#"{"kind":"log","path":"/","text":"error"}"#,
+            r#"{"kind":"log","path":"/var/log/a\nb","text":"error"}"#,
+            r#"{"kind":"log","path":"/var/log/messages","text":"ab"}"#,
+            r#"{"kind":"log","path":"/var/log/messages","text":"    "}"#,
+            r#"{"kind":"log","path":"/var/log/messages","text":"a\nbc"}"#,
+            r#"{"kind":"log","path":"/var/log/messages","text":"error","minutes":4}"#,
+            r#"{"kind":"log","path":"/var/log/messages","text":"error","command":"x"}"#,
         ] {
             assert!(probe(bad).is_none(), "{bad}");
         }
@@ -234,6 +290,7 @@ mod tests {
                 detail: Some(detail.into()),
                 expires_at,
             }]),
+            reads_logs: false,
         };
         assert!(r("inactive", Some(1)).validate().is_ok());
         assert!(r("a\nb", None).validate().is_err());

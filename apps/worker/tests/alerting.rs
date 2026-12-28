@@ -525,3 +525,32 @@ async fn a_new_check_does_not_end_the_alert_of_a_failed_service(pool: PgPool) {
         ScanStats::default()
     );
 }
+
+/// Its old result says nothing when the agent went back to a version that
+/// does not know the check.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_log_check_the_agent_cannot_run_raises_nothing(pool: PgPool) {
+    let a = host(&pool, "web01").await;
+    sqlx::query(
+        "WITH c AS (INSERT INTO service_checks (name, probe, severity, updater_name) \
+           VALUES ('Log', '{\"kind\": \"log\"}', 'high', 'x') RETURNING id) \
+         INSERT INTO service_check_results (agent_id, check_id, ok, failures) SELECT $1, id, false, 2 FROM c",
+    )
+    .bind(a)
+    .execute(&pool)
+    .await
+    .expect("check");
+    let run = async || scan(&pool, 0.5, &[]).await.expect("scan");
+    let knows = async |yes: bool| {
+        sqlx::query("UPDATE agents SET reads_logs = $1")
+            .bind(yes)
+            .execute(&pool)
+            .await
+            .expect("agent");
+    };
+    assert_eq!(run().await.raised, 0);
+    knows(true).await;
+    assert_eq!(run().await.raised, 1);
+    knows(false).await;
+    assert_eq!(run().await.resolved, 1);
+}
