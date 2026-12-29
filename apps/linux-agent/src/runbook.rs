@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use invoker_agent_protocol::jobs::{JobOutcome, tail};
 use invoker_agent_protocol::runbook::{Directory, MAX_STEP_OUTPUT, Program, Step, StepResult};
-use invoker_agent_protocol::services::{ServiceName, refused_in_runbook};
+use invoker_agent_protocol::services::{ServiceName, refused_in_runbook, refused_to_turn_off};
 
 use crate::collect::metrics;
 use crate::exec::{self, Arg, FullOutput};
@@ -127,6 +127,7 @@ async fn carry_out(step: &Step) -> Result<String, Failed> {
         Step::DiskUsage { directory } => disk_usage(*directory).await,
         Step::TestConfig { program } => test_config(*program).await,
         Step::RestartService { service } => restart(service).await,
+        Step::TurnOffService { service } => turn_off(service).await,
         Step::Check { check } => {
             let r = crate::health::wait(std::slice::from_ref(check)).await;
             match r.into_iter().next() {
@@ -274,15 +275,22 @@ async fn test(name: &'static str, args: &[Arg]) -> Result<String, Failed> {
     })
 }
 
-/// Why the service is not restarted, from its name and from what
-/// `systemctl show` says about it.
-fn refused(service: &str, shown: &str) -> Option<String> {
-    let of = |key: &str| {
-        shown
-            .lines()
-            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
-            .unwrap_or_default()
-    };
+/// One property of what `systemctl show` printed.
+fn property<'a>(shown: &'a str, key: &str) -> &'a str {
+    shown
+        .lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+        .unwrap_or_default()
+}
+
+/// Why this is no installed service under its own name, or which of its names
+/// `never` refuses.
+fn refused_name(
+    service: &str,
+    shown: &str,
+    never: fn(&str) -> Option<&'static str>,
+) -> Option<String> {
+    let of = |key: &str| property(shown, key);
     let plain = |s: &str| s.strip_suffix(".service").unwrap_or(s).to_owned();
     if of("LoadState") != "loaded" {
         return Some("it is not installed, or its unit file is wrong".into());
@@ -292,9 +300,16 @@ fn refused(service: &str, shown: &str) -> Option<String> {
     if id != service {
         return Some(format!("it is another name of {id}"));
     }
-    let names = of("Names").split_whitespace().map(plain);
-    if let Some(reason) = names.into_iter().find_map(|n| refused_in_runbook(&n)) {
-        return Some(reason.into());
+    let mut names = of("Names").split_whitespace().map(plain);
+    names.find_map(|n| never(&n)).map(str::to_owned)
+}
+
+/// Why the service is not restarted, from its name and from what
+/// `systemctl show` says about it.
+fn refused(service: &str, shown: &str) -> Option<String> {
+    let of = |key: &str| property(shown, key);
+    if let Some(reason) = refused_name(service, shown, refused_in_runbook) {
+        return Some(reason);
     }
     if of("Type") == "oneshot" || of("TriggeredBy").contains(".timer") {
         return Some("it is a task that ends by itself, not a running service".into());
@@ -305,16 +320,76 @@ fn refused(service: &str, shown: &str) -> Option<String> {
     None
 }
 
+/// Why the service is not turned off. Only one that has failed is: turning
+/// off never stops anything that runs.
+fn refused_off(service: &str, shown: &str) -> Option<String> {
+    let of = |key: &str| property(shown, key);
+    if let Some(reason) = refused_name(service, shown, refused_to_turn_off) {
+        return Some(reason);
+    }
+    if of("ActiveState") != "failed" {
+        return Some("it has not failed".into());
+    }
+    if !of("TriggeredBy").is_empty() {
+        return Some(format!("{} would start it again", of("TriggeredBy")));
+    }
+    if !matches!(of("UnitFileState"), "enabled" | "disabled") {
+        return Some("it is not switched on by itself, something else starts it".into());
+    }
+    None
+}
+
+const SHOWN: Arg =
+    Arg::Lit("--property=Id,Names,LoadState,Type,TriggeredBy,ActiveState,UnitFileState");
+
+async fn turn_off(service: &ServiceName) -> Result<String, Failed> {
+    let name = service.as_str();
+    let no = |reason: &str| why(format!("{name} is not turned off: {reason}"));
+    if let Some(reason) = refused_to_turn_off(name) {
+        return Err(no(reason));
+    }
+    let show = [Arg::Lit("show"), SHOWN, Arg::Service(service.clone())];
+    let shown = read("systemctl", &show, READ).await?;
+    if let Some(reason) = refused_off(name, &shown) {
+        return Err(no(&reason));
+    }
+    // Without --now: if it recovered meanwhile, it keeps running.
+    let disable = [
+        Arg::Lit("--no-ask-password"),
+        Arg::Lit("disable"),
+        Arg::Service(service.clone()),
+    ];
+    let out = exec::run_typed("systemctl", &disable, &[], Some(READ)).await?;
+    if out.status != 0 {
+        return Err(failure("systemctl", out));
+    }
+    let reset = [Arg::Lit("reset-failed"), Arg::Service(service.clone())];
+    read("systemctl", &reset, READ).await?;
+    let after = read("systemctl", &show, READ).await?;
+    let state = property(&after, "ActiveState");
+    let file = property(&after, "UnitFileState");
+    if state != "inactive" || file != "disabled" {
+        return Err(why(format!(
+            "{name} is {state} and {file} after it was turned off"
+        )));
+    }
+    let done = format!(
+        "{name} is off: it no longer starts at boot and no longer counts as failed.\n\
+         To turn it on again, run on the host: systemctl enable --now {name}"
+    );
+    // systemctl names every link that it removed.
+    Ok(match both(&out) {
+        said if said.is_empty() => done,
+        said => format!("{said}\n{done}"),
+    })
+}
+
 async fn restart(service: &ServiceName) -> Result<String, Failed> {
     let no = |reason: &str| why(format!("{} is not restarted: {reason}", service.as_str()));
     if let Some(reason) = refused_in_runbook(service.as_str()) {
         return Err(no(reason));
     }
-    let args = [
-        Arg::Lit("show"),
-        Arg::Lit("--property=Id,Names,LoadState,Type,TriggeredBy,ActiveState,UnitFileState"),
-        Arg::Service(service.clone()),
-    ];
+    let args = [Arg::Lit("show"), SHOWN, Arg::Service(service.clone())];
     let shown = read("systemctl", &args, READ).await?;
     if let Some(reason) = refused(service.as_str(), &shown) {
         return Err(no(&reason));
@@ -386,6 +461,46 @@ mod tests {
         assert!(refused("login", &hidden).is_some());
         assert!(refused("nginx", "Id=nginx.service\nLoadState=not-found").is_some());
         assert!(refused("nginx", "").is_some());
+    }
+
+    #[test]
+    fn only_failed_services_are_turned_off() {
+        let shown = |id: &str, names: &str, more: &str| {
+            format!("Id={id}.service\nNames={names}\nLoadState=loaded\n{more}")
+        };
+        let mcelog = |more: &str| refused_off("mcelog", &shown("mcelog", "mcelog.service", more));
+        for good in ["enabled", "disabled"] {
+            let state = format!("TriggeredBy=\nActiveState=failed\nUnitFileState={good}");
+            assert_eq!(mcelog(&state), None);
+        }
+        for bad in [
+            "TriggeredBy=\nActiveState=active\nUnitFileState=enabled",
+            "TriggeredBy=\nActiveState=activating\nUnitFileState=enabled",
+            "TriggeredBy=\nActiveState=inactive\nUnitFileState=enabled",
+            "TriggeredBy=mcelog.timer\nActiveState=failed\nUnitFileState=enabled",
+            "TriggeredBy=\nActiveState=failed\nUnitFileState=static",
+            "",
+        ] {
+            assert!(mcelog(bad).is_some(), "{bad}");
+        }
+        let failed = "TriggeredBy=\nActiveState=failed\nUnitFileState=enabled";
+        let hidden = shown("guard", "guard.service firewalld.service", failed);
+        assert!(refused_off("guard", &hidden).is_some());
+        let alias = shown("mcelog", "mce.service mcelog.service", failed);
+        assert_eq!(
+            refused_off("mce", &alias).as_deref(),
+            Some("it is another name of mcelog")
+        );
+        assert!(refused_off("mcelog", "Id=mcelog.service\nLoadState=not-found").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_service_the_host_needs_is_never_turned_off() {
+        let sshd = serde_json::json!({"step": "turn_off_service", "service": "sshd"});
+        let out = run(&[step(sshd)]).await;
+        assert_eq!(out.outcome, Some(JobOutcome::Failed));
+        let error = out.error.expect("error");
+        assert!(error.contains("sshd is not turned off"), "{error}");
     }
 
     #[test]

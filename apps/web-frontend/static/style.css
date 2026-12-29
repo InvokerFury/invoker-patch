@@ -585,6 +585,7 @@ a.fig:hover { background: var(--raised); text-decoration: none; }
 .problems { padding: .4rem 1.4rem; }
 .problems .list > li { padding: .8rem 0; }
 .problems .badge { min-width: 5.4rem; }
+.problem-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
 .more-row { display: block; padding: .75rem 0; border-top: 1px solid var(--border); font-size: .86rem; }
 .dash + .section-title { margin-top: 2rem; }
 .dash + .grid { margin-top: var(--gap); }

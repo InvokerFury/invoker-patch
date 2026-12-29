@@ -1,6 +1,6 @@
 //! Runbooks: lists of typed steps that a host carries out in one signed job.
-//! Whoever may run them starts those that only read; one that restarts a
-//! service waits for a second person or a policy, under the same rules as
+//! Whoever may run them starts those that only read; one that restarts or
+//! turns off a service waits for a second person or a policy, under the same rules as
 //! any other restart. There is no step for a command.
 
 use axum::Json;
@@ -35,7 +35,7 @@ pub struct RunbookBody {
     #[serde(default)]
     pub description: String,
     /// 1 to 10 steps, each with `step` and its fields: `service_status` and
-    /// `restart_service` (`service`), `service_log` (`service`, `lines` 1 to
+    /// `restart_service` and `turn_off_service` (`service`), `service_log` (`service`, `lines` 1 to
     /// 500), `top_processes`, `disk_usage` (`directory`), `test_config`
     /// (`program`) and `check` (`check`, a health check). `{service}` as the
     /// service is filled in for each run.
@@ -277,6 +277,33 @@ fn blocked(policy: &str) -> ApiError {
     ))
 }
 
+/// Refuses to turn off a service on a host whose agent does not know how.
+async fn check_turn_off(
+    tx: &mut sqlx::PgConnection,
+    agent_id: Uuid,
+    steps: &[Step],
+) -> ApiResult<()> {
+    if repo::turned_off(steps).is_empty() || repo::can_turn_off(tx, agent_id).await? {
+        return Ok(());
+    }
+    Err(ApiError::validation(
+        "the agent of this host cannot turn off services: update it first",
+    ))
+}
+
+/// What the steps do to services, for the person who decides.
+fn effects(steps: &[Step]) -> String {
+    [
+        ("restarts", repo::restarted(steps)),
+        ("turns off", repo::turned_off(steps)),
+    ]
+    .into_iter()
+    .filter(|(_, services)| !services.is_empty())
+    .map(|(what, services)| format!("{what} {}", services.join(", ")))
+    .collect::<Vec<_>>()
+    .join(" and ")
+}
+
 /// How a run that changes the host is approved, and whether its risk is high.
 async fn assess(
     tx: &mut sqlx::PgConnection,
@@ -290,7 +317,11 @@ async fn assess(
         .await?
         .pop()
         .ok_or(ApiError::NotFound)?;
-    let (risk, why) = invoker_policy::restart_risk(&host, &repo::restarted(steps));
+    // Whether a host can do without a service is for a person to say.
+    let (risk, why) = match repo::turned_off(steps).first() {
+        Some(s) => (Risk::High, Some(format!("it turns {s} off"))),
+        None => invoker_policy::restart_risk(&host, &repo::restarted(steps)),
+    };
     Ok((
         risk == Risk::High,
         invoker_policy::decide(risk, why.as_deref(), &host, &rules),
@@ -340,6 +371,7 @@ pub async fn start(
         return Err(ApiError::validation("this runbook takes no service"));
     }
     let steps = repo::resolve(&runbook.steps, service.as_ref()).map_err(ApiError::validation)?;
+    check_turn_off(&mut tx, b.agent_id, &steps).await?;
     let changes = repo::changes_host(&steps);
     let me = (principal.user.id, principal.user.username.as_str());
     let (high, policy, why) = if changes {
@@ -399,9 +431,9 @@ pub async fn start(
                     r.hostname, r.name
                 ),
                 summary: format!(
-                    "{} asks to run it. It restarts {}. Someone else must decide.",
+                    "{} asks to run it. It {}. Someone else must decide.",
                     r.requester_name,
-                    repo::restarted(&steps).join(", ")
+                    effects(&steps)
                 ),
                 details: serde_json::json!({ "hostname": r.hostname, "runbook": r.name }),
                 agent_id: Some(r.agent_id),
@@ -473,6 +505,7 @@ async fn change(
                 }
                 Some(true) => {}
             }
+            check_turn_off(&mut tx, r.agent_id, &steps).await?;
             repo::approve(&mut tx, &r, me, None).await?;
             "runbook_run.approve"
         }

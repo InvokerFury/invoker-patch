@@ -22,6 +22,12 @@ const MAX_STEPS: usize = 10;
 /// Stands where a run names its service.
 const SERVICE: &str = "{service}";
 
+/// Runbooks of the platform that a failed service is offered. Their ids are
+/// those of the library in `crates/database/src/repo/runbooks.rs`.
+pub const LOOK_INTO_SERVICE: &str = "00000000-0000-0000-0000-000000010001";
+pub const RECOVER_SERVICE: &str = "00000000-0000-0000-0000-000000010002";
+pub const TURN_OFF_SERVICE: &str = "00000000-0000-0000-0000-000000010009";
+
 const STATUSES: &[(&str, &str)] = &[
     ("", "All"),
     ("open", "Waiting and running"),
@@ -40,6 +46,7 @@ const KINDS: &[(&str, &str)] = &[
     ("disk_usage", "Measure the largest directories"),
     ("test_config", "Test a configuration"),
     ("restart_service", "Restart a service"),
+    ("turn_off_service", "Turn off a failed service"),
     ("check_service", "Check that a service runs"),
     ("check_port", "Check that a port answers"),
 ];
@@ -88,12 +95,17 @@ fn describe(step: &Value) -> String {
             label(PROGRAMS, step["program"].as_str().unwrap_or("?"))
         ),
         "restart_service" => format!("Restart {s}"),
+        "turn_off_service" => format!("Turn off {s}, if it has failed"),
         "check" => match &step["check"] {
             c if c["kind"] == "port" => format!("Check that port {} answers", c["port"]),
             c => format!("Check that {} runs", service(&c["name"])),
         },
         other => format!("Unknown step {other}"),
     }
+}
+
+fn changes_host(step: &Value) -> bool {
+    step["step"] == "restart_service" || step["step"] == "turn_off_service"
 }
 
 /// The steps with the service that a run would use.
@@ -114,7 +126,7 @@ fn with_service(steps: &[Value], service: &str) -> Vec<Value> {
 
 fn step_list(steps: &[Value]) -> impl IntoView + use<> {
     let items = steps.iter().map(|s| {
-        let changes = s["step"] == "restart_service";
+        let changes = changes_host(s);
         view! { <li>{describe(s)}{changes.then(|| view! { " "{badge("badge warn", "Changes the host")} })}</li> }
     });
     view! { <ol>{items.collect_view()}</ol> }
@@ -450,7 +462,7 @@ fn RunbookForm(
                     <select prop:value=move || d.kind.get() on:change=move |e| d.kind.set(event_target_value(&e))>
                         {KINDS.iter().map(|(k, l)| view! { <option value=*k selected=move || d.kind.get() == *k>{*l}</option> }).collect_view()}
                     </select></label>
-                <Show when=is(&["service_status", "service_log", "restart_service", "check_service"])>
+                <Show when=is(&["service_status", "service_log", "restart_service", "turn_off_service", "check_service"])>
                     <label>"Service (empty: chosen for each run)"
                         <input maxlength="200" placeholder="nginx" prop:value=move || d.service.get()
                             on:input=move |e| d.service.set(event_target_value(&e))/></label>
@@ -631,7 +643,9 @@ fn RunForm(
                     <h3>"What the host will do"</h3>
                     {step_list(&with_service(&b.steps, service.get().trim()))}
                 </div>
-                <p class="muted small">{if b.changes_host {
+                <p class="muted small">{if b.steps.iter().any(|s| s["step"] == "turn_off_service") {
+                    "A second person has to approve it first. The host refuses when the service has not failed, so nothing that runs is stopped. To turn it on again, use systemctl enable on the host."
+                } else if b.changes_host {
                     "A second person or a policy has to approve it first. A restart interrupts the service for a moment and cannot be undone."
                 } else {
                     "It only reads, so it starts without an approval. What it prints, such as log lines, is stored on the server; passwords and tokens are removed as far as they can be recognised."
@@ -796,7 +810,7 @@ fn RunDetails(id: String, #[prop(into)] on_change: Callback<()>) -> impl IntoVie
                     Some(true) => badge("badge ok", "Worked"),
                     Some(false) => badge("badge bad", "Failed"),
                     None if finished => badge("badge", "Not carried out"),
-                    None if step["step"] == "restart_service" => badge("badge warn", "Changes the host"),
+                    None if changes_host(step) => badge("badge warn", "Changes the host"),
                     None => ().into_any(),
                 };
                 let text = |key: &str| found.and_then(|f| f[key].as_str()).map(str::to_owned);

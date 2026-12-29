@@ -4,6 +4,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- A failed service in the list of problems on the dashboard has buttons: *View log*, *Restart* and *Turn off*. Each opens
+  the filled-in form of a runbook.
+- Runbooks can turn off a failed service that a host does not need or cannot run, such as `mcelog` on an unsupported
+  processor. A service that runs is never stopped, and a second person always approves. Needs the new agent and one
+  database migration. See `docs/operations/runbooks.md`.
+
 ## [0.9.0] - 2026-12-29
 
 Servers in one table with their details, applications that group servers and websites, one message for one outage, and

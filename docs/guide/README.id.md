@@ -253,7 +253,7 @@ Runbook adalah daftar langkah tetap yang dijalankan host, misalnya membaca log, 
 
 1. Klik **Run runbook** di sana atau di halaman host. Pilih host, runbook, dan service kalau diminta.
 2. Baca langkah-langkahnya di **What the host will do**, lalu klik **Run** atau **Request**.
-3. Runbook yang hanya membaca langsung berjalan. Runbook yang me-restart service menunggu sampai orang kedua mengklik **Approve** di detailnya.
+3. Runbook yang hanya membaca langsung berjalan. Runbook yang me-restart atau mematikan service menunggu sampai orang kedua mengklik **Approve** di detailnya.
 4. Hasil setiap langkah muncul di panel. Semua run ada di **Runs**.
 
 **Add runbook** atau **Make a copy** membuat runbook Anda sendiri. Output bisa berisi baris log, jadi dihapus setelah 30 hari. Selengkapnya: [Runbook](../operations/runbooks.md).

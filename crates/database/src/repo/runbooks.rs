@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use invoker_agent_protocol::jobs::{JobOutcome, JobResult, Operation};
 use invoker_agent_protocol::runbook::{MAX_STEPS, Step, StepResult};
-use invoker_agent_protocol::services::{ServiceName, refused_in_runbook};
+use invoker_agent_protocol::services::{ServiceName, refused_in_runbook, refused_to_turn_off};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::types::Json;
@@ -81,11 +81,18 @@ pub fn resolve(steps: &Value, service: Option<&ServiceName>) -> Result<Vec<Step>
     for (i, item) in items.into_iter().enumerate() {
         let step: Step =
             serde_json::from_value(item).map_err(|e| format!("step {}: {e}", i + 1))?;
-        if let Step::RestartService { service } = &step
-            && let Some(why) = refused_in_runbook(service.as_str())
-        {
+        let refused = match &step {
+            Step::RestartService { service } => {
+                refused_in_runbook(service.as_str()).map(|why| (service, "restarted", why))
+            }
+            Step::TurnOffService { service } => {
+                refused_to_turn_off(service.as_str()).map(|why| (service, "turned off", why))
+            }
+            _ => None,
+        };
+        if let Some((service, what, why)) = refused {
             return Err(format!(
-                "step {}: {} is not restarted from here: {why}",
+                "step {}: {} is not {what} from here: {why}",
                 i + 1,
                 service.as_str()
             ));
@@ -111,6 +118,17 @@ pub fn restarted(steps: &[Step]) -> Vec<String> {
         .iter()
         .filter_map(|s| match s {
             Step::RestartService { service } => Some(service.as_str().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The services that the steps turn off.
+pub fn turned_off(steps: &[Step]) -> Vec<String> {
+    steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::TurnOffService { service } => Some(service.as_str().to_owned()),
             _ => None,
         })
         .collect()
@@ -241,6 +259,17 @@ static LIBRARY: LazyLock<Vec<Runbook>> = LazyLock::new(|| {
                 test("nginx"),
                 {"step": "restart_service", "service": "nginx"},
                 runs("nginx")
+            ]),
+        ),
+        (
+            9,
+            "Turn off a failed service",
+            "For a service that this host does not need or cannot run. Keeps its log, then it no longer starts at \
+             boot and no longer counts as failed. A service that runs is never stopped.",
+            json!([
+                status(SERVICE),
+                log(SERVICE, 50),
+                {"step": "turn_off_service", "service": SERVICE}
             ]),
         ),
     ]
@@ -542,6 +571,16 @@ pub async fn able(conn: &mut PgConnection, agent_id: Uuid) -> DbResult<Option<bo
     )
 }
 
+/// Whether the host's agent knows the step that turns off a service.
+pub async fn can_turn_off(conn: &mut PgConnection, agent_id: Uuid) -> DbResult<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT turns_off_services FROM agents WHERE id = $1")
+            .bind(agent_id)
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
 pub struct NewRun<'a> {
     pub agent_id: Uuid,
     pub runbook: &'a Runbook,
@@ -804,7 +843,14 @@ mod tests {
             .filter(|r| r.changes_host)
             .map(|r| r.name.as_str())
             .collect();
-        assert_eq!(changing, ["Recover a service", "Restart Nginx safely"]);
+        assert_eq!(
+            changing,
+            [
+                "Recover a service",
+                "Restart Nginx safely",
+                "Turn off a failed service"
+            ]
+        );
     }
 
     #[test]

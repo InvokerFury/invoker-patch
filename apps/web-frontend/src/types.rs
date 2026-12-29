@@ -1115,6 +1115,9 @@ pub struct AlertEvent {
     pub severity: String,
     pub title: String,
     pub summary: String,
+    /// More about the cause, by `kind`: `service` of a failed service.
+    #[serde(default)]
+    pub details: serde_json::Value,
     pub agent_id: Option<String>,
     pub hostname: Option<String>,
     pub cve_id: Option<String>,

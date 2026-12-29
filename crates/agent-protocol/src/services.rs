@@ -2,7 +2,8 @@
 //!
 //! The server names services; the agent restarts one only when its own check
 //! finds that the service still uses replaced files and the service is not
-//! [`protected`]. There is no operation to start, stop or change a service.
+//! [`protected`]. No operation stops a service that runs. A runbook can turn
+//! off one that has failed, except those that [`refused_to_turn_off`] names.
 
 use serde::{Deserialize, Serialize};
 
@@ -118,6 +119,52 @@ pub fn refused_in_runbook(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Why a runbook never turns this service off, or `None`. Without these a
+/// host can no longer be reached, protected or looked into after its next
+/// boot, so they have to be repaired instead.
+pub fn refused_to_turn_off(name: &str) -> Option<&'static str> {
+    if let Some(why) = refused_in_runbook(name) {
+        return Some(why);
+    }
+    let needed = [
+        // Access.
+        "ssh",
+        "dropbear",
+        "sssd",
+        "winbind",
+        "cloud-init",
+        "wg-quick",
+        "openvpn",
+        "tailscale",
+        // Firewalls and guards.
+        "firewall",
+        "nftables",
+        "iptables",
+        "ip6tables",
+        "ufw",
+        "shorewall",
+        "fail2ban",
+        "crowdsec",
+        "apparmor",
+        "selinux",
+        "wazuh",
+        "falco",
+        "clam",
+        // Logs, the clock and planned tasks.
+        "rsyslog",
+        "syslog",
+        "chrony",
+        "ntp",
+        "cron",
+        "atd",
+    ];
+    if needed.iter().any(|n| name.starts_with(n)) {
+        Some("the host needs it for access, protection, logs or planned tasks: repair it")
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RestartResult {
@@ -191,6 +238,28 @@ mod tests {
         }
         assert!(serde_json::from_str::<ServiceName>("\"--now\"").is_err());
         assert!(ServiceName::try_from("x".repeat(201)).is_err());
+    }
+
+    #[test]
+    fn what_keeps_a_host_safe_is_not_turned_off() {
+        for name in [
+            "dbus",
+            "docker",
+            "sshd",
+            "ssh",
+            "firewalld",
+            "nftables",
+            "fail2ban",
+            "wazuh-agent",
+            "chronyd",
+            "crond",
+            "invoker-agent",
+        ] {
+            assert!(refused_to_turn_off(name).is_some(), "{name}");
+        }
+        for name in ["mcelog", "kdump", "nginx", "cups"] {
+            assert!(refused_to_turn_off(name).is_none(), "{name}");
+        }
     }
 
     #[test]

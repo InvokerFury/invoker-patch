@@ -304,6 +304,8 @@ async fn runbooks_keep_versions_and_only_typed_steps(pool: PgPool) {
         json!([{"step": "disk_usage", "directory": "/etc"}]),
         json!([{"step": "restart_service", "service": "dbus"}]),
         json!([{"step": "restart_service", "service": "apt-daily-upgrade"}]),
+        json!([{"step": "turn_off_service", "service": "sshd"}]),
+        json!([{"step": "turn_off_service", "service": "firewalld"}]),
         json!([{"step": "restart_service", "service": "dbus-org.freedesktop.login1"}]),
         json!([{"step": "service_log", "service": "{service}", "lines": 100000}]),
         json!(vec![json!({"step": "top_processes"}); 11]),
@@ -438,11 +440,22 @@ async fn a_runbook_is_no_way_around_policies(pool: PgPool) {
         status("Recover a service", Some("postgresql")).await,
         "requested"
     );
+    // An agent that does not know the step is never sent it.
+    let off = async |service: &str| status("Turn off a failed service", Some(service)).await;
+    assert_eq!(off("mcelog").await, "422");
+    sqlx::query("UPDATE agents SET turns_off_services = true")
+        .execute(&pool)
+        .await
+        .expect("agent");
+    // No policy turns off a service, and nobody what protects the host.
+    assert_eq!(off("mcelog").await, "requested");
+    assert_eq!(off("sshd").await, "422");
     // One that asks or forbids for restarts also holds for runbooks.
     policy("service.restart", "approval", true).await;
     assert_eq!(recover().await, "requested");
     policy("service.restart", "recommend", true).await;
     assert_eq!(recover().await, "409");
+    assert_eq!(off("mcelog").await, "409");
     assert_eq!(
         status("Nginx", None).await,
         "queued",
@@ -484,4 +497,7 @@ async fn a_runbook_is_no_way_around_policies(pool: PgPool) {
     assert!(!job("direct", restart.clone(), restart.clone()).await);
     assert!(!job("direct", json!([{"step": "new"}]), json!([{"step": "new"}])).await);
     assert!(!job("person", read, restart).await);
+    let off = json!([{"step": "turn_off_service", "service": "mcelog"}]);
+    assert!(!job("direct", off.clone(), off.clone()).await);
+    assert!(job("person", off.clone(), off).await);
 }

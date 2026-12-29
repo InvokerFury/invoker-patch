@@ -13,6 +13,7 @@ use crate::components::{
 use crate::live::{self, every, use_live};
 use crate::pages::frameworks::{FRAMEWORKS, name};
 use crate::pages::history::{FleetHistory, Problems};
+use crate::pages::runbooks::{LOOK_INTO_SERVICE, RECOVER_SERVICE, TURN_OFF_SERVICE, run_href};
 use crate::pages::servers::Servers;
 use crate::pages::{distro_name, short_time};
 use crate::theme;
@@ -166,7 +167,7 @@ pub fn DashboardPage() -> impl IntoView {
 
         {move || problems.get().flatten().and_then(|p| match p {
             Err(e) => Some(error_box(&e)),
-            Ok(p) => (p.total > 0).then(|| problem_list(p)),
+            Ok(p) => (p.total > 0).then(|| problem_list(p, session.can("runbooks.run"))),
         })}
 
         {move || match platform.get() {
@@ -362,7 +363,7 @@ fn headline(
 }
 
 /// The most severe open problems.
-fn problem_list(p: Page<AlertEvent>) -> AnyView {
+fn problem_list(p: Page<AlertEvent>, can_run: bool) -> AnyView {
     let more = p.total - p.items.len() as i64;
     view! {
         <section class="card problems" aria-label="Open problems">
@@ -372,6 +373,7 @@ fn problem_list(p: Page<AlertEvent>) -> AnyView {
                     <div class="grow">
                         <a class="line" href=problem_href(&a)>{a.title.clone()}</a>
                         <span class="muted small line">{a.summary.clone()}</span>
+                        {can_run.then(|| service_actions(&a)).flatten()}
                     </div>
                     {(a.state == "acknowledged").then(|| badge("badge info", "Acknowledged"))}
                     <span class="muted small nowrap">{ago(Some(&a.created_at))}</span>
@@ -383,6 +385,29 @@ fn problem_list(p: Page<AlertEvent>) -> AnyView {
         </section>
     }
     .into_any()
+}
+
+/// What can be done about a failed service. Each opens the filled-in form of a
+/// runbook, which shows the steps before anything is sent.
+fn service_actions(a: &AlertEvent) -> Option<AnyView> {
+    let service = a.details["service"].as_str()?;
+    let host = a.agent_id.as_deref()?;
+    if a.kind != "host.service_failed" {
+        return None;
+    }
+    let buttons = [
+        (LOOK_INTO_SERVICE, "log", "View log"),
+        (RECOVER_SERVICE, "refresh", "Restart"),
+        (TURN_OFF_SERVICE, "power", "Turn off"),
+    ]
+    .map(|(runbook, icon, label)| {
+        let href = run_href(Some(host), Some(runbook), Some(service));
+        view! {
+            <a class="button ghost small" href=href aria-label=format!("{label}: {service}")>
+                <Icon name=icon class="icon sm"/>{label}</a>
+        }
+    });
+    Some(view! { <div class="problem-actions">{buttons.collect_view()}</div> }.into_any())
 }
 
 /// The page that shows the cause of a problem.

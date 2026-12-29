@@ -103,6 +103,12 @@ pub enum Step {
     /// that [`crate::services::refused_in_runbook`] names, nor a task that
     /// ends by itself.
     RestartService { service: ServiceName },
+    /// Turn off a service that has failed: it no longer starts at boot and no
+    /// longer counts as failed. The agent refuses one that is not failed, so
+    /// nothing that runs is ever stopped, and one that
+    /// [`crate::services::refused_to_turn_off`] names. Agents that can do it
+    /// say so with `turns_off_services` in their inventory.
+    TurnOffService { service: ServiceName },
     /// Wait up to two minutes until a service or port works.
     Check { check: HealthCheck },
 }
@@ -111,7 +117,10 @@ impl Step {
     /// Whether it changes the host. The server and the database ask for a
     /// decision of a second person or a policy then.
     pub fn changes_host(&self) -> bool {
-        matches!(self, Step::RestartService { .. })
+        matches!(
+            self,
+            Step::RestartService { .. } | Step::TurnOffService { .. }
+        )
     }
 
     /// Whether the steps after it are left out when it fails: a restart does
@@ -119,7 +128,10 @@ impl Step {
     pub fn stops_on_failure(&self) -> bool {
         matches!(
             self,
-            Step::TestConfig { .. } | Step::RestartService { .. } | Step::Check { .. }
+            Step::TestConfig { .. }
+                | Step::RestartService { .. }
+                | Step::TurnOffService { .. }
+                | Step::Check { .. }
         )
     }
 }
@@ -151,6 +163,14 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn turning_off_a_service_changes_the_host() {
+        let step: Step =
+            serde_json::from_value(json!({"step": "turn_off_service", "service": "mcelog"}))
+                .expect("step");
+        assert!(step.changes_host() && step.stops_on_failure());
+    }
+
+    #[test]
     fn only_known_steps_with_checked_values() {
         for good in [
             json!({"step": "service_log", "service": "nginx", "lines": 100}),
@@ -173,6 +193,8 @@ mod tests {
             json!({"step": "disk_usage", "directory": "/etc"}),
             json!({"step": "disk_usage", "directory": "/var/../root"}),
             json!({"step": "test_config", "program": "bash"}),
+            json!({"step": "turn_off_service", "service": "--now"}),
+            json!({"step": "turn_off_service", "service": "mcelog", "now": true}),
         ] {
             assert!(
                 serde_json::from_value::<Step>(bad.clone()).is_err(),

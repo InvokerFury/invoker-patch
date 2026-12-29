@@ -252,7 +252,7 @@ A runbook is a list of fixed steps that a host carries out, for example read a l
 
 1. Click **Run runbook** there or on the page of a host. Choose the host, the runbook and, if asked, the service.
 2. Read under **What the host will do** which steps follow, then click **Run** or **Request**.
-3. A runbook that only reads starts at once. One that restarts a service waits until a second person clicks **Approve** in its details.
+3. A runbook that only reads starts at once. One that restarts or turns off a service waits until a second person clicks **Approve** in its details.
 4. The result of each step appears in the panel. All runs are under **Runs**.
 
 **Add runbook** or **Make a copy** creates your own. Output can hold log lines, so it is deleted after 30 days. More: [Runbooks](../operations/runbooks.md).
