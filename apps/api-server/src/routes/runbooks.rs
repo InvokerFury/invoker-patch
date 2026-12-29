@@ -38,7 +38,7 @@ pub struct RunbookBody {
     /// `restart_service` (`service`), `turn_off_service` and
     /// `turn_on_service` (`service`), `service_log` (`service`, `lines` 1 to
     /// 500), `top_processes`, `disk_usage` (`directory`), `test_config`
-    /// (`program`) and `check` (`check`, a health check). `{service}` as the
+    /// (`program`), `clean_package_cache`, `trim_journal`, `sync_clock` and `check` (`check`, a health check). `{service}` as the
     /// service is filled in for each run.
     #[schema(value_type = Vec<Object>)]
     pub steps: serde_json::Value,
@@ -59,6 +59,11 @@ pub struct RunBody {
     pub service: Option<String>,
     /// For the person who decides, at most 1000 characters.
     pub note: Option<String>,
+    /// Approve it yourself in the same step, if it changes the host. Refused
+    /// with 403 unless you may approve and the server allows people to approve
+    /// their own requests.
+    #[serde(default)]
+    pub approve: bool,
 }
 
 fn runbook_event(action: &'static str, r: &Runbook) -> AuditEvent {
@@ -272,6 +277,8 @@ fn view(state: &AppState, principal: &Principal, run: RunbookRun) -> RunView {
     }
 }
 
+const SECOND_PERSON: &str = "a second person must decide: you asked for this run";
+
 fn blocked(policy: &str) -> ApiError {
     ApiError::Conflict(format!(
         "the policy \"{policy}\" does not allow this runbook on this host"
@@ -285,19 +292,24 @@ async fn assess(
     steps: &[Step],
 ) -> ApiResult<(bool, Verdict)> {
     let runbooks = policies::active(&mut *tx, "runbook.run").await?;
-    let restarts = policies::active(&mut *tx, "service.restart").await?;
+    // Those for restarts say nothing about a disk or a clock.
+    let touched = repo::touched(steps);
+    let restarts = match touched.is_empty() {
+        true => vec![],
+        false => policies::active(&mut *tx, "service.restart").await?,
+    };
     let rules = invoker_policy::runbook_rules(runbooks, restarts);
     let host = policies::hosts(tx, &[agent])
         .await?
         .pop()
         .ok_or(ApiError::NotFound)?;
-    let (risk, why) = invoker_policy::restart_risk(&host, &repo::touched(steps));
+    let (risk, why) = invoker_policy::restart_risk(&host, &touched);
     let mut verdict = invoker_policy::decide(risk, why.as_deref(), &host, &rules);
-    // Policies are about restarts. A service that stays off until somebody
-    // turns it on again is more than that, so a policy can only forbid it.
-    if repo::switches(steps) && matches!(verdict, Verdict::Policy { .. }) {
+    // Policies are about restarts. A service that stays off or a log that is
+    // shortened is more than that, so a policy can only forbid it.
+    if repo::repairs(steps) && matches!(verdict, Verdict::Policy { .. }) {
         verdict = Verdict::Person {
-            why: Some("turning a service on or off always needs a person".into()),
+            why: Some("this change always needs a person".into()),
         };
     }
     Ok((risk == Risk::High, verdict))
@@ -314,6 +326,10 @@ pub async fn start(
     Json(b): Json<RunBody>,
 ) -> ApiResult<(StatusCode, Json<RunbookRun>)> {
     principal.require_host(Permission::RunbooksRun, b.agent_id)?;
+    if b.approve {
+        principal.require_host(Permission::RunbooksApprove, b.agent_id)?;
+        principal.require_second_person(&state, Some(principal.user.id), SECOND_PERSON)?;
+    }
     let service = b
         .service
         .filter(|s| !s.is_empty())
@@ -343,7 +359,7 @@ pub async fn start(
         return Err(ApiError::validation("this runbook takes no service"));
     }
     let steps = repo::resolve(&runbook.steps, service.as_ref()).map_err(ApiError::validation)?;
-    if let Some(why) = able.refuses(repo::switches(&steps)) {
+    if let Some(why) = able.refuses(repo::repairs(&steps)) {
         return Err(ApiError::validation(why));
     }
     let changes = repo::changes_host(&steps);
@@ -393,6 +409,10 @@ pub async fn start(
             request_id: principal.ctx.request_id.clone(),
         };
         invoker_audit::record(&mut *tx, &actor, &run_event("runbook_run.approve", &r)).await?;
+    } else if b.approve {
+        repo::approve(&mut tx, &r, By::Person(me.0, me.1), None).await?;
+        let event = run_event("runbook_run.approve", &r);
+        invoker_audit::record(&mut *tx, &principal.actor(), &event).await?;
     } else {
         alerts::emit(
             &mut tx,
@@ -452,11 +472,7 @@ async fn change(
         if r.status != "requested" {
             return Err(taken(&r.status));
         }
-        principal.require_second_person(
-            &state,
-            r.requested_by,
-            "a second person must decide: you asked for this run",
-        )?;
+        principal.require_second_person(&state, r.requested_by, SECOND_PERSON)?;
     }
     let name = match action {
         Action::Cancel => {
@@ -473,7 +489,7 @@ async fn change(
             match repo::able(&mut tx, r.agent_id).await? {
                 None => return Err(ApiError::Conflict("the host was revoked".into())),
                 Some(able) => {
-                    if let Some(why) = able.refuses(repo::switches(&steps)) {
+                    if let Some(why) = able.refuses(repo::repairs(&steps)) {
                         return Err(ApiError::Conflict(why.into()));
                     }
                 }

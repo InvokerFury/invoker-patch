@@ -587,6 +587,8 @@ a.fig:hover { background: var(--raised); text-decoration: none; }
 .problems .badge { min-width: 5.4rem; }
 .fix h3 { margin: 1.3rem 0 .4rem; } .drawer-body > .fix:first-child > h3:first-child { margin-top: 0; }
 .fix-actions > li { gap: 1rem; padding: .7rem 0; } .fix-actions .button { flex: none; min-width: 8.5rem; justify-content: center; }
+.fix-actions > li:has(.fix-confirm) { flex-wrap: wrap; } .fix-confirm { flex: 1 1 100%; padding: .9rem 1rem; border: 1px solid var(--border); border-radius: 10px; }
+.fix-confirm h4 { margin: 0 0 .4rem; } .fix-confirm ol { margin: 0 0 .6rem; padding-left: 1.3rem; } .fix-state { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .fix-steps { padding-left: 1.3rem; } .fix-steps li { margin-bottom: .8rem; } .fix-steps pre { margin: .4rem 0 0; padding: .55rem .8rem; user-select: all; }
 .more-row { display: block; padding: .75rem 0; border-top: 1px solid var(--border); font-size: .86rem; }
 .dash + .section-title { margin-top: 2rem; }

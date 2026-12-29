@@ -4,11 +4,13 @@
 
 use std::time::Duration;
 
+use invoker_agent_protocol::PackageManager;
 use invoker_agent_protocol::jobs::{JobOutcome, tail};
 use invoker_agent_protocol::runbook::{Directory, MAX_STEP_OUTPUT, Program, Step, StepResult};
 use invoker_agent_protocol::services::{ServiceName, kept_on, refused_in_runbook};
 
 use crate::collect::metrics;
+use crate::collect::os;
 use crate::exec::{self, Arg, FullOutput};
 use crate::patch::Outcome;
 use crate::restart::{RESTART_TIMEOUT, SETTLE, running};
@@ -129,6 +131,9 @@ async fn carry_out(step: &Step) -> Result<String, Failed> {
         Step::RestartService { service } => restart(service).await,
         Step::TurnOffService { service } => turn_off(service).await,
         Step::TurnOnService { service } => turn_on(service).await,
+        Step::CleanPackageCache {} => clean_package_cache().await,
+        Step::TrimJournal {} => trim_journal().await,
+        Step::SyncClock {} => sync_clock().await,
         Step::Check { check } => {
             let r = crate::health::wait(std::slice::from_ref(check)).await;
             match r.into_iter().next() {
@@ -184,6 +189,108 @@ async fn status(service: &ServiceName) -> Result<String, Failed> {
         return Err(why(format!("there is no service {}", service.as_str())));
     }
     Ok(shown)
+}
+
+/// Only what the package manager downloaded itself, by its own command.
+async fn clean_package_cache() -> Result<String, Failed> {
+    let manager = os::detect_package_manager(&os::read_os_release())
+        .ok_or_else(|| why("no supported package manager (DNF, YUM or APT) found"))?;
+    let (program, args): (_, &[Arg]) = match manager {
+        PackageManager::Dnf => ("dnf", &[Arg::Lit("clean"), Arg::Lit("packages")]),
+        PackageManager::Yum => ("yum", &[Arg::Lit("clean"), Arg::Lit("packages")]),
+        PackageManager::Apt => ("apt-get", &[Arg::Lit("clean")]),
+    };
+    let said = read(program, args, MEASURE).await?;
+    Ok(
+        format!("{}\nThe downloaded packages were deleted.", said.trim())
+            .trim_start()
+            .to_owned(),
+    )
+}
+
+/// journald keeps the lines of the files that are in use.
+async fn trim_journal() -> Result<String, Failed> {
+    let out = exec::run_typed(
+        "journalctl",
+        &[Arg::Lit("--vacuum-size=500M")],
+        &[],
+        Some(MEASURE),
+    )
+    .await?;
+    if out.status != 0 {
+        return Err(failure("journalctl", out));
+    }
+    // One line for each file, on the error output.
+    let said = both(&out);
+    let freed: Vec<&str> = said.lines().filter(|l| l.contains("freed")).collect();
+    Ok(if freed.is_empty() {
+        "The system log was not longer than 500 MB.".into()
+    } else {
+        freed.join("\n")
+    })
+}
+
+/// Time servers answer within seconds; chrony wants a few answers.
+const CLOCK_TRIES: u32 = 18;
+const CLOCK_PAUSE: Duration = Duration::from_secs(5);
+const NO_TIME: &str = "synchronization is on, but no time server confirmed the time in 90 seconds: check that one is set up and that the host reaches it on UDP port 123";
+
+/// A time service that already runs corrects a wrong clock only slowly, so
+/// both are told to set it now.
+async fn sync_clock() -> Result<String, Failed> {
+    let on = [
+        Arg::Lit("--no-ask-password"),
+        Arg::Lit("set-ntp"),
+        Arg::Lit("true"),
+    ];
+    read("timedatectl", &on, READ).await?;
+    if active("chronyd.service").await || active("chrony.service").await {
+        // 18 tries, any correction, any skew, every 5 seconds.
+        let wait = ["waitsync", "18", "0", "0", "5"].map(Arg::Lit);
+        if exec::run_typed("chronyc", &wait, &[], Some(MEASURE))
+            .await?
+            .status
+            != 0
+        {
+            return Err(why(NO_TIME));
+        }
+        read("chronyc", &[Arg::Lit("makestep")], READ).await?;
+        return Ok(CLOCK_SET.into());
+    }
+    if active(TIMESYNCD).await {
+        read(
+            "systemctl",
+            &[Arg::Lit("restart"), Arg::Lit(TIMESYNCD)],
+            READ,
+        )
+        .await?;
+    }
+    for _ in 0..CLOCK_TRIES {
+        // First, because the state from before the restart stays a moment.
+        tokio::time::sleep(CLOCK_PAUSE).await;
+        if synchronized(&read("timedatectl", &[Arg::Lit("status")], READ).await?) {
+            return Ok(CLOCK_SET.into());
+        }
+    }
+    Err(why(NO_TIME))
+}
+
+const TIMESYNCD: &str = "systemd-timesyncd.service";
+const CLOCK_SET: &str = "The host follows a time server and has set its clock.";
+
+async fn active(unit: &'static str) -> bool {
+    let args = [Arg::Lit("is-active"), Arg::Lit("--quiet"), Arg::Lit(unit)];
+    exec::run_typed("systemctl", &args, &[], Some(READ))
+        .await
+        .is_ok_and(|o| o.status == 0)
+}
+
+/// "NTP synchronized" with old versions of systemd, "System clock
+/// synchronized" with newer ones.
+fn synchronized(status: &str) -> bool {
+    status
+        .lines()
+        .any(|l| l.trim().ends_with("synchronized: yes"))
 }
 
 async fn disk_usage(directory: Directory) -> Result<String, Failed> {
@@ -620,5 +727,19 @@ mod tests {
             ]
         );
         assert_eq!(largest(""), "");
+    }
+
+    #[test]
+    fn the_state_of_the_clock_is_read() {
+        assert!(synchronized(
+            "  Universal time: x\nSystem clock synchronized: yes\n  NTP service: active"
+        ));
+        assert!(synchronized(
+            "     NTP enabled: yes\nNTP synchronized: yes\n"
+        ));
+        assert!(!synchronized(
+            "System clock synchronized: no\nNTP service: active"
+        ));
+        assert!(!synchronized(""));
     }
 }

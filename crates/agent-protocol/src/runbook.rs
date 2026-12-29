@@ -109,6 +109,14 @@ pub enum Step {
     TurnOffService { service: ServiceName },
     /// The way back: start a service, now and with the host.
     TurnOnService { service: ServiceName },
+    /// Delete the packages that the package manager downloaded and keeps. It
+    /// downloads them again when it needs them.
+    CleanPackageCache {},
+    /// Delete the oldest archived lines of the system log (journal) until
+    /// 500 MB are left. They are gone for good.
+    TrimJournal {},
+    /// Let the host take its time from the time servers it is set up for.
+    SyncClock {},
     /// Wait up to two minutes until a service or port works.
     Check { check: HealthCheck },
 }
@@ -119,12 +127,20 @@ impl Step {
     pub fn changes_host(&self) -> bool {
         match self {
             Step::RestartService { .. } => true,
+            _ => self.repairs(),
+        }
+    }
+
+    /// Whether it changes more than a restart does. Only a person decides
+    /// that, and only agents since 0.10 know these steps.
+    pub fn repairs(&self) -> bool {
+        match self {
+            Step::CleanPackageCache {} | Step::TrimJournal {} | Step::SyncClock {} => true,
             _ => self.switches().is_some(),
         }
     }
 
-    /// The service that it turns on or off for good. Only a person decides
-    /// that, and only agents since 0.10 know these steps.
+    /// The service that it turns on or off for good.
     pub fn switches(&self) -> Option<&ServiceName> {
         match self {
             Step::TurnOffService { service } | Step::TurnOnService { service } => Some(service),
@@ -135,7 +151,12 @@ impl Step {
     /// Whether the steps after it are left out when it fails: a restart does
     /// not follow a configuration that is wrong.
     pub fn stops_on_failure(&self) -> bool {
-        matches!(self, Step::TestConfig { .. } | Step::Check { .. }) || self.changes_host()
+        match self {
+            Step::TestConfig { .. } | Step::Check { .. } => true,
+            // Room is made in more than one place, each on its own.
+            Step::CleanPackageCache {} | Step::TrimJournal {} => false,
+            _ => self.changes_host(),
+        }
     }
 }
 
@@ -185,6 +206,7 @@ mod tests {
             json!({"step": "service_log", "service": "nginx", "lines": 5, "since": "x"}),
             json!({"step": "service_log", "service": "{service}", "lines": 5}),
             json!({"step": "top_processes", "command": "id"}),
+            json!({"step": "trim_journal", "size": "0"}),
             json!({"step": "disk_usage", "directory": "/etc"}),
             json!({"step": "disk_usage", "directory": "/var/../root"}),
             json!({"step": "test_config", "program": "bash"}),
@@ -194,5 +216,16 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn repairs_change_the_host() {
+        for kind in ["clean_package_cache", "trim_journal", "sync_clock"] {
+            let step: Step = serde_json::from_value(json!({ "step": kind })).expect(kind);
+            assert!(step.repairs() && step.changes_host(), "{kind}");
+        }
+        let restart = json!({"step": "restart_service", "service": "nginx"});
+        let restart: Step = serde_json::from_value(restart).expect("step");
+        assert!(!restart.repairs() && restart.changes_host());
     }
 }

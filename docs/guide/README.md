@@ -92,7 +92,7 @@ Do this once, in this order.
 
 The dashboard starts with one sentence: *Everything is running*, or how many problems need attention, with a list of them. Below it are the figures of the monitoring, then updates and vulnerabilities with the open CVEs by severity, your servers with the resources of the one you click, and charts of the past. Click a figure to open the page behind it. *Not available* means that nothing is set up or measured there yet, which is not the same as no problem.
 
-Click **How to fix** next to a problem. You see what it means, the steps to repair it, and buttons for what can be done from here, such as **Read its log**, **Restart it** or **Turn it off**. A button shows what will happen before anything starts, and what changes a server still needs the approval of a second person.
+Click **How to fix** next to a problem. You see what it means, the steps to repair it, and buttons for what can be done from here, such as **Read its log**, **Restart it** or **Turn it off**. Reading starts with one click. For a change you first see what the server will do; then click **Ask for approval**, and a second person approves it. The result appears in the same panel. If you run the platform alone, set `allow_self_approval = true` under `[patching]` in the configuration: the button is then **Run now**. It also lets you approve your own patch jobs.
 
 **History** shows CPU and memory, load, network, disk traffic or the number of reporting hosts for 24 hours to 90 days. **Problem history** counts the problems of each day and shows how long the latest ones lasted.
 

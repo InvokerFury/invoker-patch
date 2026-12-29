@@ -42,6 +42,9 @@ const KINDS: &[(&str, &str)] = &[
     ("restart_service", "Restart a service"),
     ("turn_off_service", "Turn off a failed service"),
     ("turn_on_service", "Turn on a service"),
+    ("clean_package_cache", "Delete downloaded packages"),
+    ("trim_journal", "Shorten the system log to 500 MB"),
+    ("sync_clock", "Set the clock right"),
     ("check_service", "Check that a service runs"),
     ("check_port", "Check that a port answers"),
 ];
@@ -66,14 +69,21 @@ const PROGRAMS: &[(&str, &str)] = &[
 ];
 
 /// The steps that change a host.
-const CHANGES: &[&str] = &["restart_service", "turn_off_service", "turn_on_service"];
+const CHANGES: &[&str] = &[
+    "restart_service",
+    "turn_off_service",
+    "turn_on_service",
+    "clean_package_cache",
+    "trim_journal",
+    "sync_clock",
+];
 
 fn changes(step: &Value) -> bool {
     step["step"].as_str().is_some_and(|s| CHANGES.contains(&s))
 }
 
 /// What to know before the steps are approved.
-fn warning(steps: &[Value]) -> String {
+pub fn warning(steps: &[Value]) -> String {
     let has = |kind: &str| steps.iter().any(|s| s["step"] == kind);
     let mut all = vec![];
     if has("restart_service") {
@@ -84,6 +94,12 @@ fn warning(steps: &[Value]) -> String {
     }
     if has("turn_on_service") {
         all.push("The service then also starts with the host.");
+    }
+    if has("trim_journal") {
+        all.push("Deleted log lines cannot be brought back.");
+    }
+    if has("sync_clock") {
+        all.push("The time of the host can jump.");
     }
     all.join(" ")
 }
@@ -115,6 +131,11 @@ fn describe(step: &Value) -> String {
         "restart_service" => format!("Restart {s}"),
         "turn_off_service" => format!("Turn off {s}, unless it runs"),
         "turn_on_service" => format!("Turn on {s}, now and with the host"),
+        "clean_package_cache" => "Delete downloaded packages".into(),
+        "trim_journal" => "Delete the oldest lines of the system log until 500 MB are left".into(),
+        "sync_clock" => {
+            "Turn on the synchronization of the clock and wait for a time server".into()
+        }
         "check" => match &step["check"] {
             c if c["kind"] == "port" => format!("Check that port {} answers", c["port"]),
             c => format!("Check that {} runs", service(&c["name"])),
@@ -139,7 +160,7 @@ fn with_service(steps: &[Value], service: &str) -> Vec<Value> {
     steps
 }
 
-fn step_list(steps: &[Value]) -> impl IntoView + use<> {
+pub fn step_list(steps: &[Value]) -> impl IntoView + use<> {
     let items = steps.iter().map(|s| {
         let changes = changes(s);
         view! { <li>{describe(s)}{changes.then(|| view! { " "{badge("badge warn", "Changes the host")} })}</li> }
@@ -147,7 +168,37 @@ fn step_list(steps: &[Value]) -> impl IntoView + use<> {
     view! { <ol>{items.collect_view()}</ol> }
 }
 
-fn status_badge(status: &str) -> AnyView {
+/// The steps of a run with what the host found so far.
+pub fn step_results(r: &RunbookRun) -> AnyView {
+    let finished = matches!(r.status.as_str(), "completed" | "failed");
+    let steps = r
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(i, step)| {
+                let found = r.results.get(i);
+                let mark = match found.map(|f| f["ok"] == true) {
+                    Some(true) => badge("badge ok", "Worked"),
+                    Some(false) => badge("badge bad", "Failed"),
+                    None if finished => badge("badge", "Not carried out"),
+                    None if changes(step) => badge("badge warn", "Changes the host"),
+                    None => ().into_any(),
+                };
+                let text = |key: &str| found.and_then(|f| f[key].as_str()).map(str::to_owned);
+                let output = text("output").filter(|o| !o.is_empty());
+                view! {
+                    <li>{describe(step)}" "{mark}
+                        {text("detail").map(|d| view! { <div class="muted small">{d}</div> })}
+                        {output.map(|o| view! { <details class="table-view" open=r.steps.len() < 3>
+                            <summary>{match o.lines().count() { 1 => "Output, 1 line".to_owned(), n => format!("Output, {n} lines") }}</summary>
+                            <pre class="log" tabindex="0"><code>{o}</code></pre></details> })}</li>
+                }
+            })
+            .collect_view();
+    view! { <ol>{steps}</ol> }.into_any()
+}
+
+pub fn status_badge(status: &str) -> AnyView {
     match status {
         "requested" => badge("badge warn", "Waits for approval"),
         "queued" => badge("badge", "Waits for the host"),
@@ -160,7 +211,7 @@ fn status_badge(status: &str) -> AnyView {
     }
 }
 
-fn is_open(status: &str) -> bool {
+pub fn is_open(status: &str) -> bool {
     matches!(status, "requested" | "queued" | "running")
 }
 
@@ -394,7 +445,9 @@ impl Draft {
             "service_log" => {
                 json!({ "step": kind, "service": service, "lines": number(self.lines) })
             }
-            "top_processes" => json!({ "step": kind }),
+            "top_processes" | "clean_package_cache" | "trim_journal" | "sync_clock" => {
+                json!({ "step": kind })
+            }
             "disk_usage" => json!({ "step": kind, "directory": self.directory.get_untracked() }),
             "test_config" => json!({ "step": kind, "program": self.program.get_untracked() }),
             "check_service" => {
@@ -817,31 +870,6 @@ fn RunDetails(id: String, #[prop(into)] on_change: Callback<()>) -> impl IntoVie
     let body = move |r: RunbookRun| {
         let requested = r.status == "requested";
         let decide = r.can_decide;
-        let finished = matches!(r.status.as_str(), "completed" | "failed");
-        let steps = r
-            .steps
-            .iter()
-            .enumerate()
-            .map(|(i, step)| {
-                let found = r.results.get(i);
-                let mark = match found.map(|f| f["ok"] == true) {
-                    Some(true) => badge("badge ok", "Worked"),
-                    Some(false) => badge("badge bad", "Failed"),
-                    None if finished => badge("badge", "Not carried out"),
-                    None if changes(step) => badge("badge warn", "Changes the host"),
-                    None => ().into_any(),
-                };
-                let text = |key: &str| found.and_then(|f| f[key].as_str()).map(str::to_owned);
-                let output = text("output").filter(|o| !o.is_empty());
-                view! {
-                    <li>{describe(step)}" "{mark}
-                        {text("detail").map(|d| view! { <div class="muted small">{d}</div> })}
-                        {output.map(|o| view! { <details class="table-view" open=r.steps.len() < 3>
-                            <summary>{match o.lines().count() { 1 => "Output, 1 line".to_owned(), n => format!("Output, {n} lines") }}</summary>
-                            <pre class="log" tabindex="0"><code>{o}</code></pre></details> })}</li>
-                }
-            })
-            .collect_view();
         view! {
             <p>{status_badge(&r.status)}</p>
             <dl>
@@ -858,7 +886,7 @@ fn RunDetails(id: String, #[prop(into)] on_change: Callback<()>) -> impl IntoVie
             {r.policy_note.clone().filter(|_| requested).map(|n| view! { <p class="muted small">{n}</p> })}
             {r.error.clone().map(|e| view! { <div class="notice warn">{e}</div> })}
             <h3>"Steps"</h3>
-            <ol>{steps}</ol>
+            {step_results(&r)}
             {r.output_deleted.then(|| view! { <p class="muted small">"The output was deleted after its retention time."</p> })}
             {(requested && can_approve && !decide).then(|| view! { <p class="muted small">"You asked for this run, so a second person has to decide."</p> })}
             {decide.then(|| view! {

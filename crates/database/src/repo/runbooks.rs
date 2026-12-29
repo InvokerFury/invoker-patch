@@ -114,9 +114,9 @@ pub fn changes_host(steps: &[Step]) -> bool {
     steps.iter().any(Step::changes_host)
 }
 
-/// Whether the steps turn a service on or off for good.
-pub fn switches(steps: &[Step]) -> bool {
-    steps.iter().any(|s| s.switches().is_some())
+/// Whether the steps change more than a restart does.
+pub fn repairs(steps: &[Step]) -> bool {
+    steps.iter().any(Step::repairs)
 }
 
 /// The services that the steps change.
@@ -139,6 +139,9 @@ pub fn effects(steps: &[Step]) -> String {
             Step::RestartService { service } => Some(format!("restarts {}", service.as_str())),
             Step::TurnOffService { service } => Some(format!("turns off {}", service.as_str())),
             Step::TurnOnService { service } => Some(format!("turns on {}", service.as_str())),
+            Step::CleanPackageCache {} => Some("deletes downloaded packages".into()),
+            Step::TrimJournal {} => Some("deletes old lines of the system log".into()),
+            Step::SyncClock {} => Some("sets the clock".into()),
             _ => None,
         })
         .collect();
@@ -209,6 +212,8 @@ pub const RECOVER: Uuid = library_id(2);
 pub const BUSY: Uuid = library_id(3);
 pub const SPACE: Uuid = library_id(4);
 pub const TURN_OFF: Uuid = library_id(9);
+pub const MAKE_ROOM: Uuid = library_id(11);
+pub const CLOCK: Uuid = library_id(12);
 
 /// Runbooks of the platform. Raise the version when the steps change.
 static LIBRARY: LazyLock<Vec<Runbook>> = LazyLock::new(|| {
@@ -302,6 +307,18 @@ static LIBRARY: LazyLock<Vec<Runbook>> = LazyLock::new(|| {
                 runs(SERVICE),
                 log(SERVICE, 50)
             ]),
+        ),
+        (
+            11,
+            "Make room on the disk",
+            "Deletes downloaded packages, which can be downloaded again, and the oldest lines of the system log until 500 MB are left. Log lines are gone for good: copy them first if you have to keep them.",
+            json!([{"step": "clean_package_cache"}, {"step": "trim_journal"}]),
+        ),
+        (
+            12,
+            "Set the clock right",
+            "Turns on the synchronization with the time servers that the host is set up for, and waits until it works.",
+            json!([{"step": "sync_clock"}]),
         ),
     ]
     .into_iter()
@@ -595,30 +612,76 @@ pub async fn lock_job(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
 #[derive(Debug, Clone, Copy, FromRow)]
 pub struct Able {
     pub runs_steps: bool,
-    pub switches_services: bool,
+    pub repairs_host: bool,
 }
 
 impl Able {
     /// Why it cannot carry out the steps, for the person who asks.
-    pub fn refuses(self, switches: bool) -> Option<&'static str> {
+    pub fn refuses(self, repairs: bool) -> Option<&'static str> {
         if !self.runs_steps {
             Some(
                 "the agent of this host cannot run runbooks: update it to 0.7 or later on a host with systemd",
             )
-        } else if switches && !self.switches_services {
-            Some(
-                "the agent of this host cannot turn services on or off: update it to 0.10 or later",
-            )
+        } else if repairs && !self.repairs_host {
+            Some("the agent of this host cannot make this change: update it to 0.10 or later")
         } else {
             None
         }
     }
 }
 
+/// A runbook of the platform.
+pub fn builtin(id: Uuid) -> Option<&'static Runbook> {
+    LIBRARY.iter().find(|r| r.id == id)
+}
+
+/// The run that waits or runs on a host. There is one at most.
+pub async fn open_run(conn: &mut PgConnection, agent_id: Uuid) -> DbResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM runbook_runs WHERE agent_id = $1 AND status IN ('requested', 'queued', 'running')",
+    )
+    .bind(agent_id)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// What the newest sample of a host says about its clock (seconds off) and
+/// where its filesystems are.
+#[derive(Debug, Default, FromRow)]
+pub struct Seen {
+    pub clock_offset: Option<i32>,
+    pub mounts: Vec<String>,
+}
+
+impl Seen {
+    /// Whether what is in `path` uses the space of the filesystem `mount`.
+    pub fn uses(&self, path: &str, mount: &str) -> bool {
+        let within = |m: &&String| {
+            let rest = path.strip_prefix(m.trim_end_matches('/'));
+            rest.is_some_and(|r| r.is_empty() || r.starts_with('/'))
+        };
+        let on = self.mounts.iter().filter(within).max_by_key(|m| m.len());
+        on.is_some_and(|m| m == mount)
+    }
+}
+
+pub async fn seen(conn: &mut PgConnection, agent_id: Uuid) -> DbResult<Seen> {
+    let r = sqlx::query_as(
+        "SELECT clock_offset, ARRAY(SELECT f ->> 'mount_point' FROM jsonb_array_elements( \
+           CASE jsonb_typeof(sample -> 'filesystems') WHEN 'array' THEN sample -> 'filesystems' ELSE '[]' END) f \
+           WHERE f ->> 'mount_point' IS NOT NULL) AS mounts \
+         FROM host_metrics_latest WHERE agent_id = $1",
+    )
+    .bind(agent_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(r.unwrap_or_default())
+}
+
 /// `None` for an unknown or revoked host.
 pub async fn able(conn: &mut PgConnection, agent_id: Uuid) -> DbResult<Option<Able>> {
     Ok(sqlx::query_as(
-        "SELECT runs_steps, switches_services FROM agents WHERE id = $1 AND status = 'active'",
+        "SELECT runs_steps, repairs_host FROM agents WHERE id = $1 AND status = 'active'",
     )
     .bind(agent_id)
     .fetch_optional(conn)
@@ -893,7 +956,9 @@ mod tests {
                 "Recover a service",
                 "Restart Nginx safely",
                 "Turn off a failed service",
-                "Turn on a service"
+                "Turn on a service",
+                "Make room on the disk",
+                "Set the clock right"
             ]
         );
     }
@@ -912,5 +977,19 @@ mod tests {
         ] {
             assert!(check_template(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_path_is_on_the_closest_mount() {
+        let on = |mounts: &[&str]| Seen {
+            clock_offset: None,
+            mounts: mounts.iter().map(|m| (*m).to_owned()).collect(),
+        };
+        assert!(on(&["/", "/home"]).uses("/var/log", "/"));
+        assert!(on(&["/", "/var"]).uses("/var/log", "/var"));
+        assert!(!on(&["/", "/var"]).uses("/var/log", "/"));
+        assert!(!on(&["/", "/va"]).uses("/var/log", "/va"));
+        assert!(on(&["/var/log", "/"]).uses("/var/log", "/var/log"));
+        assert!(!on(&[]).uses("/var/log", "/"));
     }
 }

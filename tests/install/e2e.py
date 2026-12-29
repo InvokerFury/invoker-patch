@@ -327,9 +327,9 @@ def alert(state):
     return len(found) == 1, [a["id"] for a in found]
 
 
-def runbook(book, service):
+def runbook(book, service=None, on="rocky-host"):
     book = next(b for b in admin("GET", "/runbooks") if book in (b["id"], b["name"]))
-    r = admin("POST", "/runbook-runs", {"agent_id": host("rocky-host")["id"], "runbook_id": book["id"],
+    r = admin("POST", "/runbook-runs", {"agent_id": host(on)["id"], "runbook_id": book["id"],
                                         "version": book["version"], "service": service})
     path = f"/runbook-runs/{r['id']}"
     assert r["status"] == "requested", r
@@ -366,6 +366,12 @@ done = runbook(off["runbook_id"], "install-test")
 assert done["status"] == "failed" and "it runs" in done["results"][-1]["detail"], done
 assert unit_state()["ActiveState"] == "active", "a service that runs is left alone"
 run([*ROCKY, "systemctl", "disable", "--now", "install-test"])
+run([*ROCKY, "sh", "-c", "mkdir -p /var/cache/dnf/x-0123456789abcdef/packages && touch /var/cache/dnf/x-0123456789abcdef/packages/old.rpm"])
+done = runbook("Make room on the disk")
+assert done["status"] == "completed" and len(done["results"]) == 2, done
+assert run([*ROCKY, "sh", "-c", "find /var/cache/dnf -name '*.rpm'"]).strip() == "", "the packages are gone"
+done = runbook("Set the clock right", on=UBUNTU)
+assert done["status"] == "completed", done
 
 step("service health")
 for unit, cmd in [("invoker-api", []), ("invoker-worker", []), ("invoker-agent", []), ("invoker-agent", ROCKY)]:

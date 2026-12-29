@@ -3,14 +3,15 @@
 //!
 //! The advice is written here and depends only on the kind of alert, the names
 //! in it and what the host's agent can do. No model writes it. An action is a
-//! runbook of the platform: it is shown first, and one that changes the host
-//! still waits for a second person. This route starts nothing.
+//! runbook of the platform with its steps, for the dashboard to show and then
+//! to request like any other run. This route starts nothing.
 
 use axum::Json;
 use axum::extract::{Path, State};
+use invoker_agent_protocol::replay::MAX_SKEW_SECS;
 use invoker_agent_protocol::services::{ServiceName, kept_on, refused_in_runbook};
 use invoker_database::repo::alerts::{self, Problem};
-use invoker_database::repo::runbooks::{self, Able};
+use invoker_database::repo::runbooks::{self, Able, Seen};
 use invoker_rbac::Permission;
 use serde::Serialize;
 use uuid::Uuid;
@@ -26,8 +27,13 @@ pub struct Fix {
     /// What to do, in this order.
     pub steps: Vec<FixStep>,
     /// What the platform can do, the most useful first. Empty if you may not
-    /// run runbooks on the host.
+    /// run runbooks on the host and see their runs.
     pub actions: Vec<FixAction>,
+    /// The runbook run that waits or runs on the host now, if you may see it.
+    /// Nothing else starts there before it ends.
+    pub open_run: Option<Uuid>,
+    /// Whether you may approve your own request to change this host.
+    pub approves_alone: bool,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -43,9 +49,13 @@ pub struct FixAction {
     /// What happens.
     pub effect: &'static str,
     pub runbook_id: Uuid,
+    pub version: i32,
+    /// The steps as the host would get them.
+    #[schema(value_type = Vec<Object>)]
+    pub steps: serde_json::Value,
     /// The service that the runbook is for.
     pub service: Option<String>,
-    /// It changes the host, so somebody else has to approve it.
+    /// It changes the host, so it has to be approved.
     pub changes_host: bool,
     /// Why it cannot run on this host now.
     pub unavailable: Option<&'static str>,
@@ -75,45 +85,48 @@ fn plain(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"/._-@:+".contains(&b))
 }
 
-const READ_LOG: FixAction = FixAction {
+/// An action before it is known whether the host can do it.
+struct Offer {
+    label: &'static str,
+    effect: &'static str,
+    runbook: Uuid,
+}
+
+const READ_LOG: Offer = Offer {
     label: "Read its log",
     effect: "Reads the state of the service and its last 200 log lines. Changes nothing.",
-    runbook_id: runbooks::LOOK,
-    service: None,
-    changes_host: false,
-    unavailable: None,
+    runbook: runbooks::LOOK,
 };
-const RESTART: FixAction = FixAction {
+const RESTART: Offer = Offer {
     label: "Restart it",
     effect: "Keeps the log, restarts the service and checks that it runs. The host refuses this for a task that a timer starts.",
-    runbook_id: runbooks::RECOVER,
-    service: None,
-    changes_host: true,
-    unavailable: None,
+    runbook: runbooks::RECOVER,
 };
-const TURN_OFF: FixAction = FixAction {
+const TURN_OFF: Offer = Offer {
     label: "Turn it off",
     effect: "Stops the service from starting with the host. Nothing is removed, and it can be turned on again. The host refuses this for a service that runs, and for a task that a timer starts.",
-    runbook_id: runbooks::TURN_OFF,
-    service: None,
-    changes_host: true,
-    unavailable: None,
+    runbook: runbooks::TURN_OFF,
 };
-const BUSY: FixAction = FixAction {
+const BUSY: Offer = Offer {
     label: "See what is busy",
     effect: "Lists the processes that use the most processor time and memory. Changes nothing.",
-    runbook_id: runbooks::BUSY,
-    service: None,
-    changes_host: false,
-    unavailable: None,
+    runbook: runbooks::BUSY,
 };
-const SPACE: FixAction = FixAction {
+const SPACE: Offer = Offer {
     label: "See what takes the space",
     effect: "Measures the largest directories in /var and /home. Changes nothing.",
-    runbook_id: runbooks::SPACE,
-    service: None,
-    changes_host: false,
-    unavailable: None,
+    runbook: runbooks::SPACE,
+};
+
+const MAKE_ROOM: Offer = Offer {
+    label: "Make room",
+    effect: "Deletes downloaded packages and the oldest lines of the system log until 500 MB are left. These lines are gone for good. Your own files are not touched.",
+    runbook: runbooks::MAKE_ROOM,
+};
+const SET_CLOCK: Offer = Offer {
+    label: "Set the clock right",
+    effect: "Turns on the synchronization with the time servers of this host and waits until it works.",
+    runbook: runbooks::CLOCK,
 };
 
 /// Services that often fail for a reason that a restart does not change.
@@ -126,7 +139,14 @@ fn known(service: &str) -> Option<&'static str> {
     }
 }
 
-fn service_failed(name: &str) -> Fix {
+/// What to say about a kind of alert, whoever asks.
+struct Advice {
+    meaning: String,
+    steps: Vec<FixStep>,
+    actions: Vec<Offer>,
+}
+
+fn service_failed(name: &str) -> Advice {
     let shown = if plain(name) { name } else { "SERVICE" };
     let restart = match refused_in_runbook(name) {
         None => run(
@@ -172,9 +192,9 @@ fn service_failed(name: &str) -> Fix {
 fn fix(
     meaning: &str,
     steps: impl IntoIterator<Item = FixStep>,
-    actions: impl IntoIterator<Item = FixAction>,
-) -> Fix {
-    Fix {
+    actions: impl IntoIterator<Item = Offer>,
+) -> Advice {
+    Advice {
         meaning: meaning.into(),
         steps: steps.into_iter().collect(),
         actions: actions.into_iter().collect(),
@@ -183,12 +203,19 @@ fn fix(
 
 /// The advice for a kind of alert, `None` for one that is not about whether
 /// something works now.
-fn advice(kind: &str, details: &serde_json::Value) -> Option<Fix> {
+fn advice(kind: &str, details: &serde_json::Value) -> Option<Advice> {
     let of = |key: &str| details[key].as_str().unwrap_or_default();
     let mount = of("mount_point");
     let mount = if plain(mount) { mount } else { "MOUNT_POINT" };
+    // Where downloaded packages and the system log are.
+    let mut space = vec![];
+    if ["/", "/var", "/var/log", "/var/cache"].contains(&mount) {
+        space.push(MAKE_ROOM);
+    }
     // The runbook measures these two only.
-    let measured = ["/", "/var", "/var/log", "/home"].contains(&mount);
+    if ["/", "/var", "/var/log", "/home"].contains(&mount) {
+        space.push(SPACE);
+    }
     let largest = format!("sudo du -xh --max-depth=2 {mount} | sort -rh | head -20");
     Some(match kind {
         "host.service_failed" => service_failed(of("service")),
@@ -289,12 +316,12 @@ fn advice(kind: &str, details: &serde_json::Value) -> Option<Fix> {
                     "Remove what you do not need, such as old backups, or move it elsewhere. Look before you delete.",
                 ),
                 run(
-                    "Old system logs can be shortened safely.",
+                    "Shorten old system logs, unless you have to keep them.",
                     "sudo journalctl --vacuum-size=500M",
                 ),
                 step("If everything on it is needed, make the filesystem larger."),
             ],
-            measured.then_some(SPACE),
+            space,
         ),
         "host.inodes_low" => fix(
             "The filesystem has almost no room for more files, even if there is free space. Usually a program left a very large number of small files.",
@@ -383,7 +410,7 @@ fn advice(kind: &str, details: &serde_json::Value) -> Option<Fix> {
                 run("Turn synchronization on.", "sudo timedatectl set-ntp true"),
                 step("If it stays wrong, allow the host to reach a time server on UDP port 123."),
             ],
-            [],
+            [SET_CLOCK],
         ),
         "external.unavailable" => fix(
             "The address does not answer as expected when this server asks for it.",
@@ -453,23 +480,38 @@ fn advice(kind: &str, details: &serde_json::Value) -> Option<Fix> {
 }
 
 /// What the platform can really do for this person on this host.
-fn offered(actions: Vec<FixAction>, p: &Problem, able: Option<Able>, may: bool) -> Vec<FixAction> {
-    let Some(able) = able.filter(|_| may && p.state != "resolved") else {
-        return vec![];
-    };
+fn offered(actions: Vec<Offer>, p: &Problem, able: Able, seen: &Seen) -> Vec<FixAction> {
+    let full = p.details["mount_point"].as_str().unwrap_or_default();
+    // It deletes log lines, so only where that helps.
+    let helps = ["/var/cache", "/var/log"]
+        .iter()
+        .any(|path| seen.uses(path, full));
+    // The server refuses such an agent, and the agent such a job.
+    let unheard = seen
+        .clock_offset
+        .is_some_and(|s| i64::from(s).abs() >= MAX_SKEW_SECS)
+        .then_some("the clock is so wrong that the server and the host refuse each other: set it on the host");
     let service = p.details["service"]
         .as_str()
         .and_then(|s| ServiceName::try_from(s.to_owned()).ok());
     actions
         .into_iter()
-        .filter_map(|mut a| {
-            let needs_service =
-                [runbooks::LOOK, runbooks::RECOVER, runbooks::TURN_OFF].contains(&a.runbook_id);
-            if needs_service {
-                a.service = Some(service.clone()?.into());
-            }
-            a.unavailable = able.refuses(a.runbook_id == runbooks::TURN_OFF);
-            Some(a)
+        .filter(|a| a.runbook != runbooks::MAKE_ROOM || helps)
+        .filter_map(|a| {
+            let book = runbooks::builtin(a.runbook)?;
+            let service = service.as_ref().filter(|_| book.needs_service);
+            // A runbook for a service without a valid name is left out here.
+            let steps = runbooks::resolve(&book.steps, service).ok()?;
+            Some(FixAction {
+                label: a.label,
+                effect: a.effect,
+                runbook_id: book.id,
+                version: book.version,
+                service: service.map(|s| s.as_str().to_owned()),
+                changes_host: book.changes_host,
+                unavailable: able.refuses(runbooks::repairs(&steps)).or(unheard),
+                steps: serde_json::to_value(&steps).ok()?,
+            })
         })
         .collect()
 }
@@ -490,18 +532,40 @@ pub async fn get(
     let p = alerts::problem(&mut conn, id)
         .await?
         .ok_or(ApiError::NotFound)?;
-    let Some(mut fix) = advice(&p.kind, &p.details) else {
+    let Some(advice) = advice(&p.kind, &p.details) else {
         return Ok(Json(None));
     };
-    let may = p
+    let can = |permission, host| principal.require_host(permission, host).is_ok();
+    // The panel follows what it starts, so it needs both.
+    let runs = p
         .agent_id
-        .is_some_and(|h| principal.require_host(Permission::RunbooksRun, h).is_ok());
-    let able = match p.agent_id {
-        Some(h) if may => runbooks::able(&mut conn, h).await?,
-        _ => None,
+        .filter(|h| can(Permission::RunbooksRun, *h) && can(Permission::RunbooksRead, *h));
+    let mut actions = vec![];
+    if let Some(h) = runs.filter(|_| p.state != "resolved")
+        && let Some(able) = runbooks::able(&mut conn, h).await?
+    {
+        actions = offered(
+            advice.actions,
+            &p,
+            able,
+            &runbooks::seen(&mut conn, h).await?,
+        );
+    }
+    let open_run = match runs {
+        Some(h) => runbooks::open_run(&mut conn, h).await?,
+        None => None,
     };
-    fix.actions = offered(fix.actions, &p, able, may);
-    Ok(Json(Some(fix)))
+    let approves_alone = runs.is_some_and(|h| can(Permission::RunbooksApprove, h))
+        && principal
+            .require_second_person(&state, Some(principal.user.id), "")
+            .is_ok();
+    Ok(Json(Some(Fix {
+        meaning: advice.meaning,
+        steps: advice.steps,
+        actions,
+        open_run,
+        approves_alone,
+    })))
 }
 
 #[cfg(test)]
@@ -509,7 +573,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn labels(f: &Fix) -> Vec<&str> {
+    fn labels(f: &Advice) -> Vec<&str> {
         f.actions.iter().map(|a| a.label).collect()
     }
 
@@ -582,7 +646,11 @@ mod tests {
         );
         assert!(f.actions.is_empty(), "the runbook does not measure it");
         let f = advice("host.disk_full", &json!({"mount_point": "/var"})).expect("fix");
+        assert_eq!(labels(&f), ["Make room", "See what takes the space"]);
+        let f = advice("host.disk_full", &json!({"mount_point": "/home"})).expect("fix");
         assert_eq!(labels(&f), ["See what takes the space"]);
+        let f = advice("host.clock_off", &json!({})).expect("fix");
+        assert_eq!(labels(&f), ["Set the clock right"]);
         let f = advice("host.disk_full", &json!({"mount_point": "/mnt/My Data"})).expect("fix");
         let c = f.steps[0].command.as_deref().expect("command");
         assert!(c.contains(" MOUNT_POINT "), "{c}");

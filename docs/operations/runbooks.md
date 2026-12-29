@@ -15,6 +15,9 @@ There is no step for a command, a script or a path of your own. This is on purpo
 | Restart a service | Also starts one that is enabled but stopped. See below for what is refused | **yes** |
 | Turn off a failed service | Stops it from starting with the host and forgets its failure. Only one that failed or is stopped, never one that runs. Removes nothing | **yes** |
 | Turn on a service | Starts it now and with the host. The way back from turning it off | **yes** |
+| Delete downloaded packages | What DNF, YUM or APT keeps after an installation, by its own `clean` command | **yes** |
+| Shorten the system log | Deletes the oldest archived journal files until 500 MB are left. They are gone for good: if you have to keep logs, send them elsewhere first | **yes** |
+| Set the clock right | Turns synchronization on (`timedatectl set-ntp true`), waits up to 90 seconds for a time server and sets the clock at once. It uses the time servers the host is set up for | **yes** |
 | Check that a service runs, or that a port answers | On the host itself | no |
 
 A restart, test or check that fails ends the run. A step that only reads may fail and the run goes on, but the
@@ -35,9 +38,25 @@ masked units, or started by a socket).
 ## From a problem
 
 *How to fix* next to a problem on the dashboard, and the same alert in *Notifications*, show what the problem means,
-the steps to repair it, and buttons for what the platform can do. A button opens the filled-in form below. It starts
-nothing by itself. The steps are fixed texts for each kind of alert; no AI writes them. You see a button only if you
-may run runbooks on that host.
+the steps to repair it, and buttons for what the platform can do. The texts are fixed for each kind of alert; no AI
+writes them. You see a button only if you may run runbooks on that host.
+
+- What only reads, such as *Read its log*, starts with one click.
+- What changes the host first shows what the host will do. Then *Ask for approval* sends the request. The button is
+  *Run now* if you may approve and the server allows people to approve their own requests
+  (`patching.allow_self_approval`, off by default; it holds for patch jobs too). Turn it on only where one person
+  runs the platform alone.
+- The panel follows the run and shows the result and the output of each step.
+
+| Problem | Button |
+|---|---|
+| A service failed | *Read its log*, *Restart it*, *Turn it off* |
+| Disk full or filling up | *Make room* (packages and system log; only if they are on the filesystem that is full), *See what takes the space* |
+| Clock is wrong | *Set the clock right* (below 5 minutes: from there on, server and host refuse each other) |
+| CPU, load, memory, swap, kernel limits, slow disk | *See what is busy* |
+
+Other problems have steps only: a cable, a certificate, a domain or a host that does not answer cannot be repaired
+from here. Containers are only read, never restarted.
 
 ## Run
 
@@ -52,10 +71,10 @@ may run runbooks on that host.
 - An approval is valid for one hour. A request that nobody decides closes after 7 days.
 - A policy that forbids service restarts also forbids runbooks with a restart, and one that asks a person for
   restarts also does so here. What is high risk, for example a host in production or a database, always needs a person.
-- Turning a service on or off always needs a person. A policy can forbid it, but not approve it.
+- Everything but a restart always needs a person. A policy can forbid it, but not approve it.
 - A restart has no way back. The steps after it check the result; they do not undo it.
 
-Needs agent 0.7 on a host with systemd, and 0.10 to turn services on or off. For other hosts a run is refused with this reason.
+Needs agent 0.7 on a host with systemd, and 0.10 to turn services on or off, make room or set the clock. For other hosts a run is refused with this reason.
 
 ## Own runbooks
 

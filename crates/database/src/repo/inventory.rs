@@ -129,14 +129,14 @@ pub async fn apply_report(
     super::docker::replace(tx, agent_id, report.docker.as_ref()).await?;
     super::benchmarks::set_scanner(tx, agent_id, report.scanner.as_ref()).await?;
     sqlx::query(
-        "UPDATE agents SET restarts_services = $2, checks_health = $3, runs_steps = $4, switches_services = $5 \
-         WHERE id = $1 AND (restarts_services, checks_health, runs_steps, switches_services) <> ($2, $3, $4, $5)",
+        "UPDATE agents SET restarts_services = $2, checks_health = $3, runs_steps = $4, repairs_host = $5 \
+         WHERE id = $1 AND (restarts_services, checks_health, runs_steps, repairs_host) <> ($2, $3, $4, $5)",
     )
     .bind(agent_id)
     .bind(report.restarts_services)
     .bind(report.checks_health)
     .bind(report.runs_steps)
-    .bind(report.switches_services)
+    .bind(report.repairs_host)
     .execute(&mut **tx)
     .await?;
 
