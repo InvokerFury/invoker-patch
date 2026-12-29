@@ -95,6 +95,8 @@ Dashboard diawali satu kalimat: *Everything is running*, atau berapa masalah yan
 
 Klik **How to fix** di samping sebuah masalah. Anda melihat artinya, langkah untuk memperbaikinya, dan tombol untuk yang bisa dilakukan dari sini, misalnya **Read its log** (baca log), **Restart it** (restart), atau **Turn it off** (matikan). Yang hanya membaca langsung jalan dengan satu klik. Untuk perubahan, Anda melihat dulu apa yang akan dilakukan server, lalu klik **Ask for approval**, dan orang kedua menyetujuinya. Hasilnya muncul di panel yang sama. Kalau Anda mengelola platform ini sendirian, isi `allow_self_approval = true` di bawah `[patching]` pada konfigurasi: tombolnya menjadi **Run now**. Dengan itu Anda juga bisa menyetujui patch job Anda sendiri.
 
+![Masalah dengan langkahnya, dan apa yang akan dilakukan server sebelum perubahan dimulai](../images/guide/how-to-fix.png)
+
 **History** menampilkan CPU dan memori, load, jaringan, disk, atau jumlah host yang melapor, dari 24 jam sampai 90 hari. **Problem history** menghitung masalah per hari dan menunjukkan berapa lama masalah terakhir berlangsung.
 
 - Anda hanya melihat halaman dan tombol yang diizinkan oleh role Anda.
