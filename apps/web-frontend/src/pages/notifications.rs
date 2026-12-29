@@ -17,6 +17,7 @@ use crate::components::{
     stat_skeletons, table_rows, thousands, use_shell, use_toasts,
 };
 use crate::live::{self, use_live};
+use crate::pages::fix::FixSteps;
 use crate::pages::short_time;
 use crate::types::{
     AlertEvent, AlertKind, AlertRule, CHANNEL_KINDS, Channel, Delivery, HostGroup, Page, TestResult,
@@ -269,6 +270,7 @@ pub fn AlertsPage() -> impl IntoView {
                         <dt>"Messages"</dt><dd>{format!("{} sent", a.deliveries_sent)}
                             {(a.deliveries_failed > 0).then(|| view! { " "{badge("badge bad", format!("{} failed", a.deliveries_failed))} })}</dd>
                     </dl>
+                    {(a.state != "resolved" && a.recovery_of.is_none()).then(|| view! { <FixSteps id=id host=a.agent_id.clone()/> })}
                     <div class="page-actions section-title">
                         {(open && can_ack()).then(|| view! { <button type="button" on:click=move |_| ack(id)>"Acknowledge"</button> })}
                         {about.map(|t| view! { <a class="button" href=href>{t}</a> })}

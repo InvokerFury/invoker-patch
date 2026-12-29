@@ -22,6 +22,7 @@ pub mod dependencies;
 pub mod events;
 pub mod exceptions;
 pub mod external_checks;
+pub mod fix;
 pub mod fleet;
 pub mod frameworks;
 pub mod groups;
@@ -466,6 +467,7 @@ pub fn api_v1() -> Router<AppState> {
         .route("/alerts/overview", get(alerts::overview))
         .route("/alerts/read-all", post(alerts::mark_all_read))
         .route("/alerts/{id}/read", post(alerts::mark_read))
+        .route("/alerts/{id}/fix", get(fix::get))
         .route("/alerts/{id}/acknowledge", post(alerts::acknowledge))
         .route(
             "/integrations",

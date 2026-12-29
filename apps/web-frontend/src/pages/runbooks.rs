@@ -40,6 +40,11 @@ const KINDS: &[(&str, &str)] = &[
     ("disk_usage", "Measure the largest directories"),
     ("test_config", "Test a configuration"),
     ("restart_service", "Restart a service"),
+    ("turn_off_service", "Turn off a failed service"),
+    ("turn_on_service", "Turn on a service"),
+    ("clean_package_cache", "Delete downloaded packages"),
+    ("trim_journal", "Shorten the system log to 500 MB"),
+    ("sync_clock", "Set the clock right"),
     ("check_service", "Check that a service runs"),
     ("check_port", "Check that a port answers"),
 ];
@@ -62,6 +67,42 @@ const PROGRAMS: &[(&str, &str)] = &[
     ("php_fpm", "PHP-FPM"),
     ("sshd", "SSH server"),
 ];
+
+/// The steps that change a host.
+const CHANGES: &[&str] = &[
+    "restart_service",
+    "turn_off_service",
+    "turn_on_service",
+    "clean_package_cache",
+    "trim_journal",
+    "sync_clock",
+];
+
+fn changes(step: &Value) -> bool {
+    step["step"].as_str().is_some_and(|s| CHANGES.contains(&s))
+}
+
+/// What to know before the steps are approved.
+pub fn warning(steps: &[Value]) -> String {
+    let has = |kind: &str| steps.iter().any(|s| s["step"] == kind);
+    let mut all = vec![];
+    if has("restart_service") {
+        all.push("A restart interrupts the service for a moment and cannot be undone.");
+    }
+    if has("turn_off_service") {
+        all.push("What needs this service will not work until it is turned on again, with the runbook \"Turn on a service\".");
+    }
+    if has("turn_on_service") {
+        all.push("The service then also starts with the host.");
+    }
+    if has("trim_journal") {
+        all.push("Deleted log lines cannot be brought back.");
+    }
+    if has("sync_clock") {
+        all.push("The time of the host can jump.");
+    }
+    all.join(" ")
+}
 
 fn label<'a>(list: &'a [(&str, &str)], key: &'a str) -> &'a str {
     list.iter().find(|(k, _)| *k == key).map_or(key, |(_, l)| l)
@@ -88,6 +129,13 @@ fn describe(step: &Value) -> String {
             label(PROGRAMS, step["program"].as_str().unwrap_or("?"))
         ),
         "restart_service" => format!("Restart {s}"),
+        "turn_off_service" => format!("Turn off {s}, unless it runs"),
+        "turn_on_service" => format!("Turn on {s}, now and with the host"),
+        "clean_package_cache" => "Delete downloaded packages".into(),
+        "trim_journal" => "Delete the oldest lines of the system log until 500 MB are left".into(),
+        "sync_clock" => {
+            "Turn on the synchronization of the clock and wait for a time server".into()
+        }
         "check" => match &step["check"] {
             c if c["kind"] == "port" => format!("Check that port {} answers", c["port"]),
             c => format!("Check that {} runs", service(&c["name"])),
@@ -112,15 +160,45 @@ fn with_service(steps: &[Value], service: &str) -> Vec<Value> {
     steps
 }
 
-fn step_list(steps: &[Value]) -> impl IntoView + use<> {
+pub fn step_list(steps: &[Value]) -> impl IntoView + use<> {
     let items = steps.iter().map(|s| {
-        let changes = s["step"] == "restart_service";
+        let changes = changes(s);
         view! { <li>{describe(s)}{changes.then(|| view! { " "{badge("badge warn", "Changes the host")} })}</li> }
     });
     view! { <ol>{items.collect_view()}</ol> }
 }
 
-fn status_badge(status: &str) -> AnyView {
+/// The steps of a run with what the host found so far.
+pub fn step_results(r: &RunbookRun) -> AnyView {
+    let finished = matches!(r.status.as_str(), "completed" | "failed");
+    let steps = r
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(i, step)| {
+                let found = r.results.get(i);
+                let mark = match found.map(|f| f["ok"] == true) {
+                    Some(true) => badge("badge ok", "Worked"),
+                    Some(false) => badge("badge bad", "Failed"),
+                    None if finished => badge("badge", "Not carried out"),
+                    None if changes(step) => badge("badge warn", "Changes the host"),
+                    None => ().into_any(),
+                };
+                let text = |key: &str| found.and_then(|f| f[key].as_str()).map(str::to_owned);
+                let output = text("output").filter(|o| !o.is_empty());
+                view! {
+                    <li>{describe(step)}" "{mark}
+                        {text("detail").map(|d| view! { <div class="muted small">{d}</div> })}
+                        {output.map(|o| view! { <details class="table-view" open=r.steps.len() < 3>
+                            <summary>{match o.lines().count() { 1 => "Output, 1 line".to_owned(), n => format!("Output, {n} lines") }}</summary>
+                            <pre class="log" tabindex="0"><code>{o}</code></pre></details> })}</li>
+                }
+            })
+            .collect_view();
+    view! { <ol>{steps}</ol> }.into_any()
+}
+
+pub fn status_badge(status: &str) -> AnyView {
     match status {
         "requested" => badge("badge warn", "Waits for approval"),
         "queued" => badge("badge", "Waits for the host"),
@@ -133,7 +211,7 @@ fn status_badge(status: &str) -> AnyView {
     }
 }
 
-fn is_open(status: &str) -> bool {
+pub fn is_open(status: &str) -> bool {
     matches!(status, "requested" | "queued" | "running")
 }
 
@@ -203,7 +281,7 @@ pub fn RunbooksPage() -> impl IntoView {
         form.set(true);
     };
     view! {
-        <PageHeader title="Runbooks" subtitle="Fixed steps that a host carries out: read a log, test a configuration, restart a service. There is no step for a command.">
+        <PageHeader title="Runbooks" subtitle="Fixed steps that a host carries out: read a log, test a configuration, restart a service or turn it off. There is no step for a command.">
             <Show when=move || can_write>
                 <button type="button" class="ghost" on:click=move |_| edit(None)><Icon name="plus" class="icon sm"/>"Add runbook"</button>
             </Show>
@@ -246,7 +324,7 @@ pub fn RunbooksPage() -> impl IntoView {
                     <p class="pre-wrap">{r.description.clone()}</p>
                     <h3>"Steps"</h3>
                     {step_list(&r.steps)}
-                    <p class="muted small">"A step that restarts, tests or checks something ends the run when it fails."</p>
+                    <p class="muted small">"A step that changes, tests or checks something ends the run when it fails."</p>
                     {can_write.then(|| view! {
                         <div class="form-row">
                             {(!r.builtin).then(|| view! {
@@ -367,7 +445,9 @@ impl Draft {
             "service_log" => {
                 json!({ "step": kind, "service": service, "lines": number(self.lines) })
             }
-            "top_processes" => json!({ "step": kind }),
+            "top_processes" | "clean_package_cache" | "trim_journal" | "sync_clock" => {
+                json!({ "step": kind })
+            }
             "disk_usage" => json!({ "step": kind, "directory": self.directory.get_untracked() }),
             "test_config" => json!({ "step": kind, "program": self.program.get_untracked() }),
             "check_service" => {
@@ -450,7 +530,7 @@ fn RunbookForm(
                     <select prop:value=move || d.kind.get() on:change=move |e| d.kind.set(event_target_value(&e))>
                         {KINDS.iter().map(|(k, l)| view! { <option value=*k selected=move || d.kind.get() == *k>{*l}</option> }).collect_view()}
                     </select></label>
-                <Show when=is(&["service_status", "service_log", "restart_service", "check_service"])>
+                <Show when=is(&["service_status", "service_log", "restart_service", "turn_off_service", "turn_on_service", "check_service"])>
                     <label>"Service (empty: chosen for each run)"
                         <input maxlength="200" placeholder="nginx" prop:value=move || d.service.get()
                             on:input=move |e| d.service.set(event_target_value(&e))/></label>
@@ -632,9 +712,14 @@ fn RunForm(
                     {step_list(&with_service(&b.steps, service.get().trim()))}
                 </div>
                 <p class="muted small">{if b.changes_host {
-                    "A second person or a policy has to approve it first. A restart interrupts the service for a moment and cannot be undone."
+                    let who = if b.steps.iter().any(|s| s["step"] != "restart_service" && changes(s)) {
+                        "A second person has to approve it first."
+                    } else {
+                        "A second person or a policy has to approve it first."
+                    };
+                    format!("{who} {}", warning(&b.steps))
                 } else {
-                    "It only reads, so it starts without an approval. What it prints, such as log lines, is stored on the server; passwords and tokens are removed as far as they can be recognised."
+                    "It only reads, so it starts without an approval. What it prints, such as log lines, is stored on the server; passwords and tokens are removed as far as they can be recognised.".to_owned()
                 }}</p>
             })}
             <label>"Note (optional)"<textarea rows="2" maxlength="1000" prop:value=move || note.get()
@@ -785,31 +870,6 @@ fn RunDetails(id: String, #[prop(into)] on_change: Callback<()>) -> impl IntoVie
     let body = move |r: RunbookRun| {
         let requested = r.status == "requested";
         let decide = r.can_decide;
-        let finished = matches!(r.status.as_str(), "completed" | "failed");
-        let steps = r
-            .steps
-            .iter()
-            .enumerate()
-            .map(|(i, step)| {
-                let found = r.results.get(i);
-                let mark = match found.map(|f| f["ok"] == true) {
-                    Some(true) => badge("badge ok", "Worked"),
-                    Some(false) => badge("badge bad", "Failed"),
-                    None if finished => badge("badge", "Not carried out"),
-                    None if step["step"] == "restart_service" => badge("badge warn", "Changes the host"),
-                    None => ().into_any(),
-                };
-                let text = |key: &str| found.and_then(|f| f[key].as_str()).map(str::to_owned);
-                let output = text("output").filter(|o| !o.is_empty());
-                view! {
-                    <li>{describe(step)}" "{mark}
-                        {text("detail").map(|d| view! { <div class="muted small">{d}</div> })}
-                        {output.map(|o| view! { <details class="table-view" open=r.steps.len() < 3>
-                            <summary>{match o.lines().count() { 1 => "Output, 1 line".to_owned(), n => format!("Output, {n} lines") }}</summary>
-                            <pre class="log" tabindex="0"><code>{o}</code></pre></details> })}</li>
-                }
-            })
-            .collect_view();
         view! {
             <p>{status_badge(&r.status)}</p>
             <dl>
@@ -826,11 +886,11 @@ fn RunDetails(id: String, #[prop(into)] on_change: Callback<()>) -> impl IntoVie
             {r.policy_note.clone().filter(|_| requested).map(|n| view! { <p class="muted small">{n}</p> })}
             {r.error.clone().map(|e| view! { <div class="notice warn">{e}</div> })}
             <h3>"Steps"</h3>
-            <ol>{steps}</ol>
+            {step_results(&r)}
             {r.output_deleted.then(|| view! { <p class="muted small">"The output was deleted after its retention time."</p> })}
             {(requested && can_approve && !decide).then(|| view! { <p class="muted small">"You asked for this run, so a second person has to decide."</p> })}
             {decide.then(|| view! {
-                <p class="muted small">"After the approval the host carries out these steps as soon as it checks in. A restart interrupts the service for a moment and cannot be undone. The approval is valid for an hour."</p>
+                <p class="muted small">{format!("After the approval the host carries out these steps as soon as it checks in. {} The approval is valid for an hour.", warning(&r.steps))}</p>
             })}
             <div class="form-row">
                 {decide.then(|| view! {

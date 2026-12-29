@@ -289,6 +289,10 @@ pub struct InventoryReport {
     /// The agent can carry out runbooks (systemd hosts, agents since 0.7).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub runs_steps: bool,
+    /// The agent knows the steps of a runbook that repair more than a restart
+    /// does, such as turning a service off (systemd hosts, agents since 0.10).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repairs_host: bool,
 }
 
 impl InventoryReport {
@@ -481,6 +485,7 @@ mod tests {
             restarts_services: false,
             checks_health: false,
             runs_steps: false,
+            repairs_host: false,
             updates: vec![AvailableUpdate {
                 name: "bash".into(),
                 arch: "x86_64".into(),

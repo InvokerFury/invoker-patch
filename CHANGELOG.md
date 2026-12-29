@@ -4,6 +4,15 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- *How to fix* next to each problem on the dashboard, and in *Notifications*: what the problem means, the steps to repair
+  it, and buttons for what the platform can do, such as reading a log or restarting a service. The fix runs from
+  the panel, which shows its progress and result; what changes a host asks first and still needs its approval.
+- Runbooks *Make room on the disk* (downloaded packages and old system log) and *Set the clock right*.
+- Runbooks can turn off a service that failed and that the host does not need, and turn it on again. A person always
+  approves this. Never for SSH, firewalls or what the system needs, nor for a service that runs. Needs the agent of
+  this version. One database migration.
+
 ## [0.9.0] - 2026-12-29
 
 Servers in one table with their details, applications that group servers and websites, one message for one outage, and

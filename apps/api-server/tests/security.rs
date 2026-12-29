@@ -1608,6 +1608,19 @@ async fn customers_never_reach_each_other(pool: PgPool) {
         failures[..failures.len().min(40)].join("\n")
     );
     assert!(served > 60, "only {served} answers");
+    let alerts: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM alert_events WHERE tenant_id = $1::uuid AND recovery_of IS NULL",
+    )
+    .bind(&first)
+    .fetch_all(&pool)
+    .await
+    .expect("alerts");
+    assert!(!alerts.is_empty());
+    for id in alerts {
+        let uri = format!("/api/v1/alerts/{id}/fix");
+        let (s, v) = json_req(&h.app, "GET", &uri, None, auth).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    }
     assert_eq!(seen_by(&pool, &first).await, before);
 }
 

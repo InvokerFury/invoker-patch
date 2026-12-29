@@ -72,6 +72,7 @@ use crate::routes;
         routes::alerts::update_rule, routes::alerts::delete_rule, routes::alerts::list_alerts,
         routes::alerts::alert_summary, routes::alerts::history, routes::alerts::overview,
         routes::alerts::mark_read, routes::alerts::mark_all_read, routes::alerts::acknowledge,
+        routes::fix::get,
         routes::agent_releases::list, routes::agent_releases::keys,
         routes::agent_releases::upload, routes::agent_releases::withdraw,
         routes::agent_releases::rollout,
