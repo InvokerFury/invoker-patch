@@ -4,14 +4,26 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-29
+
+Problems can be repaired from the dashboard: every problem has its steps, and many have a button that runs the fix.
+0.9.0 agents keep working. One database migration. Read
+[the upgrade notes](docs/deployment/README.md#from-090-to-0100) first.
+
 ### Added
 - *How to fix* next to each problem on the dashboard, and in *Notifications*: what the problem means, the steps to repair
   it, and buttons for what the platform can do, such as reading a log or restarting a service. The fix runs from
   the panel, which shows its progress and result; what changes a host asks first and still needs its approval.
-- Runbooks *Make room on the disk* (downloaded packages and old system log) and *Set the clock right*.
+- Runbooks *Make room on the disk* (downloaded packages and old system log) and *Set the clock right*. A person always
+  approves them. They need the agent of this version.
 - Runbooks can turn off a service that failed and that the host does not need, and turn it on again. A person always
   approves this. Never for SSH, firewalls or what the system needs, nor for a service that runs. Needs the agent of
-  this version. One database migration.
+  this version.
+- `approve` in `POST /api/v1/runbook-runs` asks for a run and approves it in one step. Refused unless you may approve and
+  `patching.allow_self_approval` is on.
+
+### Changed
+- A policy for service restarts no longer applies to runbooks that change a host without touching a service.
 
 ## [0.9.0] - 2026-12-29
 

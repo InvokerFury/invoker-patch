@@ -94,6 +94,8 @@ The dashboard starts with one sentence: *Everything is running*, or how many pro
 
 Click **How to fix** next to a problem. You see what it means, the steps to repair it, and buttons for what can be done from here, such as **Read its log**, **Restart it** or **Turn it off**. Reading starts with one click. For a change you first see what the server will do; then click **Ask for approval**, and a second person approves it. The result appears in the same panel. If you run the platform alone, set `allow_self_approval = true` under `[patching]` in the configuration: the button is then **Run now**. It also lets you approve your own patch jobs.
 
+![A problem with its steps, and what the server will do before the change starts](../images/guide/how-to-fix.png)
+
 **History** shows CPU and memory, load, network, disk traffic or the number of reporting hosts for 24 hours to 90 days. **Problem history** counts the problems of each day and shows how long the latest ones lasted.
 
 - You see only the pages and buttons your role allows.

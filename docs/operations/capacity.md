@@ -455,6 +455,21 @@ read all of them again for each host. They are now always looked up by key.
 | List of service checks | 65 ms | 8 ms | 228 ms |
 | Overview | 198 ms | 42 ms | 163 ms |
 
+### Release 0.10.0 (measured 2026-12-29)
+
+1,000 simulated hosts for 150 seconds on 4 cores, 800,000 packages, 1,058 open problems; release build, best of 3 for pages.
+The hosts ran on the same machine as the server.
+
+| What | Result |
+|---|---|
+| Heartbeat | 46 ms, 95 % within 52 ms, slowest 223 ms; no error in 2,498 |
+| Storing an inventory | 48 ms, 95 % within 53 ms, slowest 77 ms; no error in 1,000 |
+| Storing a report with metrics | 16 ms, 95 % within 25 ms, slowest 56 ms; no error in 2,498 |
+| How to fix, for one problem | 3 to 6 ms |
+| Overview | 34 ms, 49 ms while the hosts report |
+| Alerts, hosts, availability, runbooks | below 30 ms |
+| Packages | 0.18 s, 0.83 s while all hosts report |
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).
