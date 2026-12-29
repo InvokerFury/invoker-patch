@@ -35,7 +35,8 @@ pub struct RunbookBody {
     #[serde(default)]
     pub description: String,
     /// 1 to 10 steps, each with `step` and its fields: `service_status` and
-    /// `restart_service` (`service`), `service_log` (`service`, `lines` 1 to
+    /// `restart_service` (`service`), `turn_off_service` and
+    /// `turn_on_service` (`service`), `service_log` (`service`, `lines` 1 to
     /// 500), `top_processes`, `disk_usage` (`directory`), `test_config`
     /// (`program`) and `check` (`check`, a health check). `{service}` as the
     /// service is filled in for each run.
@@ -290,11 +291,16 @@ async fn assess(
         .await?
         .pop()
         .ok_or(ApiError::NotFound)?;
-    let (risk, why) = invoker_policy::restart_risk(&host, &repo::restarted(steps));
-    Ok((
-        risk == Risk::High,
-        invoker_policy::decide(risk, why.as_deref(), &host, &rules),
-    ))
+    let (risk, why) = invoker_policy::restart_risk(&host, &repo::touched(steps));
+    let mut verdict = invoker_policy::decide(risk, why.as_deref(), &host, &rules);
+    // Policies are about restarts. A service that stays off until somebody
+    // turns it on again is more than that, so a policy can only forbid it.
+    if repo::switches(steps) && matches!(verdict, Verdict::Policy { .. }) {
+        verdict = Verdict::Person {
+            why: Some("turning a service on or off always needs a person".into()),
+        };
+    }
+    Ok((risk == Risk::High, verdict))
 }
 
 /// Run a runbook on a host. One that only reads starts when the host checks
@@ -321,14 +327,11 @@ pub async fn start(
         ));
     }
     let mut tx = state.pool.begin().await?;
-    match repo::able(&mut tx, b.agent_id).await? {
-        None => return Err(ApiError::NotFound),
-        Some(false) => {
-            return Err(ApiError::validation(
-                "the agent of this host cannot run runbooks: update it to 0.7 or later on a host with systemd",
-            ));
-        }
-        Some(true) => {}
+    let able = repo::able(&mut tx, b.agent_id)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    if let Some(why) = able.refuses(false) {
+        return Err(ApiError::validation(why));
     }
     let runbook = repo::get(&mut tx, principal.user.tenant_id, b.runbook_id).await?;
     if runbook.version != b.version {
@@ -340,6 +343,9 @@ pub async fn start(
         return Err(ApiError::validation("this runbook takes no service"));
     }
     let steps = repo::resolve(&runbook.steps, service.as_ref()).map_err(ApiError::validation)?;
+    if let Some(why) = able.refuses(repo::switches(&steps)) {
+        return Err(ApiError::validation(why));
+    }
     let changes = repo::changes_host(&steps);
     let me = (principal.user.id, principal.user.username.as_str());
     let (high, policy, why) = if changes {
@@ -399,9 +405,9 @@ pub async fn start(
                     r.hostname, r.name
                 ),
                 summary: format!(
-                    "{} asks to run it. It restarts {}. Someone else must decide.",
+                    "{} asks to run it. It {}. Someone else must decide.",
                     r.requester_name,
-                    repo::restarted(&steps).join(", ")
+                    repo::effects(&steps)
                 ),
                 details: serde_json::json!({ "hostname": r.hostname, "runbook": r.name }),
                 agent_id: Some(r.agent_id),
@@ -466,12 +472,11 @@ async fn change(
             }
             match repo::able(&mut tx, r.agent_id).await? {
                 None => return Err(ApiError::Conflict("the host was revoked".into())),
-                Some(false) => {
-                    return Err(ApiError::Conflict(
-                        "the agent of this host can no longer run runbooks".into(),
-                    ));
+                Some(able) => {
+                    if let Some(why) = able.refuses(repo::switches(&steps)) {
+                        return Err(ApiError::Conflict(why.into()));
+                    }
                 }
-                Some(true) => {}
             }
             repo::approve(&mut tx, &r, me, None).await?;
             "runbook_run.approve"

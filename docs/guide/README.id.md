@@ -93,6 +93,8 @@ Lakukan sekali, dengan urutan ini.
 
 Dashboard diawali satu kalimat: *Everything is running*, atau berapa masalah yang perlu diperhatikan, beserta daftarnya. Di bawahnya ada angka monitoring, lalu update dan vulnerability beserta CVE yang masih terbuka menurut tingkat keparahannya, tabel server beserta pemakaian server yang Anda klik, dan grafik riwayat. Klik sebuah angka untuk membuka halamannya. *Not available* berarti belum ada yang dipasang atau diukur di sana, jadi bukan berarti tidak ada masalah.
 
+Klik **How to fix** di samping sebuah masalah. Anda melihat artinya, langkah untuk memperbaikinya, dan tombol untuk yang bisa dilakukan dari sini, misalnya **Read its log** (baca log), **Restart it** (restart), atau **Turn it off** (matikan). Setiap tombol menampilkan dulu apa yang akan terjadi, dan yang mengubah server tetap perlu persetujuan orang kedua.
+
 **History** menampilkan CPU dan memori, load, jaringan, disk, atau jumlah host yang melapor, dari 24 jam sampai 90 hari. **Problem history** menghitung masalah per hari dan menunjukkan berapa lama masalah terakhir berlangsung.
 
 - Anda hanya melihat halaman dan tombol yang diizinkan oleh role Anda.
@@ -249,11 +251,11 @@ Hasilnya terdiri dari empat bagian: apa yang terlihat di data, dugaan penyebab, 
 
 ![Hasil setiap langkah sebuah runbook](../images/guide/runbook-run.png)
 
-Runbook adalah daftar langkah tetap yang dijalankan host, misalnya membaca log, menguji konfigurasi, atau me-restart service. Buka **AIOps > Runbooks**.
+Runbook adalah daftar langkah tetap yang dijalankan host, misalnya membaca log, menguji konfigurasi, me-restart service, atau mematikan service yang gagal. Buka **AIOps > Runbooks**.
 
 1. Klik **Run runbook** di sana atau di halaman host. Pilih host, runbook, dan service kalau diminta.
 2. Baca langkah-langkahnya di **What the host will do**, lalu klik **Run** atau **Request**.
-3. Runbook yang hanya membaca langsung berjalan. Runbook yang me-restart service menunggu sampai orang kedua mengklik **Approve** di detailnya.
+3. Runbook yang hanya membaca langsung berjalan. Runbook yang me-restart atau mematikan service menunggu sampai orang kedua mengklik **Approve** di detailnya.
 4. Hasil setiap langkah muncul di panel. Semua run ada di **Runs**.
 
 **Add runbook** atau **Make a copy** membuat runbook Anda sendiri. Output bisa berisi baris log, jadi dihapus setelah 30 hari. Selengkapnya: [Runbook](../operations/runbooks.md).

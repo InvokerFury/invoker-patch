@@ -1107,6 +1107,26 @@ pub async fn mark_all_read(pool: &PgPool, user: Uuid, through: i64) -> DbResult<
     .rows_affected())
 }
 
+/// What an alert is about, to say how to fix it.
+#[derive(Debug, FromRow)]
+pub struct Problem {
+    pub kind: String,
+    #[sqlx(json)]
+    pub details: serde_json::Value,
+    pub agent_id: Option<Uuid>,
+    pub state: String,
+}
+
+/// `None` for an unknown alert and for the news that a problem is over.
+pub async fn problem(conn: &mut PgConnection, id: i64) -> DbResult<Option<Problem>> {
+    Ok(sqlx::query_as(
+        "SELECT kind, details, agent_id, state FROM alert_events WHERE id = $1 AND recovery_of IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?)
+}
+
 /// Acknowledge an open event: stops escalation.
 pub async fn acknowledge<'e>(db: impl PgExecutor<'e>, id: i64, user: Uuid) -> DbResult<bool> {
     Ok(sqlx::query(

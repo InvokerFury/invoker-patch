@@ -18,6 +18,7 @@ pub mod docker;
 pub mod enrollment;
 pub mod exceptions;
 pub mod external;
+pub mod fix;
 pub mod frameworks;
 pub mod history;
 pub mod hosts;

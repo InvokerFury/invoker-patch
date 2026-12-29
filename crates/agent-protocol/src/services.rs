@@ -2,7 +2,8 @@
 //!
 //! The server names services; the agent restarts one only when its own check
 //! finds that the service still uses replaced files and the service is not
-//! [`protected`]. There is no operation to start, stop or change a service.
+//! [`protected`]. A runbook can also restart a service, and turn one off that
+//! does not run.
 
 use serde::{Deserialize, Serialize};
 
@@ -158,6 +159,52 @@ impl ServiceRestart {
     }
 }
 
+/// Why a runbook never turns this service on or off, or `None`: what lets
+/// people sign in, or protects the host, is decided on the host itself.
+pub fn kept_on(name: &str) -> Option<&'static str> {
+    if let Some(why) = refused_in_runbook(name) {
+        return Some(why);
+    }
+    // Parts of names: such programs come in many variants.
+    const WORDS: &[&str] = &[
+        "ssh",
+        "dropbear",
+        "teleport",
+        "sssd",
+        "winbind",
+        "nslcd",
+        "krb5",
+        "ldap",
+        "vpn",
+        "wireguard",
+        "wg-quick",
+        "swan",
+        "ipsec",
+        "tailscale",
+        "zerotier",
+        "cloudflared",
+        "firewall",
+        "nftables",
+        "iptables",
+        "ip6tables",
+        "netfilter",
+        "ufw",
+        "shorewall",
+        "fail2ban",
+        "crowdsec",
+        "apparmor",
+        "selinux",
+        "fapolicyd",
+        "usbguard",
+        "wazuh",
+    ];
+    let name = name.to_ascii_lowercase();
+    let access = WORDS.iter().any(|w| name.contains(w));
+    access.then_some(
+        "it protects the host or lets people sign in: decide about it on the host itself",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +276,26 @@ mod tests {
             "dbus-org.freedesktop.login1",
         ] {
             assert!(refused_in_runbook(name).is_some(), "{name}");
+            assert!(kept_on(name).is_some(), "{name}");
+        }
+        for name in [
+            "sshd",
+            "ssh",
+            "sshd-keygen@rsa",
+            "dropbear",
+            "tailscaled",
+            "openvpn-server@office",
+            "strongswan-starter",
+            "winbind",
+            "firewalld",
+            "nftables",
+            "shorewall6",
+            "crowdsec-firewall-bouncer",
+        ] {
+            assert!(kept_on(name).is_some(), "{name}");
+        }
+        for name in ["mcelog", "nginx", "postgresql@16-main"] {
+            assert!(kept_on(name).is_none(), "{name}");
         }
     }
 }

@@ -1108,6 +1108,30 @@ pub struct CreatedJob {
 
 // ------------------------------------------------------------ notifications
 
+/// How to fix the problem of an alert.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Fix {
+    pub meaning: String,
+    pub steps: Vec<FixStep>,
+    pub actions: Vec<FixAction>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FixStep {
+    pub text: String,
+    pub command: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FixAction {
+    pub label: String,
+    pub effect: String,
+    pub runbook_id: String,
+    pub service: Option<String>,
+    pub changes_host: bool,
+    pub unavailable: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct AlertEvent {
     pub id: i64,

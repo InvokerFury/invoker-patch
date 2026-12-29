@@ -585,13 +585,16 @@ a.fig:hover { background: var(--raised); text-decoration: none; }
 .problems { padding: .4rem 1.4rem; }
 .problems .list > li { padding: .8rem 0; }
 .problems .badge { min-width: 5.4rem; }
+.fix h3 { margin: 1.3rem 0 .4rem; } .drawer-body > .fix:first-child > h3:first-child { margin-top: 0; }
+.fix-actions > li { gap: 1rem; padding: .7rem 0; } .fix-actions .button { flex: none; min-width: 8.5rem; justify-content: center; }
+.fix-steps { padding-left: 1.3rem; } .fix-steps li { margin-bottom: .8rem; } .fix-steps pre { margin: .4rem 0 0; padding: .55rem .8rem; user-select: all; }
 .more-row { display: block; padding: .75rem 0; border-top: 1px solid var(--border); font-size: .86rem; }
 .dash + .section-title { margin-top: 2rem; }
 .dash + .grid { margin-top: var(--gap); }
 .tone-calm { --c: var(--chart-1); }
 @media (max-width: 720px) {
   .state { align-items: flex-start; gap: .8rem; } .state-mark { width: 38px; height: 38px; } .state-mark .icon { width: 20px; height: 20px; }
-  .problems { padding: .2rem 1rem; } .problems .list > li { flex-wrap: wrap; gap: .3rem .6rem; } .problems .list .grow { flex: 1 1 100%; order: 2; } .problems .line { white-space: normal; }
+  .problems { padding: .2rem 1rem; } .problems .list button { margin-left: auto; } .problems .list > li { flex-wrap: wrap; gap: .3rem .6rem; } .problems .list .grow { flex: 1 1 100%; order: 2; } .problems .line { white-space: normal; }
 }
 
 /* One mark for each day of an availability period. */

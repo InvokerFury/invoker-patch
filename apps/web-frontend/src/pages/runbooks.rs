@@ -40,6 +40,8 @@ const KINDS: &[(&str, &str)] = &[
     ("disk_usage", "Measure the largest directories"),
     ("test_config", "Test a configuration"),
     ("restart_service", "Restart a service"),
+    ("turn_off_service", "Turn off a failed service"),
+    ("turn_on_service", "Turn on a service"),
     ("check_service", "Check that a service runs"),
     ("check_port", "Check that a port answers"),
 ];
@@ -62,6 +64,29 @@ const PROGRAMS: &[(&str, &str)] = &[
     ("php_fpm", "PHP-FPM"),
     ("sshd", "SSH server"),
 ];
+
+/// The steps that change a host.
+const CHANGES: &[&str] = &["restart_service", "turn_off_service", "turn_on_service"];
+
+fn changes(step: &Value) -> bool {
+    step["step"].as_str().is_some_and(|s| CHANGES.contains(&s))
+}
+
+/// What to know before the steps are approved.
+fn warning(steps: &[Value]) -> String {
+    let has = |kind: &str| steps.iter().any(|s| s["step"] == kind);
+    let mut all = vec![];
+    if has("restart_service") {
+        all.push("A restart interrupts the service for a moment and cannot be undone.");
+    }
+    if has("turn_off_service") {
+        all.push("What needs this service will not work until it is turned on again, with the runbook \"Turn on a service\".");
+    }
+    if has("turn_on_service") {
+        all.push("The service then also starts with the host.");
+    }
+    all.join(" ")
+}
 
 fn label<'a>(list: &'a [(&str, &str)], key: &'a str) -> &'a str {
     list.iter().find(|(k, _)| *k == key).map_or(key, |(_, l)| l)
@@ -88,6 +113,8 @@ fn describe(step: &Value) -> String {
             label(PROGRAMS, step["program"].as_str().unwrap_or("?"))
         ),
         "restart_service" => format!("Restart {s}"),
+        "turn_off_service" => format!("Turn off {s}, unless it runs"),
+        "turn_on_service" => format!("Turn on {s}, now and with the host"),
         "check" => match &step["check"] {
             c if c["kind"] == "port" => format!("Check that port {} answers", c["port"]),
             c => format!("Check that {} runs", service(&c["name"])),
@@ -114,7 +141,7 @@ fn with_service(steps: &[Value], service: &str) -> Vec<Value> {
 
 fn step_list(steps: &[Value]) -> impl IntoView + use<> {
     let items = steps.iter().map(|s| {
-        let changes = s["step"] == "restart_service";
+        let changes = changes(s);
         view! { <li>{describe(s)}{changes.then(|| view! { " "{badge("badge warn", "Changes the host")} })}</li> }
     });
     view! { <ol>{items.collect_view()}</ol> }
@@ -203,7 +230,7 @@ pub fn RunbooksPage() -> impl IntoView {
         form.set(true);
     };
     view! {
-        <PageHeader title="Runbooks" subtitle="Fixed steps that a host carries out: read a log, test a configuration, restart a service. There is no step for a command.">
+        <PageHeader title="Runbooks" subtitle="Fixed steps that a host carries out: read a log, test a configuration, restart a service or turn it off. There is no step for a command.">
             <Show when=move || can_write>
                 <button type="button" class="ghost" on:click=move |_| edit(None)><Icon name="plus" class="icon sm"/>"Add runbook"</button>
             </Show>
@@ -246,7 +273,7 @@ pub fn RunbooksPage() -> impl IntoView {
                     <p class="pre-wrap">{r.description.clone()}</p>
                     <h3>"Steps"</h3>
                     {step_list(&r.steps)}
-                    <p class="muted small">"A step that restarts, tests or checks something ends the run when it fails."</p>
+                    <p class="muted small">"A step that changes, tests or checks something ends the run when it fails."</p>
                     {can_write.then(|| view! {
                         <div class="form-row">
                             {(!r.builtin).then(|| view! {
@@ -450,7 +477,7 @@ fn RunbookForm(
                     <select prop:value=move || d.kind.get() on:change=move |e| d.kind.set(event_target_value(&e))>
                         {KINDS.iter().map(|(k, l)| view! { <option value=*k selected=move || d.kind.get() == *k>{*l}</option> }).collect_view()}
                     </select></label>
-                <Show when=is(&["service_status", "service_log", "restart_service", "check_service"])>
+                <Show when=is(&["service_status", "service_log", "restart_service", "turn_off_service", "turn_on_service", "check_service"])>
                     <label>"Service (empty: chosen for each run)"
                         <input maxlength="200" placeholder="nginx" prop:value=move || d.service.get()
                             on:input=move |e| d.service.set(event_target_value(&e))/></label>
@@ -632,9 +659,14 @@ fn RunForm(
                     {step_list(&with_service(&b.steps, service.get().trim()))}
                 </div>
                 <p class="muted small">{if b.changes_host {
-                    "A second person or a policy has to approve it first. A restart interrupts the service for a moment and cannot be undone."
+                    let who = if b.steps.iter().any(|s| s["step"] != "restart_service" && changes(s)) {
+                        "A second person has to approve it first."
+                    } else {
+                        "A second person or a policy has to approve it first."
+                    };
+                    format!("{who} {}", warning(&b.steps))
                 } else {
-                    "It only reads, so it starts without an approval. What it prints, such as log lines, is stored on the server; passwords and tokens are removed as far as they can be recognised."
+                    "It only reads, so it starts without an approval. What it prints, such as log lines, is stored on the server; passwords and tokens are removed as far as they can be recognised.".to_owned()
                 }}</p>
             })}
             <label>"Note (optional)"<textarea rows="2" maxlength="1000" prop:value=move || note.get()
@@ -796,7 +828,7 @@ fn RunDetails(id: String, #[prop(into)] on_change: Callback<()>) -> impl IntoVie
                     Some(true) => badge("badge ok", "Worked"),
                     Some(false) => badge("badge bad", "Failed"),
                     None if finished => badge("badge", "Not carried out"),
-                    None if step["step"] == "restart_service" => badge("badge warn", "Changes the host"),
+                    None if changes(step) => badge("badge warn", "Changes the host"),
                     None => ().into_any(),
                 };
                 let text = |key: &str| found.and_then(|f| f[key].as_str()).map(str::to_owned);
@@ -830,7 +862,7 @@ fn RunDetails(id: String, #[prop(into)] on_change: Callback<()>) -> impl IntoVie
             {r.output_deleted.then(|| view! { <p class="muted small">"The output was deleted after its retention time."</p> })}
             {(requested && can_approve && !decide).then(|| view! { <p class="muted small">"You asked for this run, so a second person has to decide."</p> })}
             {decide.then(|| view! {
-                <p class="muted small">"After the approval the host carries out these steps as soon as it checks in. A restart interrupts the service for a moment and cannot be undone. The approval is valid for an hour."</p>
+                <p class="muted small">{format!("After the approval the host carries out these steps as soon as it checks in. {} The approval is valid for an hour.", warning(&r.steps))}</p>
             })}
             <div class="form-row">
                 {decide.then(|| view! {

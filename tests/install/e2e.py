@@ -313,23 +313,59 @@ assert r["jobs_failed"] == 2, r
 assert set(agent_versions().values()) == {"0.99.0"}, agent_versions()
 wait("agents are online again", back, 60)
 
-step("a failed service raises an alert that closes when it is fixed")
-unit = "[Unit]\\nDescription=Install test service\\n[Service]\\nExecStart=/bin/false\\n"
-run([*ROCKY, "sh", "-c", f"printf '{unit}' > /etc/systemd/system/install-test.service && systemctl daemon-reload"])
+step("a failed service raises an alert, and is turned off and on again from it")
+unit = ("[Unit]\\nDescription=Install test service\\n[Service]\\nExecStart=/bin/false\\n"
+        "[Install]\\nWantedBy=multi-user.target\\n")
+run([*ROCKY, "sh", "-c", f"printf '{unit}' > /etc/systemd/system/install-test.service && systemctl daemon-reload"
+     " && systemctl enable install-test"])
 run([*ROCKY, "systemctl", "start", "install-test"], check=False)
 
 
 def alert(state):
     found = [a for a in admin("GET", f"/alerts?kind=host.service_failed&state={state}")["items"]
              if a["title"] == "rocky-host: service install-test failed"]
-    return len(found) == 1, [a["title"] for a in found]
+    return len(found) == 1, [a["id"] for a in found]
+
+
+def runbook(book, service):
+    book = next(b for b in admin("GET", "/runbooks") if book in (b["id"], b["name"]))
+    r = admin("POST", "/runbook-runs", {"agent_id": host("rocky-host")["id"], "runbook_id": book["id"],
+                                        "version": book["version"], "service": service})
+    path = f"/runbook-runs/{r['id']}"
+    assert r["status"] == "requested", r
+    admin("POST", f"{path}/approve", expect=403)
+    approver("POST", f"{path}/approve")
+
+    def ended():
+        now = admin("GET", path)
+        return now["finished_at"] is not None, now
+
+    return wait(f"{book['name']}: the host answers", ended, 300)
+
+
+def unit_state():
+    out = run([*ROCKY, "systemctl", "show", "install-test", "-p", "ActiveState,UnitFileState"])
+    return dict(line.split("=", 1) for line in out.splitlines())
 
 
 # Not at the hourly inventory: the agent notices the change at a heartbeat.
-wait("the failure is reported early and raises an alert", lambda: alert("open"), 480)
-run([*ROCKY, "systemctl", "reset-failed", "install-test"])
-run([*ROCKY, "systemctl", "restart", "invoker-agent"])  # reports at once
-wait("the alert closes", lambda: alert("resolved"), 150)
+found = wait("the failure is reported early and raises an alert", lambda: alert("open"), 480)
+fix = admin("GET", f"/alerts/{found[0]}/fix")
+off = next(a for a in fix["actions"] if a["label"] == "Turn it off")
+assert off["unavailable"] is None and off["service"] == "install-test", fix
+done = runbook(off["runbook_id"], "install-test")
+assert done["status"] == "completed", done
+assert unit_state() == {"ActiveState": "inactive", "UnitFileState": "disabled"}, unit_state()
+wait("the alert closes", lambda: alert("resolved"), 480)
+run([*ROCKY, "sh", "-c", "sed -i 's|^ExecStart=.*|ExecStart=/usr/bin/sleep infinity|' /etc/systemd/system/install-test.service"
+     " && systemctl daemon-reload"])
+done = runbook("Turn on a service", "install-test")
+assert done["status"] == "completed", done
+assert unit_state() == {"ActiveState": "active", "UnitFileState": "enabled"}, unit_state()
+done = runbook(off["runbook_id"], "install-test")
+assert done["status"] == "failed" and "it runs" in done["results"][-1]["detail"], done
+assert unit_state()["ActiveState"] == "active", "a service that runs is left alone"
+run([*ROCKY, "systemctl", "disable", "--now", "install-test"])
 
 step("service health")
 for unit, cmd in [("invoker-api", []), ("invoker-worker", []), ("invoker-agent", []), ("invoker-agent", ROCKY)]:

@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use invoker_agent_protocol::jobs::{JobOutcome, JobResult, Operation};
 use invoker_agent_protocol::runbook::{MAX_STEPS, Step, StepResult};
-use invoker_agent_protocol::services::{ServiceName, refused_in_runbook};
+use invoker_agent_protocol::services::{ServiceName, kept_on, refused_in_runbook};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::types::Json;
@@ -90,6 +90,15 @@ pub fn resolve(steps: &Value, service: Option<&ServiceName>) -> Result<Vec<Step>
                 service.as_str()
             ));
         }
+        if let Some(service) = step.switches()
+            && let Some(why) = kept_on(service.as_str())
+        {
+            return Err(format!(
+                "step {}: {} is not turned on or off from here: {why}",
+                i + 1,
+                service.as_str()
+            ));
+        }
         out.push(step);
     }
     Ok(out)
@@ -105,15 +114,35 @@ pub fn changes_host(steps: &[Step]) -> bool {
     steps.iter().any(Step::changes_host)
 }
 
-/// The services that the steps restart.
-pub fn restarted(steps: &[Step]) -> Vec<String> {
+/// Whether the steps turn a service on or off for good.
+pub fn switches(steps: &[Step]) -> bool {
+    steps.iter().any(|s| s.switches().is_some())
+}
+
+/// The services that the steps change.
+pub fn touched(steps: &[Step]) -> Vec<String> {
     steps
         .iter()
         .filter_map(|s| match s {
-            Step::RestartService { service } => Some(service.as_str().to_owned()),
+            Step::RestartService { service } => Some(service),
+            _ => s.switches(),
+        })
+        .map(|s| s.as_str().to_owned())
+        .collect()
+}
+
+/// What the steps change, for the person who decides.
+pub fn effects(steps: &[Step]) -> String {
+    let all: Vec<String> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::RestartService { service } => Some(format!("restarts {}", service.as_str())),
+            Step::TurnOffService { service } => Some(format!("turns off {}", service.as_str())),
+            Step::TurnOnService { service } => Some(format!("turns on {}", service.as_str())),
             _ => None,
         })
-        .collect()
+        .collect();
+    all.join(", ")
 }
 
 // ----------------------------------------------------------------- runbooks
@@ -169,6 +198,17 @@ impl From<Row> for Runbook {
         }
     }
 }
+
+const fn library_id(n: u128) -> Uuid {
+    Uuid::from_u128(0x1_0000 + n)
+}
+
+/// Runbooks of the platform that the advice about problems offers.
+pub const LOOK: Uuid = library_id(1);
+pub const RECOVER: Uuid = library_id(2);
+pub const BUSY: Uuid = library_id(3);
+pub const SPACE: Uuid = library_id(4);
+pub const TURN_OFF: Uuid = library_id(9);
 
 /// Runbooks of the platform. Raise the version when the steps change.
 static LIBRARY: LazyLock<Vec<Runbook>> = LazyLock::new(|| {
@@ -243,10 +283,30 @@ static LIBRARY: LazyLock<Vec<Runbook>> = LazyLock::new(|| {
                 runs("nginx")
             ]),
         ),
+        (
+            9,
+            "Turn off a failed service",
+            "Keeps the log, then stops the service from starting with the host. For a service that this host does not need or cannot run. Refused while it runs. Nothing is removed.",
+            json!([
+                status(SERVICE),
+                log(SERVICE, 100),
+                {"step": "turn_off_service", "service": SERVICE}
+            ]),
+        ),
+        (
+            10,
+            "Turn on a service",
+            "Starts a service, now and with the host, and checks that it runs. The way back from turning it off.",
+            json!([
+                {"step": "turn_on_service", "service": SERVICE},
+                runs(SERVICE),
+                log(SERVICE, 50)
+            ]),
+        ),
     ]
     .into_iter()
     .map(|(n, name, description, steps)| Runbook {
-        id: Uuid::from_u128(0x1_0000 + n),
+        id: library_id(n),
         name: name.into(),
         description: description.into(),
         version: 1,
@@ -531,15 +591,38 @@ pub async fn lock_job(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
     Ok(())
 }
 
-/// Whether the host's agent can run steps. `None` for an unknown or revoked
-/// host.
-pub async fn able(conn: &mut PgConnection, agent_id: Uuid) -> DbResult<Option<bool>> {
-    Ok(
-        sqlx::query_scalar("SELECT runs_steps FROM agents WHERE id = $1 AND status = 'active'")
-            .bind(agent_id)
-            .fetch_optional(conn)
-            .await?,
+/// What the agent of a host can do.
+#[derive(Debug, Clone, Copy, FromRow)]
+pub struct Able {
+    pub runs_steps: bool,
+    pub switches_services: bool,
+}
+
+impl Able {
+    /// Why it cannot carry out the steps, for the person who asks.
+    pub fn refuses(self, switches: bool) -> Option<&'static str> {
+        if !self.runs_steps {
+            Some(
+                "the agent of this host cannot run runbooks: update it to 0.7 or later on a host with systemd",
+            )
+        } else if switches && !self.switches_services {
+            Some(
+                "the agent of this host cannot turn services on or off: update it to 0.10 or later",
+            )
+        } else {
+            None
+        }
+    }
+}
+
+/// `None` for an unknown or revoked host.
+pub async fn able(conn: &mut PgConnection, agent_id: Uuid) -> DbResult<Option<Able>> {
+    Ok(sqlx::query_as(
+        "SELECT runs_steps, switches_services FROM agents WHERE id = $1 AND status = 'active'",
     )
+    .bind(agent_id)
+    .fetch_optional(conn)
+    .await?)
 }
 
 pub struct NewRun<'a> {
@@ -804,7 +887,15 @@ mod tests {
             .filter(|r| r.changes_host)
             .map(|r| r.name.as_str())
             .collect();
-        assert_eq!(changing, ["Recover a service", "Restart Nginx safely"]);
+        assert_eq!(
+            changing,
+            [
+                "Recover a service",
+                "Restart Nginx safely",
+                "Turn off a failed service",
+                "Turn on a service"
+            ]
+        );
     }
 
     #[test]

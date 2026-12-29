@@ -12,6 +12,8 @@ The web interface is Leptos compiled to WASM (`apps/web-frontend`).
 - Status and severity always have text or an icon next to the colour.
 - No inline styles or scripts: the content security policy forbids them.
   `style:prop=` in Leptos is allowed because it uses the DOM.
+- A problem comes with its way out: *How to fix* gives the steps and a button for
+  what the platform can do. The button opens a preview, never the action itself.
 - Colour is for problems. A normal value is neutral or `--accent`; red and
   orange mean that someone should look.
 - One page answers one question first: the dashboard starts with a sentence
