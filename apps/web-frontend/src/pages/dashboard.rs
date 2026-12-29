@@ -11,6 +11,7 @@ use crate::components::{
     loading_block, severity_badge, stat_skeletons, strip, thousands, use_shell,
 };
 use crate::live::{self, every, use_live};
+use crate::pages::fix::{FixButton, FixPanel};
 use crate::pages::frameworks::{FRAMEWORKS, name};
 use crate::pages::history::{FleetHistory, Problems};
 use crate::pages::servers::Servers;
@@ -128,6 +129,7 @@ pub fn DashboardPage() -> impl IntoView {
             }
         }
     });
+    let fixing = (RwSignal::new(false), RwSignal::new(None::<AlertEvent>));
     let contact = move || shell.hosts.get().map(|h| (h.online, h.offline));
 
     view! {
@@ -166,8 +168,9 @@ pub fn DashboardPage() -> impl IntoView {
 
         {move || problems.get().flatten().and_then(|p| match p {
             Err(e) => Some(error_box(&e)),
-            Ok(p) => (p.total > 0).then(|| problem_list(p)),
+            Ok(p) => (p.total > 0).then(|| problem_list(p, fixing)),
         })}
+        <FixPanel open=fixing.0 chosen=fixing.1/>
 
         {move || match platform.get() {
             None => stat_skeletons(4),
@@ -362,7 +365,10 @@ fn headline(
 }
 
 /// The most severe open problems.
-fn problem_list(p: Page<AlertEvent>) -> AnyView {
+fn problem_list(
+    p: Page<AlertEvent>,
+    (open, chosen): (RwSignal<bool>, RwSignal<Option<AlertEvent>>),
+) -> AnyView {
     let more = p.total - p.items.len() as i64;
     view! {
         <section class="card problems" aria-label="Open problems">
@@ -375,6 +381,7 @@ fn problem_list(p: Page<AlertEvent>) -> AnyView {
                     </div>
                     {(a.state == "acknowledged").then(|| badge("badge info", "Acknowledged"))}
                     <span class="muted small nowrap">{ago(Some(&a.created_at))}</span>
+                    <FixButton alert=a open=open chosen=chosen/>
                 </li>
             }).collect_view()}</ul>
             {(more > 0).then(|| view! {
@@ -386,7 +393,7 @@ fn problem_list(p: Page<AlertEvent>) -> AnyView {
 }
 
 /// The page that shows the cause of a problem.
-fn problem_href(a: &AlertEvent) -> String {
+pub fn problem_href(a: &AlertEvent) -> String {
     match (&a.agent_id, a.kind.as_str()) {
         (Some(id), "host.offline") => format!("/hosts/{id}"),
         (Some(id), "host.service_failed") => format!("/hosts/{id}?tab=services"),

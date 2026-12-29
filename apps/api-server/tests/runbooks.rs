@@ -305,6 +305,10 @@ async fn runbooks_keep_versions_and_only_typed_steps(pool: PgPool) {
         json!([{"step": "restart_service", "service": "dbus"}]),
         json!([{"step": "restart_service", "service": "apt-daily-upgrade"}]),
         json!([{"step": "restart_service", "service": "dbus-org.freedesktop.login1"}]),
+        json!([{"step": "turn_off_service", "service": "sshd"}]),
+        json!([{"step": "turn_off_service", "service": "firewalld"}]),
+        json!([{"step": "turn_off_service", "service": "dbus"}]),
+        json!([{"step": "turn_on_service", "service": "docker"}]),
         json!([{"step": "service_log", "service": "{service}", "lines": 100000}]),
         json!(vec![json!({"step": "top_processes"}); 11]),
     ] {
@@ -374,8 +378,8 @@ async fn runbooks_keep_versions_and_only_typed_steps(pool: PgPool) {
 async fn a_runbook_is_no_way_around_policies(pool: PgPool) {
     let h = Harness::new(&pool).await;
     sqlx::query(
-        "INSERT INTO agents (machine_id, hostname, agent_version, environment, criticality, runs_steps) \
-         VALUES (repeat('a', 32), 'web', '0.7.0', 'staging', 'low', true)",
+        "INSERT INTO agents (machine_id, hostname, agent_version, environment, criticality, runs_steps, repairs_host) \
+         VALUES (repeat('a', 32), 'web', '0.7.0', 'staging', 'low', true, true)",
     )
     .execute(&pool)
     .await
@@ -438,6 +442,27 @@ async fn a_runbook_is_no_way_around_policies(pool: PgPool) {
         status("Recover a service", Some("postgresql")).await,
         "requested"
     );
+    // Nor does a policy turn a service off: that stays until somebody undoes it.
+    for (name, service) in [
+        ("Turn off a failed service", Some("mcelog")),
+        ("Turn on a service", Some("mcelog")),
+        ("Make room on the disk", None),
+        ("Set the clock right", None),
+    ] {
+        let (s, r) = start(name, service).await;
+        assert_eq!(
+            (s, &r["status"]),
+            (StatusCode::CREATED, &json!("requested")),
+            "{name}: {r}"
+        );
+        assert!(
+            r["policy_note"]
+                .as_str()
+                .expect("why")
+                .contains("needs a person"),
+            "{r}"
+        );
+    }
     // One that asks or forbids for restarts also holds for runbooks.
     policy("service.restart", "approval", true).await;
     assert_eq!(recover().await, "requested");
@@ -484,4 +509,230 @@ async fn a_runbook_is_no_way_around_policies(pool: PgPool) {
     assert!(!job("direct", restart.clone(), restart.clone()).await);
     assert!(!job("direct", json!([{"step": "new"}]), json!([{"step": "new"}])).await);
     assert!(!job("person", read, restart).await);
+}
+
+/// The advice about a problem offers only what this person may do on this
+/// host and what its agent can do.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_problem_comes_with_steps_and_what_can_be_done(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    sqlx::raw_sql(
+        "INSERT INTO agents (machine_id, hostname, agent_version, runs_steps) \
+         VALUES (repeat('a', 32), 'web', '0.9.0', true)",
+    )
+    .execute(&pool)
+    .await
+    .expect("host");
+    let alert = async |kind: &str, details: Value| -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO alert_events (kind, severity, dedup_key, title, summary, details, agent_id) \
+             SELECT $1, 'high', gen_random_uuid()::text, 't', 's', $2, id FROM agents RETURNING id",
+        )
+        .bind(kind)
+        .bind(details)
+        .fetch_one(&pool)
+        .await
+        .expect("alert")
+    };
+    let id = alert("host.service_failed", json!({"service": "mcelog"})).await;
+    let uri = |id: i64| format!("/api/v1/alerts/{id}/fix");
+    let labels = |r: &Value| -> Vec<(String, bool)> {
+        let all = r["actions"].as_array().expect("actions").iter();
+        all.map(|a| {
+            (
+                a["label"].as_str().expect("label").to_owned(),
+                a["unavailable"].is_null(),
+            )
+        })
+        .collect()
+    };
+    let of = |l: &[(&str, bool)]| -> Vec<(String, bool)> {
+        l.iter().map(|(a, b)| ((*a).to_owned(), *b)).collect()
+    };
+
+    // An agent of 0.9 can restart, but not turn off.
+    let (s, r) = h.admin("GET", &uri(id), None).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let old = [
+        ("Turn it off", false),
+        ("Restart it", true),
+        ("Read its log", true),
+    ];
+    assert_eq!(labels(&r), of(&old), "{r}");
+    let run = async |action: &Value| {
+        let (_, all) = h.admin("GET", BOOKS, None).await;
+        let all = all.as_array().expect("list").clone();
+        let b = all
+            .iter()
+            .find(|b| b["id"] == action["runbook_id"])
+            .expect("the advice names a runbook that exists");
+        assert_eq!(b["changes_host"], action["changes_host"], "{b}");
+        let (host,): (uuid::Uuid,) = sqlx::query_as("SELECT id FROM agents")
+            .fetch_one(&pool)
+            .await
+            .expect("host");
+        let body = json!({"agent_id": host, "runbook_id": b["id"], "version": b["version"], "service": action["service"]});
+        h.admin("POST", RUNS, Some(body)).await
+    };
+    let (s, e) = run(&r["actions"][0]).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert!(e.to_string().contains("0.10"), "{e}");
+
+    sqlx::raw_sql("UPDATE agents SET repairs_host = true")
+        .execute(&pool)
+        .await
+        .expect("update");
+    let (_, r) = h.admin("GET", &uri(id), None).await;
+    assert!(labels(&r).iter().all(|(_, can)| *can), "{r}");
+    let (s, e) = run(&r["actions"][0]).await;
+    assert_eq!(
+        (s, &e["status"]),
+        (StatusCode::CREATED, &json!("requested")),
+        "{e}"
+    );
+    let summary: String = sqlx::query_scalar(
+        "SELECT summary FROM alert_events WHERE kind = 'runbook.approval_needed'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("alert");
+    assert!(summary.contains("turns off mcelog"), "{summary}");
+
+    // Asking for the approval in the same step is no way around it.
+    let me = json!({"agent_id": e["agent_id"], "runbook_id": e["runbook_id"], "version": 1,
+        "service": "mcelog", "approve": true});
+    let (s, no) = h.admin("POST", RUNS, Some(me)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{no}");
+    assert!(no.to_string().contains("second person"), "{no}");
+
+    // The panel follows the run that is open, and shows its steps before.
+    let (_, r) = h.admin("GET", &uri(id), None).await;
+    assert_eq!(r["open_run"], e["id"], "{r}");
+    assert_eq!(r["approves_alone"], false, "{r}");
+    assert_eq!(r["actions"][0]["steps"], e["steps"], "{r}");
+    let mounts = async |all: &[&str]| {
+        let all: Vec<Value> = all.iter().map(|m| json!({ "mount_point": m })).collect();
+        sqlx::query(
+            "INSERT INTO host_metrics_latest (agent_id, sampled_at, sample, cpu, memory, disk) SELECT id, now(), $1, 1, 1, 1 FROM agents \
+             ON CONFLICT (agent_id) DO UPDATE SET sample = EXCLUDED.sample",
+        )
+        .bind(json!({ "filesystems": all }))
+        .execute(&pool)
+        .await
+        .expect("sample");
+    };
+    mounts(&["/", "/var"]).await;
+    let full = alert("host.disk_full", json!({"mount_point": "/var"})).await;
+    let (_, r) = h.admin("GET", &uri(full), None).await;
+    let steps = json!([{"step": "clean_package_cache"}, {"step": "trim_journal"}]);
+    assert_eq!(r["actions"][0]["steps"], steps, "{r}");
+    // Not where it would delete log lines and free nothing.
+    mounts(&["/", "/var", "/var/log", "/var/cache"]).await;
+    let (_, r) = h.admin("GET", &uri(full), None).await;
+    assert_eq!(labels(&r), of(&[("See what takes the space", true)]), "{r}");
+    // Nothing reaches a host whose clock is too far off.
+    let clock = alert("host.clock_off", json!({})).await;
+    let (_, r) = h.admin("GET", &uri(clock), None).await;
+    assert_eq!(labels(&r), of(&[("Set the clock right", true)]), "{r}");
+    sqlx::raw_sql("UPDATE host_metrics_latest SET clock_offset = -301")
+        .execute(&pool)
+        .await
+        .expect("clock");
+    let (_, r) = h.admin("GET", &uri(clock), None).await;
+    assert_eq!(labels(&r), of(&[("Set the clock right", false)]), "{r}");
+
+    // Who may not run runbooks sees the steps and no button.
+    let reader = user(&h, &pool, "reader", &["notifications.read"]).await;
+    let get = async |u: &(String, String), id: i64| {
+        json_req(&h.app, "GET", &uri(id), None, Some((&u.0, &u.1))).await
+    };
+    let (s, r) = get(&reader, id).await;
+    assert_eq!((s, &r["actions"]), (StatusCode::OK, &json!([])), "{r}");
+    assert_eq!(r["open_run"], Value::Null, "{r}");
+    assert!(r["steps"].as_array().expect("steps").len() > 1);
+    let other = user(&h, &pool, "other", &["hosts.read"]).await;
+    assert_eq!(get(&other, id).await.0, StatusCode::FORBIDDEN);
+
+    // A name that no service can have gets no button and no command.
+    let bad = alert("host.service_failed", json!({"service": "$(reboot)"})).await;
+    let (_, r) = h.admin("GET", &uri(bad), None).await;
+    assert_eq!(r["actions"], json!([]), "{r}");
+    assert!(!r.to_string().contains("$(reboot)"), "{r}");
+    let kev = alert("vulnerability.kev", json!({})).await;
+    assert_eq!(
+        h.admin("GET", &uri(kev), None).await,
+        (StatusCode::OK, Value::Null)
+    );
+    assert_eq!(h.admin("GET", &uri(0), None).await.0, StatusCode::NOT_FOUND);
+    // Nothing to press once it is over.
+    sqlx::query("UPDATE alert_events SET state = 'resolved', resolved_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .expect("resolve");
+    let (_, r) = h.admin("GET", &uri(id), None).await;
+    assert_eq!(r["actions"], json!([]), "{r}");
+}
+
+/// Only where the server allows it does the panel approve what the same person
+/// asked for.
+#[sqlx::test(migrations = "../../migrations")]
+async fn one_person_repairs_alone_only_if_the_server_allows_it(pool: PgPool) {
+    let h = Harness::new_with(&pool, |c| c.patching.allow_self_approval = true).await;
+    sqlx::raw_sql(
+        "INSERT INTO agents (machine_id, hostname, agent_version, runs_steps, repairs_host) \
+         VALUES (repeat('a', 32), 'web', '0.10.0', true, true); \
+         INSERT INTO alert_events (kind, severity, dedup_key, title, summary, details, agent_id) \
+         SELECT 'host.clock_off', 'medium', 'x', 't', 's', '{}', id FROM agents",
+    )
+    .execute(&pool)
+    .await
+    .expect("host");
+    let (alert, host): (i64, uuid::Uuid) =
+        sqlx::query_as("SELECT id, agent_id FROM alert_events WHERE dedup_key = 'x'")
+            .fetch_one(&pool)
+            .await
+            .expect("alert");
+    let uri = format!("/api/v1/alerts/{alert}/fix");
+    let (_, r) = h.admin("GET", &uri, None).await;
+    assert_eq!(r["approves_alone"], true, "{r}");
+    let a = &r["actions"][0];
+    assert_eq!(a["label"], "Set the clock right", "{r}");
+    let body = json!({"agent_id": host, "runbook_id": a["runbook_id"], "version": a["version"], "service": a["service"], "approve": true});
+    let asks = user(
+        &h,
+        &pool,
+        "asks",
+        &["notifications.read", "runbooks.read", "runbooks.run"],
+    )
+    .await;
+    let post = Some(body.clone());
+    let (s, r) = json_req(&h.app, "POST", RUNS, post, Some((&asks.0, &asks.1))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{r}");
+    let (s, run) = h.admin("POST", RUNS, Some(body)).await;
+    assert_eq!(
+        (s, &run["status"]),
+        (StatusCode::CREATED, &json!("queued")),
+        "{run}"
+    );
+
+    let asked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM alert_events WHERE kind = 'runbook.approval_needed'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("alerts");
+    assert_eq!(asked, 0, "nobody else has to decide");
+    let logged: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE action IN ('runbook_run.request', 'runbook_run.approve')",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("audit");
+    assert_eq!(logged, 2);
+
+    // Without the right to approve it is a request for somebody else.
+    let (_, r) = json_req(&h.app, "GET", &uri, None, Some((&asks.0, &asks.1))).await;
+    assert_eq!(r["approves_alone"], false, "{r}");
+    assert_eq!(r["open_run"], run["id"], "{r}");
 }

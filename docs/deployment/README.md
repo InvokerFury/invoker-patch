@@ -19,7 +19,7 @@ docker compose -f deploy/docker/docker-compose.yml exec -T api \
 ```
 
 To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
-and `INVOKER_VERSION=v0.9.0` in `.env` and start with `up -d --no-build`. To upgrade, change
+and `INVOKER_VERSION=v0.10.0` in `.env` and start with `up -d --no-build`. To upgrade, change
 `INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
@@ -177,6 +177,20 @@ start-up (set `database.run_migrations = false` to run `invoker-api migrate` man
 
 Upgrade the server and the worker first, then the agents: a newer server
 accepts older agents, while an older server does not know what newer agents report.
+
+### From 0.9.0 to 0.10.0
+
+Back up the database and the folders `pki` and `secrets`, see [Backup and restore](#backup-and-restore). Upgrade the
+server and the worker first and together. One migration runs at start-up. It adds a column and keeps all data. There is
+no way back except the backup.
+
+- **People stay signed in.** Passwords, API tokens and settings stay valid.
+- **Docker Compose and systemd:** no changes to `docker-compose.yml` or to the units.
+- **Agents:** 0.9.0 agents keep working. *How to fix* can read logs and restart services with them. Turning a service
+  off or on, making room on a disk and setting the clock need the 0.10.0 agent; until then these buttons say so.
+- **Approvals:** what changes a host still needs a second person. If one person runs the platform alone, set
+  `allow_self_approval = true` under `[patching]` (`INVOKER_PATCHING__ALLOW_SELF_APPROVAL=true` with Docker) and restart
+  the server. It also lets people approve their own patch jobs.
 
 ### From 0.8.0 to 0.9.0
 
