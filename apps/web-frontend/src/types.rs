@@ -35,6 +35,14 @@ impl Me {
     }
 }
 
+/// The version of the server.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ServerVersion {
+    pub version: String,
+    /// A newer release, for those who can install it.
+    pub newer: Option<String>,
+}
+
 /// A customer of the installation.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Tenant {
@@ -1205,6 +1213,7 @@ pub struct AlertEvent {
     pub severity: String,
     pub title: String,
     pub summary: String,
+    pub details: serde_json::Value,
     pub agent_id: Option<String>,
     pub hostname: Option<String>,
     pub cve_id: Option<String>,
@@ -2162,6 +2171,7 @@ pub struct PastProblem {
     pub severity: String,
     pub title: String,
     pub agent_id: Option<String>,
+    pub details: serde_json::Value,
     pub created_at: String,
     pub resolved_at: Option<String>,
 }

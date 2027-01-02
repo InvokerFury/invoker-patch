@@ -11,7 +11,7 @@ slow integration never blocks inventory, assessment or patching.
 | Wazuh | Wazuh agent status and recent security alerts |
 | Grafana | See [metrics.md](metrics.md): Prometheus metrics and an example dashboard |
 
-Configure integrations in the dashboard under **Settings → Integrations** or
+Configure integrations in the dashboard under **Platform > Integrations** or
 with the API (`/api/v1/integrations`). Reading the configuration needs
 `settings.read`; creating, changing, testing, syncing and linking need
 `integrations.write` (administrators only by default). A host's external
@@ -81,6 +81,9 @@ or hand it back to automatic correlation. Linking an agent manually frees
 it from any other external host, which becomes excluded.
 
 ## Zabbix
+
+The dashboard no longer offers new Zabbix connections, because Invoker watches hosts itself. An existing one keeps
+working and can be changed or deleted under *Integrations*; a new one can be made through the API only.
 
 Requirements: Zabbix 5.4 or later (API tokens). Tested against the 7.0 API.
 
