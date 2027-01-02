@@ -83,6 +83,20 @@ async fn search(State(seen): State<Seen>, headers: HeaderMap, Json(q): Json<Valu
         return StatusCode::UNAUTHORIZED.into_response();
     }
     seen.searches.lock().expect("lock").push(q.clone());
+    if q["query"]["bool"]["filter"][1]["range"]["rule.level"]["gte"] == 15 {
+        // A full page with one alert that cannot be read, then one more.
+        let hit = |n: usize| {
+            json!({"_id": format!("b{n}"), "sort": [n, format!("b{n}")], "_source": {
+                "timestamp": if n == 5 { "never" } else { alert_time() },
+                "rule": {"level": 15, "id": "1", "description": "x"},
+                "agent": {"id": "001", "name": "host-1"}}})
+        };
+        let hits: Vec<Value> = match q.get("search_after") {
+            None => (0..1000).map(hit).collect(),
+            Some(_) => vec![hit(1000)],
+        };
+        return Json(json!({"hits": {"hits": hits}})).into_response();
+    }
     let hits = if q.get("search_after").is_none() {
         json!([{"_id": "a1", "sort": [1, "a1"], "_source": {
             "timestamp": alert_time().replace('Z', ".000+0000"),
@@ -171,4 +185,23 @@ async fn agents_and_alerts() {
         .await
         .expect_err("idx auth");
     assert!(matches!(err, IntegrationError::Auth(_)), "{err}");
+}
+
+#[tokio::test]
+async fn an_unreadable_alert_does_not_end_the_paging() {
+    let (api, idx, _) = server().await;
+    let mut s = settings(&api, &idx);
+    if let IntegrationSettings::Wazuh(w) = &mut s {
+        w.min_rule_level = 15;
+    }
+    let client = Client::new(None, Duration::from_secs(10), Reach::Anywhere).expect("client");
+    let secret = r#"{"api_password": "api-pass", "indexer_password": "idx-pass"}"#;
+    let snap = poll(&client, &s, Some(secret), &json!({}))
+        .await
+        .expect("poll");
+    assert_eq!(
+        snap.events.len(),
+        1000,
+        "999 of the first page and the last"
+    );
 }

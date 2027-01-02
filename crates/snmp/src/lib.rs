@@ -423,7 +423,9 @@ async fn all(d: &Device) -> Result<Reading, Fail> {
         }
         let is_narrow = missing(index);
         let traffic = |i: usize| count(if is_narrow { &narrow[i] } else { wide[i] });
-        let known = v.as_i32().and_then(|n| usize::try_from(n - 1).ok());
+        let known = v
+            .as_i32()
+            .and_then(|n| usize::try_from(n.checked_sub(1)?).ok());
         r.ports.push(Port {
             index: *index,
             name,
