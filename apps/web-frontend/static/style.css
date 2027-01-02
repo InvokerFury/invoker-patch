@@ -96,7 +96,9 @@ button.nav-fold[aria-expanded="true"] .icon { transform: rotate(90deg); }
 .count.ok { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok-text); }
 .count.bad { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad-text); }
 .count.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn-text); }
-.side-user { display: flex; align-items: center; gap: .65rem; padding: .75rem .9rem; border-top: 1px solid var(--border); white-space: nowrap; overflow: hidden; flex: none; }
+.side-user { position: relative; display: flex; align-items: center; gap: .65rem; padding: .75rem .9rem; border-top: 1px solid var(--border); white-space: nowrap; overflow: hidden; flex: none; }
+.newer { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 50%; background: #facc15; color: #1c1917; font-weight: 700; line-height: 1; }
+.newer:hover { text-decoration: none; filter: brightness(.94); }
 .side-user .who { flex: 1; min-width: 0; line-height: 1.3; }
 .side-user .who strong, .side-user .who span { display: block; overflow: hidden; text-overflow: ellipsis; }
 .avatar { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; flex: none; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 600; font-size: .82rem; text-transform: uppercase; }
@@ -105,6 +107,7 @@ button.nav-fold[aria-expanded="true"] .icon { transform: rotate(90deg); }
 .collapse .icon { transition: transform var(--t); }
 .layout.collapsed { --sidebar-w: 66px; }
 .collapsed .nav-label, .collapsed .nav-item .text, .collapsed .brand .word, .collapsed .side-user .who, .collapsed .side-user button { display: none; }
+.collapsed .newer { position: absolute; right: 8px; top: 6px; width: 18px; height: 18px; font-size: .75rem; }
 .collapsed .nav-item { justify-content: center; padding: .4rem; }
 /* Without labels there is nothing to open: every page keeps its icon. */
 .collapsed button.nav-fold { display: none; }
@@ -192,6 +195,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .search input { width: 100%; padding-left: 2.3rem; }
 .form-row { display: flex; flex-wrap: wrap; gap: .85rem; align-items: flex-end; }
 .form-grid { display: grid; gap: .85rem; max-width: 560px; }
+.split { display: inline-flex; }
+.split > button { border-radius: var(--radius) 0 0 var(--radius); }
+.split > .menu > button { border-radius: 0 var(--radius) var(--radius) 0; margin-left: -1px; }
 .seg { display: inline-flex; padding: 2px; border-radius: var(--radius); background: var(--hover); }
 .seg button { background: transparent; color: var(--text-2); border: 0; border-radius: 8px; min-height: 28px; padding: .15rem .75rem; font-size: .8rem; }
 .seg button:hover { background: transparent; color: var(--text); }
@@ -438,6 +444,7 @@ dialog.drawer[open] { display: flex; flex-direction: column; animation: slide 20
   .collapse { display: none; }
   .collapsed .nav-label, .collapsed .nav-item .text, .collapsed .brand .word, .collapsed .side-user .who { display: block; }
   .collapsed .side-user button, .collapsed button.nav-fold { display: inline-flex; }
+  .collapsed .newer { position: static; width: 22px; height: 22px; font-size: inherit; }
   .collapsed .nav-group.shut .nav-items { display: none; }
   .collapsed .nav-item { justify-content: flex-start; padding: .4rem .65rem; }
   .collapsed .nav-item .count { position: static; height: 1.25rem; min-width: 1.35rem; font-size: .72rem; }
@@ -579,6 +586,7 @@ a.fig:hover { background: var(--raised); text-decoration: none; }
 
 /* First page */
 .hero { align-items: center; }
+.state p a { color: inherit; } .state p a:hover { color: var(--accent); }
 .state { display: flex; align-items: center; gap: 1rem; min-width: 0; }
 .state-mark { display: flex; align-items: center; justify-content: center; width: 48px; height: 48px; flex: none; border-radius: 50%; color: var(--ct); background: color-mix(in srgb, var(--c) 16%, transparent); }
 .state-mark .icon { width: 24px; height: 24px; }

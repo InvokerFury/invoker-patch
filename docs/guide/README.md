@@ -103,6 +103,8 @@ Click **How to fix** next to a problem. You see what it means, the steps to repa
 - The **✦** icon in the top bar opens *Ask AI* beside the page you are on. On the page of a host it diagnoses that host.
 - **Live** in the top bar means that pages update by themselves. **Timed** means that they refresh on a timer.
 - The sun or moon icon switches between the dark and the light theme.
+- The menu beside **Refresh** on the dashboard sets how often it loads new data by itself: **Live** (when something changes, and every minute), every 30 seconds up to every hour, or **Off**. This is for your browser only.
+- Below your name at the bottom left is the version of the server. A yellow **!** beside it means that a newer release is published; click it to read what is new. Only administrators see it, and nothing is installed by itself.
 - **Customize** on the dashboard chooses its panels, for your browser only.
 - Times marked *UTC* are UTC. Jakarta (WIB) is UTC+7.
 
@@ -137,7 +139,7 @@ Click a host name to open it.
 | Docker | Containers and images, read-only |
 | CIS benchmark | Result of the last scan |
 | System | Hardware, disks and network |
-| Monitoring & security | Data from Zabbix and Wazuh, when connected |
+| Monitoring & security | Data from Wazuh, when connected |
 
 **Refresh** reloads the page. **Plan patch job** starts a job for this host.
 
@@ -600,7 +602,7 @@ Single sign-on with OpenID Connect and mandatory two-factor login are set up on 
 - **Outbound proxy**: for a server without direct internet access. Enter the address, list internal names under *Reached without the proxy*, save, then **Test the saved setting**. Hosts have a setting of their own: [Outbound proxy](../operations/proxy.md).
 - **Branding**: name and logo of your organization in the menu, on the login page and on PDF reports.
 - **Customers**: serve several customers from one installation, each with its own users and hosts. Only users of the first customer see it. See [Customers](../operations/tenants.md).
-- **Integrations**: connect Zabbix or Wazuh to see their data beside each host. Both are only read. [Integrations](../operations/integrations.md) also covers Grafana and OpenBao.
+- **Integrations**: connect Wazuh to see its data beside each host. It is only read. [Integrations](../operations/integrations.md) has the details, also for OpenBao.
 
 ## 19. Agent updates
 

@@ -880,6 +880,9 @@ pub struct PastProblem {
     pub severity: String,
     pub title: String,
     pub agent_id: Option<Uuid>,
+    /// What it is about, such as the service, check or device.
+    #[schema(value_type = Object)]
+    pub details: Json<serde_json::Value>,
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String)]
     pub created_at: OffsetDateTime,
@@ -923,7 +926,7 @@ pub async fn problem_history(
     .fetch_all(pool)
     .await?;
     let problems = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT e.id, e.kind, e.severity, e.title, e.agent_id, e.created_at, e.resolved_at {FROM} \
+        "SELECT e.id, e.kind, e.severity, e.title, e.agent_id, e.details, e.created_at, e.resolved_at {FROM} \
          ORDER BY e.created_at DESC, e.id DESC LIMIT $4"
     )))
     .bind(days.len() as i32)

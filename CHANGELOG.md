@@ -4,6 +4,20 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- The dashboard refreshes at a time of your choice, next to *Refresh*: 30 seconds to 1 hour, *Live* as before, or *Off*.
+  The choice is kept in the browser.
+- The version of the server below the name of the user in the sidebar. A yellow *!* beside it tells administrators that a
+  newer release is published and opens its notes. The worker asks GitHub twice a day; `updates.enabled = false` turns
+  that off. Also `GET /api/v1/version`.
+- Filter *With a failed service* in the list of hosts.
+
+### Changed
+- *Integrations* no longer offers Zabbix and Grafana. A Zabbix connection that exists keeps working and can be changed or
+  deleted there. `/metrics` stays as it is.
+- Every problem and figure on the dashboard, in the bell and in *Notifications* opens what it is about: the service, check,
+  port, CVE or patch job, or the hosts that are offline, instead of a general list.
+
 ## [0.10.0] - 2026-12-29
 
 Problems can be repaired from the dashboard: every problem has its steps, and many have a button that runs the fix.

@@ -288,6 +288,11 @@ async fn main() -> anyhow::Result<()> {
                 },
                 stop_rx.clone(),
             ));
+            let updates = tokio::spawn(invoker_worker::updates::run_loop(
+                pool.clone(),
+                cfg.updates.clone(),
+                stop_rx.clone(),
+            ));
             let retention = tokio::spawn(retention::run_loop(
                 pool.clone(),
                 cfg.retention.clone(),
@@ -322,6 +327,7 @@ async fn main() -> anyhow::Result<()> {
             if let Some(m) = mailer {
                 let _ = m.await;
             }
+            let _ = updates.await;
             let _ = retention.await;
             health.await??;
             pool.close().await;

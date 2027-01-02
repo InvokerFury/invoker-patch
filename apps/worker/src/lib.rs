@@ -36,5 +36,6 @@ pub mod restarts;
 pub mod retention;
 pub mod runbooks;
 pub mod sync;
+pub mod updates;
 
 pub use sync::{Feed, RunOutcome, Syncer};

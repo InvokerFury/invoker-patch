@@ -1443,6 +1443,7 @@ const SHARED_TABLES: &[&str] = &[
     "outbound_proxy",
     "permissions",
     "server_keys",
+    "server_release",
     "vendor_advisories",
 ];
 

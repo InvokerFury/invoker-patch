@@ -57,7 +57,7 @@ pub fn use_live() -> Live {
     expect_context::<Live>()
 }
 
-fn visible() -> bool {
+pub fn visible() -> bool {
     document().visibility_state() == VisibilityState::Visible
 }
 

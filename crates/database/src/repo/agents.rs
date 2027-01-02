@@ -131,7 +131,8 @@ const HOST_SELECT: &str = "SELECT a.id, a.hostname, a.fqdn, \
 pub struct HostFilter {
     /// Case-insensitive match on hostname, FQDN or IP address.
     pub search: Option<String>,
-    /// `online`, `offline` or `revoked`.
+    /// `online`, `offline`, `revoked`, or `failed_service` for active hosts
+    /// with a failed systemd service.
     pub state: Option<String>,
     pub os_distro: Option<String>,
     pub reboot_required: Option<bool>,
@@ -184,6 +185,8 @@ pub async fn list(
              OR a.facts->>'ip_addresses' ILIKE $2) \
         AND ($3::text IS NULL \
              OR ($3 = 'revoked' AND a.status = 'revoked') \
+             OR ($3 = 'failed_service' AND a.status = 'active' \
+                 AND EXISTS (SELECT 1 FROM host_services v WHERE v.agent_id = a.id AND v.state = 'failed')) \
              OR ($3 = 'online' AND a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $1)) \
              OR ($3 = 'offline' AND a.status = 'active' AND (a.last_seen_at IS NULL OR a.last_seen_at <= now() - make_interval(secs => $1)))) \
         AND ($4::text IS NULL OR os.distro_id = $4) \

@@ -3,7 +3,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::hooks::use_params_map;
+use leptos_router::hooks::{use_params_map, use_query_map};
 use serde_json::{Value, json};
 
 use crate::api;
@@ -411,7 +411,10 @@ pub fn NetworkDevicePage() -> impl IntoView {
             shell.crumb.set(Some(d.device.name));
         }
     });
+    // An alert about a port links here with its name.
+    let query = use_query_map();
     let search = RwSignal::new(String::new());
+    Effect::new(move || search.set(query.with(|q| q.get("port")).unwrap_or_default()));
     let shown = RwSignal::new("all".to_owned());
     let open = RwSignal::new(false);
     let port = RwSignal::new(None::<NetworkPort>);

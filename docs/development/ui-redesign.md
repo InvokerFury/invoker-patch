@@ -20,6 +20,9 @@ The web interface is Leptos compiled to WASM (`apps/web-frontend`).
   orange mean that someone should look.
 - One page answers one question first: the dashboard starts with a sentence
   about the state, then the problems, then figures.
+- A problem links to its cause. `Issue::href` in `shell.rs` decides where each
+  kind of alert leads; add new kinds there. Without a page of its own it opens the
+  alert (`/notifications?alert=`).
 - A part that is drawn again on a timer must not hold a choice of the user,
   such as the period of a chart: keep that signal outside.
 - No UI or chart library. Charts are SVG components in `components/charts.rs`.
@@ -73,9 +76,13 @@ worker count too, and a user hears only topics they may read. A page subscribes 
   minutes; reconnecting checks the session again and reloads the page's data.
 - Heartbeats are not announced. The host list, the dashboard and the sidebar
   counts therefore also refresh every minute, which shows hosts going offline.
+- On the dashboard the user can choose a time between 30 seconds and an hour
+  instead of *Live*, or *Off*. Changes then no longer reload its panels; the counts of
+  the sidebar, which the headline and *Hosts online* share, stay live. A hidden
+  tab does not load and catches up when it is shown.
 - Without a stream the top bar says "Timed" and pages refresh on timers.
 
 ## Limits
 
-- Grafana and OpenBao are configured on the server, so their cards state that
+- OpenBao is configured on the server, so its card states that
   instead of showing a connection status the interface cannot know.

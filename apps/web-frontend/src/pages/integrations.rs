@@ -1,5 +1,6 @@
-//! Optional integrations (Zabbix, Wazuh): configuration, poll status,
-//! external hosts and their links, and a host's external context tab.
+//! Optional integrations: configuration, poll status, external hosts and
+//! their links, and a host's external context tab. Wazuh is offered; a Zabbix
+//! connection that exists can still be seen, changed and deleted.
 //! The server enforces every permission; credentials are write-only.
 
 use leptos::prelude::*;
@@ -68,7 +69,7 @@ pub fn IntegrationsPage() -> impl IntoView {
 
     // Form state (create, or edit when `editing` is set).
     let editing = RwSignal::new(None::<Integration>);
-    let kind = RwSignal::new("zabbix".to_owned());
+    let kind = RwSignal::new("wazuh".to_owned());
     let name = RwSignal::new(String::new());
     let enabled = RwSignal::new(true);
     let url = RwSignal::new(String::new());
@@ -392,7 +393,7 @@ pub fn IntegrationsPage() -> impl IntoView {
         <PageHeader title="Integrations"
             subtitle="All optional. Invoker Unified Platform works the same without them and never changes anything in the connected systems.">
             <Show when=can_write>
-                <button type="button" on:click=move |_| add("zabbix")><Icon name="plus" class="icon sm"/>"Add integration"</button>
+                <button type="button" on:click=move |_| add("wazuh")><Icon name="plus" class="icon sm"/>"Add integration"</button>
             </Show>
         </PageHeader>
         <h2 class="section-title">"Monitoring and security"</h2>
@@ -402,16 +403,13 @@ pub fn IntegrationsPage() -> impl IntoView {
                 Some(Err(e)) => error_box(&e),
                 Some(Ok(v)) => {
                     let has = |k: &str| v.iter().any(|i| i.kind == k);
-                    let (wazuh, zabbix) = (has("wazuh"), has("zabbix"));
+                    let wazuh = has("wazuh");
                     view! {
                         {v.into_iter().map(card_for).collect_view()}
                         {(!wazuh).then(|| offer("wazuh", "shield", "Wazuh", "Agent status and security alerts for your hosts, read from the Wazuh API and indexer."))}
-                        {(!zabbix).then(|| offer("zabbix", "activity", "Zabbix", "Host availability and open problems, read from the Zabbix API."))}
                     }.into_any()
                 }
             }}
-            {info_card("chart", "Grafana", "Server setting", "Hosts, vulnerabilities, compliance and jobs as Prometheus metrics, with an example dashboard and alert rules.",
-                "Point Prometheus at /metrics on the API and the worker. Invoker Unified Platform cannot tell whether something reads them.")}
         </div>
         <h2 class="section-title">"Notifications and secrets"</h2>
         <div class="link-cards">
@@ -434,16 +432,9 @@ pub fn IntegrationsPage() -> impl IntoView {
         <DetailPanel open=hosts_open title=Signal::derive(move || format!("Hosts in {}", selected.get().1))>
             <ExternalHosts id=selected.get_untracked().0 can_write=Signal::derive(can_write)/>
         </DetailPanel>
-        <DetailPanel open=form title=Signal::derive(move || if editing.get().is_some() { "Configure integration".to_owned() } else { "New integration".to_owned() })>
+        <DetailPanel open=form title=Signal::derive(move || if editing.get().is_some() { "Configure integration".to_owned() } else { "Connect Wazuh".to_owned() })>
             <ErrorBanner err=err/>
                 <form on:submit=submit class="form-grid" autocomplete="off">
-                    <label>"Kind"
-                        <select prop:value=move || kind.get() disabled=move || editing.get().is_some()
-                            on:change=move |e| { kind.set(event_target_value(&e)); reset(); }>
-                            <option value="zabbix">"Zabbix"</option>
-                            <option value="wazuh">"Wazuh"</option>
-                        </select>
-                    </label>
                     <label>"Name" <input required maxlength="100" placeholder=move || if is_zabbix() { "Zabbix production" } else { "Wazuh" }
                         prop:value=move || name.get() on:input=move |e| name.set(event_target_value(&e))/></label>
                     <label>{move || if is_zabbix() { "Zabbix URL" } else { "Wazuh server API URL" }}
@@ -613,7 +604,7 @@ pub fn ExternalTab(id: String) -> impl IntoView {
         Some(Err(e)) => error_box(&e),
         Some(Ok(c)) if c.links.is_empty() && c.events.is_empty() => view! {
             <section class="card"><EmptyState icon="plug" title="Not linked to an integration"
-                text="Wazuh and Zabbix are optional. Once an integration knows this host, its availability, problems and security alerts appear here.">
+                text="Wazuh is optional. Once an integration knows this host, its availability, problems and security alerts appear here.">
                 <a class="button" href="/integrations">"Open integrations"</a>
             </EmptyState></section>
         }

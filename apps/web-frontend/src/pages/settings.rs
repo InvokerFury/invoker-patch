@@ -48,7 +48,7 @@ const AREAS: &[(&str, &str, &str, &str, &str)] = &[
         "/integrations",
         "plug",
         "Integrations",
-        "Wazuh, Zabbix and other systems",
+        "Wazuh and other systems",
         "settings.read",
     ),
     (

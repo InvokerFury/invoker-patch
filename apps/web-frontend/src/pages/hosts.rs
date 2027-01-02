@@ -332,7 +332,7 @@ pub fn HostsPage() -> impl IntoView {
         <div class="toolbar">
             <SearchInput value=search offset=offset placeholder="Search hostname or IP"/>
             <FilterDropdown label="State" value=state offset=offset options=options(&[
-                ("", "All states"), ("online", "Online"), ("offline", "Offline"), ("revoked", "Revoked")])/>
+                ("", "All states"), ("online", "Online"), ("offline", "Offline"), ("failed_service", "With a failed service"), ("revoked", "Revoked")])/>
             <FilterDropdown label="Updates" value=updates offset=offset options=options(&[
                 ("", "Any update status"), ("current", "Up to date"), ("pending", "Updates available"), ("problem", "Update check failed")])/>
             <FilterDropdown label="Operating system" value=os offset=offset options=distro_options()/>
@@ -497,6 +497,8 @@ pub fn HostDetailPage() -> impl IntoView {
             "overview".into()
         });
     });
+    // What an alert is about, such as a service: filters its tab.
+    let find = Memo::new(move |_| query.with(|q| q.get("find")).unwrap_or_default());
     let detail = LocalResource::new(move || {
         let id = id.get();
         reload.track();
@@ -523,11 +525,11 @@ pub fn HostDetailPage() -> impl IntoView {
             let id = id.get();
             match tab.get().as_str() {
                 "updates" => view! { <UpdatesTab id=id/> }.into_any(),
-                "vulnerabilities" => view! { <VulnerabilitiesTab id=id detail=detail reload=reload/> }.into_any(),
+                "vulnerabilities" => view! { <VulnerabilitiesTab id=id find=find.get() detail=detail reload=reload/> }.into_any(),
                 "packages" => view! { <PackagesTab id=id/> }.into_any(),
                 "history" => view! { <ChangesTab id=id/> }.into_any(),
                 "repositories" => view! { <ReposTab id=id detail=detail/> }.into_any(),
-                "services" => view! { <ServicesTab id=id/> }.into_any(),
+                "services" => view! { <ServicesTab id=id find=find.get()/> }.into_any(),
                 "metrics" => view! { <crate::pages::aiops::MetricsTab id=id/> }.into_any(),
                 "docker" => view! { <crate::pages::docker::DockerTab id=id/> }.into_any(),
                 "benchmark" => view! { <crate::pages::benchmarks::BenchmarkTab id=id/> }.into_any(),
@@ -903,8 +905,8 @@ fn ReposTab(id: String, detail: LocalResource<Result<HostDetail, api::ApiError>>
 }
 
 #[component]
-fn ServicesTab(id: String) -> impl IntoView {
-    let search = RwSignal::new(String::new());
+fn ServicesTab(id: String, find: String) -> impl IntoView {
+    let search = RwSignal::new(find);
     let host = StoredValue::new(id.clone());
     let can_plan = use_session().can("patches.plan");
     let reload = RwSignal::new(0u32);
