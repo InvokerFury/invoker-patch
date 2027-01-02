@@ -4,7 +4,7 @@ Invoker Patch works without direct internet access when an HTTP proxy is availab
 
 | Connection | Set it |
 |---|---|
-| Server and worker to the internet: CVE feeds, chat and webhook notifications, integrations, single sign-on, [external checks](external-checks.md) | *Settings > Outbound proxy* |
+| Server and worker to the internet: CVE feeds, the look for a newer release, chat and webhook notifications, integrations, single sign-on, [external checks](external-checks.md) | *Settings > Outbound proxy* |
 | Agent to the Invoker Patch server (TCP 8443 and HTTPS) | `proxy` in `agent.toml` on the host |
 | Package manager on the host to its repositories | `package_proxy` in `agent.toml`, or `dnf.conf` and apt's own configuration |
 

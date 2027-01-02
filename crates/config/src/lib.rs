@@ -1011,6 +1011,26 @@ impl NotificationConfig {
     }
 }
 
+/// Looking for a newer release of this platform.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdatesConfig {
+    /// Let the worker ask twice a day. Nothing is installed.
+    pub enabled: bool,
+    /// Describes the newest release like the API of GitHub. Point it at an
+    /// internal mirror for air-gapped sites.
+    pub url: String,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: "https://api.github.com/repos/InvokerFury/invoker-patch/releases/latest".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
@@ -1028,6 +1048,7 @@ pub struct AppConfig {
     pub notifications: NotificationConfig,
     pub customers: CustomerConfig,
     pub security_events: SecurityEventsConfig,
+    pub updates: UpdatesConfig,
 }
 
 impl AppConfig {
@@ -1330,6 +1351,9 @@ impl AppConfig {
         if self.intel.max_download_bytes < 1024 * 1024 {
             return invalid("intel.max_download_bytes must be at least 1 MiB");
         }
+        if self.updates.enabled && !self.updates.url.starts_with("https://") {
+            return invalid("updates.url must be an https:// URL");
+        }
         Ok(())
     }
 }
@@ -1455,6 +1479,16 @@ mod tests {
         cfg.agent.enabled = true;
         assert!(cfg.validate().is_err());
         cfg.agent.public_endpoint = "https://patch.example.com:8443".into();
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn the_release_check_requires_https() {
+        let mut cfg = AppConfig::default();
+        cfg.database.url = "postgres://x/y".into();
+        cfg.updates.url = "http://mirror.local/latest".into();
+        assert!(cfg.validate().is_err());
+        cfg.updates.enabled = false;
         assert!(cfg.validate().is_ok());
     }
 

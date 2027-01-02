@@ -7,6 +7,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
 
 ### Added
+- The dashboard refreshes at a time of your choice, next to *Refresh*: 30 seconds to 1 hour, *Live* as before, or *Off*.
+  The choice is kept in the browser.
+- The version of the server below the name of the user in the sidebar. A yellow *!* beside it tells administrators that a
+  newer release is published and opens its notes. The worker asks GitHub twice a day; `updates.enabled = false` turns
+  that off. Also `GET /api/v1/version`.
+- Filter *With a failed service* in the list of hosts.
+- A third theme, *Blue*, in the top bar and under *Settings*.
 - A new channel gets every alert by itself. A rule by hand is only needed to choose what is sent. In the API:
   `all_alerts` of a channel.
 - Each alert shows the way of its messages and where they stopped: which rule matched or why none did, when the worker
@@ -28,6 +35,10 @@ Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
 - Alert rules can be edited and turned off in the dashboard.
 
 ### Changed
+- *Integrations* no longer offers Zabbix and Grafana. A Zabbix connection that exists keeps working and can be changed or
+  deleted there. `/metrics` stays as it is.
+- Every problem and figure on the dashboard, in the bell and in *Notifications* opens what it is about: the service, check,
+  port, CVE or patch job, or the hosts that are offline, instead of a general list.
 - At the upgrade, channels get every alert if no alert rule exists yet. Alerts that are open then are sent once.
 - A host counts as offline after 3 minutes instead of 5 (`agent.offline_after_secs`, `notifications.offline_alert_minutes`).
   Values in an existing configuration file stay.
@@ -36,6 +47,7 @@ Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
   The machine-id no longer counts.
 
 ### Fixed
+- Links to a part of the hosts, such as *Offline* or *Reboots needed* on the dashboard, showed all hosts.
 - An alert rule with *Only CISA KEV vulnerabilities* never sent any other alert, also when it named kinds such as
   *Host: offline*. The option now filters vulnerabilities only. Open alerts that it held back are sent once at the upgrade.
 - The page of a host kept showing *Online* after the host went offline, until it was loaded again.

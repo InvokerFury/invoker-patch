@@ -33,7 +33,8 @@ const PUBLIC: &[(&str, &str)] = &[
     ("GET", "/api/v1/openapi.json"),
 ];
 
-/// Routes any signed-in user may call for their own account.
+/// Routes any signed-in user may call: for their own account, and the version
+/// of the server, which `/health/live` tells everybody.
 const SELF_SERVICE: &[(&str, &str)] = &[
     ("POST", "/api/v1/auth/logout"),
     ("GET", "/api/v1/auth/me"),
@@ -52,6 +53,7 @@ const SELF_SERVICE: &[(&str, &str)] = &[
     ("GET", "/api/v1/auth/tokens"),
     ("POST", "/api/v1/auth/tokens"),
     ("DELETE", "/api/v1/auth/tokens/{id}"),
+    ("GET", "/api/v1/version"),
 ];
 
 /// Routes for systems that hold a token of their own. No session and no API
@@ -1447,6 +1449,7 @@ const SHARED_TABLES: &[&str] = &[
     "outbound_proxy",
     "permissions",
     "server_keys",
+    "server_release",
     "vendor_advisories",
 ];
 
