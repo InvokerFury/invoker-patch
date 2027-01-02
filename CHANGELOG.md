@@ -4,7 +4,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
-Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
+## [0.11.0] - 2027-01-02
+
+Alerts arrive without a rule by hand, cloned machines are separate hosts, and times are shown in your own time zone.
+0.10.0 agents keep working. Five database migrations. Read
+[the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
 
 ### Added
 - The dashboard refreshes at a time of your choice, next to *Refresh*: 30 seconds to 1 hour, *Live* as before, or *Off*.

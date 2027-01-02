@@ -494,6 +494,22 @@ The hosts ran on the same machine as the server.
 | Alerts, hosts, availability, runbooks | below 30 ms |
 | Packages | 0.18 s, 0.83 s while all hosts report |
 
+### Release 0.11.0 (measured 2027-01-02)
+
+1,000 simulated hosts for 150 seconds on 4 cores, 800,000 packages; release build, PostgreSQL with `fsync = off`, best of 3
+for pages. The hosts ran on the same machine as the server.
+
+| What | Result |
+|---|---|
+| Heartbeat | 50 ms, 95 % within 56 ms, slowest 63 ms; no error in 2,498 |
+| Storing an inventory | 53 ms, 95 % within 58 ms, slowest 81 ms; no error in 1,000 |
+| Storing a report with metrics | 27 ms, 95 % within 48 ms, slowest 163 ms; no error in 2,498 |
+| Overview | 58 ms, 67 ms while the hosts report |
+| Hosts with an identity problem | 29 ms, 35 ms while the hosts report |
+| Hosts, alerts, state of alerting, availability, runbooks | below 30 ms |
+| Packages | 0.42 s, 0.59 s while all hosts report |
+| API server, with enrollment | 29 s of processor time, 92 MB of memory |
+
 ### A whole fleet goes down (measured 2027-01-02)
 
 All simulated hosts stopped at the same moment, so each of them is one `host.offline` and one email. Release build of the
