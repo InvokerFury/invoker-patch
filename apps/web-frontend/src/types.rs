@@ -27,6 +27,55 @@ pub struct Me {
     /// Belongs to the operator of the installation.
     pub operator: bool,
     pub two_factor_setup_required: bool,
+    pub time: TimeDisplay,
+}
+
+/// How times are written for people.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct TimeDisplay {
+    pub timezone: String,
+    /// `iso`, `dmy` or `text`.
+    pub date_format: String,
+    pub hour12: bool,
+}
+
+impl Default for TimeDisplay {
+    fn default() -> Self {
+        Self {
+            timezone: "UTC".into(),
+            date_format: "iso".into(),
+            hour12: false,
+        }
+    }
+}
+
+/// The time settings and the last comparisons with time servers.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TimeSettings {
+    #[serde(flatten)]
+    pub display: TimeDisplay,
+    /// `system`, `custom` or `off`.
+    pub ntp_source: String,
+    pub ntp_servers: Vec<String>,
+    pub poll_minutes: i32,
+    pub checks: Vec<ClockCheck>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ClockCheck {
+    pub machine: String,
+    pub checked_at: String,
+    /// Milliseconds that the clock is ahead.
+    pub offset_ms: Option<f64>,
+    pub answers: Vec<NtpAnswer>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct NtpAnswer {
+    pub server: String,
+    pub offset_ms: Option<f64>,
+    pub delay_ms: Option<f64>,
+    pub error: Option<String>,
 }
 
 impl Me {

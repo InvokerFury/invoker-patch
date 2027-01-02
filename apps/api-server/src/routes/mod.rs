@@ -49,6 +49,7 @@ pub mod runbooks;
 pub mod sessions;
 pub mod soc;
 pub mod tenants;
+pub mod time_settings;
 pub mod tokens;
 pub mod two_factor;
 pub mod users;
@@ -115,6 +116,11 @@ pub fn api_v1() -> Router<AppState> {
         .route("/audit-forwarding/test", post(audit_forwarding::test))
         .route("/proxy", get(proxy::get).put(proxy::set))
         .route("/proxy/test", post(proxy::test))
+        .route(
+            "/time-settings",
+            get(time_settings::get).put(time_settings::set),
+        )
+        .route("/time-settings/check", post(time_settings::check))
         .route("/tenants", get(tenants::list).post(tenants::create))
         .route("/tenants/{id}", patch(tenants::update))
         .route("/users", get(users::list).post(users::create))

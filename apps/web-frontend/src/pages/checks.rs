@@ -78,7 +78,7 @@ fn finding(c: &HostCheck) -> AnyView {
             let ends = c
                 .expires_at
                 .as_deref()
-                .and_then(|t| t.get(..10))
+                .map(crate::time::short_date)
                 .map(|d| format!("Certificate ends on {d}"));
             view! {
                 {c.detail.clone().map(|d| view! { <div>{capital(&d)}</div> })}

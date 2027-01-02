@@ -149,6 +149,9 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Run => {
+            invoker_database::repo::time_settings::apply(&pool)
+                .await
+                .context("reading the time settings")?;
             let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
             let listener = tokio::net::TcpListener::bind(intel.worker_bind)
                 .await
@@ -254,6 +257,10 @@ async fn main() -> anyhow::Result<()> {
                 pool.clone(),
                 stop_rx.clone(),
             ));
+            let clock = tokio::spawn(invoker_worker::clock::run_loop(
+                pool.clone(),
+                stop_rx.clone(),
+            ));
             let proxy = tokio::spawn(invoker_worker::proxy::run_loop(
                 pool.clone(),
                 secrets.clone(),
@@ -326,6 +333,7 @@ async fn main() -> anyhow::Result<()> {
             let _ = incidents.await;
             let _ = integrations.await;
             let _ = assistant.await;
+            let _ = clock.await;
             let _ = proxy.await;
             let _ = forwarder.await;
             if let Some(n) = notifier {

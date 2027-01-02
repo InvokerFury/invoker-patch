@@ -70,7 +70,7 @@ fn state_badge(c: &ExternalCheck) -> AnyView {
 
 /// The end of the certificate or registration, with the days that are left.
 fn ends(at: &str) -> String {
-    let day = at.get(..10).unwrap_or(at);
+    let day = crate::time::short_date(at);
     let left = epoch_ms(at).map(|t| ((t - now_ms()) / 86_400_000.0).floor() as i64);
     match left {
         Some(d) if d < 0 => format!("Ended on {day}"),

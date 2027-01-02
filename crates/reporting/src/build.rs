@@ -10,7 +10,6 @@ use invoker_database::{DbError, DbResult};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use time::macros::format_description;
 use uuid::Uuid;
 
 use crate::{Column, Report};
@@ -40,13 +39,13 @@ fn framework(kind: &str) -> Option<Framework> {
 /// Rows in a PDF.
 pub const PDF_LIMIT: i64 = 2_000;
 
-/// Timestamps: RFC 3339 in CSV (machine-readable), minutes in PDF.
+/// Timestamps: RFC 3339 in CSV (machine-readable), minutes in the time zone
+/// of the installation in PDF.
 fn stamp(pdf: bool) -> impl Fn(Option<OffsetDateTime>) -> String {
     move |t| {
         t.and_then(|t| {
             if pdf {
-                t.format(format_description!("[year]-[month]-[day] [hour]:[minute]"))
-                    .ok()
+                Some(invoker_localtime::minute(t))
             } else {
                 t.format(&Rfc3339).ok()
             }
@@ -55,12 +54,19 @@ fn stamp(pdf: bool) -> impl Fn(Option<OffsetDateTime>) -> String {
     }
 }
 
-/// `2026-12-24 08:00 UTC`.
+/// `2026-12-24 08:00 WIB`.
 pub fn short(t: OffsetDateTime) -> String {
-    t.format(format_description!(
-        "[year]-[month]-[day] [hour]:[minute] UTC"
-    ))
-    .unwrap_or_default()
+    invoker_localtime::full(t)
+}
+
+/// What the columns with times are in, for the lines above the table.
+fn zone_line(pdf: bool) -> String {
+    let zone = if pdf {
+        invoker_localtime::zone()
+    } else {
+        "UTC".into()
+    };
+    format!("Times are in {zone}.")
 }
 
 fn opt<T: ToString>(v: &Option<T>) -> String {
@@ -119,7 +125,11 @@ async fn describe(pool: &PgPool, kind: &str, f: &ReportFilter) -> DbResult<Strin
     if kind == "vulnerabilities" && f.status.is_none() {
         parts.push("status open".into());
     }
-    let day = |t: OffsetDateTime| t.date().to_string();
+    // The days of an availability report are in UTC.
+    let day = |t: OffsetDateTime| match kind {
+        "availability" => t.date().to_string(),
+        _ => invoker_localtime::day(t),
+    };
     match (f.from, f.to) {
         (Some(a), Some(b)) => parts.push(format!("from {} to {}", day(a), day(b))),
         (Some(a), None) => parts.push(format!("from {}", day(a))),
@@ -460,6 +470,9 @@ pub async fn build(
         format!("Generated {}", short(now)),
         describe(pool, kind, f).await?,
     ];
+    if kind != "availability" {
+        context.push(zone_line(pdf));
+    }
     if !matches!(kind, "patches" | "inventory" | "benchmark" | "availability") {
         context.push(freshness_line(pool, stale_after_intervals).await?);
     }
@@ -532,7 +545,9 @@ pub async fn build(
                             opt(&r.risk_level),
                             match (&r.resolution, r.accepted_until) {
                                 (Some(res), _) => format!("fixed ({})", res.replace('_', " ")),
-                                (None, Some(until)) => format!("accepted until {}", until.date()),
+                                (None, Some(until)) => {
+                                    format!("accepted until {}", invoker_localtime::day(until))
+                                }
                                 (None, None) => r.state.replace('_', " "),
                             },
                             ts(Some(r.first_detected_at)),

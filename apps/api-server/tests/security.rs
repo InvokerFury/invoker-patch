@@ -1437,6 +1437,7 @@ const SHARED_TABLES: &[&str] = &[
     "audit_outbox",
     "benchmark_schedule",
     "branding",
+    "clock_checks",
     "cve_history",
     "cve_references",
     "cve_sources",
@@ -1447,6 +1448,7 @@ const SHARED_TABLES: &[&str] = &[
     "outbound_proxy",
     "permissions",
     "server_keys",
+    "time_settings",
     "vendor_advisories",
 ];
 

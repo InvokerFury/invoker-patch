@@ -15,7 +15,7 @@ use crate::components::{
     relative, severity_badge, stat_skeletons, table_rows, thousands, use_shell, use_toasts,
 };
 use crate::live::{self, use_live};
-use crate::pages::short_time;
+use crate::time::{heading, short_date, short_time};
 use crate::types::{
     CveDetail, CveRow, IntelSummary, Page, RecentChange, SourceStatus, SourcesResponse,
 };
@@ -308,7 +308,7 @@ pub fn IntelPage() -> impl IntoView {
                                     {(c.kev_ransomware == Some(true)).then(|| view! { " "<span class="badge bad" title="Known ransomware campaign use">"Ransomware"</span> })}
                                 }.into_any()
                             } else { view! { <span class="muted">"—"</span> }.into_any() }}</td>
-                            <td class="nowrap">{c.published_at.as_deref().map_or_else(|| "—".into(), |t| t.get(..10).unwrap_or(t).to_owned())}</td>
+                            <td class="nowrap">{c.published_at.as_deref().map_or_else(|| "—".into(), short_date)}</td>
                             <td class="desc small hide-sm">{desc}</td>
                         </tr>
                     }
@@ -405,8 +405,8 @@ fn cve_view(c: CveDetail) -> impl IntoView {
                         {c.epss_date.clone().map(|d| view! { <span class="muted">" as of "{d}</span> })}</dd>
                     <dt>"Weaknesses"</dt><dd>{if c.cwes.is_empty() { "—".into() } else { c.cwes.join(", ") }}</dd>
                     <dt>"NVD status"</dt><dd>{c.nvd_status.clone().unwrap_or_else(|| "not in NVD yet".into())}</dd>
-                    <dt>"Published (UTC)"</dt><dd>{opt_time(&c.published_at)}</dd>
-                    <dt>"Modified (UTC)"</dt><dd>{opt_time(&c.modified_at)}</dd>
+                    <dt>{heading("Published")}</dt><dd>{opt_time(&c.published_at)}</dd>
+                    <dt>{heading("Modified")}</dt><dd>{opt_time(&c.modified_at)}</dd>
                     <dt>"Sources"</dt><dd>{c.sources.join(", ")}</dd>
                 </dl>
             </section>
@@ -509,7 +509,7 @@ fn cve_view(c: CveDetail) -> impl IntoView {
             } else {
                 view! {
                     <div class="table-scroll"><table>
-                        <thead><tr><th scope="col">"When (UTC)"</th><th scope="col">"Source"</th><th scope="col">"Change"</th><th scope="col">"From"</th><th scope="col">"To"</th></tr></thead>
+                        <thead><tr><th scope="col">{heading("When")}</th><th scope="col">"Source"</th><th scope="col">"Change"</th><th scope="col">"From"</th><th scope="col">"To"</th></tr></thead>
                         <tbody>
                             {history.into_iter().map(|h| view! {
                                 <tr>

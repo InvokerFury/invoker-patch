@@ -11,12 +11,12 @@ use crate::components::{
     loading_block, severity_badge, stat_skeletons, strip, thousands, use_shell,
 };
 use crate::live::{self, every, use_live};
+use crate::pages::distro_name;
 use crate::pages::fix::{FixButton, FixPanel};
 use crate::pages::frameworks::{FRAMEWORKS, name};
 use crate::pages::history::{FleetHistory, Problems};
 use crate::pages::notifications::AlertingProblems;
 use crate::pages::servers::Servers;
-use crate::pages::{distro_name, short_time};
 use crate::theme;
 use crate::types::{
     AiQuestion, AiStatus, AlertEvent, AuditRecord, FleetOverview, FleetVulnerability, Host,
@@ -932,8 +932,8 @@ fn PackageTrends(tick: RwSignal<u32>) -> impl IntoView {
                 Some(Ok(p)) => {
                     let hourly = days.get_untracked().parse::<i32>().unwrap_or(30) <= 7;
                     let label = |t: &str| {
-                        let s = short_time(t);
-                        if hourly { s.get(5..).unwrap_or(&s).to_owned() } else { s.get(5..10).unwrap_or(&s).to_owned() }
+                        let day = crate::time::month_day(t);
+                        if hourly { format!("{day} {}", crate::time::clock(t)) } else { day }
                     };
                     let col = |f: fn(&PackageTrendPoint) -> i64| p.iter().map(|x| Some(f(x) as f64)).collect::<Vec<_>>();
                     let series = if what.get() == "total" {

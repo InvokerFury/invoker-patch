@@ -7,7 +7,7 @@ use crate::components::{
     DataTable, DateRangePicker, DetailPanel, FilterDropdown, Icon, PageHeader, Pager, SearchInput,
     badge, error_box, humanize, loading_block, options, table_rows, use_toasts,
 };
-use crate::pages::short_time;
+use crate::time::{heading, short_time};
 use crate::types::{AuditRecord, ForwardStatus, ForwardTest, ForwardTo, Forwarding, Page};
 
 const PAGE: i64 = 50;
@@ -20,16 +20,6 @@ pub fn action_text(action: &str) -> String {
         Some((area, what)) => format!("{}: {}", humanize(area), what.replace(['_', '.'], " ")),
         None => humanize(action),
     }
-}
-
-/// The start of the day after `date`, so that the chosen day is included.
-fn day_after(date: &str) -> Option<String> {
-    let ms = js_sys::Date::parse(&format!("{date}T00:00:00Z"));
-    if date.is_empty() || ms.is_nan() {
-        return None;
-    }
-    let next = js_sys::Date::new(&(ms + 86_400_000.0).into());
-    Some(String::from(next.to_iso_string()))
 }
 
 fn outcome_badge(o: &str) -> AnyView {
@@ -68,10 +58,10 @@ pub fn AuditPage() -> impl IntoView {
                 q.push_str(&format!("&{key}={}", api::enc(&value)));
             }
         }
-        if !from.get().is_empty() {
-            q.push_str(&format!("&from={}T00:00:00Z", api::enc(&from.get())));
+        if let Some(start) = crate::time::from_field(&from.get()) {
+            q.push_str(&format!("&from={}", api::enc(&start)));
         }
-        if let Some(end) = day_after(&to.get()) {
+        if let Some(end) = crate::time::day_after(&to.get()) {
             q.push_str(&format!("&to={}", api::enc(&end)));
         }
         q
@@ -118,7 +108,7 @@ pub fn AuditPage() -> impl IntoView {
         </div>
         <DataTable label="Audit log" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
             <thead><tr>
-                <th scope="col">"Time (UTC)"</th><th scope="col">"User"</th><th scope="col">"Action"</th>
+                <th scope="col">{heading("Time")}</th><th scope="col">"User"</th><th scope="col">"Action"</th>
                 <th scope="col">"Resource"</th><th scope="col" class="hide-sm">"Source IP"</th><th scope="col">"Result"</th>
                 <th scope="col"><span class="sr-only">"Details"</span></th>
             </tr></thead>
@@ -143,7 +133,7 @@ pub fn AuditPage() -> impl IntoView {
         <DetailPanel open=open title=Signal::derive(move || chosen.with(|c| c.as_ref().map(|r| action_text(&r.action)).unwrap_or_default()))>
             {move || chosen.get().map(|r| view! {
                 <dl>
-                    <dt>"Time (UTC)"</dt><dd>{short_time(&r.occurred_at)}</dd>
+                    <dt>{heading("Time")}</dt><dd>{short_time(&r.occurred_at)}</dd>
                     <dt>"User"</dt><dd>{r.actor_name.clone().unwrap_or_else(|| "—".into())}" ("{humanize(&r.actor_type)}")"</dd>
                     <dt>"Action"</dt><dd><code>{r.action.clone()}</code></dd>
                     <dt>"Resource"</dt><dd>{target(&r)}</dd>
@@ -185,9 +175,9 @@ fn forwarding_status(enabled: bool, s: ForwardStatus) -> impl IntoView {
     view! {
         <dl>
             <dt>"State"</dt><dd>{state}</dd>
-            <dt>"Last sent (UTC)"</dt><dd>{s.last_sent_at.as_deref().map_or_else(|| "Never".into(), short_time)}</dd>
+            <dt>{heading("Last sent")}</dt><dd>{s.last_sent_at.as_deref().map_or_else(|| "Never".into(), short_time)}</dd>
             <dt>"Waiting records"</dt><dd class="tnum">{s.waiting}</dd>
-            {s.failing_since.map(|t| view! { <dt>"Failing since (UTC)"</dt><dd>{short_time(&t)}</dd> })}
+            {s.failing_since.map(|t| view! { <dt>{heading("Failing since")}</dt><dd>{short_time(&t)}</dd> })}
         </dl>
         {s.last_error.map(|e| view! { <div class="error">{e}</div> })}
     }

@@ -53,6 +53,7 @@ pub mod security_events;
 pub mod server_keys;
 pub mod sessions;
 pub mod tenants;
+pub mod time_settings;
 pub mod two_factor;
 pub mod users;
 pub mod vulns;

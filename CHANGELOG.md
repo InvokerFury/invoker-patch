@@ -26,8 +26,15 @@ Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
   `POST .../recovery-token`, and `identity_problem` for `GET /api/v1/hosts`.
 - `invoker-agent enroll --new-identity` and `install-agent.sh --new-identity`.
 - Alert rules can be edited and turned off in the dashboard.
+- *Settings > Time*: time zone, date format and 12 or 24 hours for the dashboard, alerts, emails and PDF reports. Also
+  `GET` and `PUT /api/v1/time-settings`, and `time` in `/auth/me`. See `docs/operations/time.md`.
+- The clock of the server is compared with time servers (NTP), those of the system or your own. Alert
+  `server.clock_off` from 10 seconds on.
 
 ### Changed
+- Times are shown in Asia/Jakarta instead of UTC until another zone is chosen. The API and CSV files stay in UTC.
+- `from` and `to` of `GET /api/v1/reports/{kind}` are days in the chosen time zone, except for availability.
+- Maintenance periods are entered and shown in the chosen time zone instead of that of the browser.
 - At the upgrade, channels get every alert if no alert rule exists yet. Alerts that are open then are sent once.
 - A host counts as offline after 3 minutes instead of 5 (`agent.offline_after_secs`, `notifications.offline_alert_minutes`).
   Values in an existing configuration file stay.

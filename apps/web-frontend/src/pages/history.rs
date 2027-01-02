@@ -11,7 +11,7 @@ use crate::components::{
 };
 use crate::pages::aiops::{Periods, periods, rate_unit, window};
 use crate::pages::compliance::Scope;
-use crate::pages::short_time;
+use crate::time::full_time;
 use crate::types::{FilesystemDay, FleetPoint, PastProblem, ProblemHistory};
 
 const FIGURES: &[(&str, &str)] = &[
@@ -271,7 +271,7 @@ fn past_problem(p: &PastProblem) -> impl IntoView + use<> {
             {severity_badge(Some(&p.severity))}
             <div class="grow">
                 <span class="line" title=p.title.clone()>{p.title.clone()}</span>
-                <span class="muted small line" title=format!("{} UTC", short_time(&p.created_at))>"Began "{ago(Some(&p.created_at))}
+                <span class="muted small line" title=full_time(&p.created_at)>"Began "{ago(Some(&p.created_at))}
                     {p.resolved_at.is_some().then(|| format!(", lasted {lasted}"))}</span>
             </div>
             {if p.resolved_at.is_some() { badge("badge", "Over") } else { badge("badge warn", "Not over") }}

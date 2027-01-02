@@ -86,6 +86,10 @@ pub const KINDS: &[(&str, &str)] = &[
         "Messages to a channel are not delivered",
     ),
     (
+        "server.clock_off",
+        "The clock of this server differs from the time servers",
+    ),
+    (
         "host.offline",
         "A host has not been heard of for some minutes",
     ),

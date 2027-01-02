@@ -60,6 +60,9 @@ impl Session {
 
     pub fn set(&self, me: Option<Me>) {
         api::set_session(me.as_ref());
+        if let Some(m) = &me {
+            crate::time::set(&m.time);
+        }
         self.0.set(me);
     }
 }
