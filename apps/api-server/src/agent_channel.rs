@@ -222,7 +222,7 @@ async fn earlier_host(
         p.agent_id,
         &fingerprint,
         instance,
-        state.cfg.agent.offline_after_secs,
+        state.cfg.agent.silent_secs(),
     )
     .await?;
     Ok(same.then_some(p.agent_id))
@@ -327,7 +327,7 @@ impl FromRequestParts<AppState> for AgentPrincipal {
             .map_err(replay_err)?;
         if let Some(i) = instance.as_ref().filter(|_| !known) {
             let mut tx = state.pool.begin().await?;
-            let window = state.cfg.agent.offline_after_secs;
+            let window = state.cfg.agent.silent_secs();
             let answer = identity::admit(
                 &mut tx,
                 ident.agent_id,
@@ -668,6 +668,11 @@ pub fn agent_router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(crate::middleware::host_scope))
 }
 
+const SERVER_CERT_VALIDITY: Duration = Duration::days(90);
+/// How often a running server replaces its certificate. Far below the
+/// validity, so that a failed try has many more before agents notice.
+const SERVER_CERT_RENEWAL: StdDuration = StdDuration::from_secs(24 * 3600);
+
 /// Build the rustls server config: our server cert, client certs required
 /// and verified against the agent CA.
 pub fn tls_config(state: &AppState) -> anyhow::Result<rustls::ServerConfig> {
@@ -682,7 +687,7 @@ pub fn tls_config(state: &AppState) -> anyhow::Result<rustls::ServerConfig> {
         WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;
     let (chain_pem, key_pem) = rt
         .ca
-        .issue_server_cert(&state.cfg.agent.server_names, Duration::days(90))?;
+        .issue_server_cert(&state.cfg.agent.server_names, SERVER_CERT_VALIDITY)?;
     let chain: Vec<CertificateDer<'static>> =
         CertificateDer::pem_slice_iter(chain_pem.as_bytes()).collect::<Result<_, _>>()?;
     let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())?;
@@ -704,9 +709,23 @@ struct Activity {
 pub async fn serve(
     listener: tokio::net::TcpListener,
     state: AppState,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(&state)?));
+    serve_renewing(listener, state, shutdown, SERVER_CERT_RENEWAL).await
+}
+
+/// [`serve`] with a server certificate that is replaced every `renew_every`.
+/// Open connections keep the one they started with.
+pub async fn serve_renewing(
+    listener: tokio::net::TcpListener,
+    state: AppState,
+    mut shutdown: watch::Receiver<bool>,
+    renew_every: StdDuration,
+) -> anyhow::Result<()> {
+    let mut renewal = tokio::time::interval(renew_every);
+    renewal.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    renewal.tick().await;
+    let mut acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(&state)?));
     let app = agent_router(state.clone());
     let permits = Arc::new(Semaphore::new(state.cfg.agent.max_connections));
     let idle_timeout = StdDuration::from_secs(state.cfg.agent.idle_timeout_secs.max(1));
@@ -720,6 +739,14 @@ pub async fn serve(
                     continue;
                 }
             },
+            _ = renewal.tick() => {
+                match tls_config(&state) {
+                    Ok(c) => acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(c)),
+                    Err(e) => tracing::error!(error = %format!("{e:#}"),
+                        "could not renew the certificate of the agent listener; trying again later"),
+                }
+                continue;
+            }
             _ = shutdown.changed() => break,
         };
         let Ok(permit) = permits.clone().try_acquire_owned() else {

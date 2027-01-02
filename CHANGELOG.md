@@ -61,6 +61,12 @@ Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
   original. It is refused and shown until it is enrolled as its own host.
 - A new host name or machine-id shows after the next heartbeat, without a restart of the agent.
 - An agent that is stopped while it stores a renewed certificate no longer ends up with a key that does not fit.
+- An API server that ran for 90 days without a restart lost all agents, because the certificate of its agent listener ran
+  out. It now gets a new one every day.
+- With a heartbeat interval longer than `agent.offline_after_secs`, a clone could take the place of the original between two
+  heartbeats. The limit is now the one that the dashboard uses.
+- A channel with an old message that was never delivered raised *Messages to … are not delivered* as soon as one new
+  message had to be tried again. Only messages lost since the channel last worked count.
 
 ## [0.10.0] - 2026-12-29
 

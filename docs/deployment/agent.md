@@ -132,7 +132,7 @@ same on two machines, and two hosts are never merged because of them.
 | Clones of a machine **with** an enrolled agent | The clone has a copy of the certificate. Its reports are refused and the host shows *Identity conflict* until the clone is enrolled as its own host |
 | The host is renamed | The new name shows after the next heartbeat. Same host |
 | The machine-id changes | Same host, with an entry under *Changes* |
-| The server moves and gets another VM UUID | Refused while the old one still reports. Goes on by itself once nothing was heard of the old one for `agent.offline_after_secs` (5 minutes) |
+| The server moves and gets another VM UUID | Refused while the old one still reports. Goes on by itself once nothing was heard of the old one for `agent.offline_after_secs` (3 minutes), or for three heartbeats if that is longer |
 | `--reenroll` on the same machine | Same host. The agent proves that it has the key of the earlier certificate |
 | `--reenroll` on a clone | A new host |
 | The disk is lost, or the agent was removed with its files | *Hosts > the host > Identity > Create recovery token*, then run the command shown there. Without it the machine becomes a new host |
