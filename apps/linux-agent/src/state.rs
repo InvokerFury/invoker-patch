@@ -18,6 +18,8 @@ const IDENTITY: &str = "identity.json";
 const KEY: &str = "agent.key";
 const CERT: &str = "agent.crt";
 const CA: &str = "agent-ca.crt";
+/// Files that belong together, written here first.
+const PENDING: &str = "identity.pending";
 const SPOOL: &str = "spool-inventory.json.gz";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -51,6 +53,7 @@ impl std::fmt::Debug for State {
 
 impl State {
     pub fn load(dir: &Path) -> anyhow::Result<Self> {
+        finish_pending(dir)?;
         let read = |name: &str| {
             fs::read_to_string(dir.join(name))
                 .with_context(|| format!("reading {}", dir.join(name).display()))
@@ -67,16 +70,40 @@ impl State {
     }
 
     pub fn exists(dir: &Path) -> bool {
-        dir.join(IDENTITY).is_file()
+        dir.join(IDENTITY).is_file() || dir.join(PENDING).is_file()
     }
 
     /// Write every file of a fresh enrollment.
     pub fn save(&self) -> anyhow::Result<()> {
         ensure_private_dir(&self.dir)?;
-        write_private(&self.dir.join(KEY), self.key_pem.as_bytes())?;
-        write_private(&self.dir.join(CERT), self.cert_pem.as_bytes())?;
-        write_private(&self.dir.join(CA), self.ca_pem.as_bytes())?;
-        self.save_identity()
+        write_together(
+            &self.dir,
+            &[
+                (KEY, &self.key_pem),
+                (CERT, &self.cert_pem),
+                (CA, &self.ca_pem),
+                (IDENTITY, &serde_json::to_string_pretty(&self.identity)?),
+            ],
+        )
+    }
+
+    /// Only one enrollment at a time. Released when the file is closed.
+    pub fn lock(dir: &Path) -> anyhow::Result<fs::File> {
+        ensure_private_dir(dir)?;
+        let path = dir.join("enroll.lock");
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = opts
+            .open(&path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+            .map_err(|_| anyhow::anyhow!("another enrollment is running on this host"))?;
+        Ok(file)
     }
 
     pub fn save_identity(&self) -> anyhow::Result<()> {
@@ -92,11 +119,11 @@ impl State {
         cert_pem: String,
         key_pem: Option<String>,
     ) -> anyhow::Result<()> {
+        let key = key_pem.as_ref().unwrap_or(&self.key_pem);
+        write_together(&self.dir, &[(KEY, key), (CERT, &cert_pem)])?;
         if let Some(key) = key_pem {
-            write_private(&self.dir.join(KEY), key.as_bytes())?;
             self.key_pem = key;
         }
-        write_private(&self.dir.join(CERT), cert_pem.as_bytes())?;
         self.cert_pem = cert_pem;
         Ok(())
     }
@@ -151,6 +178,37 @@ pub fn ensure_private_dir(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Replace several files so that a crash leaves all of them old or all new: a
+/// new key with the old certificate would lock the agent out.
+fn write_together(dir: &Path, files: &[(&str, &str)]) -> anyhow::Result<()> {
+    write_private(&dir.join(PENDING), &serde_json::to_vec(files)?)?;
+    finish_pending(dir)
+}
+
+fn finish_pending(dir: &Path) -> anyhow::Result<()> {
+    let path = dir.join(PENDING);
+    let Some(text) = spool::take(&path)? else {
+        return Ok(());
+    };
+    let files: Vec<(String, String)> =
+        serde_json::from_slice(&text).with_context(|| format!("reading {}", path.display()))?;
+    for (name, contents) in &files {
+        if ![KEY, CERT, CA, IDENTITY].contains(&name.as_str()) {
+            bail!("unexpected file {name:?} in {}", path.display());
+        }
+        write_private(&dir.join(name), contents.as_bytes())?;
+    }
+    sync_dir(dir);
+    spool::clear(&path)
+}
+
+/// So that a rename survives a power failure. Not every filesystem can.
+fn sync_dir(dir: &Path) {
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
 fn write_private(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     let Some(parent) = path.parent() else {
         bail!("bad path {}", path.display())
@@ -174,6 +232,7 @@ fn write_private(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     f.sync_all()?;
     drop(f);
     fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    sync_dir(parent);
     Ok(())
 }
 
@@ -214,6 +273,40 @@ mod tests {
             assert_eq!(mode(&dir.join(KEY)), 0o600);
             assert_eq!(mode(&dir.join(IDENTITY)), 0o600);
         }
+    }
+
+    #[test]
+    fn a_crash_while_saving_leaves_files_that_fit() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = tmp.path();
+        let st = sample(dir);
+        st.save().expect("save");
+        // Stopped after the new pair was written down, before it was in place.
+        write_private(
+            &dir.join(PENDING),
+            &serde_json::to_vec(&[(KEY, "KEY2"), (CERT, "CERT2")]).expect("json"),
+        )
+        .expect("pending");
+        write_private(&dir.join(KEY), b"KEY2").expect("half done");
+        let back = State::load(dir).expect("load");
+        assert_eq!((&*back.key_pem, &*back.cert_pem), ("KEY2", "CERT2"));
+        assert!(!dir.join(PENDING).exists());
+        // Nothing but its own files is ever written from there.
+        write_private(
+            &dir.join(PENDING),
+            &serde_json::to_vec(&[("../evil", "x")]).expect("json"),
+        )
+        .expect("pending");
+        assert!(State::load(dir).is_err());
+    }
+
+    #[test]
+    fn two_enrollments_do_not_run_together() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let first = State::lock(tmp.path()).expect("lock");
+        assert!(State::lock(tmp.path()).is_err());
+        drop(first);
+        assert!(State::lock(tmp.path()).is_ok());
     }
 
     #[test]

@@ -28,7 +28,12 @@ fn likely_private_ca(origin: &str) -> bool {
 
 /// Everything to run on a host: download, check and install the agent of this
 /// server's version, and enroll.
-fn install_command(t: &CreatedEnrollmentToken, origin: &str, private_ca: bool) -> String {
+fn install_command(
+    t: &CreatedEnrollmentToken,
+    origin: &str,
+    private_ca: bool,
+    again: bool,
+) -> String {
     let mut cmd = format!(
         "V={}\n\
          AGENT=invoker-agent-$V-$(uname -m)-linux-musl\n\
@@ -46,7 +51,48 @@ fn install_command(t: &CreatedEnrollmentToken, origin: &str, private_ca: bool) -
     if private_ca {
         cmd.push_str(" \\\n    --api-ca-file ./ca.pem");
     }
+    if again {
+        cmd.push_str(" \\\n    --reenroll");
+    }
     cmd
+}
+
+/// A new token with the commands to run. `again` is for a host that may have
+/// an agent already.
+#[component]
+pub fn TokenCard(
+    token: CreatedEnrollmentToken,
+    #[prop(optional)] again: bool,
+    #[prop(into)] on_done: Callback<()>,
+) -> impl IntoView {
+    let private_ca = RwSignal::new(likely_private_ca(&origin()));
+    let t = token;
+    let command = {
+        let t = t.clone();
+        move || install_command(&t, &origin(), private_ca.get(), again)
+    };
+    view! {
+        <section class="card notice" role="status">
+            <h2>"Token created: "{t.token.name.clone()}</h2>
+            <p><strong>"Copy it now. The secret is shown only once."</strong></p>
+            <label class="check"><input type="checkbox" prop:checked=move || private_ca.get()
+                on:change=move |e| private_ca.set(event_target_checked(&e))/>
+                "The server uses its own private CA"</label>
+            <p class="muted">{move || if private_ca.get() {
+                "First copy /etc/invoker/tls/ca.pem from the server into the folder on the host where you run the command. Never copy ca.key."
+            } else {
+                "The certificate of the server must be trusted by the host."
+            }}</p>
+            <p>{if again { "Run all lines together on the machine that is to be this host:" } else { "Run all lines together on each host:" }}</p>
+            <pre class="log" tabindex="0"><code>{command}</code></pre>
+            <dl>
+                <dt>"Secret"</dt><dd><code class="secret">{t.secret.clone()}</code></dd>
+                <dt>"Agent CA fingerprint"</dt><dd><code class="secret">{t.ca_fingerprint.clone()}</code></dd>
+                <dt>"Agents report to"</dt><dd><code>{t.agent_endpoint.clone()}</code></dd>
+            </dl>
+            <button type="button" class="ghost" on:click=move |_| on_done.run(())>"Done, hide the secret"</button>
+        </section>
+    }
 }
 
 fn now_iso() -> String {
@@ -66,7 +112,6 @@ pub fn EnrollmentPage() -> impl IntoView {
         async { api::get::<Vec<EnrollmentToken>>("/enrollment-tokens").await }
     });
 
-    let private_ca = RwSignal::new(likely_private_ca(&origin()));
     let name = RwSignal::new(String::new());
     let max_uses = RwSignal::new("1".to_owned());
     let hours = RwSignal::new("24".to_owned());
@@ -130,34 +175,7 @@ pub fn EnrollmentPage() -> impl IntoView {
                 <a class="button" href="/hosts">"View hosts"</a>
             </section>
         </div>
-        {move || created.get().map(|t| {
-            let command = {
-                let t = t.clone();
-                move || install_command(&t, &origin(), private_ca.get())
-            };
-            view! {
-                <section class="card notice" role="status">
-                    <h2>"Token created: "{t.token.name.clone()}</h2>
-                    <p><strong>"Copy it now. The secret is shown only once."</strong></p>
-                    <label class="check"><input type="checkbox" prop:checked=move || private_ca.get()
-                        on:change=move |e| private_ca.set(event_target_checked(&e))/>
-                        "The server uses its own private CA"</label>
-                    <p class="muted">{move || if private_ca.get() {
-                        "First copy /etc/invoker/tls/ca.pem from the server into the folder on the host where you run the command. Never copy ca.key."
-                    } else {
-                        "The certificate of the server must be trusted by the host."
-                    }}</p>
-                    <p>"Run all lines together on each host:"</p>
-                    <pre class="log" tabindex="0"><code>{command}</code></pre>
-                    <dl>
-                        <dt>"Secret"</dt><dd><code class="secret">{t.secret.clone()}</code></dd>
-                        <dt>"Agent CA fingerprint"</dt><dd><code class="secret">{t.ca_fingerprint.clone()}</code></dd>
-                        <dt>"Agents report to"</dt><dd><code>{t.agent_endpoint.clone()}</code></dd>
-                    </dl>
-                    <button type="button" class="ghost" on:click=move |_| created.set(None)>"Done, hide the secret"</button>
-                </section>
-            }
-        })}
+        {move || created.get().map(|t| view! { <TokenCard token=t on_done=move |()| created.set(None)/> })}
         <h2 class="section-title">"Tokens"</h2>
         <DataTable label="Enrollment tokens">
             <thead><tr>

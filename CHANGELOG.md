@@ -4,6 +4,27 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- *Identity* on each host: agent UUID, certificate, machine-id, VM UUID, boot id, MAC addresses, what other hosts share
+  with it, other machines that use its certificate, and what changed. Hosts with a problem are marked in the list and can
+  be filtered. Administrators can mark a warning as reviewed, choose the right one of two machines, or create a token with
+  which a machine becomes the host again. See `docs/deployment/agent.md#identity`.
+- `GET /api/v1/hosts/{id}/identity`, `POST .../identity/review`, `POST .../identity/copies/{copy}/adopt`,
+  `POST .../recovery-token`, and `identity_problem` for `GET /api/v1/hosts`.
+- `invoker-agent enroll --new-identity` and `install-agent.sh --new-identity`.
+
+### Changed
+- Enrolling again keeps the host only when the agent has its earlier files (0.11.0 agent) or with a recovery token.
+  The machine-id no longer counts.
+
+### Fixed
+- Cloned machines with the same machine-id are separate hosts. Before, enrolling the second one took over the first and
+  cut off its agent.
+- A clone of a machine with an enrolled agent no longer mixes its packages, metrics and heartbeats with those of the
+  original. It is refused and shown until it is enrolled as its own host.
+- A new host name or machine-id shows after the next heartbeat, without a restart of the agent.
+- An agent that is stopped while it stores a renewed certificate no longer ends up with a key that does not fit.
+
 ## [0.10.0] - 2026-12-29
 
 Problems can be repaired from the dashboard: every problem has its steps, and many have a button that runs the fix.
