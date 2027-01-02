@@ -58,6 +58,9 @@ Alerts arrive without a rule by hand, cloned machines are separate hosts, and ti
   The machine-id no longer counts.
 
 ### Fixed
+- Saving the members of a host group removed hosts from it without a word when there are more than 200 hosts, because the
+  form knew only the first 200. It now loads all of them, and does not open when that fails.
+- The history of a CVE said *Epss* instead of *EPSS score*.
 - Links to a part of the hosts, such as *Offline* or *Reboots needed* on the dashboard, showed all hosts.
 - An alert rule with *Only CISA KEV vulnerabilities* never sent any other alert, also when it named kinds such as
   *Host: offline*. The option now filters vulnerabilities only. Open alerts that it held back are sent once at the upgrade.
