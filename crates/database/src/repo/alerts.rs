@@ -558,6 +558,8 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
     }
     // Problems: every enabled rule that matches, to each of its enabled
     // channels. A channel reached by a muted and an unmuted rule is sent.
+    // The rule that is kept with a message decides about escalation, so one
+    // that escalates comes first, and the one made with the channel last.
     let mut created = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{} INSERT INTO notification_deliveries (event_id, rule_id, channel_id, status) \
          SELECT DISTINCT ON (e.id, c.id) e.id, r.id, c.id, \
@@ -568,7 +570,7 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
          JOIN notification_channels c ON c.id = ANY(r.channel_ids) AND c.enabled AND c.tenant_id = e.tenant_id \
          JOIN tenants x ON x.id = e.tenant_id AND x.is_active \
          WHERE e.id = ANY($1) AND e.recovery_of IS NULL \
-         ORDER BY e.id, c.id, COALESCE(r.muted_until > now(), FALSE) \
+         ORDER BY e.id, c.id, COALESCE(r.muted_until > now(), FALSE), r.automatic, r.escalate_after_minutes NULLS LAST \
          ON CONFLICT DO NOTHING",
         waiting(),
         held("$2"),
@@ -582,17 +584,20 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
     .await?
     .rows_affected();
     // Recoveries: the channels that were (or are being) told about the
-    // problem, if their rule wants recoveries.
+    // problem, if their rule wants recoveries. So does a channel that gets
+    // every alert, and one whose rule was replaced by another since.
     created += sqlx::query(
         "INSERT INTO notification_deliveries (event_id, rule_id, channel_id) \
          SELECT DISTINCT ON (e.id, d.channel_id) e.id, d.rule_id, d.channel_id \
          FROM alert_events e \
          JOIN notification_deliveries d ON d.event_id = e.recovery_of \
            AND d.status IN ('pending', 'sending', 'sent', 'failed') \
-         JOIN alert_rules r ON r.id = d.rule_id AND r.notify_recovery \
          JOIN notification_channels c ON c.id = d.channel_id AND c.enabled \
          JOIN tenants x ON x.id = e.tenant_id AND x.is_active \
          WHERE e.id = ANY($1) AND e.recovery_of IS NOT NULL \
+           AND EXISTS (SELECT 1 FROM alert_rules r WHERE r.tenant_id = e.tenant_id AND r.notify_recovery \
+             AND (r.id = d.rule_id OR (r.enabled AND d.channel_id = ANY(r.channel_ids) \
+               AND (r.automatic OR d.rule_id IS NULL)))) \
          ORDER BY e.id, d.channel_id \
          ON CONFLICT DO NOTHING",
     )

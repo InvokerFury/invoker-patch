@@ -184,6 +184,10 @@ Back up the database and the folders `pki` and `secrets`, see [Backup and restor
 server and the worker first and together. The migrations run at start-up and keep all data. There is no way back except
 the backup.
 
+- **Alerts start to arrive.** If you have channels but never made an alert rule, each enabled channel now gets every
+  alert, and the alerts that are open are sent once, right after the upgrade. Channels of scheduled reports, Jira and
+  ServiceNow are left out. To stop it, edit the channel and turn off *Send every alert to this channel*. If you have
+  any rule, also a disabled one, nothing changes.
 - **Check that alerts reach you.** The dashboard now warns when no alert rule sends to a channel. Alerts that are open
   and were sent to nobody go out as soon as a matching rule is added or changed.
 - **Offline after 3 minutes:** this is the new default. A configuration file written by an earlier version keeps its

@@ -20,6 +20,8 @@ never silently lost.
 3. **Routing.** The worker matches new events against the enabled alert
    rules (event kind, minimum severity, host criticality, specific hosts,
    KEV only) and creates one `notification_deliveries` row per channel.
+   A channel that is added in the dashboard comes with a rule that sends it
+   every alert, see [Every alert without a rule of your own](#every-alert-without-a-rule-of-your-own).
    **Without a rule that matches, an alert is recorded but sent to nobody.**
    A test message needs no rule, so a test that arrives does not prove that
    alerts do. When a rule is added or changed, or a channel is changed, open
@@ -397,6 +399,23 @@ watermark, so a crash repeats a window rather than losing it.
 
 ## Alert rules
 
+### Every alert without a rule of your own
+
+*Send every alert to this channel* in the form of a channel is on for a new
+channel, except Jira and ServiceNow, where each alert would open a ticket. It
+makes a rule named *All alerts: …* for all kinds, severities and hosts, with a
+message when the problem is over. Alerts that are open and were sent to nobody
+go out at once. In the API this is `"all_alerts": true` when a channel is
+created or changed; without the field, a channel gets only what rules send.
+
+- It can be muted like any rule. It is deleted with its channel.
+- To choose yourself what a channel gets, turn it off there and add a rule.
+  While it is on, a narrower rule for the same channel takes nothing away.
+- If that rule is narrowed through the API it becomes an ordinary rule
+  (`automatic` is then `false`).
+
+### Rules of your own
+
 A rule sends matching alerts to 1–20 channels:
 
 | Field | Meaning |
@@ -427,7 +446,7 @@ alerts) has four tabs:
 - **Alerts**: the feed, updated as alerts open and close, filtered by state and
   severity, with acknowledgement. An open alert shows the way of its messages
   and where they stopped.
-- **Channels**: create and edit channels, send a test
+- **Channels**: create and edit channels, choose whether they get every alert, send a test
   message, see each channel's last alert, last test and dead letters, and
   whether any rule sends to it. A stored
   credential is shown only as its last four characters; leave the field

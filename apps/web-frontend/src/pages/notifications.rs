@@ -30,6 +30,9 @@ const SEVERITIES: [&str; 5] = ["info", "low", "medium", "high", "critical"];
 #[component]
 pub(crate) fn SubNav(
     subtitle: &'static str,
+    /// Counts up when a channel or rule changed, to look at the warnings again.
+    #[prop(default = RwSignal::new(0))]
+    changed: RwSignal<u32>,
     #[prop(optional)] children: Option<Children>,
 ) -> impl IntoView {
     let session = use_session();
@@ -50,19 +53,23 @@ pub(crate) fn SubNav(
                 <A href="/notifications/deliveries" attr:class="tab">"Delivery history"</A>
             </Show>
         </nav>
-        <AlertingProblems everything=true/>
+        <AlertingProblems everything=true changed=changed/>
     }
 }
 
 /// Says so when alerts cannot reach anybody. `everything` adds what is worth
 /// knowing but not urgent.
 #[component]
-pub(crate) fn AlertingProblems(#[prop(optional)] everything: bool) -> impl IntoView {
+pub(crate) fn AlertingProblems(
+    #[prop(optional)] everything: bool,
+    #[prop(default = RwSignal::new(0))] changed: RwSignal<u32>,
+) -> impl IntoView {
     let session = use_session();
     let tick = RwSignal::new(0u32);
     every(60, move || tick.update(|n| *n += 1));
     let health = LocalResource::new(move || {
         tick.track();
+        changed.track();
         let allowed = session.can("notifications.read");
         async move {
             if allowed {
@@ -109,9 +116,9 @@ fn problem_line(problem: &str, h: &AlertHealth) -> Option<(String, &'static str,
             "Add a channel",
         ),
         "no_rule" => (
-            "Nobody is told about alerts: no alert rule sends to an enabled channel. A test message arrives without a rule, an alert does not.".to_owned(),
-            "/notifications/rules",
-            "Add an alert rule",
+            "Nobody is told about alerts: no alert rule sends to an enabled channel. A test message arrives without a rule, an alert does not. Edit the channel and turn on \u{201c}Send every alert to this channel\u{201d}.".to_owned(),
+            "/notifications/channels",
+            "Open channels",
         ),
         "worker_stuck" => (
             "Alerts are late: the worker has not finished a pass for some minutes. Check the service invoker-worker on the server.".to_owned(),
@@ -255,7 +262,7 @@ fn trace_steps(t: &Trace) -> AnyView {
         (_, false) if t.rules.is_empty() => step(
             "stopped",
             "Stopped: no alert rule",
-            "Without a rule, alerts are recorded but sent to nobody.",
+            "Alerts are recorded but sent to nobody. Turn on sending every alert at a channel, or add a rule.",
         ),
         (_, false) => step(
             "stopped",
@@ -575,6 +582,11 @@ fn ticket_link(label: &str, url: Option<&str>) -> AnyView {
     }
 }
 
+/// Channels that open a ticket for each problem.
+fn opens_tickets(kind: &str) -> bool {
+    matches!(kind, "jira" | "servicenow")
+}
+
 #[component]
 pub fn ChannelsPage() -> impl IntoView {
     let session = use_session();
@@ -593,6 +605,7 @@ pub fn ChannelsPage() -> impl IntoView {
     let kind = RwSignal::new("telegram".to_owned());
     let name = RwSignal::new(String::new());
     let enabled = RwSignal::new(true);
+    let all_alerts = RwSignal::new(true);
     let secret = RwSignal::new(String::new());
     let chat = RwSignal::new(String::new());
     let thread = RwSignal::new(String::new());
@@ -615,6 +628,7 @@ pub fn ChannelsPage() -> impl IntoView {
         editing.set(None);
         name.set(String::new());
         enabled.set(true);
+        all_alerts.set(!opens_tickets(&kind.get_untracked()));
         secret.set(String::new());
         chat.set(String::new());
         thread.set(String::new());
@@ -638,6 +652,7 @@ pub fn ChannelsPage() -> impl IntoView {
         kind.set(c.kind.clone());
         name.set(c.name.clone());
         enabled.set(c.enabled);
+        all_alerts.set(c.all_alerts);
         secret.set(String::new());
         chat.set(s["chat_id"].as_str().unwrap_or_default().to_owned());
         thread.set(
@@ -721,8 +736,8 @@ pub fn ChannelsPage() -> impl IntoView {
                 "from": from.get().trim(), "to": recipients})
         };
         let s = secret.get();
-        let mut body =
-            json!({"name": name.get().trim(), "enabled": enabled.get(), "settings": settings});
+        let mut body = json!({"name": name.get().trim(), "enabled": enabled.get(), "settings": settings,
+                "all_alerts": all_alerts.get()});
         if !s.is_empty() {
             body["secret"] = json!(s);
         } else if k == "webhook"
@@ -746,7 +761,19 @@ pub fn ChannelsPage() -> impl IntoView {
             };
             match res {
                 Ok(c) => {
-                    toasts.ok(format!("Saved {}. Use Test to check it.", c.name));
+                    toasts.ok(if c.all_alerts {
+                        format!(
+                            "Saved {}. Every alert is sent there. Use Test to check it.",
+                            c.name
+                        )
+                    } else if c.rules > 0 {
+                        format!("Saved {}. Use Test to check it.", c.name)
+                    } else {
+                        format!(
+                            "Saved {}. It gets no alerts until an alert rule sends to it.",
+                            c.name
+                        )
+                    });
                     form.set(false);
                     reset();
                     reload.update(|n| *n += 1);
@@ -770,7 +797,7 @@ pub fn ChannelsPage() -> impl IntoView {
             .await
             {
                 Ok(r) if r.sent && r.rules == 0 => toasts.error(
-                    "The test was accepted, but no alert rule sends to this channel, so alerts will not arrive. Add a rule under Alert rules.",
+                    "The test was accepted, but alerts are not sent to this channel. Edit it and turn on \u{201c}Send every alert to this channel\u{201d}, or add an alert rule.",
                 ),
                 Ok(r) if r.sent && ticket => toasts.ok("Test ticket opened. You can close it."),
                 Ok(r) if r.sent => toasts.ok(format!(
@@ -818,7 +845,7 @@ pub fn ChannelsPage() -> impl IntoView {
     };
 
     view! {
-        <SubNav subtitle="Where alerts are sent. Credentials are encrypted on the server and never shown again.">
+        <SubNav changed=reload subtitle="Where alerts are sent. Credentials are encrypted on the server and never shown again.">
             <Show when=can_write>
                 <button type="button" on:click=move |_| { reset(); err.set(None); form.set(true); }><Icon name="plus" class="icon sm"/>"New channel"</button>
             </Show>
@@ -853,7 +880,8 @@ pub fn ChannelsPage() -> impl IntoView {
                             <td class="desc">{c.target()}</td>
                             <td class="hide-md">{c.secret_hint.clone().unwrap_or_else(|| "None".into())}</td>
                             <td>{last}{tested}
-                                {(c.enabled && c.rules == 0).then(|| view! { <div><a href="/notifications/rules">{badge("badge warn", "No rule sends here")}</a></div> })}</td>
+                                {c.all_alerts.then(|| view! { <div class="muted small">"Gets every alert"</div> })}
+                                {(c.enabled && c.rules == 0).then(|| view! { <div><a href="/notifications/rules">{badge("badge warn", "Gets no alerts")}</a></div> })}</td>
                             <td class="nowrap">{format!("{} waiting", c.pending)}
                                 {(c.dead > 0).then(|| view! { " "<a href="/notifications/deliveries">{badge("badge bad", format!("{} not delivered", c.dead))}</a> })}</td>
                             <td class="right"><div class="row-actions">{can_write().then(|| view! {
@@ -875,7 +903,7 @@ pub fn ChannelsPage() -> impl IntoView {
                 <form on:submit=submit class="form-grid" autocomplete="off">
                     <label>"Kind"
                         <select prop:value=move || kind.get() disabled=move || editing.get().is_some()
-                            on:change=move |e| { kind.set(event_target_value(&e)); secret.set(String::new()); }>
+                            on:change=move |e| { kind.set(event_target_value(&e)); secret.set(String::new()); all_alerts.set(!opens_tickets(&kind.get_untracked())); }>
                             {CHANNEL_KINDS.iter().map(|(k, label, _)| view! { <option value=*k>{*label}</option> }).collect_view()}
                         </select>
                     </label>
@@ -967,6 +995,13 @@ pub fn ChannelsPage() -> impl IntoView {
                     </Show>
                     <label class="check"><input type="checkbox" prop:checked=move || enabled.get()
                         on:change=move |e| enabled.set(event_target_checked(&e))/>"Enabled"</label>
+                    <label class="check"><input type="checkbox" prop:checked=move || all_alerts.get()
+                        on:change=move |e| all_alerts.set(event_target_checked(&e))/>"Send every alert to this channel"</label>
+                    <p class="muted small">{move || if opens_tickets(&kind.get()) {
+                        "Each problem would open a ticket. Better choose what becomes a ticket under Alert rules."
+                    } else {
+                        "All kinds and severities, from all hosts, and when a problem is over. Turn this off to choose under Alert rules what is sent."
+                    }}</p>
                     <div><button type="submit">{move || if editing.get().is_some() { "Save changes" } else { "Create channel" }}</button></div>
                 </form>
         </DetailPanel>
@@ -1135,7 +1170,7 @@ pub fn RulesPage() -> impl IntoView {
     };
 
     view! {
-        <SubNav subtitle="A rule sends matching alerts to its channels. An alert that matches several rules reaches each channel once.">
+        <SubNav changed=reload subtitle="A rule sends matching alerts to its channels. An alert that matches several rules reaches each channel once.">
             <Show when=can_write>
                 <button type="button" on:click=move |_| { err.set(None); form.set(true); }><Icon name="plus" class="icon sm"/>"New rule"</button>
             </Show>
@@ -1169,7 +1204,7 @@ pub fn RulesPage() -> impl IntoView {
                     let which = (r.id.clone(), r.name.clone());
                     view! {
                         <tr>
-                            <td><strong>{r.name.clone()}</strong></td>
+                            <td><strong>{r.name.clone()}</strong>{r.automatic.then(|| view! { <div class="muted small">"Made with the channel"</div> })}</td>
                             <td class="desc">{kinds}<div class="tags">{limits.into_iter().map(|l| view! { <span class="tag">{l}</span> }).collect_view()}</div></td>
                             <td>{to}</td>
                             <td class="hide-md">{esc.unwrap_or_else(|| "None".into())}</td>

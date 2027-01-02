@@ -7,6 +7,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
 
 ### Added
+- A new channel gets every alert by itself. A rule by hand is only needed to choose what is sent. In the API:
+  `all_alerts` of a channel.
 - Each alert shows the way of its messages and where they stopped: which rule matched or why none did, when the worker
   took a message, and what the service answered. Also `GET /api/v1/alerts/{id}/trace`.
 - A warning on the dashboard and under *Notifications* when alerts reach nobody: no channel, no rule, a worker that
@@ -18,6 +20,7 @@ Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
 - Channels show the last test, the last alert and whether a rule sends to them. A test warns when none does.
 
 ### Changed
+- At the upgrade, channels get every alert if no alert rule exists yet. Alerts that are open then are sent once.
 - A host counts as offline after 3 minutes instead of 5 (`agent.offline_after_secs`, `notifications.offline_alert_minutes`).
   Values in an existing configuration file stay.
 - A new alert rule in the dashboard starts with *Medium and above* instead of *High and above*.

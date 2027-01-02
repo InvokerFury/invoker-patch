@@ -42,6 +42,8 @@ pub struct Channel {
     /// Enabled alert rules that send to it. Without one it gets test
     /// messages only.
     pub rules: i64,
+    /// It gets every alert, through a rule that was made with it.
+    pub all_alerts: bool,
     pub pending: i64,
     pub dead: i64,
 }
@@ -50,6 +52,7 @@ const COLS: &str = "c.id, c.name, c.kind, c.enabled, c.settings, (c.secret IS NO
     c.secret_hint, c.created_at, c.last_success_at, c.last_failure_at, c.last_error, \
     c.last_test_at, c.last_test_error, \
     (SELECT count(*) FROM alert_rules r WHERE r.enabled AND c.id = ANY(r.channel_ids)) AS rules, \
+    EXISTS (SELECT 1 FROM alert_rules r WHERE r.automatic AND r.channel_ids = ARRAY[c.id]) AS all_alerts, \
     (SELECT count(*) FROM notification_deliveries d WHERE d.channel_id = c.id \
        AND d.status IN ('pending', 'sending', 'failed')) AS pending, \
     (SELECT count(*) FROM notification_deliveries d WHERE d.channel_id = c.id AND d.status = 'dead') AS dead \

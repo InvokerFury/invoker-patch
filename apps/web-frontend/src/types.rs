@@ -1184,6 +1184,8 @@ pub struct Channel {
     pub last_test_error: Option<String>,
     /// Enabled rules that send to it.
     pub rules: i64,
+    /// It gets every alert without a rule made by hand.
+    pub all_alerts: bool,
     pub pending: i64,
     pub dead: i64,
 }
@@ -1394,6 +1396,8 @@ pub struct AlertKind {
 pub struct AlertRule {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub automatic: bool,
     pub enabled: bool,
     pub event_kinds: Vec<String>,
     pub min_severity: String,
