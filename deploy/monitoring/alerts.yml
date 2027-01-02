@@ -32,3 +32,26 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "{{ $value }} agent(s) have stopped reporting"
+      # Alerting itself. These must reach you by another way than the channels
+      # of Invoker Patch.
+      - alert: InvokerAlertingStuck
+        expr: >-
+          time() - max(invoker_notification_last_pass_timestamp_seconds) > 180
+          or time() - min(max by (scan) (invoker_alert_scan_last_success_timestamp_seconds)) > 300
+          or absent(invoker_notification_last_pass_timestamp_seconds)
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: Invoker Patch does not find or send alerts
+      - alert: InvokerNotificationsLate
+        expr: max(invoker_notification_overdue) > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} message(s) of Invoker Patch are due for more than 15 minutes"
+      - alert: InvokerNotificationChannelFailing
+        expr: max(invoker_notification_channels_failing) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} notification channel(s) of Invoker Patch do not deliver"

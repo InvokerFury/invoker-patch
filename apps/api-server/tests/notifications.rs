@@ -142,7 +142,10 @@ async fn credentials_are_write_only(pool: PgPool) {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(r, json!({"sent": true, "error": null}));
+    assert_eq!(
+        r,
+        json!({"sent": true, "error": null, "response": "Telegram accepted it", "rules": 0})
+    );
     assert_eq!(calls.lock().expect("ok")[0].0, format!("bot{TOKEN}"));
 
     // Update without a secret keeps it; a new chat that Telegram refuses
@@ -634,7 +637,10 @@ async fn webhook_channels(pool: PgPool) {
     assert_eq!(s, StatusCode::CREATED, "{c}");
     let one = format!("{PATH}/{}", c["id"].as_str().expect("ok"));
     let (_, r) = call(&h, &app, "POST", &format!("{one}/test"), None).await;
-    assert_eq!(r, json!({"sent": true, "error": null}));
+    assert_eq!(
+        r,
+        json!({"sent": true, "error": null, "response": "HTTP 202", "rules": 0})
+    );
     assert_eq!(got.lock().expect("ok")[0]["title"], "Test notification");
 
     // The stored key does not go to another server, nor out in clear as a
@@ -692,4 +698,105 @@ async fn webhook_channels(pool: PgPool) {
         .expect("ok");
     let all = format!("{list}{audit:?}");
     assert!(!all.contains("SECRETVALUE"), "{all}");
+}
+
+/// Everything is set up in the wrong order: an alert, a channel whose test
+/// arrives, and the rule last. Each step says what is still missing, and the
+/// alert is sent in the end.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn an_alert_says_where_it_stopped(pool: PgPool) {
+    let (h, app, _) = setup(&pool, true).await;
+    let alerts::Emitted::New(event) = alerts::emit(
+        &mut pool.acquire().await.expect("ok"),
+        &NewEvent {
+            kind: "host.load_high".into(),
+            severity: "medium".into(),
+            dedup_key: "load".into(),
+            title: "web-1 is busy".into(),
+            summary: "s".into(),
+            ..NewEvent::default()
+        },
+    )
+    .await
+    .expect("ok") else {
+        panic!("not new")
+    };
+    let trace = format!("/api/v1/alerts/{event}/trace");
+    let health = "/api/v1/notifications/health";
+    let problem = |h: &Value, p: &str| h["problems"].as_array().expect("ok").contains(&json!(p));
+
+    let (s, t) = call(&h, &app, "GET", &trace, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        (&t["stage"], &t["routed_at"]),
+        (&json!("generated"), &Value::Null)
+    );
+    let (_, now) = call(&h, &app, "GET", health, None).await;
+    assert!(problem(&now, "no_channel") && problem(&now, "worker_stuck"));
+
+    // The test arrives, and says that alerts will not.
+    let (_, ch) = call(
+        &h,
+        &app,
+        "POST",
+        "/api/v1/notification-channels",
+        Some(json!({
+            "name": "SecOps", "settings": {"kind": "telegram", "chat_id": "-1001"}, "secret": TOKEN
+        })),
+    )
+    .await;
+    let id = ch["id"].as_str().expect("ok").to_owned();
+    let test = format!("/api/v1/notification-channels/{id}/test");
+    let (_, r) = call(&h, &app, "POST", &test, None).await;
+    assert_eq!((&r["sent"], &r["rules"]), (&json!(true), &json!(0)));
+    let (_, list) = call(&h, &app, "GET", "/api/v1/notification-channels", None).await;
+    assert!(list[0]["last_test_at"].is_string() && list[0]["last_test_error"].is_null());
+    alerts::route_pending(&pool, 10).await.expect("ok");
+    let (_, t) = call(&h, &app, "GET", &trace, None).await;
+    assert_eq!(t["stage"], "unmatched");
+    assert_eq!(t["rules"], json!([]));
+    let (_, now) = call(&h, &app, "GET", health, None).await;
+    assert!(problem(&now, "no_rule") && !problem(&now, "no_channel"));
+
+    // A rule that is too strict is named with the reason.
+    let rule = |name: &str, min: &str| {
+        json!({"name": name, "event_kinds": [], "min_severity": min, "criticalities": [],
+            "channel_ids": [id], "notify_recovery": true, "escalation_channel_ids": []})
+    };
+    let (s, _) = call(
+        &h,
+        &app,
+        "POST",
+        "/api/v1/alert-rules",
+        Some(rule("strict", "high")),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED);
+    alerts::route_pending(&pool, 10).await.expect("ok");
+    let (_, t) = call(&h, &app, "GET", &trace, None).await;
+    assert_eq!(t["stage"], "unmatched");
+    assert_eq!(t["rules"][0]["unmet"], json!(["severity"]));
+
+    // One that matches sends the alert that was already open.
+    call(
+        &h,
+        &app,
+        "POST",
+        "/api/v1/alert-rules",
+        Some(rule("wide", "low")),
+    )
+    .await;
+    alerts::route_pending(&pool, 10).await.expect("ok");
+    let (_, t) = call(&h, &app, "GET", &trace, None).await;
+    assert_eq!(t["stage"], "queued");
+    assert_eq!(t["deliveries"][0]["channel_kind"], "telegram");
+    let url = format!("/api/v1/notification-deliveries?event_id={event}");
+    assert_eq!(call(&h, &app, "GET", &url, None).await.1["total"], 1);
+    let none = "/api/v1/notification-deliveries?event_id=0";
+    assert_eq!(call(&h, &app, "GET", none, None).await.1["total"], 0);
+    let (_, feed) = call(&h, &app, "GET", "/api/v1/alerts", None).await;
+    assert_eq!(feed["items"][0]["delivery_stage"], "queued");
+
+    let (s, _) = call(&h, &app, "GET", "/api/v1/alerts/0/trace", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }

@@ -4,6 +4,31 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
+
+### Added
+- Each alert shows the way of its messages and where they stopped: which rule matched or why none did, when the worker
+  took a message, and what the service answered. Also `GET /api/v1/alerts/{id}/trace`.
+- A warning on the dashboard and under *Notifications* when alerts reach nobody: no channel, no rule, a worker that
+  is stuck, late messages or a failing channel. Also `GET /api/v1/notifications/health`.
+- Alert `notifications.failing` when a channel does not deliver, sent through the other channels.
+- `notifications.watchdog_url`: called once a minute while alerting works, so that a service outside can raise the alarm
+  when the server is down. `GET /health/alerting` of the worker says the same.
+- Metrics and example alerts about alerting itself. See `docs/operations/notifications.md`.
+- Channels show the last test, the last alert and whether a rule sends to them. A test warns when none does.
+
+### Changed
+- A host counts as offline after 3 minutes instead of 5 (`agent.offline_after_secs`, `notifications.offline_alert_minutes`).
+  Values in an existing configuration file stay.
+- A new alert rule in the dashboard starts with *Medium and above* instead of *High and above*.
+
+### Fixed
+- The page of a host kept showing *Online* after the host went offline, until it was loaded again.
+- An alert that was open before a rule or channel was added or corrected was never sent. It is now, once.
+- When one part of the search for problems failed, such as reading resources, the parts after it did not run. Silent hosts
+  could go unnoticed this way.
+- The dashboard, the metrics and the alerts use the same limit for *offline*, also with a long heartbeat interval.
+
 ## [0.10.0] - 2026-12-29
 
 Problems can be repaired from the dashboard: every problem has its steps, and many have a button that runs the fix.

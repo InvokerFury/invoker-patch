@@ -86,7 +86,7 @@ pub async fn overview(
     let mut any = false;
     if let Ok(allowed) = principal.require_hosts(Permission::HostsRead) {
         any = true;
-        o.agents = Some(agents::summary(pool, state.cfg.agent.offline_after_secs, allowed).await?);
+        o.agents = Some(agents::summary(pool, state.cfg.agent.silent_secs(), allowed).await?);
     }
     if principal.require_hosts(Permission::MetricsRead).is_ok() {
         any = true;

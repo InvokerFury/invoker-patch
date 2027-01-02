@@ -418,7 +418,7 @@ pub async fn set_link(
     }
     let decision = match body {
         LinkBody::Agent { agent_id } => {
-            let host = agents::get(&state.pool, agent_id, state.cfg.agent.offline_after_secs)
+            let host = agents::get(&state.pool, agent_id, state.cfg.agent.silent_secs())
                 .await
                 .map_err(|e| match e {
                     invoker_database::DbError::NotFound => {
@@ -471,7 +471,7 @@ pub async fn host_context(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<ExternalContext>> {
     principal.require_host(Permission::HostsRead, id)?;
-    agents::get(&state.pool, id, state.cfg.agent.offline_after_secs).await?;
+    agents::get(&state.pool, id, state.cfg.agent.silent_secs()).await?;
     let (links, events) = repo::host_context(&state.pool, id, 100).await?;
     Ok(Json(ExternalContext { links, events }))
 }

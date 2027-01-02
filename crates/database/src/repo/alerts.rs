@@ -82,6 +82,10 @@ pub const KINDS: &[(&str, &str)] = &[
         "A host's OS release or module stream no longer gets security fixes",
     ),
     (
+        "notifications.failing",
+        "Messages to a channel are not delivered",
+    ),
+    (
         "host.offline",
         "A host has not been heard of for some minutes",
     ),
@@ -462,6 +466,83 @@ pub async fn release_held(pool: &PgPool) -> DbResult<u64> {
     Ok(released)
 }
 
+/// When a rule `r` is for the alert `e`, each with what it is about. The same
+/// conditions route alerts and explain why one was not sent.
+pub(crate) fn conditions() -> [(&'static str, String); 7] {
+    [
+        (
+            "kind",
+            "(cardinality(r.event_kinds) = 0 OR e.kind = ANY(r.event_kinds))".into(),
+        ),
+        (
+            "severity",
+            format!("{} >= {}", rank("e.severity"), rank("r.min_severity")),
+        ),
+        (
+            "criticality",
+            "(cardinality(r.criticalities) = 0 OR COALESCE(e.criticality = ANY(r.criticalities), FALSE) \
+              OR EXISTS (SELECT 1 FROM agents ag \
+                WHERE ag.id = ANY(e.host_ids) AND ag.criticality = ANY(r.criticalities)))"
+                .into(),
+        ),
+        (
+            "host",
+            "(cardinality(r.agent_ids) = 0 OR COALESCE(e.agent_id = ANY(r.agent_ids), FALSE) \
+              OR COALESCE(e.host_ids && r.agent_ids, FALSE))"
+                .into(),
+        ),
+        (
+            "group",
+            "(cardinality(r.group_ids) = 0 OR EXISTS (SELECT 1 FROM host_group_members m \
+                WHERE (m.agent_id = e.agent_id OR m.agent_id = ANY(e.host_ids)) AND m.group_id = ANY(r.group_ids)))"
+                .into(),
+        ),
+        (
+            "environment",
+            "(cardinality(r.environments) = 0 OR EXISTS (SELECT 1 FROM agents ag \
+                WHERE (ag.id = e.agent_id OR ag.id = ANY(e.host_ids)) AND ag.environment = ANY(r.environments)))"
+                .into(),
+        ),
+        ("kev", "(NOT r.kev_only OR e.kev)".into()),
+    ]
+}
+
+/// What may send alerts that went nowhere before.
+#[derive(Debug, Clone, Copy)]
+pub enum Way {
+    Rule(Uuid),
+    Channel(Uuid),
+}
+
+/// Look again for a rule for the open alerts that nobody was told about,
+/// because `way` is new or was changed. An alert that a muted rule matched
+/// was held back on purpose and stays as it is.
+///
+/// An alert that is being routed at this moment is locked, so this waits for
+/// that and does not miss it.
+pub async fn route_untold(conn: &mut PgConnection, way: Way) -> DbResult<u64> {
+    let (tenant, id) = match way {
+        Way::Rule(id) => (
+            "SELECT tenant_id FROM alert_rules WHERE id = $1 AND enabled",
+            id,
+        ),
+        Way::Channel(id) => (
+            "SELECT tenant_id FROM notification_channels WHERE id = $1 AND enabled",
+            id,
+        ),
+    };
+    // Only constants are put together here.
+    Ok(sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE alert_events e SET routed_at = NULL, released_at = now() \
+         WHERE e.tenant_id = ({tenant}) AND e.state = 'open' AND e.recovery_of IS NULL AND NOT e.told_before \
+           AND NOT EXISTS (SELECT 1 FROM notification_deliveries d WHERE d.event_id = e.id)"
+    )))
+    .bind(id)
+    .execute(conn)
+    .await?
+    .rows_affected())
+}
+
 /// Route events that have not been routed yet into deliveries. Returns
 /// (events routed, deliveries created).
 pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> {
@@ -483,16 +564,7 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
            CASE WHEN COALESCE(r.muted_until > now(), FALSE) THEN 'suppressed' WHEN {} THEN 'held' ELSE 'pending' END \
          FROM alert_events e \
          JOIN alert_rules r ON r.enabled AND r.tenant_id = e.tenant_id \
-           AND (cardinality(r.event_kinds) = 0 OR e.kind = ANY(r.event_kinds)) \
-           AND {} >= {} \
-           AND (cardinality(r.criticalities) = 0 OR e.criticality = ANY(r.criticalities) OR EXISTS (SELECT 1 FROM agents ag \
-                WHERE ag.id = ANY(e.host_ids) AND ag.criticality = ANY(r.criticalities))) \
-           AND (cardinality(r.agent_ids) = 0 OR e.agent_id = ANY(r.agent_ids) OR e.host_ids && r.agent_ids) \
-           AND (cardinality(r.group_ids) = 0 OR EXISTS (SELECT 1 FROM host_group_members m \
-                WHERE (m.agent_id = e.agent_id OR m.agent_id = ANY(e.host_ids)) AND m.group_id = ANY(r.group_ids))) \
-           AND (cardinality(r.environments) = 0 OR EXISTS (SELECT 1 FROM agents ag \
-                WHERE (ag.id = e.agent_id OR ag.id = ANY(e.host_ids)) AND ag.environment = ANY(r.environments))) \
-           AND (NOT r.kev_only OR e.kev) \
+           AND {} \
          JOIN notification_channels c ON c.id = ANY(r.channel_ids) AND c.enabled AND c.tenant_id = e.tenant_id \
          JOIN tenants x ON x.id = e.tenant_id AND x.is_active \
          WHERE e.id = ANY($1) AND e.recovery_of IS NULL \
@@ -500,8 +572,9 @@ pub async fn route_pending(pool: &PgPool, batch: i64) -> DbResult<(usize, u64)> 
          ON CONFLICT DO NOTHING",
         waiting(),
         held("$2"),
-        rank("e.severity"),
-        rank("r.min_severity")
+        conditions()
+            .map(|(_, sql)| sql)
+            .join(" AND ")
     )))
     .bind(&ids)
     .bind(MONITORING)
@@ -599,7 +672,8 @@ pub struct Claimed {
     pub recovery_of: Option<i64>,
     /// The problem has ended since the event.
     pub over: bool,
-    pub event_created_at: OffsetDateTime,
+    /// The event, or the end of what held it back.
+    pub waiting_since: OffsetDateTime,
     pub channel_id: Uuid,
     pub channel_name: String,
     pub channel_kind: String,
@@ -612,7 +686,7 @@ pub struct Claimed {
 pub async fn claim_due(pool: &PgPool, limit: i64, lock_secs: i64) -> DbResult<Vec<Claimed>> {
     Ok(sqlx::query_as(
         "WITH c AS ( \
-           UPDATE notification_deliveries d SET status = 'sending', attempts = d.attempts + 1, \
+           UPDATE notification_deliveries d SET status = 'sending', attempts = d.attempts + 1, claimed_at = now(), \
              locked_until = now() + make_interval(secs => $2) \
            WHERE d.id IN (SELECT id FROM notification_deliveries \
              WHERE ((status IN ('pending', 'failed') AND next_attempt_at <= now()) \
@@ -624,7 +698,7 @@ pub async fn claim_due(pool: &PgPool, limit: i64, lock_secs: i64) -> DbResult<Ve
          SELECT c.id, e.tenant_id, c.attempts, c.purpose, e.id AS event_id, e.kind, e.dedup_key, e.severity, e.title, e.summary, \
            e.agent_id, a.hostname, e.cve_id, e.patch_job_id, e.kev, e.occurrences, e.recovery_of, \
            EXISTS (SELECT 1 FROM alert_events r WHERE r.recovery_of = e.id) AS over, \
-           e.created_at AS event_created_at, ch.id AS channel_id, ch.name AS channel_name, \
+           COALESCE(e.released_at, e.created_at) AS waiting_since, ch.id AS channel_id, ch.name AS channel_name, \
            ch.kind AS channel_kind, ch.settings, ch.secret \
          FROM c JOIN alert_events e ON e.id = c.event_id \
          JOIN notification_channels ch ON ch.id = c.channel_id \
@@ -721,13 +795,15 @@ pub async fn set_ticket(pool: &PgPool, delivery: i64, t: &UsedTicket<'_>) -> DbR
     Ok(())
 }
 
-pub async fn mark_sent(pool: &PgPool, id: i64, channel: Uuid) -> DbResult<()> {
+/// `response` is what the service said when it accepted the message.
+pub async fn mark_sent(pool: &PgPool, id: i64, channel: Uuid, response: &str) -> DbResult<()> {
     let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE notification_deliveries SET status = 'sent', sent_at = now(), locked_until = NULL, \
-           last_error = NULL WHERE id = $1",
+           last_error = NULL, response = $2 WHERE id = $1",
     )
     .bind(id)
+    .bind(clip(response, 500))
     .execute(&mut *tx)
     .await?;
     sqlx::query("UPDATE notification_channels SET last_success_at = now() WHERE id = $1")
@@ -830,6 +906,11 @@ pub struct AlertEvent {
     pub escalated_at: Option<OffsetDateTime>,
     pub deliveries_sent: i64,
     pub deliveries_failed: i64,
+    /// How far its notifications got: `generated` (not routed yet),
+    /// `unmatched` (no rule sends it, so nobody is told), `held`, `queued`,
+    /// `processing`, `retrying`, `suppressed`, `delivered` or `dead_letter`.
+    /// The worst one when there are several.
+    pub delivery_stage: String,
     /// Tickets opened for it: `[{"label": "OPS-12", "url": "https://..."}]`.
     #[schema(value_type = Vec<Object>)]
     pub tickets: Json<serde_json::Value>,
@@ -998,7 +1079,7 @@ pub async fn list_events(
            (SELECT count(*) FROM notification_deliveries d WHERE d.event_id = e.id AND d.status = 'sent') \
              AS deliveries_sent, \
            (SELECT count(*) FROM notification_deliveries d WHERE d.event_id = e.id AND d.status = 'dead') \
-             AS deliveries_failed, \
+             AS deliveries_failed, {} AS delivery_stage, \
            COALESCE((SELECT jsonb_agg(DISTINCT jsonb_build_object('label', d.ticket_label, 'url', d.ticket_url)) \
              FROM notification_deliveries d WHERE d.event_id = e.id AND d.ticket_label IS NOT NULL), '[]') \
              AS tickets, {held} AS held, w.name AS behind, \
@@ -1006,7 +1087,8 @@ pub async fn list_events(
          FROM alert_events e LEFT JOIN agents a ON a.id = e.agent_id \
          LEFT JOIN users u ON u.id = e.acknowledged_by LEFT JOIN waiting w ON w.id = e.id \
          WHERE {filter} ORDER BY {worst}e.created_at DESC, e.id DESC LIMIT $12 OFFSET $13",
-        waiting()
+        waiting(),
+        super::alert_trace::stage_of_event()
     )))
     .bind(f.state)
     .bind(f.min_severity)

@@ -178,6 +178,20 @@ start-up (set `database.run_migrations = false` to run `invoker-api migrate` man
 Upgrade the server and the worker first, then the agents: a newer server
 accepts older agents, while an older server does not know what newer agents report.
 
+### From 0.10.0 to 0.11.0
+
+Back up the database and the folders `pki` and `secrets`, see [Backup and restore](#backup-and-restore). Upgrade the
+server and the worker first and together. The migrations run at start-up and keep all data. There is no way back except
+the backup.
+
+- **Check that alerts reach you.** The dashboard now warns when no alert rule sends to a channel. Alerts that are open
+  and were sent to nobody go out as soon as a matching rule is added or changed.
+- **Offline after 3 minutes:** this is the new default. A configuration file written by an earlier version keeps its
+  values; for the new ones set `offline_after_secs = 180` under `[agent]` and `offline_alert_minutes = 3` under
+  `[notifications]`, then restart both services. *Notifications > Alert limits* goes before the file.
+- **Watchdog:** set `watchdog_url` to hear of it when the server itself is down, see
+  [Notifications](../operations/notifications.md#is-alerting-itself-working).
+
 ### From 0.9.0 to 0.10.0
 
 Back up the database and the folders `pki` and `secrets`, see [Backup and restore](#backup-and-restore). Upgrade the

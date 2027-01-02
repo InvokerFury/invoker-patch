@@ -10,17 +10,17 @@
 use std::collections::{HashMap, HashSet};
 
 use invoker_config::{ALERT_LIMITS, AppConfig};
-use invoker_database::repo::alert_limits;
 use invoker_database::repo::alerts::{self, Emitted, NewEvent};
 use invoker_database::repo::availability;
 use invoker_database::repo::forecast::{self, Expected, FilesystemUse, HostUse};
+use invoker_database::repo::{alert_limits, alert_trace};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::alerting::{ScanStats, TICK};
+use crate::alerting::{Parts, ScanStats, TICK};
 use crate::hostwatch::WatchLimits;
 
 /// Percent points below the limit at which a problem ends.
@@ -364,9 +364,22 @@ pub async fn scan(
 pub async fn scan_with(pool: &PgPool, book: &Book) -> anyhow::Result<ScanStats> {
     // The times are the same in all sets.
     let times = &book.sets[0].0;
-    let mut stats = ScanStats::default();
-    availability::record(pool, times.offline_after_secs).await?;
-    silence(pool, book, &mut stats).await?;
+    let (mut stats, mut parts) = (ScanStats::default(), Parts::default());
+    // First, and whatever becomes of the others: a host that is away matters
+    // more than figures about it.
+    parts.note("silent hosts", silence(pool, book, &mut stats).await);
+    let counted = availability::record(pool, times.offline_after_secs).await;
+    parts.note("availability", counted.map_err(Into::into));
+    parts.note("resources", usage(pool, book, &mut stats).await);
+    let watched = crate::hostwatch::scan(pool, book, times.stale_secs, &mut stats).await;
+    parts.note("host watch", watched);
+    parts.finish(pool, alert_trace::HOST_SCAN).await?;
+    Ok(stats)
+}
+
+/// Processors, memory, load, swap and filesystems.
+async fn usage(pool: &PgPool, book: &Book, stats: &mut ScanStats) -> anyhow::Result<()> {
+    let times = &book.sets[0].0;
     let days = book
         .sets
         .iter()
@@ -412,10 +425,10 @@ pub async fn scan_with(pool: &PgPool, book: &Book) -> anyhow::Result<ScanStats> 
             load(&mut swap, h, SWAP, h.swap, limit);
         }
     }
-    reconcile(pool, CPU, cpu, &mut stats).await?;
-    reconcile(pool, MEMORY, memory, &mut stats).await?;
-    reconcile(pool, LOAD, tasks, &mut stats).await?;
-    reconcile(pool, SWAP, swap, &mut stats).await?;
+    reconcile(pool, CPU, cpu, stats).await?;
+    reconcile(pool, MEMORY, memory, stats).await?;
+    reconcile(pool, LOAD, tasks, stats).await?;
+    reconcile(pool, SWAP, swap, stats).await?;
 
     let mut full = all(|l| l.disk);
     let mut filling = all(|l| l.disk_full_days);
@@ -434,7 +447,7 @@ pub async fn scan_with(pool: &PgPool, book: &Book) -> anyhow::Result<ScanStats> 
         }
         full.measured.insert(key);
     }
-    reconcile(pool, FULL, full, &mut stats).await?;
+    reconcile(pool, FULL, full, stats).await?;
 
     for x in &s.expected {
         let limits = book.of(x.agent_id);
@@ -448,9 +461,7 @@ pub async fn scan_with(pool: &PgPool, book: &Book) -> anyhow::Result<ScanStats> 
             filling.found.insert(key, found);
         }
     }
-    reconcile(pool, FILLING, filling, &mut stats).await?;
-    crate::hostwatch::scan(pool, book, times.stale_secs, &mut stats).await?;
-    Ok(stats)
+    reconcile(pool, FILLING, filling, stats).await
 }
 
 fn load(out: &mut Findings, h: &HostUse, kind: &str, value: Option<f64>, limit: f64) {

@@ -20,6 +20,10 @@ never silently lost.
 3. **Routing.** The worker matches new events against the enabled alert
    rules (event kind, minimum severity, host criticality, specific hosts,
    KEV only) and creates one `notification_deliveries` row per channel.
+   **Without a rule that matches, an alert is recorded but sent to nobody.**
+   A test message needs no rule, so a test that arrives does not prove that
+   alerts do. When a rule is added or changed, or a channel is changed, open
+   alerts that nobody was told of are compared with the rules again.
    A rule that is muted (`muted_until` in the future) records its
    deliveries as `suppressed`: visible, never sent. During a
    [maintenance period](maintenance.md) of the host, website or device, a
@@ -107,8 +111,16 @@ are not followed. A server with a private CA works when that CA is in the
 system trust store of the machines that run the API and the worker.
 
 `tls = "none"` is only accepted for a relay on `localhost`.
-`POST /api/v1/notification-channels/{id}/test` sends a test message now and
-returns the channel's answer.
+`POST /api/v1/notification-channels/{id}/test` sends a test message now, with
+the same credential and the same code as alerts, and returns the channel's
+answer. `rules` in the answer is the number of alert rules that send to this
+channel: with 0, tests arrive but alerts do not.
+
+**Accepted is not received.** The answer that is kept with each message is that
+of the service: for email the line of the mail server, such as
+`250 2.0.0 Ok: queued as 4F2A`. Whether that server could hand the message to
+the mailbox is only known there: search its log for the queue id, and look in
+the spam folder.
 
 Content from external data (CVE descriptions, package and host names) is
 treated as text: control characters are removed, header injection is
@@ -198,7 +210,77 @@ max_attempts = 8
 base_backoff_secs = 30
 max_backoff_secs = 3600
 send_timeout_secs = 30
+# watchdog_url = "https://hc-ping.com/<your check>"   # see below
 ```
+
+## Is alerting itself working?
+
+`GET /api/v1/notifications/health` lists what keeps alerts from reaching people.
+The dashboard and every page of *Notifications* show the same as a warning:
+
+| Problem | Meaning |
+|---|---|
+| `no_channel`, `no_rule` | Alerts are recorded, but nobody is told |
+| `worker_stuck` | A part of the worker has not finished a pass for 3 (sending) or 5 minutes (finding problems) |
+| `late` | Messages are due for more than 15 minutes |
+| `channel_failing` | A channel gave up on a message, or has been trying for 15 minutes, and accepted nothing since |
+| `unmatched` | An open alert of high or critical severity that no rule sends |
+
+A failing channel also raises the alert `notifications.failing`, which the other
+channels of the rules send. Have two channels of different kinds.
+
+**No system can report its own death.** When the server, its database or its
+network is down, nobody is told by Invoker Patch. Use one of these:
+
+- `watchdog_url`: the worker calls this address once a minute while problems are
+  looked for and messages go out. It stops when the worker or the database is down, a part
+  of the worker is stuck, messages are overdue or every channel fails. Create a
+  check for it in a service that runs elsewhere (Healthchecks, Uptime Kuma,
+  Dead Man's Snitch, ...) and let that one raise the alarm after about 5
+  minutes without a call. Only https, or http to localhost. Nothing but the
+  call is sent. Treat the address as a secret.
+- `GET /health/alerting` of the worker (`intel.worker_bind`, default
+  `127.0.0.1:9091`): 200 while alerting works, 503 with the reason otherwise.
+- The [metrics](metrics.md) below with the examples in
+  `deploy/monitoring/alerts.yml`.
+
+## An alert did not arrive
+
+Open the alert under *Notifications*: *Way to the channels* shows each step and
+where it stopped (`GET /api/v1/alerts/{id}/trace`).
+
+| State | Meaning | What to do |
+|---|---|---|
+| `generated` | Recorded, not yet compared with the rules | Takes seconds. Longer: check the worker |
+| `unmatched` | No rule sent it. The trace says for each rule why | Add or change a rule; an open alert is then sent |
+| `queued` | Waits for the worker, or for its next try | |
+| `processing` | The worker is asking the service | |
+| `retrying` | The service did not take it; the error and the next try are shown | Wait, or correct the channel |
+| `held` | A maintenance period, or an outage in front of it | |
+| `suppressed` | The rule was muted, or the problem ended first | |
+| `delivered` | The service accepted it | Email: see *Accepted is not received* above |
+| `dead_letter` | Given up | Correct the channel, then *Queue again* |
+
+When the alert is not in the list at all, it was not raised: see
+[host metrics](host-metrics.md#alerts) for the limits, and check that the host is not in maintenance.
+
+On the server (systemd installation; with Docker use `docker compose logs worker`):
+
+```bash
+systemctl status invoker-worker
+journalctl -u invoker-worker --since -15min | grep -iE "warn|error"
+curl -s http://127.0.0.1:9091/health/alerting
+curl -s http://127.0.0.1:9091/metrics | grep invoker_notification
+# the last messages, without their content
+sudo -u postgres psql invoker -c "SELECT d.id, e.kind, c.kind AS channel, d.status, d.attempts, d.last_error
+  FROM notification_deliveries d JOIN alert_events e ON e.id = d.event_id
+  JOIN notification_channels c ON c.id = d.channel_id ORDER BY d.id DESC LIMIT 20"
+# can the server reach the services?
+curl -sS -o /dev/null -w '%{http_code}\n' https://api.telegram.org
+openssl s_client -connect smtp.example.com:587 -starttls smtp -brief < /dev/null
+```
+
+On a host: `systemctl status invoker-agent` and `journalctl -u invoker-agent -n 50`.
 
 ## Metrics
 
@@ -207,6 +289,16 @@ send_timeout_secs = 30
 | `invoker_notifications_sent_total{channel}` | Messages delivered |
 | `invoker_notifications_failed_total{channel,status}` | Failed attempts (`failed` = will retry, `dead`) |
 | `invoker_notification_deliveries{status}` | Deliveries by status (alert on `dead` > 0) |
+| `invoker_notification_latency_seconds{channel}` | Time from when a message was due to when the service accepted it |
+| `invoker_notification_oldest_waiting_seconds` | Age of the oldest message that is not sent |
+| `invoker_notification_overdue` | Messages due for more than 15 minutes |
+| `invoker_notification_channels_failing` | Channels that fail, as above |
+| `invoker_notification_last_pass_timestamp_seconds` | When routing and sending last finished a pass |
+| `invoker_notification_pass_failures_total` | Passes that ended with an error |
+| `invoker_alert_events_routed_total`, `invoker_alert_events_unrouted` | Alerts compared with the rules, and waiting for it |
+| `invoker_notification_deliveries_created_total` | Messages the rules made |
+| `invoker_alert_scan_last_success_timestamp_seconds{scan}` | When the search for problems last finished without an error |
+| `invoker_alert_scan_failures_total{part}` | Parts of the search that failed. The others go on |
 
 ## What raises alerts
 
@@ -263,6 +355,7 @@ send_timeout_secs = 30
 | `runbook.approval_needed` | Someone asks to run a [runbook](runbooks.md) that changes a host | info | Fact |
 | `runbook.failed` | A runbook that changes a host failed, or the host did not answer | high | Fact |
 | `audit.forwarding_failed` | The [audit log](audit-forwarding.md) has not reached the syslog server for 5 minutes | high | Fact |
+| `notifications.failing` | A channel does not deliver, see [above](#is-alerting-itself-working); one alert per channel | high | Problem |
 | `report.failed` | A scheduled report could not be sent | high | Fact |
 | `patch.health_failed` | A host failed its [health checks](health-checks.md) after patching, or did not come back from the reboot | high | Fact |
 | `patch.verification_failed` | A host's packages do not match its approved plan after patching | high | Problem |
@@ -329,13 +422,15 @@ Resolved alerts and their delivery history are deleted after
 alerts) has four tabs:
 
 - **Alerts**: the feed, updated as alerts open and close, filtered by state and
-  severity, with acknowledgement.
+  severity, with acknowledgement. An open alert shows the way of its messages
+  and where they stopped.
 - **Channels**: create and edit channels, send a test
-  message, see each channel's last result and dead letters. A stored
+  message, see each channel's last alert, last test and dead letters, and
+  whether any rule sends to it. A stored
   credential is shown only as its last four characters; leave the field
   empty when editing to keep it.
 - **Alert rules**: create, mute for 4 hours, unmute and delete rules.
 - **Alert limits**: from which figure on a host raises an alert, for all hosts or for a host group. See
   [host metrics](host-metrics.md#settings).
 - **Delivery history**: every message with its status, attempts, next
-  retry and last error; dead letters can be requeued.
+  retry, last error and the answer of the service; dead letters can be requeued.

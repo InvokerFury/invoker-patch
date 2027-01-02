@@ -16,11 +16,12 @@ use crate::components::{
     StatCard, ago, alert_href, badge, capital, humanize, kev_badge, options, severity_badge,
     stat_skeletons, table_rows, thousands, use_shell, use_toasts,
 };
-use crate::live::{self, use_live};
+use crate::live::{self, every, every_idle, use_live};
 use crate::pages::fix::FixSteps;
 use crate::pages::short_time;
 use crate::types::{
-    AlertEvent, AlertKind, AlertRule, CHANNEL_KINDS, Channel, Delivery, HostGroup, Page, TestResult,
+    AlertEvent, AlertHealth, AlertKind, AlertRule, CHANNEL_KINDS, Channel, Delivery, HostGroup,
+    Page, RuleCheck, TestResult, Trace,
 };
 
 const PAGE: i64 = 25;
@@ -49,6 +50,272 @@ pub(crate) fn SubNav(
                 <A href="/notifications/deliveries" attr:class="tab">"Delivery history"</A>
             </Show>
         </nav>
+        <AlertingProblems everything=true/>
+    }
+}
+
+/// Says so when alerts cannot reach anybody. `everything` adds what is worth
+/// knowing but not urgent.
+#[component]
+pub(crate) fn AlertingProblems(#[prop(optional)] everything: bool) -> impl IntoView {
+    let session = use_session();
+    let tick = RwSignal::new(0u32);
+    every(60, move || tick.update(|n| *n += 1));
+    let health = LocalResource::new(move || {
+        tick.track();
+        let allowed = session.can("notifications.read");
+        async move {
+            if allowed {
+                api::get::<AlertHealth>("/notifications/health").await.ok()
+            } else {
+                None
+            }
+        }
+    });
+    let health = Memo::new(move |_| health.get().flatten());
+    move || {
+        let h = health.get()?;
+        let lines = h
+            .problems
+            .iter()
+            .filter(|p| everything || *p != "unmatched")
+            .filter_map(|p| problem_line(p, &h))
+            .map(|(text, href, link)| {
+                view! { <p>{text}" "{(!href.is_empty()).then(|| view! { <a href=href>{link}</a> })}</p> }
+            })
+            .collect_view();
+        (!lines.is_empty()).then(|| view! { <div class="notice warn" role="status">{lines}</div> })
+    }
+}
+
+/// What is wrong, and the page where it is put right.
+fn problem_line(problem: &str, h: &AlertHealth) -> Option<(String, &'static str, &'static str)> {
+    let count = |n: i64, one: &str, many: &str| {
+        if n == 1 {
+            one.to_owned()
+        } else {
+            format!("{} {many}", thousands(n))
+        }
+    };
+    Some(match problem {
+        "no_channel" => (
+            "Nobody is told about alerts: there is no enabled channel.".to_owned(),
+            "/notifications/channels",
+            "Add a channel",
+        ),
+        "no_rule" => (
+            "Nobody is told about alerts: no alert rule sends to an enabled channel. A test message arrives without a rule, an alert does not.".to_owned(),
+            "/notifications/rules",
+            "Add an alert rule",
+        ),
+        "worker_stuck" => (
+            "Alerts are late: the worker has not finished a pass for some minutes. Check the service invoker-worker on the server.".to_owned(),
+            "",
+            "",
+        ),
+        "late" => (
+            format!(
+                "{} due for more than 15 minutes.",
+                count(h.overdue, "One message is", "messages are")
+            ),
+            "/notifications/deliveries",
+            "Open the delivery history",
+        ),
+        "channel_failing" => (
+            format!("Messages are not delivered to: {}.", h.failing_channels.join(", ")),
+            "/notifications/channels",
+            "Open channels",
+        ),
+        "unmatched" => (
+            format!(
+                "{} sent to nobody, because no alert rule matches.",
+                count(
+                    h.unmatched,
+                    "One open alert of high or critical severity was",
+                    "open alerts of high or critical severity were"
+                )
+            ),
+            "/notifications/rules",
+            "Open alert rules",
+        ),
+        _ => return None,
+    })
+}
+
+/// How far the messages of an alert, or one message, got.
+fn stage_badge(stage: &str) -> AnyView {
+    let (class, label) = match stage {
+        "generated" => ("badge info", "Recorded"),
+        "unmatched" => ("badge warn", "Sent to nobody"),
+        "queued" => ("badge info", "Queued"),
+        "processing" => ("badge info", "Being sent"),
+        "retrying" => ("badge warn", "Retrying"),
+        "held" => ("badge info", "Held back"),
+        "suppressed" => ("badge", "Suppressed"),
+        "delivered" => ("badge ok", "Delivered"),
+        "dead_letter" => ("badge bad", "Not delivered"),
+        other => return badge("badge", capital(&humanize(other))),
+    };
+    badge(class, label)
+}
+
+/// Why a rule does not send an alert, in words.
+fn rule_result(r: &RuleCheck) -> String {
+    let why: Vec<String> = r
+        .unmet
+        .iter()
+        .map(|u| match u.as_str() {
+            "kind" => "does not include this kind of alert".to_owned(),
+            "severity" => format!("sends {} and above", r.min_severity),
+            "criticality" => "is for hosts of another criticality".to_owned(),
+            "host" => "is for other hosts".to_owned(),
+            "group" => "is for other host groups".to_owned(),
+            "environment" => "is for other environments".to_owned(),
+            "kev" => "sends known exploited vulnerabilities only".to_owned(),
+            other => humanize(other),
+        })
+        .collect();
+    if !r.enabled {
+        "is disabled".to_owned()
+    } else if !why.is_empty() {
+        why.join(", ")
+    } else if r.muted {
+        "matches, but is muted".to_owned()
+    } else if r.channels.is_empty() {
+        "matches, but none of its channels is enabled".to_owned()
+    } else {
+        format!("matches, sends to {}", r.channels.join(", "))
+    }
+}
+
+/// The way of an alert from the event to each channel, and where it stopped.
+#[component]
+fn TraceView(id: i64) -> impl IntoView {
+    let tick = RwSignal::new(0u32);
+    every_idle(10, move || tick.update(|n| *n += 1));
+    let loaded = LocalResource::new(move || {
+        tick.track();
+        async move { api::get::<Trace>(&format!("/alerts/{id}/trace")).await }
+    });
+    let trace = Memo::new(move |_| loaded.get());
+    view! {
+        <h3 class="section-title">"Way to the channels"</h3>
+        {move || match trace.get() {
+            None => view! { <p class="muted small">"Loading"</p> }.into_any(),
+            Some(Err(e)) => view! { <p class="error small">{e.message}</p> }.into_any(),
+            Some(Ok(t)) => trace_steps(&t),
+        }}
+    }
+}
+
+fn step(class: &'static str, title: &str, text: impl IntoView + 'static) -> AnyView {
+    view! { <li class=class><strong>{title.to_owned()}</strong><div class="muted small">{text}</div></li> }
+        .into_any()
+}
+
+fn trace_steps(t: &Trace) -> AnyView {
+    let mut steps = vec![
+        step("done", "Event generated", ago(Some(&t.generated_at))),
+        step(
+            "done",
+            "Stored in the queue",
+            "In the same transaction as the event",
+        ),
+    ];
+    let rules = |matched: bool| {
+        t.rules
+            .iter()
+            .filter(|r| (r.enabled && r.unmet.is_empty()) == matched)
+            .map(|r| view! { <div>{r.name.clone()}" "{rule_result(r)}</div> })
+            .collect_view()
+    };
+    let told = !t.deliveries.is_empty();
+    steps.push(match (&t.routed_at, told) {
+        (None, _) => step(
+            "now",
+            "Waits for the worker",
+            "Compared with the alert rules within seconds",
+        ),
+        (_, true) if t.recovery => step(
+            "done",
+            "Recovery",
+            "Goes to the channels that got the problem",
+        ),
+        (_, false) if t.recovery => step(
+            "",
+            "Recovery",
+            "Nobody was told of the problem, or the rule sends no recoveries",
+        ),
+        (_, true) => step("done", "Rule matched", rules(true)),
+        (_, false) if t.rules.is_empty() => step(
+            "stopped",
+            "Stopped: no alert rule",
+            "Without a rule, alerts are recorded but sent to nobody.",
+        ),
+        (_, false) => step(
+            "stopped",
+            "Stopped: no rule sent it",
+            view! { {rules(true)}{rules(false)} },
+        ),
+    });
+    let messages = t.deliveries.iter().map(delivery_steps).collect_view();
+    view! {
+        <ol class="timeline">{steps}</ol>
+        {messages}
+    }
+    .into_any()
+}
+
+/// One message: queued, taken by the worker, asked, answered.
+fn delivery_steps(d: &Delivery) -> impl IntoView + use<> {
+    let mut steps = vec![step("done", "Message created", ago(Some(&d.created_at)))];
+    match d.status.as_str() {
+        "held" => steps.push(step(
+            "now",
+            "Held back",
+            "Waits for the end of maintenance, or for what the host is reached through",
+        )),
+        "suppressed" => steps.push(step(
+            "stopped",
+            "Suppressed",
+            d.last_error.clone().unwrap_or_else(|| {
+                "The rule was muted, or the problem was over before the message went out".to_owned()
+            }),
+        )),
+        _ if d.attempts == 0 && d.claimed_at.is_none() => {
+            steps.push(step(
+                "now",
+                "Waits for the worker",
+                format!("Due {} UTC", short_time(&d.next_attempt_at)),
+            ));
+        }
+        _ => {
+            steps.push(step(
+                "done",
+                "Taken by the worker",
+                ago(d.claimed_at.as_deref()),
+            ));
+            match d.status.as_str() {
+                "sent" => {
+                    steps.push(step("done", "Accepted by the service", d.response.clone().unwrap_or_else(|| "No answer was recorded".to_owned())));
+                    steps.push(step("done", "Delivery completed", view! {
+                        {ago(d.sent_at.as_deref())}
+                        {(d.channel_kind == "email").then_some(". The mail server took the message. Whether it reached the mailbox is not known here; check the spam folder if it is missing.")}
+                    }));
+                }
+                "sending" => steps.push(step("now", "Asking the service", "No answer yet")),
+                "pending" => steps.push(step("now", "Queued again", format!("Due {} UTC", short_time(&d.next_attempt_at)))),
+                _ => steps.push(step(if d.status == "dead" { "stopped" } else { "now" }, if d.status == "dead" { "Stopped: the service refused it" } else { "The service did not take it" }, view! {
+                    <span class="error">{d.last_error.clone().unwrap_or_default()}</span>
+                    {(d.status == "failed").then(|| format!(" Next try {} UTC", short_time(&d.next_attempt_at)))}
+                })),
+            }
+        }
+    }
+    let attempts = (d.attempts > 1).then(|| format!(", {} attempts", d.attempts));
+    view! {
+        <p><strong>{d.channel_name.clone()}</strong>" "{stage_badge(&d.stage)}<span class="muted small">{attempts}</span></p>
+        <ol class="timeline">{steps}</ol>
     }
 }
 
@@ -233,7 +500,9 @@ pub fn AlertsPage() -> impl IntoView {
                             <td><button type="button" class="link title" on:click=move |_| show(sv.get_value())>{a.title.clone()}</button>
                                 <div class="muted small clip2">{a.summary.clone()}</div></td>
                             <td class="hide-md">{kind_label(&a.kind)}</td>
-                            <td>{alert_state(&a)}</td>
+                            <td>{alert_state(&a)}
+                                {(a.recovery_of.is_none() && ["unmatched", "retrying", "dead_letter"].contains(&a.delivery_stage.as_str()))
+                                    .then(|| view! { " "{stage_badge(&a.delivery_stage)} })}</td>
                             <td class="nowrap">{ago(Some(&a.created_at))}</td>
                             <td class="right nowrap">
                                 {(open && can_ack()).then(|| view! { <button type="button" class="ghost small" on:click=move |_| ack(id)>"Acknowledge"</button> })}
@@ -270,6 +539,7 @@ pub fn AlertsPage() -> impl IntoView {
                         <dt>"Messages"</dt><dd>{format!("{} sent", a.deliveries_sent)}
                             {(a.deliveries_failed > 0).then(|| view! { " "{badge("badge bad", format!("{} failed", a.deliveries_failed))} })}</dd>
                     </dl>
+                    {session.can("notifications.read").then(|| view! { <TraceView id=id/> })}
                     {(a.state != "resolved" && a.recovery_of.is_none()).then(|| view! { <FixSteps id=id host=a.agent_id.clone()/> })}
                     <div class="page-actions section-title">
                         {(open && can_ack()).then(|| view! { <button type="button" on:click=move |_| ack(id)>"Acknowledge"</button> })}
@@ -494,8 +764,14 @@ pub fn ChannelsPage() -> impl IntoView {
             )
             .await
             {
+                Ok(r) if r.sent && r.rules == 0 => toasts.error(
+                    "The test was accepted, but no alert rule sends to this channel, so alerts will not arrive. Add a rule under Alert rules.",
+                ),
                 Ok(r) if r.sent && ticket => toasts.ok("Test ticket opened. You can close it."),
-                Ok(r) if r.sent => toasts.ok("Test message sent."),
+                Ok(r) if r.sent => toasts.ok(format!(
+                    "Test message accepted. {}",
+                    r.response.unwrap_or_default()
+                )),
                 Ok(r) => toasts.error(format!("Test failed: {}", r.error.unwrap_or_default())),
                 Err(e) => toasts.error(e.message),
             }
@@ -544,7 +820,7 @@ pub fn ChannelsPage() -> impl IntoView {
         </SubNav>
         <DataTable label="Channels">
             <thead><tr><th scope="col">"Channel"</th><th scope="col">"Sends to"</th>
-                <th scope="col" class="hide-md">"Credential"</th><th scope="col">"Last result"</th><th scope="col">"Queue"</th>
+                <th scope="col" class="hide-md">"Credential"</th><th scope="col">"Last alert"</th><th scope="col">"Queue"</th>
                 <th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
             <tbody>
                 {move || table_rows(channels.get(), 6, "No channels yet. Alerts are recorded here but not sent anywhere.", move |c| {
@@ -555,12 +831,15 @@ pub fn ChannelsPage() -> impl IntoView {
                     let (kind_label, icon) = c.kind_display();
                     let last = match (&c.last_success_at, &c.last_failure_at) {
                         (_, Some(f)) if c.last_success_at.as_ref().is_none_or(|s| s < f) => view! {
-                            {badge("badge bad", "Failing")}
+                            {badge("badge bad", "Failing")}" "<span class="muted small">{ago(Some(f))}</span>
                             <div class="error small">{c.last_error.clone().unwrap_or_default()}</div>
                         }.into_any(),
                         (Some(s), _) => view! { {badge("badge ok", "Sent")}" "<span class="muted small">{ago(Some(s))}</span> }.into_any(),
-                        _ => view! { <span class="muted">"Not used yet"</span> }.into_any(),
+                        _ => view! { <span class="muted">"No alert yet"</span> }.into_any(),
                     };
+                    let tested = c.last_test_at.clone().map(|t| view! {
+                        <div class="muted small">{if c.last_test_error.is_some() { "Test failed " } else { "Test accepted " }}{ago(Some(&t))}</div>
+                    });
                     view! {
                         <tr>
                             <td><div class="person"><span class="avatar" aria-hidden="true"><Icon name=icon class="icon sm"/></span>
@@ -568,7 +847,8 @@ pub fn ChannelsPage() -> impl IntoView {
                                     <div class="muted small">{kind_label}</div></div></div></td>
                             <td class="desc">{c.target()}</td>
                             <td class="hide-md">{c.secret_hint.clone().unwrap_or_else(|| "None".into())}</td>
-                            <td>{last}</td>
+                            <td>{last}{tested}
+                                {(c.enabled && c.rules == 0).then(|| view! { <div><a href="/notifications/rules">{badge("badge warn", "No rule sends here")}</a></div> })}</td>
                             <td class="nowrap">{format!("{} waiting", c.pending)}
                                 {(c.dead > 0).then(|| view! { " "<a href="/notifications/deliveries">{badge("badge bad", format!("{} not delivered", c.dead))}</a> })}</td>
                             <td class="right"><div class="row-actions">{can_write().then(|| view! {
@@ -730,7 +1010,7 @@ pub fn RulesPage() -> impl IntoView {
 
     let name = RwSignal::new(String::new());
     let sel_kinds = RwSignal::new(Vec::<String>::new());
-    let min = RwSignal::new("high".to_owned());
+    let min = RwSignal::new("medium".to_owned());
     let crit = RwSignal::new(Vec::<String>::new());
     let sel_groups = RwSignal::new(Vec::<String>::new());
     let envs = RwSignal::new(String::new());
@@ -914,6 +1194,7 @@ pub fn RulesPage() -> impl IntoView {
                     <label>"Lowest severity sent"
                         <FilterDropdown label="Lowest severity sent" value=min options={SEVERITIES.iter().map(|s| ((*s).to_owned(), capital(s))).collect::<Vec<_>>()}/>
                     </label>
+                    <p class="muted small">"An offline host is high. High CPU, memory and load, and a needed reboot, are medium."</p>
                     <fieldset>
                         <legend>"Alert kinds (none ticked: all)"</legend>
                         {move || kinds.get().unwrap_or_default().into_iter().map(|k| {
@@ -1008,20 +1289,12 @@ pub fn DeliveriesPage() -> impl IntoView {
         });
     };
     let total = Signal::derive(move || rows.get().and_then(Result::ok).map_or(0, |p| p.total));
-    let state = |s: &str| match s {
-        "sent" => badge("badge ok", "Sent"),
-        "dead" => badge("badge bad", "Not delivered"),
-        "failed" => badge("badge warn", "Retrying"),
-        "pending" => badge("badge info", "Waiting"),
-        "held" => badge("badge info", "Held back"),
-        other => badge("badge", capital(&humanize(other))),
-    };
 
     view! {
         <SubNav subtitle="Each message to each channel. Failed sends are retried with growing delays; what still fails can be queued again once the channel is fixed."/>
         <div class="toolbar">
             <FilterDropdown label="Status" value=status offset=offset options=options(&[
-                ("", "Any status"), ("pending", "Waiting"), ("failed", "Retrying"), ("dead", "Not delivered"), ("sent", "Sent"), ("held", "Held back"), ("suppressed", "Suppressed")])/>
+                ("", "Any status"), ("pending", "Queued"), ("sending", "Being sent"), ("failed", "Retrying"), ("dead", "Not delivered"), ("sent", "Delivered"), ("held", "Held back"), ("suppressed", "Suppressed")])/>
         </div>
         <DataTable label="Delivery history" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
             <thead><tr><th scope="col">"Alert"</th><th scope="col">"Channel"</th><th scope="col">"Status"</th>
@@ -1035,9 +1308,10 @@ pub fn DeliveriesPage() -> impl IntoView {
                         <tr>
                             <td class="desc">{severity_badge(Some(&d.severity))}" "{d.event_title.clone()}{kind.map(|k| view! { " "<span class="tag">{k}</span> })}</td>
                             <td>{d.channel_name.clone()}<div class="muted small">{d.rule_name.clone()}</div></td>
-                            <td>{state(&d.status)}{d.sent_at.as_ref().map(|s| view! { " "<span class="muted small">{ago(Some(s))}</span> })}
+                            <td>{stage_badge(&d.stage)}{d.sent_at.as_ref().map(|s| view! { " "<span class="muted small">{ago(Some(s))}</span> })}
                                 {(d.status == "failed").then(|| view! { <div class="muted small">{format!("Next try {} UTC", short_time(&d.next_attempt_at))}</div> })}
                                 {d.ticket_label.clone().map(|l| view! { <div class="small">{ticket_link(&l, d.ticket_url.as_deref())}</div> })}
+                                {d.response.clone().map(|r| view! { <div class="muted small">{r}</div> })}
                                 {d.last_error.clone().map(|e| view! { <div class="error small">{e}</div> })}</td>
                             <td class="tnum">{d.attempts}</td>
                             <td class="nowrap">{ago(Some(&d.created_at))}</td>

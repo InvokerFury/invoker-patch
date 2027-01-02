@@ -20,6 +20,7 @@ pub fn router(pool: PgPool, metrics: Option<PrometheusHandle>, token: Option<Str
     Router::new()
         .route("/health/live", get(|| async { "ok" }))
         .route("/health/ready", get(ready))
+        .route("/health/alerting", get(alerting))
         .route("/metrics", get(render_metrics))
         .with_state(HealthState {
             pool,
@@ -34,6 +35,21 @@ async fn ready(State(s): State<HealthState>) -> impl IntoResponse {
         Err(e) => {
             tracing::warn!(error = %e, "readiness check failed");
             (StatusCode::SERVICE_UNAVAILABLE, "database_unavailable")
+        }
+    }
+}
+
+/// Whether alerts are found and sent, for a monitor outside this server.
+async fn alerting(State(s): State<HealthState>) -> impl IntoResponse {
+    match invoker_database::repo::alert_trace::blocked(&s.pool).await {
+        Ok(None) => (StatusCode::OK, "ok".to_owned()),
+        Ok(Some(why)) => (StatusCode::SERVICE_UNAVAILABLE, why),
+        Err(e) => {
+            tracing::warn!(error = %e, "alerting check failed");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "database_unavailable".to_owned(),
+            )
         }
     }
 }

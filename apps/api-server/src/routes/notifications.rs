@@ -13,6 +13,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use invoker_audit::AuditEvent;
+use invoker_database::repo::alert_trace;
 use invoker_database::repo::{alerts, channels};
 use invoker_database::scope;
 use invoker_database::{Page, PageRequest};
@@ -250,6 +251,7 @@ pub async fn update_channel(
             })),
     )
     .await?;
+    alerts::route_untold(&mut tx, alerts::Way::Channel(id)).await?;
     let c = channels::get(&mut *tx, id).await?;
     tx.commit().await?;
     Ok(Json(c))
@@ -283,6 +285,11 @@ pub struct TestResult {
     pub sent: bool,
     /// Why the test failed (never contains the credential).
     pub error: Option<String>,
+    /// What the service said when it accepted the message.
+    pub response: Option<String>,
+    /// Enabled alert rules that send to this channel. With 0, tests arrive
+    /// but alerts do not.
+    pub rules: i64,
 }
 
 /// Send a test message through a channel now, bypassing the queue.
@@ -337,7 +344,11 @@ pub async fn test_channel(
             .map_err(|e| e.message)
     }
     .await;
-    let error = result.err();
+    let (response, error) = match result {
+        Ok(r) => (Some(r), None),
+        Err(e) => (None, Some(e)),
+    };
+    channels::record_test(&state.pool, id, error.as_deref()).await?;
     invoker_audit::record(
         &state.pool,
         &principal.actor(),
@@ -349,6 +360,8 @@ pub async fn test_channel(
     Ok(Json(TestResult {
         sent: error.is_none(),
         error,
+        response,
+        rules: channels::get(&state.pool, id).await?.rules,
     }))
 }
 
@@ -357,6 +370,8 @@ pub struct DeliveryFilter {
     /// pending, sending, sent, failed, dead, suppressed or held.
     pub status: Option<String>,
     pub channel_id: Option<Uuid>,
+    /// Only messages about this alert.
+    pub event_id: Option<i64>,
 }
 
 #[utoipa::path(get, path = "/api/v1/notification-deliveries", tag = "notifications",
@@ -388,10 +403,22 @@ pub async fn list_deliveries(
             &state.pool,
             filter.status.as_deref(),
             filter.channel_id,
+            filter.event_id,
             page,
         )
         .await?,
     ))
+}
+
+/// Whether alerts can reach people, and what is in the way if not.
+#[utoipa::path(get, path = "/api/v1/notifications/health", tag = "notifications",
+    responses((status = 200, body = alert_trace::Health)))]
+pub async fn health(
+    State(state): State<AppState>,
+    principal: Principal,
+) -> ApiResult<Json<alert_trace::Health>> {
+    principal.require(Permission::NotificationsRead)?;
+    Ok(Json(alert_trace::health(&state.pool).await?))
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]

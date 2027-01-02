@@ -358,7 +358,7 @@ pub(crate) async fn send_hook(
     service: Service,
     url: &str,
     msg: &Message,
-) -> Result<(), SendError> {
+) -> Result<String, SendError> {
     let url = service.check_url(url).map_err(SendError::permanent)?;
     let req = http.post(url).json(&service.payload(msg));
     // The answers of these fixed hosts say what is wrong with the channel.
@@ -370,7 +370,7 @@ pub(crate) async fn send_ntfy(
     s: &NtfySettings,
     token: Option<&str>,
     msg: &Message,
-) -> Result<(), SendError> {
+) -> Result<String, SendError> {
     let url = endpoint(&s.server).map_err(SendError::permanent)?;
     let mut req = http.post(url).json(&ntfy(s, msg));
     if let Some(t) = token {
@@ -384,7 +384,7 @@ pub(crate) async fn send_webhook(
     s: &WebhookSettings,
     secret: Option<&str>,
     msg: &Message,
-) -> Result<(), SendError> {
+) -> Result<String, SendError> {
     let url = endpoint(&s.url).map_err(SendError::permanent)?;
     let body = webhook_body(msg).to_string();
     let mut headers = HeaderMap::new();
@@ -413,14 +413,14 @@ async fn post(
     req: reqwest::RequestBuilder,
     name: &str,
     show_answer: bool,
-) -> Result<(), SendError> {
+) -> Result<String, SendError> {
     let resp = req
         .send()
         .await
         .map_err(|e| SendError::retry(format!("{name} is unreachable: {}", e.without_url())))?;
     let status = resp.status();
     if status.is_success() {
-        return Ok(());
+        return Ok(format!("HTTP {}", resp.status().as_u16()));
     }
     let retry_after = retry_after(&resp);
     let mut desc = format!("HTTP {}", status.as_u16());
@@ -607,7 +607,7 @@ mod tests {
         headers: &'static [(&'static str, &'static str)],
         body: &'static str,
         show: bool,
-    ) -> Result<(), SendError> {
+    ) -> Result<String, SendError> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let app = axum::Router::new().fallback(move || async move {

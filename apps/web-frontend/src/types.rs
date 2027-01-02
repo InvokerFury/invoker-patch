@@ -1157,6 +1157,9 @@ pub struct AlertEvent {
     pub escalated_at: Option<String>,
     pub deliveries_sent: i64,
     pub deliveries_failed: i64,
+    /// How far its messages got, see [`stage_badge`](crate::pages::notifications).
+    #[serde(default)]
+    pub delivery_stage: String,
     #[serde(default)]
     pub tickets: Vec<TicketLink>,
     pub held: bool,
@@ -1177,8 +1180,42 @@ pub struct Channel {
     pub last_success_at: Option<String>,
     pub last_failure_at: Option<String>,
     pub last_error: Option<String>,
+    pub last_test_at: Option<String>,
+    pub last_test_error: Option<String>,
+    /// Enabled rules that send to it.
+    pub rules: i64,
     pub pending: i64,
     pub dead: i64,
+}
+
+/// A rule compared with an alert.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RuleCheck {
+    pub name: String,
+    pub enabled: bool,
+    pub muted: bool,
+    pub unmet: Vec<String>,
+    pub min_severity: String,
+    pub channels: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Trace {
+    pub stage: String,
+    pub generated_at: String,
+    pub routed_at: Option<String>,
+    pub recovery: bool,
+    pub rules: Vec<RuleCheck>,
+    pub deliveries: Vec<Delivery>,
+}
+
+/// Whether alerts can reach people.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AlertHealth {
+    pub problems: Vec<String>,
+    pub overdue: i64,
+    pub failing_channels: Vec<String>,
+    pub unmatched: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1315,6 +1352,9 @@ impl Channel {
 pub struct TestResult {
     pub sent: bool,
     pub error: Option<String>,
+    pub response: Option<String>,
+    /// Enabled rules that send alerts to the channel.
+    pub rules: i64,
 }
 
 /// A limit of the alerts on hosts. 0 turns the alert off.
@@ -1393,12 +1433,16 @@ pub struct Delivery {
     pub event_title: String,
     pub severity: String,
     pub channel_name: String,
+    pub channel_kind: String,
     pub rule_name: Option<String>,
     pub purpose: String,
     pub recovery: bool,
     pub status: String,
+    pub stage: String,
     pub attempts: i32,
     pub next_attempt_at: String,
+    pub claimed_at: Option<String>,
+    pub response: Option<String>,
     pub ticket_label: Option<String>,
     pub ticket_url: Option<String>,
     pub last_error: Option<String>,

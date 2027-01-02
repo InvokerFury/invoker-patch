@@ -62,6 +62,12 @@ struct Reply {
     ok: bool,
     description: Option<String>,
     parameters: Option<Params>,
+    result: Option<Posted>,
+}
+
+#[derive(Deserialize)]
+struct Posted {
+    message_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -75,7 +81,7 @@ pub(crate) async fn send(
     token: &str,
     s: &TelegramSettings,
     msg: &Message,
-) -> Result<(), SendError> {
+) -> Result<String, SendError> {
     if !valid_token(token) {
         return Err(SendError::permanent("the stored bot token is malformed"));
     }
@@ -97,8 +103,14 @@ pub(crate) async fn send(
         .map_err(|e| SendError::retry(format!("Telegram unreachable: {}", e.without_url())))?;
     let status = resp.status();
     let reply: Option<Reply> = resp.json().await.ok();
-    if status.is_success() && reply.as_ref().is_some_and(|r| r.ok) {
-        return Ok(());
+    if status.is_success()
+        && let Some(r) = reply.as_ref().filter(|r| r.ok)
+    {
+        // Telegram gives every message that it put into the chat a number.
+        return Ok(match r.result.as_ref().and_then(|m| m.message_id) {
+            Some(id) => format!("Telegram message {id}"),
+            None => "Telegram accepted it".into(),
+        });
     }
     let desc = reply
         .as_ref()
