@@ -30,7 +30,8 @@ The web interface is Leptos compiled to WASM (`apps/web-frontend`).
 ## Tokens
 
 `static/style.css` starts with the colour, radius, spacing and motion tokens for
-the dark (default) and light themes. Use the tokens, not literal colours. Text
+the dark (default), light and blue themes, and the blue one sets some again
+for its blue sidebar. Use the tokens, not literal colours. Text
 is Inter, served from the same origin (licence in `static/`), with tabular
 figures for metrics.
 

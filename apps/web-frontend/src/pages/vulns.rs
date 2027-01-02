@@ -573,8 +573,10 @@ pub fn VulnerabilitiesTab(
 ) -> impl IntoView {
     let id = StoredValue::new(id);
     let refresh = RwSignal::new(0u32);
+    // An alert can be about a finding that is closed by now.
+    let first = if find.is_empty() { "open" } else { "all" };
     let search = RwSignal::new(find);
-    let status = RwSignal::new("open".to_owned());
+    let status = RwSignal::new(first.to_owned());
     let risk = RwSignal::new(String::new());
     let sort = RwSignal::new("risk".to_owned());
     let kev = RwSignal::new(false);

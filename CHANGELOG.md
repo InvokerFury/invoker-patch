@@ -11,12 +11,16 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   newer release is published and opens its notes. The worker asks GitHub twice a day; `updates.enabled = false` turns
   that off. Also `GET /api/v1/version`.
 - Filter *With a failed service* in the list of hosts.
+- A third theme, *Blue*, in the top bar and under *Settings*.
 
 ### Changed
 - *Integrations* no longer offers Zabbix and Grafana. A Zabbix connection that exists keeps working and can be changed or
   deleted there. `/metrics` stays as it is.
 - Every problem and figure on the dashboard, in the bell and in *Notifications* opens what it is about: the service, check,
   port, CVE or patch job, or the hosts that are offline, instead of a general list.
+
+### Fixed
+- Links to a part of the hosts, such as *Offline* or *Reboots needed* on the dashboard, showed all hosts.
 
 ## [0.10.0] - 2026-12-29
 

@@ -1,6 +1,21 @@
-//! Light/dark theme persisted in localStorage and applied as `data-theme` on <html>.
+//! Colour theme persisted in localStorage and applied as `data-theme` on <html>.
 
 const KEY: &str = "invoker-theme";
+
+/// Key, label and icon. The first one is the default.
+pub const THEMES: &[(&str, &str, &str)] = &[
+    ("dark", "Dark", "moon"),
+    ("light", "Light", "sun"),
+    ("blue", "Blue", "droplet"),
+];
+
+/// The icon of a theme.
+pub fn icon(key: &str) -> &'static str {
+    THEMES
+        .iter()
+        .find(|t| t.0 == key)
+        .map_or(THEMES[0].2, |t| t.2)
+}
 
 fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
@@ -20,8 +35,8 @@ pub fn store(key: &str, value: &str) {
 
 pub fn current() -> String {
     load(KEY)
-        .filter(|t| t == "light" || t == "dark")
-        .unwrap_or_else(|| "dark".into())
+        .filter(|t| THEMES.iter().any(|k| k.0 == t))
+        .unwrap_or_else(|| THEMES[0].0.into())
 }
 
 pub fn apply(theme: &str) {

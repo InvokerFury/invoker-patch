@@ -103,7 +103,7 @@ Klik **How to fix** di samping sebuah masalah. Anda melihat artinya, langkah unt
 - **Ctrl K** mencari host, paket, CVE dan patch job.
 - Ikon **✦** di bagian atas membuka *Ask AI* di samping halaman yang sedang Anda buka. Di halaman sebuah host, AI langsung mendiagnosis host itu.
 - **Live** di bagian atas berarti halaman diperbarui sendiri. **Timed** berarti halaman dimuat ulang secara berkala.
-- Ikon matahari atau bulan mengganti tema gelap dan terang.
+- Ikon matahari, bulan atau tetes air memilih tema: **Dark**, **Light** atau **Blue**.
 - Menu di samping **Refresh** di dashboard mengatur seberapa sering datanya dimuat ulang sendiri: **Live** (begitu ada perubahan, dan setiap menit), setiap 30 detik sampai setiap jam, atau **Off**. Hanya untuk browser Anda.
 - Di bawah nama Anda di kiri bawah ada versi server. Tanda **!** kuning di sampingnya berarti ada rilis yang lebih baru; klik untuk membaca isinya. Hanya administrator yang melihatnya, dan tidak ada yang dipasang otomatis.
 - **Customize** di dashboard mengatur panel yang tampil, hanya untuk browser Anda.

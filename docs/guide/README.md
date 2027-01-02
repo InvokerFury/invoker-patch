@@ -102,7 +102,7 @@ Click **How to fix** next to a problem. You see what it means, the steps to repa
 - **Ctrl K** searches hosts, packages, CVEs and patch jobs.
 - The **✦** icon in the top bar opens *Ask AI* beside the page you are on. On the page of a host it diagnoses that host.
 - **Live** in the top bar means that pages update by themselves. **Timed** means that they refresh on a timer.
-- The sun or moon icon switches between the dark and the light theme.
+- The sun, moon or drop icon chooses the theme: **Dark**, **Light** or **Blue**.
 - The menu beside **Refresh** on the dashboard sets how often it loads new data by itself: **Live** (when something changes, and every minute), every 30 seconds up to every hour, or **Off**. This is for your browser only.
 - Below your name at the bottom left is the version of the server. A yellow **!** beside it means that a newer release is published; click it to read what is new. Only administrators see it, and nothing is installed by itself.
 - **Customize** on the dashboard chooses its panels, for your browser only.

@@ -432,7 +432,11 @@ fn headline(
             silent,
             "host without figures",
             "hosts without figures",
-            "/aiops?level=stale",
+            if m.as_ref().is_some_and(|m| m.hosts.stale > 0) {
+                "/aiops?level=stale"
+            } else {
+                "/aiops?level=none"
+            },
         ),
         (
             maintained,

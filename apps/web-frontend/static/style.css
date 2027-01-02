@@ -33,6 +33,32 @@
   --shadow: 0 1px 2px rgba(20, 30, 50, .04), 0 6px 20px rgba(20, 30, 50, .04); --shadow-lg: 0 18px 48px rgba(20, 30, 50, .18);
   --scrim: rgba(20, 30, 50, .35);
 }
+/* Twitter blue on white: the sidebar is blue, and every button is a darker
+   step of the same blue, so that white text on it stays easy to read. */
+[data-theme="blue"] {
+  color-scheme: light;
+  --bg: #edf5fb; --bg-deep: #e1edf7; --sidebar: #0d629c; --panel: #ffffff; --raised: #f7fbfe; --hover: #dcebf7; --thumb: #ffffff;
+  --border: rgba(15, 76, 129, .15); --border-strong: rgba(15, 76, 129, .36);
+  --text: #0f1419; --text-2: #3a4d5e; --muted: #50647a;
+  --accent: #0b68ad; --accent-solid: #0c72bd; --accent-hover: #095a96; --accent-soft: rgba(29, 155, 240, .16);
+  --ok: #16a34a; --warn: #d97706; --bad: #dc2626; --high: #ea580c; --info: #1d9bf0;
+  --ok-text: #146634; --warn-text: #874a09; --bad-text: #b01919; --high-text: #a33a09; --info-text: #0b639f;
+  --chart-1: #1d9bf0; --chart-2: #d97706; --chart-3: #dc2626;
+  --shadow: 0 1px 2px rgba(15, 76, 129, .06), 0 6px 20px rgba(15, 76, 129, .07); --shadow-lg: 0 18px 48px rgba(15, 76, 129, .24);
+  --scrim: rgba(10, 45, 80, .4);
+}
+/* Light text and controls on the blue of the sidebar. */
+[data-theme="blue"] .sidebar {
+  color: #ffffff; --text: #ffffff; --text-2: #eaf5fd; --muted: #d3e9f9; --hover: rgba(255, 255, 255, .14);
+  --border: rgba(255, 255, 255, .22); --accent: #ffffff; --accent-soft: rgba(255, 255, 255, .22);
+}
+[data-theme="blue"] .nav-item[aria-current="page"] { background: #ffffff; color: #0b5c99; }
+[data-theme="blue"] .nav-item[aria-current="page"] .icon { color: #0c72bd; }
+[data-theme="blue"] .brand .thin { color: #bfe3fc; }
+[data-theme="blue"] .brand .mark:not(.own) { filter: drop-shadow(0 0 1px #ffffff); }
+[data-theme="blue"] .sidebar .count { background: #ffffff; }
+[data-theme="blue"] .nav-item[aria-current="page"] .count { background: #e1edf7; }
+[data-theme="blue"] .collapse, [data-theme="blue"] .collapse:hover { background: #ffffff; color: #0b5c99; border-color: rgba(15, 76, 129, .36); }
 :root { --radius: 10px; --radius-lg: 16px; --gap: 1.1rem; --sidebar-w: 248px; --topbar-h: 60px; --t: 200ms cubic-bezier(.2, .7, .2, 1); }
 
 /* ------------------------------------------------------------------ base */
@@ -166,7 +192,7 @@ legend { font-weight: 500; font-size: .86rem; padding: 0 .35rem; }
 fieldset > .whole { grid-column: 1 / -1; width: 100%; }
 fieldset.inline-checks { display: flex; flex-wrap: wrap; gap: .35rem 1rem; }
 input, select, textarea { font: inherit; font-weight: 400; min-height: 36px; padding: .4rem .7rem; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg-deep); color: var(--text); transition: border-color var(--t); max-width: 100%; }
-[data-theme="light"] input, [data-theme="light"] select, [data-theme="light"] textarea { background: var(--panel); }
+:is([data-theme="light"], [data-theme="blue"]) :is(input, select, textarea) { background: var(--panel); }
 input:hover, select:hover, textarea:hover { border-color: var(--border-strong); }
 input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }

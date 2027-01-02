@@ -547,15 +547,6 @@ fn TopNavbar(nav_open: RwSignal<bool>) -> impl IntoView {
     let live = use_live();
     let mode = RwSignal::new(theme::current());
     provide_context(mode);
-    let toggle = move |_| {
-        let next = if mode.get_untracked() == "dark" {
-            "light"
-        } else {
-            "dark"
-        };
-        theme::apply(next);
-        mode.set(next.to_owned());
-    };
     view! {
         <header class="topbar">
             <button type="button" class="icon-btn only-mobile" aria-label="Open menu" on:click=move |_| nav_open.set(true)><Icon name="menu"/></button>
@@ -568,11 +559,20 @@ fn TopNavbar(nav_open: RwSignal<bool>) -> impl IntoView {
             </span>
             <Show when=move || session.can("ai.use")><AssistantPanel/></Show>
             <Show when=move || session.can("notifications.read")><NotificationDropdown/></Show>
-            <button type="button" class="icon-btn" on:click=toggle
-                aria-label=move || if mode.get() == "dark" { "Use light theme" } else { "Use dark theme" }
-                title=move || if mode.get() == "dark" { "Use light theme" } else { "Use dark theme" }>
-                {move || view! { <Icon name=if mode.get() == "dark" { "sun" } else { "moon" }/> }}
-            </button>
+            <Menu label=Signal::derive(|| "Theme".to_owned()) button_class="icon-btn"
+                trigger=ViewFn::from(move || view! { {move || view! { <Icon name=theme::icon(&mode.get())/> }} })>
+                <div class="menu-head muted small">"Theme in this browser"</div>
+                {theme::THEMES.iter().map(|(key, label, icon)| {
+                    let chosen = move || mode.with(|m| m == key);
+                    view! {
+                        <button type="button" class="menu-item" data-close="" aria-pressed=move || chosen().to_string()
+                            on:click=move |_| { theme::apply(key); mode.set((*key).to_owned()); }>
+                            <Icon name=*icon/><span class="grow">{*label}</span>
+                            {move || chosen().then(|| view! { <Icon name="check" class="icon sm"/> })}
+                        </button>
+                    }
+                }).collect_view()}
+            </Menu>
             <UserMenu/>
         </header>
     }
