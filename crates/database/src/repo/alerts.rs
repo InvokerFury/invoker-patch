@@ -503,7 +503,14 @@ pub(crate) fn conditions() -> [(&'static str, String); 7] {
                 WHERE (ag.id = e.agent_id OR ag.id = ANY(e.host_ids)) AND ag.environment = ANY(r.environments)))"
                 .into(),
         ),
-        ("kev", "(NOT r.kev_only OR e.kev)".into()),
+        // It is about vulnerabilities. A rule that names other kinds as well
+        // wants those too, they can never be in the catalogue.
+        (
+            "kev",
+            "(NOT r.kev_only OR e.kev \
+              OR (e.kind = ANY(r.event_kinds) AND e.kind NOT LIKE 'vulnerability.%'))"
+                .into(),
+        ),
     ]
 }
 

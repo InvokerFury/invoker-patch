@@ -183,7 +183,7 @@ fn rule_result(r: &RuleCheck) -> String {
             "host" => "is for other hosts".to_owned(),
             "group" => "is for other host groups".to_owned(),
             "environment" => "is for other environments".to_owned(),
-            "kev" => "sends known exploited vulnerabilities only".to_owned(),
+            "kev" => "sends only vulnerabilities that are known to be exploited".to_owned(),
             other => humanize(other),
         })
         .collect();
@@ -1190,7 +1190,7 @@ pub fn RulesPage() -> impl IntoView {
                     let kinds = if r.event_kinds.is_empty() { "All alert kinds".to_owned() }
                         else { r.event_kinds.iter().map(|k| kind_label(k)).collect::<Vec<_>>().join(", ") };
                     let mut limits = vec![format!("{} and above", capital(&r.min_severity))];
-                    if r.kev_only { limits.push("KEV only".into()); }
+                    if r.kev_only { limits.push("Vulnerabilities: KEV only".into()); }
                     if !r.criticalities.is_empty() { limits.push(format!("{} criticality hosts", r.criticalities.join(", "))); }
                     if !r.group_ids.is_empty() { limits.push(format!("Groups {group_label}")); }
                     if !r.environments.is_empty() { limits.push(format!("Environments {}", r.environments.join(", "))); }
@@ -1269,7 +1269,14 @@ pub fn RulesPage() -> impl IntoView {
                         <input maxlength="200" placeholder="production, staging"
                             prop:value=move || envs.get() on:input=move |e| envs.set(event_target_value(&e))/></label>
                     <label class="check"><input type="checkbox" prop:checked=move || kev_only.get()
-                        on:change=move |e| kev_only.set(event_target_checked(&e))/>"Only CISA KEV vulnerabilities"</label>
+                        on:change=move |e| kev_only.set(event_target_checked(&e))/>"Vulnerabilities only when known to be exploited (CISA KEV)"</label>
+                    <p class="muted small">{move || if !kev_only.get() {
+                        "Leave this off to be told of all vulnerabilities above the lowest severity."
+                    } else if sel_kinds.with(Vec::is_empty) {
+                        "This rule now sends nothing but these vulnerabilities. To also hear of hosts that are offline or other problems, choose those kinds above."
+                    } else {
+                        "Other alert kinds that you chose above are sent as well."
+                    }}</p>
                     <fieldset>
                         <legend>"Send to"</legend>
                         {channel_boxes(sel_channels)}

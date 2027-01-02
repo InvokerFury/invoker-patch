@@ -971,3 +971,67 @@ async fn a_rule_by_hand_works_next_to_the_automatic_one(pool: PgPool) {
     over("two").await;
     assert_eq!(told("notify", true).await.len(), n + 1);
 }
+
+/// "KEV only" is about vulnerabilities. It does not keep back the other kinds
+/// that the same rule names.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn kev_only_does_not_hold_back_an_offline_host(pool: PgPool) {
+    let (h, app, _) = setup(&pool, true).await;
+    let channel = json!({"name": "Ops", "settings": {"kind": "telegram", "chat_id": "-1001"}, "secret": TOKEN});
+    let c = call(
+        &h,
+        &app,
+        "POST",
+        "/api/v1/notification-channels",
+        Some(channel),
+    )
+    .await
+    .1;
+    let titles = async || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT e.title FROM notification_deliveries d JOIN alert_events e ON e.id = d.event_id ORDER BY e.id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("ok")
+    };
+    for (kinds, want) in [
+        (
+            json!(["host.offline", "vulnerability.critical"]),
+            vec!["host.offline", "vulnerability.critical kev"],
+        ),
+        // Without kinds it stays a rule for known exploited vulnerabilities.
+        (json!([]), vec!["vulnerability.critical kev"]),
+    ] {
+        sqlx::raw_sql("DELETE FROM alert_rules; DELETE FROM alert_events")
+            .execute(&pool)
+            .await
+            .expect("ok");
+        let rule = json!({"name": "Critical", "min_severity": "high", "kev_only": true,
+                          "event_kinds": kinds, "channel_ids": [c["id"]]});
+        let (s, r) = call(&h, &app, "POST", "/api/v1/alert-rules", Some(rule)).await;
+        assert_eq!(s, StatusCode::CREATED, "{r}");
+        for (kind, kev) in [
+            ("host.offline", false),
+            ("host.disk_full", false),
+            ("vulnerability.critical", false),
+            ("vulnerability.critical", true),
+        ] {
+            let title = format!("{kind}{}", if kev { " kev" } else { "" });
+            let e = NewEvent {
+                kind: kind.into(),
+                severity: "critical".into(),
+                dedup_key: title.clone(),
+                title,
+                summary: "s".into(),
+                kev,
+                ..NewEvent::default()
+            };
+            alerts::emit(&mut pool.acquire().await.expect("ok"), &e)
+                .await
+                .expect("ok");
+        }
+        alerts::route_pending(&pool, 10).await.expect("ok");
+        assert_eq!(titles().await, want);
+    }
+}

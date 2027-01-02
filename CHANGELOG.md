@@ -26,6 +26,8 @@ Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
 - A new alert rule in the dashboard starts with *Medium and above* instead of *High and above*.
 
 ### Fixed
+- An alert rule with *Only CISA KEV vulnerabilities* never sent any other alert, also when it named kinds such as
+  *Host: offline*. The option now filters vulnerabilities only. Open alerts that it held back are sent once at the upgrade.
 - The page of a host kept showing *Online* after the host went offline, until it was loaded again.
 - An alert that was open before a rule or channel was added or corrected was never sent. It is now, once.
 - When one part of the search for problems failed, such as reading resources, the parts after it did not run. Silent hosts

@@ -424,7 +424,7 @@ A rule sends matching alerts to 1–20 channels:
 | `min_severity` | Lowest severity sent (`info` … `critical`) |
 | `criticalities` | Host criticalities (business criticality); empty means any |
 | `agent_ids` | Specific hosts; empty means any |
-| `kev_only` | Only alerts about CISA KEV vulnerabilities |
+| `kev_only` | Vulnerabilities only when they are in CISA KEV. Other kinds are sent if `event_kinds` names them; with `event_kinds` empty the rule sends nothing but KEV vulnerabilities |
 | `notify_recovery` | Also send the recovery when a problem ends |
 | `escalate_after_minutes` + `escalation_channel_ids` | Still open (not acknowledged or resolved) after this delay: notify these channels too, once |
 | `muted_until` | Suppress until then: alerts are recorded (`suppressed` in the history) but not sent. For planned work use a [maintenance period](maintenance.md) |

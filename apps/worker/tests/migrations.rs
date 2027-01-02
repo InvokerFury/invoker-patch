@@ -35,8 +35,9 @@ async fn waits_until_the_schema_is_complete(pool: PgPool) {
 }
 
 /// At the upgrade, channels of a customer without any rule get every alert,
-/// and what is open goes out. Nothing changes for those who have rules, nor
-/// for channels that only send reports or open tickets.
+/// and what is open goes out. So does what a rule names and "KEV only" held
+/// back. Nothing else changes for those who have rules, nor for channels that
+/// only send reports or open tickets.
 #[sqlx::test(migrations = false)]
 async fn channels_without_rules_get_every_alert(pool: PgPool) {
     const UPGRADE: i64 = 20270309000001;
@@ -52,17 +53,25 @@ async fn channels_without_rules_get_every_alert(pool: PgPool) {
             .expect("older");
     }
     sqlx::raw_sql(
-        "INSERT INTO tenants (id, name) VALUES ('00000000-0000-0000-0000-000000000002', 'Has rules'); \
+        "INSERT INTO tenants (id, name) VALUES ('00000000-0000-0000-0000-000000000002', 'Has rules'), \
+           ('00000000-0000-0000-0000-000000000003', 'KEV only'); \
          INSERT INTO notification_channels (id, name, kind, settings, tenant_id, enabled) VALUES \
            ('00000000-0000-0000-0000-00000000000a', 'mail', 'email', '{}', '00000000-0000-0000-0000-000000000001', TRUE), \
            ('00000000-0000-0000-0000-00000000000b', 'tickets', 'jira', '{}', '00000000-0000-0000-0000-000000000001', TRUE), \
            ('00000000-0000-0000-0000-00000000000c', 'off', 'email', '{}', '00000000-0000-0000-0000-000000000001', FALSE), \
-           ('00000000-0000-0000-0000-00000000000d', 'theirs', 'email', '{}', '00000000-0000-0000-0000-000000000002', TRUE); \
+           ('00000000-0000-0000-0000-00000000000d', 'theirs', 'email', '{}', '00000000-0000-0000-0000-000000000002', TRUE), \
+           ('00000000-0000-0000-0000-00000000000e', 'kev', 'email', '{}', '00000000-0000-0000-0000-000000000003', TRUE); \
          INSERT INTO alert_rules (name, channel_ids, enabled, tenant_id) VALUES \
            ('off on purpose', ARRAY['00000000-0000-0000-0000-00000000000d'::uuid], FALSE, '00000000-0000-0000-0000-000000000002'); \
+         INSERT INTO alert_rules (name, channel_ids, kev_only, event_kinds, tenant_id) VALUES \
+           ('kev', ARRAY['00000000-0000-0000-0000-00000000000e'::uuid], TRUE, \
+            '{host.offline,vulnerability.critical}', '00000000-0000-0000-0000-000000000003'); \
          INSERT INTO alert_events (kind, severity, dedup_key, title, summary, routed_at, tenant_id) VALUES \
            ('host.offline', 'high', 'a', 'mine', 's', now(), '00000000-0000-0000-0000-000000000001'), \
-           ('host.offline', 'high', 'b', 'theirs', 's', now(), '00000000-0000-0000-0000-000000000002')",
+           ('host.offline', 'high', 'b', 'theirs', 's', now(), '00000000-0000-0000-0000-000000000002'), \
+           ('host.offline', 'high', 'c', 'named', 's', now(), '00000000-0000-0000-0000-000000000003'), \
+           ('host.disk_full', 'high', 'd', 'not named', 's', now(), '00000000-0000-0000-0000-000000000003'), \
+           ('vulnerability.critical', 'high', 'e', 'not exploited', 's', now(), '00000000-0000-0000-0000-000000000003')",
     )
     .execute(&pool)
     .await
@@ -85,9 +94,9 @@ async fn channels_without_rules_get_every_alert(pool: PgPool) {
         [("All alerts: mail 00000000".to_owned(), "info".to_owned())]
     );
     let again: Vec<String> =
-        sqlx::query_scalar("SELECT title FROM alert_events WHERE routed_at IS NULL")
+        sqlx::query_scalar("SELECT title FROM alert_events WHERE routed_at IS NULL ORDER BY id")
             .fetch_all(&pool)
             .await
             .expect("alerts");
-    assert_eq!(again, ["mine"]);
+    assert_eq!(again, ["mine", "named"]);
 }

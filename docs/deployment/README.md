@@ -188,6 +188,8 @@ the backup.
   alert, and the alerts that are open are sent once, right after the upgrade. Channels of scheduled reports, Jira and
   ServiceNow are left out. To stop it, edit the channel and turn off *Send every alert to this channel*. If you have
   any rule, also a disabled one, nothing changes.
+- **Rules with *KEV only*** now also send the other kinds that they name, such as *Host: offline*. Before, they sent
+  nothing but vulnerabilities. Open alerts that were held back this way are sent once.
 - **Check that alerts reach you.** The dashboard now warns when no alert rule sends to a channel. Alerts that are open
   and were sent to nobody go out as soon as a matching rule is added or changed.
 - **Offline after 3 minutes:** this is the new default. A configuration file written by an earlier version keeps its
