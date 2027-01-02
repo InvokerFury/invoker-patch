@@ -42,7 +42,8 @@ ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
-ProtectHostname=yes
+# No ProtectHostname: it hides a change of the host name from the agent. The
+# agent cannot change the name either, which needs CAP_SYS_ADMIN.
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 RestrictNamespaces=yes
 RestrictRealtime=yes

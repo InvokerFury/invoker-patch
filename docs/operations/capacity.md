@@ -150,6 +150,30 @@ history (750,000 rows, 104 MB) and samples of 4 hours, all in one pass:
 | Resource alerts | every minute | 0.10 to 0.13 s |
 | Forecast of 25,000 filesystems | every hour | 1.6 to 1.8 s |
 
+## Identity of hosts (measured 2027-01-02)
+
+Each request of an agent is checked against the machine that holds the identity of
+the host (ADR-0027). Measured before and after on the same machine (4 vCPU,
+everything on it), release builds, a new database each time. All agents enroll at
+once, then send heartbeat and metrics every 15 seconds for 45 seconds (100 agents:
+20 seconds). No errors and no machine refused in any run.
+
+| Typical / 99th percentile, ms | 100 before | 100 after | 500 before | 500 after | 1,000 before | 1,000 after |
+|---|---|---|---|---|---|---|
+| Enrollment | 56 / 289 | 96 / 444 | 43 / 297 | 72 / 457 | 43 to 46 / 282 to 288 | 74 to 75 / 472 to 474 |
+| Heartbeat | 5.2 / 9.4 | 7.2 / 83 | 4.8 / 14 | 4.4 / 8.6 | 4.4 to 4.5 / 13 to 15 | 4.9 / 15 to 16 |
+| Metrics | 7.7 / 16 | 11 / 28 | 9.2 / 19 | 8.4 / 15 | 11 / 21 to 24 | 14 / 24 to 25 |
+| Inventory | 50 / 52 | 50 / 162 | 53 / 119 | 50 / 86 | 51 / 58 to 60 | 52 / 60 to 62 |
+
+At 1,000 agents the API used 14.5 s of CPU time before and 15.0 s after and 90 MB
+of memory, the worker 2.8 and 2.9 s and 19 MB, with 39 database connections both
+times. Enrolling writes more and takes about 30 ms longer; a host does it once.
+
+The list of 200 out of 1,000 hosts took 21 ms before. Looking for hosts with the
+same name made it 125 to 136 ms, and the filter *Identity problem* 0.9 s, because
+row level security kept an index on `lower(hostname)` from being used. With a
+stored column for it: 25 ms, and 30 ms with the filter.
+
 ## Customers
 
 Keeping customers apart in the database (ADR-0010) costs a statement each time a

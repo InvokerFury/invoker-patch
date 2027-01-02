@@ -31,6 +31,7 @@ use crate::routes;
         routes::hosts::package_changes, routes::hosts::repositories, routes::hosts::services, routes::hosts::docker,
         routes::benchmarks::summary, routes::benchmarks::hosts, routes::benchmarks::rules, routes::benchmarks::host,
         routes::benchmarks::scan, routes::benchmarks::set_schedule, routes::hosts::revoke,
+        routes::hosts::identity_report, routes::hosts::review_identity, routes::hosts::adopt_copy, routes::hosts::recovery_token,
         routes::hosts::create_token, routes::hosts::list_tokens, routes::hosts::revoke_token,
         routes::intel::sources, routes::intel::request_sync, routes::intel::summary,
         routes::intel::list, routes::intel::get, routes::intel::changes,

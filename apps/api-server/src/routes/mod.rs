@@ -261,6 +261,7 @@ pub fn api_v1() -> Router<AppState> {
         .route("/overview", get(overview::overview))
         .route("/hosts/summary", get(hosts::summary))
         .route("/hosts/{id}", get(hosts::get))
+        .route("/hosts/{id}/identity", get(hosts::identity_report))
         .route("/hosts/{id}/packages", get(hosts::packages))
         .route("/hosts/{id}/updates", get(hosts::updates))
         .route("/hosts/{id}/package-changes", get(hosts::package_changes))
@@ -353,6 +354,12 @@ pub fn api_v1() -> Router<AppState> {
             get(network_devices::traffic),
         )
         .route("/hosts/{id}/revoke", post(hosts::revoke))
+        .route("/hosts/{id}/identity/review", post(hosts::review_identity))
+        .route(
+            "/hosts/{id}/identity/copies/{copy}/adopt",
+            post(hosts::adopt_copy),
+        )
+        .route("/hosts/{id}/recovery-token", post(hosts::recovery_token))
         .route(
             "/enrollment-tokens",
             get(hosts::list_tokens).post(hosts::create_token),

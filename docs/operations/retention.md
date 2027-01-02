@@ -4,6 +4,7 @@
 |---|---|---|
 | Sessions | Deleted 7 days after expiry or revocation | API maintenance task every 5 minutes |
 | Audit log | `retention.audit_days` (default 400, minimum 90, 0 = keep) | Worker retention pass every `retention.interval_secs` (6 h); BRIN index on `occurred_at` |
+| Identity changes of hosts | `retention.inventory_history_days` (default 365, 0 = keep) | Worker retention pass; of other systems that used the identity of a host, the last 20 are kept |
 | Package inventory history | `retention.inventory_history_days` (default 365, 0 = keep) | Worker retention pass; BRIN index on `observed_at`; first inventory of a host is a baseline and writes no history |
 | CVE history | `retention.cve_history_days` (default 730, 0 = keep) | Worker retention pass; only material changes are written (KEV added/removed, EPSS moves of at least 0.1, NVD severity/CVSS changes and newly published CVEs) |
 | CVE records (`cves`) | Kept | One row per CVE (about 320k with EPSS); updated in place, never deleted when a feed fails |

@@ -50,15 +50,17 @@ async fn real_reports_are_assessed() {
             .to_string_lossy()
             .into_owned();
         let agent: sqlx::types::Uuid = sqlx::query_scalar(
-            "INSERT INTO agents (machine_id, hostname, agent_version) VALUES (md5($1), $1, 'ci') \
-             ON CONFLICT (tenant_id, machine_id) DO UPDATE SET hostname = EXCLUDED.hostname RETURNING id",
+            "WITH known AS (SELECT id FROM agents WHERE machine_id = md5($1)), \
+               added AS (INSERT INTO agents (machine_id, hostname, agent_version) SELECT md5($1), $1, 'ci' \
+                 WHERE NOT EXISTS (SELECT 1 FROM known) RETURNING id) \
+             SELECT id FROM known UNION ALL SELECT id FROM added LIMIT 1",
         )
         .bind(&name)
         .fetch_one(&pool)
         .await
         .expect("agent");
         let mut tx = pool.begin().await.expect("tx");
-        inventory::apply_report(&mut tx, agent, &report)
+        inventory::apply_report(&mut tx, agent, &report, None)
             .await
             .expect("ingest");
         tx.commit().await.expect("commit");

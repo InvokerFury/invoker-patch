@@ -12,7 +12,9 @@
 #   sudo ./install-agent.sh --upgrade --binary ./invoker-agent
 #
 # Enroll a host again, for example after it was revoked: the first command with
-# a new token and --reenroll. The host keeps its history on the server.
+# a new token and --reenroll. The host keeps its history on the server. A clone
+# of an enrolled machine becomes its own host; add --new-identity if the original
+# is switched off.
 #
 # A host behind a proxy, with either of the first two commands (--upgrade can
 # also change or, with an empty value, remove it):
@@ -35,6 +37,7 @@ API_CA=""
 RELEASE_KEYS=""
 UPGRADE=""
 REENROLL=""
+NEW_IDENTITY=""
 # "keep" leaves agent.toml as it is.
 PROXY="${INVOKER_AGENT_PROXY-keep}"
 PACKAGE_PROXY="${INVOKER_PACKAGE_PROXY-keep}"
@@ -47,6 +50,7 @@ while [ $# -gt 0 ]; do
         --api-ca-file) API_CA="$2"; shift 2 ;;
         --upgrade) UPGRADE=yes; shift ;;
         --reenroll) REENROLL=yes; shift ;;
+        --new-identity) REENROLL=yes; NEW_IDENTITY=yes; shift ;;
         --proxy) PROXY="$2"; shift 2 ;;
         --package-proxy) PACKAGE_PROXY="$2"; shift 2 ;;
         --no-proxy) NO_PROXY_LIST="$2"; shift 2 ;;
@@ -141,6 +145,7 @@ fi
 set -- --server "$SERVER" --ca-fingerprint "$FINGERPRINT"
 [ -n "$API_CA" ] && set -- "$@" --api-ca-file "$API_CA"
 [ -n "$REENROLL" ] && set -- "$@" --force
+[ -n "$NEW_IDENTITY" ] && set -- "$@" --new-identity
 /usr/local/bin/invoker-agent --config /etc/invoker-agent/agent.toml enroll "$@"
 
 systemctl daemon-reload

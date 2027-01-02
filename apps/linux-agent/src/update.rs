@@ -58,6 +58,10 @@ pub struct Marker {
     pub state: MarkerState,
     #[serde(default)]
     pub reason: Option<String>,
+    /// The server answered the new version, though it takes this machine for
+    /// a copy of another. The old version would not be told.
+    #[serde(default)]
+    pub reached_server: bool,
 }
 
 fn marker_path(state_dir: &Path) -> PathBuf {
@@ -130,7 +134,7 @@ impl Marker {
     }
 
     pub fn probation_over(&self, now: i64) -> bool {
-        now > self.installed_at + PROBATION.as_secs() as i64
+        !self.reached_server && now > self.installed_at + PROBATION.as_secs() as i64
     }
 }
 
@@ -218,6 +222,7 @@ pub async fn install(
         installed_at: now,
         state: MarkerState::Installed,
         reason: None,
+        reached_server: false,
     };
     // The marker goes first: if we die between the two steps, the old
     // binary starts, sees a marker for another version and reports failure.
@@ -355,6 +360,9 @@ mod tests {
         );
         assert!(!m.probation_over(100 + 599));
         assert!(m.probation_over(100 + 601));
+        let mut answered = m.clone();
+        answered.reached_server = true;
+        assert!(!answered.probation_over(100 + 601));
 
         assert!(rollback(&c, 200).expect("test step"));
         assert_eq!(

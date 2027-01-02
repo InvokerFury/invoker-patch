@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::identity::{Instance, PreviousIdentity, valid_machine_id};
 use crate::{ValidationError, check_text, invalid};
 
 /// Sent once over the public HTTPS API with a one-time enrollment token.
@@ -12,9 +13,16 @@ pub struct EnrollRequest {
     /// PEM PKCS#10 CSR for the agent's key; the private key never leaves the host.
     pub csr_pem: String,
     pub hostname: String,
-    /// `/etc/machine-id`, used to detect re-enrollment of the same host.
+    /// `/etc/machine-id`. Cloned machines share it, so it says nothing about
+    /// which host this is.
     pub machine_id: String,
     pub agent_version: String,
+    /// The running system. Agents before 0.11 leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<Instance>,
+    /// To continue the host that this machine was before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<PreviousIdentity>,
 }
 
 impl EnrollRequest {
@@ -25,12 +33,19 @@ impl EnrollRequest {
         if self.hostname.is_empty() {
             return Err(invalid("hostname", "empty"));
         }
-        if !(self.machine_id.len() == 32 && self.machine_id.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
+        if !valid_machine_id(&self.machine_id) {
             return Err(invalid("machine_id", "must be 32 hex characters"));
         }
         if self.csr_pem.len() > 8192 || !self.csr_pem.contains("BEGIN CERTIFICATE REQUEST") {
             return Err(invalid("csr_pem", "not a PEM certificate request"));
+        }
+        if let Some(i) = &self.instance {
+            i.validate()?;
+        }
+        if let Some(p) = &self.previous
+            && (p.certificate_pem.len() > 8192 || p.proof_pem.len() > 8192)
+        {
+            return Err(invalid("previous", "too long"));
         }
         Ok(())
     }
@@ -46,6 +61,10 @@ pub struct EnrollResponse {
     /// Base URL of the mTLS agent listener, e.g. `https://patch.example.com:8443`.
     pub agent_endpoint: String,
     pub config: AgentConfig,
+    /// The host keeps its history; otherwise it is a new one. Servers before
+    /// 0.11 leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,6 +126,8 @@ mod tests {
             hostname: "web01".into(),
             machine_id: "0123456789abcdef0123456789abcdef".into(),
             agent_version: "0.1.0".into(),
+            instance: None,
+            previous: None,
         }
     }
 

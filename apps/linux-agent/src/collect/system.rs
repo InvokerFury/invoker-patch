@@ -2,9 +2,13 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::path::Path;
+use std::sync::OnceLock;
 
 use anyhow::{Context, bail};
-use invoker_agent_protocol::{CpuInfo, DiskInfo, MAX_ADDRESSES, MAX_DISKS};
+use invoker_agent_protocol::identity::{MAX_MAC_ADDRESSES, usable_vm_uuid};
+use invoker_agent_protocol::{CpuInfo, DiskInfo, HostIdentity, Instance, MAX_ADDRESSES, MAX_DISKS};
+use uuid::Uuid;
 
 fn read_trim(path: &str) -> Option<String> {
     fs::read_to_string(path)
@@ -13,10 +17,162 @@ fn read_trim(path: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// The name in `/etc/hostname`, which may start with comments.
+pub fn static_hostname() -> Option<String> {
+    fs::read_to_string("/etc/hostname")
+        .ok()?
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_owned)
+}
+
+/// The name of the host now, also when it changed while the agent runs.
+///
+/// Units before 0.11 have `ProtectHostname=yes`: there the running name stays
+/// as it was when the agent started, but `/etc/hostname` shows a new one.
 pub fn hostname() -> String {
-    read_trim("/proc/sys/kernel/hostname")
-        .or_else(|| read_trim("/etc/hostname"))
-        .unwrap_or_else(|| "localhost".into())
+    static AT_START: OnceLock<Option<String>> = OnceLock::new();
+    let configured = static_hostname();
+    let before = AT_START.get_or_init(|| configured.clone());
+    pick_hostname(
+        read_trim("/proc/sys/kernel/hostname"),
+        configured,
+        before.as_deref(),
+    )
+}
+
+fn pick_hostname(
+    running: Option<String>,
+    configured: Option<String>,
+    configured_at_start: Option<&str>,
+) -> String {
+    let changed = configured.is_some() && configured.as_deref() != configured_at_start;
+    let (first, second) = if changed {
+        (configured, running)
+    } else {
+        (running, configured)
+    };
+    first.or(second).unwrap_or_else(|| "localhost".into())
+}
+
+fn in_container() -> bool {
+    Path::new("/run/systemd/container").exists()
+        || Path::new("/.dockerenv").exists()
+        || Path::new("/run/.containerenv").exists()
+}
+
+/// UUID that the firmware gives this (virtual) machine. Only root can read it.
+/// A container would see the one of the machine it runs on.
+fn vm_uuid(container: bool) -> Option<Uuid> {
+    if container {
+        return None;
+    }
+    ["/sys/class/dmi/id/product_uuid", "/sys/hypervisor/uuid"]
+        .iter()
+        .filter_map(|p| read_trim(p))
+        .filter_map(|s| Uuid::parse_str(&s).ok())
+        .find_map(usable_vm_uuid)
+}
+
+/// What runs this machine, from the names in its firmware.
+fn hypervisor_from(vendor: &str, product: &str, cpu_flag: bool) -> &'static str {
+    let (v, p) = (vendor.to_lowercase(), product.to_lowercase());
+    let has = |s: &str| v.contains(s) || p.contains(s);
+    if has("vmware") {
+        "vmware"
+    } else if v.contains("microsoft") && p.contains("virtual machine") {
+        "hyperv"
+    } else if has("virtualbox") || has("innotek") {
+        "virtualbox"
+    } else if has("amazon ec2") {
+        // Also on their physical machines, which have no such flag.
+        if cpu_flag { "amazon" } else { "none" }
+    } else if has("google") && cpu_flag {
+        "google"
+    } else if has("xen") {
+        "xen"
+    } else if has("qemu") || has("kvm") || has("bochs") {
+        "kvm"
+    } else if cpu_flag {
+        "other"
+    } else {
+        "none"
+    }
+}
+
+fn hypervisor(container: bool) -> String {
+    if container {
+        return "container".into();
+    }
+    let read = |n: &str| read_trim(&format!("/sys/class/dmi/id/{n}")).unwrap_or_default();
+    let flag = fs::read_to_string("/proc/cpuinfo").is_ok_and(|t| {
+        t.lines()
+            .any(|l| l.starts_with("flags") && l.split_whitespace().any(|f| f == "hypervisor"))
+    });
+    hypervisor_from(&read("sys_vendor"), &read("product_name"), flag).into()
+}
+
+/// Of the network cards: bridges, bonds and container interfaces have no
+/// device behind them, and some change with every start.
+fn mac_addresses(root: &Path) -> Vec<String> {
+    let mut out: Vec<String> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("device").exists())
+        .filter_map(|p| fs::read_to_string(p.join("address")).ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|m| m.len() == 17 && m != "00:00:00:00:00:00")
+        .collect();
+    out.sort();
+    out.dedup();
+    out.truncate(MAX_MAC_ADDRESSES);
+    out
+}
+
+fn boot_id() -> Option<Uuid> {
+    Uuid::parse_str(&read_trim("/proc/sys/kernel/random/boot_id")?).ok()
+}
+
+pub fn identity() -> HostIdentity {
+    let container = in_container();
+    HostIdentity {
+        boot_id: boot_id(),
+        vm_uuid: vm_uuid(container),
+        hypervisor: Some(hypervisor(container)),
+        static_hostname: static_hostname()
+            .filter(|h| h.len() <= 253 && !h.chars().any(char::is_control)),
+        mac_addresses: mac_addresses(Path::new("/sys/class/net")),
+    }
+}
+
+/// The running system, for [`invoker_agent_protocol::headers::INSTANCE`].
+/// `None` without a boot id or machine-id: the server then goes by the
+/// certificate alone.
+pub fn instance() -> Option<Instance> {
+    static NAME: OnceLock<String> = OnceLock::new();
+    let vm_uuid = vm_uuid(in_container());
+    let i = Instance {
+        boot_id: boot_id()?,
+        machine_id: machine_id().ok()?,
+        vm_uuid,
+        // Without a UUID the server tells systems apart by their name, so it
+        // must not change while this one runs.
+        hostname: Some(match vm_uuid {
+            Some(_) => hostname(),
+            None => NAME.get_or_init(hostname).clone(),
+        }),
+    };
+    // A name that is no host name is left out.
+    Some(match i.validate() {
+        Ok(()) => i,
+        Err(_) => Instance {
+            hostname: None,
+            ..i
+        },
+    })
 }
 
 /// FQDN only when the configured hostname is already qualified; the agent
@@ -322,6 +478,60 @@ mod tests {
             /dev/sdf1 /image xfs defaults 0 0\n";
         assert_eq!(parse_unexpected_read_only(mountinfo, fstab), ["/", "/srv"]);
         assert!(parse_unexpected_read_only(mountinfo, "").is_empty());
+    }
+
+    #[test]
+    fn a_new_host_name_shows_while_the_agent_runs() {
+        let s = |v: &str| Some(v.to_owned());
+        assert_eq!(pick_hostname(s("web"), s("web"), Some("web")), "web");
+        // The name from DHCP wins over the configured one.
+        assert_eq!(pick_hostname(s("dhcp"), s("web"), Some("web")), "dhcp");
+        // Renamed: seen by the kernel, and only in the file.
+        assert_eq!(pick_hostname(s("db"), s("db"), Some("web")), "db");
+        assert_eq!(pick_hostname(s("web"), s("db"), Some("web")), "db");
+        assert_eq!(pick_hostname(s("web"), None, Some("web")), "web");
+        assert_eq!(pick_hostname(None, None, None), "localhost");
+    }
+
+    #[test]
+    fn hypervisors() {
+        for (vendor, product, flag, want) in [
+            ("QEMU", "Standard PC (i440FX + PIIX, 1996)", true, "kvm"),
+            ("VMware, Inc.", "VMware Virtual Platform", true, "vmware"),
+            ("Microsoft Corporation", "Virtual Machine", true, "hyperv"),
+            ("Microsoft Corporation", "Surface", false, "none"),
+            ("Amazon EC2", "t3.micro", true, "amazon"),
+            ("Google", "Google Compute Engine", true, "google"),
+            ("Dell Inc.", "PowerEdge R640", false, "none"),
+            ("Tencent Cloud", "CVM", true, "other"),
+            ("", "", false, "none"),
+        ] {
+            assert_eq!(hypervisor_from(vendor, product, flag), want, "{vendor}");
+        }
+    }
+
+    #[test]
+    fn only_network_cards_have_an_address_that_counts() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        for (name, mac, card) in [
+            ("eth1", "BC:24:11:00:00:02\n", true),
+            ("eth0", "bc:24:11:00:00:01\n", true),
+            ("lo", "00:00:00:00:00:00\n", false),
+            ("docker0", "02:42:ac:11:00:02\n", false),
+            ("odd", "00:00:00:00:00:00\n", true),
+        ] {
+            let dir = tmp.path().join(name);
+            fs::create_dir(&dir).expect("dir");
+            fs::write(dir.join("address"), mac).expect("address");
+            if card {
+                fs::create_dir(dir.join("device")).expect("device");
+            }
+        }
+        assert_eq!(
+            mac_addresses(tmp.path()),
+            ["bc:24:11:00:00:01", "bc:24:11:00:00:02"]
+        );
+        assert!(mac_addresses(&tmp.path().join("none")).is_empty());
     }
 
     #[test]

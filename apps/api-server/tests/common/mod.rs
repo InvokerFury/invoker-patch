@@ -181,6 +181,8 @@ impl Harness {
             hostname: "web01".into(),
             machine_id: MACHINE_ID.into(),
             agent_version: "0.1.0".into(),
+            instance: None,
+            previous: None,
         };
         let (s, v) = json_req(
             &self.app,
@@ -301,6 +303,7 @@ pub fn report(packages: Vec<Package>, hash: char) -> InventoryReport {
             package_manager: Some(PackageManager::Dnf),
             reboot_required: true,
             uptime_secs: 10,
+            identity: None,
         },
         format: PackageFormat::Rpm,
         packages,

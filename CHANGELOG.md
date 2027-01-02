@@ -12,15 +12,30 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   that off. Also `GET /api/v1/version`.
 - Filter *With a failed service* in the list of hosts.
 - A third theme, *Blue*, in the top bar and under *Settings*.
+- *Identity* on each host: agent UUID, certificate, machine-id, VM UUID, boot id, MAC addresses, what other hosts share
+  with it, other machines that use its certificate, and what changed. Hosts with a problem are marked in the list and can
+  be filtered. Administrators can mark a warning as reviewed, choose the right one of two machines, or create a token with
+  which a machine becomes the host again. See `docs/deployment/agent.md#identity`.
+- `GET /api/v1/hosts/{id}/identity`, `POST .../identity/review`, `POST .../identity/copies/{copy}/adopt`,
+  `POST .../recovery-token`, and `identity_problem` for `GET /api/v1/hosts`.
+- `invoker-agent enroll --new-identity` and `install-agent.sh --new-identity`.
 
 ### Changed
 - *Integrations* no longer offers Zabbix and Grafana. A Zabbix connection that exists keeps working and can be changed or
   deleted there. `/metrics` stays as it is.
 - Every problem and figure on the dashboard, in the bell and in *Notifications* opens what it is about: the service, check,
   port, CVE or patch job, or the hosts that are offline, instead of a general list.
+- Enrolling again keeps the host only when the agent has its earlier files (0.11.0 agent) or with a recovery token.
+  The machine-id no longer counts.
 
 ### Fixed
 - Links to a part of the hosts, such as *Offline* or *Reboots needed* on the dashboard, showed all hosts.
+- Cloned machines with the same machine-id are separate hosts. Before, enrolling the second one took over the first and
+  cut off its agent.
+- A clone of a machine with an enrolled agent no longer mixes its packages, metrics and heartbeats with those of the
+  original. It is refused and shown until it is enrolled as its own host.
+- A new host name or machine-id shows after the next heartbeat, without a restart of the agent.
+- An agent that is stopped while it stores a renewed certificate no longer ends up with a key that does not fit.
 
 ## [0.10.0] - 2026-12-29
 

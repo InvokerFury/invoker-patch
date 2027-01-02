@@ -255,6 +255,8 @@ pub struct Host {
     #[serde(default)]
     pub environment: Option<String>,
     #[serde(default)]
+    pub identity_health: Option<String>,
+    #[serde(default)]
     pub group_ids: Vec<String>,
     #[serde(default)]
     pub group_names: Vec<String>,
@@ -281,6 +283,66 @@ pub struct HostDetail {
     pub machine_id: String,
     pub facts: serde_json::Value,
     pub health: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IdentityCertificate {
+    pub serial: String,
+    pub fingerprint_sha256: String,
+    pub not_after: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IdentityCopy {
+    pub id: String,
+    pub machine_id: String,
+    pub vm_uuid: Option<String>,
+    pub hostname: Option<String>,
+    pub client_ip: Option<String>,
+    pub state: String,
+    pub confirmed: bool,
+    pub open: bool,
+    pub adoptable: bool,
+    pub first_seen_at: String,
+    pub last_seen_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SharingHost {
+    pub id: String,
+    pub hostname: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SharedIdentity {
+    pub kind: String,
+    pub value: String,
+    pub accepted: bool,
+    pub hosts: Vec<SharingHost>,
+    pub total: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IdentityChange {
+    pub observed_at: String,
+    pub field: String,
+    pub old_value: Option<String>,
+    pub new_value: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostIdentity {
+    pub agent_id: String,
+    pub hostname: String,
+    pub machine_id: String,
+    pub vm_uuid: Option<String>,
+    pub health: Option<String>,
+    pub reviewed_at: Option<String>,
+    pub certificate: Option<IdentityCertificate>,
+    pub boot_id: Option<String>,
+    pub copies: Vec<IdentityCopy>,
+    pub shared: Vec<SharedIdentity>,
+    pub history: Vec<IdentityChange>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

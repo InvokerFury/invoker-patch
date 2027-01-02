@@ -4,7 +4,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use invoker_agent_protocol::{EnrollRequest, EnrollResponse, PROTOCOL_VERSION, paths};
+use invoker_agent_protocol::{
+    EnrollRequest, EnrollResponse, PROTOCOL_VERSION, PreviousIdentity, paths,
+};
 
 use crate::client::error_chain;
 use crate::collect::system;
@@ -18,7 +20,9 @@ pub async fn enroll(
     ca_fingerprint: Option<&str>,
     api_ca_file: Option<&Path>,
     force: bool,
+    new_identity: bool,
 ) -> anyhow::Result<()> {
+    let _lock = State::lock(&cfg.state_dir)?;
     if State::exists(&cfg.state_dir) && !force {
         bail!(
             "this host is already enrolled (state in {}); pass --force to enroll again",
@@ -35,6 +39,12 @@ pub async fn enroll(
     let hostname = system::hostname();
     let machine_id = system::machine_id().context("reading /etc/machine-id")?;
     let (key_pem, csr_pem) = invoker_pki::generate_agent_key_and_csr(&hostname)?;
+
+    let previous = if new_identity {
+        None
+    } else {
+        previous_identity(&cfg.state_dir, token, &csr_pem)
+    };
 
     let mut builder = reqwest::Client::builder()
         .tls_backend_rustls()
@@ -57,6 +67,8 @@ pub async fn enroll(
         hostname: hostname.clone(),
         machine_id,
         agent_version: env!("CARGO_PKG_VERSION").to_owned(),
+        instance: system::instance(),
+        previous,
     };
     req.validate()?;
     let resp = http
@@ -106,11 +118,42 @@ pub async fn enroll(
         ca_pem: enrolled.ca_certificate_pem,
     };
     state.save()?;
+    // A report that was waiting may come from the machine this one was cloned from.
+    if let Err(e) = crate::state::spool::clear(&state.spool_path()) {
+        tracing::warn!(error = %e, "could not remove the waiting report");
+    }
     println!("Enrolled {hostname} as agent {}", state.identity.agent_id);
+    match enrolled.continued {
+        Some(true) => println!("This host was enrolled before and keeps its history."),
+        Some(false) => println!("This is a new host on the server."),
+        None => {}
+    }
     println!("Agent endpoint: {}", state.identity.agent_endpoint);
     println!("Certificate valid until {not_after}");
     println!("Start the service with: systemctl enable --now invoker-agent");
     Ok(())
+}
+
+/// Shows the server which host this machine was, so that it keeps its history.
+/// The server decides: a clone has the same files. `None` when there are none
+/// or they cannot be used.
+fn previous_identity(dir: &Path, token: &str, csr_pem: &str) -> Option<PreviousIdentity> {
+    if !State::exists(dir) {
+        return None;
+    }
+    let proof = State::load(dir).and_then(|st| {
+        let binding = invoker_agent_protocol::identity::proof_binding(token, csr_pem);
+        Ok(PreviousIdentity {
+            agent_id: st.identity.agent_id,
+            proof_pem: invoker_pki::prove_key(&st.key_pem, &binding)?,
+            certificate_pem: st.cert_pem,
+        })
+    });
+    proof
+        .inspect_err(|e| {
+            tracing::warn!(error = %format!("{e:#}"), "the earlier identity cannot be used; enrolling as a new host");
+        })
+        .ok()
 }
 
 /// The public API must be HTTPS. Plain HTTP is allowed only to loopback,

@@ -25,7 +25,8 @@ use invoker_agent_protocol::telemetry::{
 };
 use invoker_agent_protocol::{
     AgentHealth, CpuInfo, EnrollRequest, EnrollResponse, Heartbeat, HeartbeatResponse, HostFacts,
-    InventoryReport, OsInfo, PROTOCOL_VERSION, PackageManager, Repository, headers, paths,
+    HostIdentity, Instance, InventoryReport, OsInfo, PROTOCOL_VERSION, PackageManager, Repository,
+    headers, paths,
 };
 use invoker_package_inventory::{Package, PackageFormat};
 use serde::Serialize;
@@ -172,6 +173,7 @@ struct Template {
 struct Agent {
     index: usize,
     machine_id: String,
+    instance: Instance,
     hostname: String,
     http: reqwest::Client,
     endpoint: String,
@@ -412,6 +414,12 @@ async fn enroll(
 ) -> anyhow::Result<Agent> {
     let hostname = format!("{}-{index:05}", args.prefix);
     let machine_id = format!("{:032x}", uuid::Uuid::new_v4().as_u128());
+    let instance = Instance {
+        boot_id: uuid::Uuid::new_v4(),
+        machine_id: machine_id.clone(),
+        vm_uuid: Some(uuid::Uuid::new_v4()),
+        hostname: Some(hostname.clone()),
+    };
     let (key_pem, csr_pem) = invoker_pki::generate_agent_key_and_csr(&hostname)?;
     let req = EnrollRequest {
         protocol_version: PROTOCOL_VERSION,
@@ -420,6 +428,8 @@ async fn enroll(
         hostname: hostname.clone(),
         machine_id: machine_id.clone(),
         agent_version: concat!("loadgen-", env!("CARGO_PKG_VERSION")).to_owned(),
+        instance: Some(instance.clone()),
+        previous: None,
     };
     let resp = http
         .post(format!(
@@ -458,6 +468,7 @@ async fn enroll(
     Ok(Agent {
         index,
         machine_id,
+        instance,
         hostname,
         http,
         endpoint: e.agent_endpoint.trim_end_matches('/').to_owned(),
@@ -495,6 +506,7 @@ async fn post(a: &Agent, path: &str, body: Vec<u8>, gzip: bool) -> anyhow::Resul
             headers::TIMESTAMP,
             time::OffsetDateTime::now_utc().unix_timestamp().to_string(),
         )
+        .header(headers::INSTANCE, a.instance.to_header())
         .header(headers::NONCE, hex::encode(uuid::Uuid::new_v4().as_bytes()))
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body);
@@ -747,6 +759,13 @@ async fn send_inventory(a: &mut Agent, args: &Args) -> anyhow::Result<()> {
             }),
             reboot_required: false,
             uptime_secs: 1000,
+            identity: Some(HostIdentity {
+                boot_id: Some(a.instance.boot_id),
+                vm_uuid: a.instance.vm_uuid,
+                hypervisor: Some("kvm".into()),
+                static_hostname: Some(a.hostname.clone()),
+                mac_addresses: vec![],
+            }),
         },
         format: a.template.format,
         packages: a.packages.clone(),
