@@ -470,3 +470,47 @@ async fn enrollment_rejects_bad_input(pool: PgPool) {
     let (_, list) = h.admin("GET", "/api/v1/enrollment-tokens", None).await;
     assert_eq!(list.as_array().map(Vec::len), Some(1));
 }
+
+/// A server that runs for months must not serve a certificate that ran out.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn the_listener_replaces_its_certificate_while_it_runs(pool: PgPool) {
+    let h = Harness::new(&pool).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let (_stop, rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(invoker_api::agent_channel::serve_renewing(
+        listener,
+        h.state.clone(),
+        rx,
+        std::time::Duration::from_millis(50),
+    ));
+    let tok = h.new_token(1).await;
+    let (_, enrolled, key) = h.enroll(tok["secret"].as_str().expect("secret")).await;
+    let enrolled: EnrollResponse = serde_json::from_value(enrolled).expect("enroll");
+    install_provider();
+    let served = async || {
+        let identity =
+            reqwest::Identity::from_pem(format!("{}{key}", enrolled.certificate_pem).as_bytes())
+                .expect("identity");
+        let ca =
+            reqwest::Certificate::from_pem(enrolled.ca_certificate_pem.as_bytes()).expect("ca");
+        let r = reqwest::Client::builder()
+            .tls_backend_rustls()
+            .tls_certs_only([ca])
+            .identity(identity)
+            .tls_info(true)
+            .build()
+            .expect("client")
+            .get(format!("https://localhost:{port}/"))
+            .send()
+            .await
+            .expect("trusted by the agent");
+        let info = r.extensions().get::<reqwest::tls::TlsInfo>().expect("tls");
+        info.peer_certificate().expect("certificate").to_vec()
+    };
+    let first = served().await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_ne!(first, served().await);
+}

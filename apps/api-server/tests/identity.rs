@@ -137,7 +137,10 @@ struct World {
 
 impl World {
     async fn new(pool: &PgPool) -> Self {
-        let h = Harness::new(pool).await;
+        Self::with(Harness::new(pool).await, pool).await
+    }
+
+    async fn with(h: Harness, pool: &PgPool) -> Self {
         let token = h.new_token(50).await["secret"]
             .as_str()
             .expect("secret")
@@ -313,6 +316,24 @@ async fn a_copied_certificate_is_refused_and_shown(pool: PgPool) {
     assert_eq!(w.hosts().await["total"], 2);
     let i = w.identity(a.id()).await;
     assert_eq!(i["copies"][0]["state"], "separated", "{i}");
+}
+
+/// An agent that reports every ten minutes is not gone after four.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_copy_cannot_step_in_between_two_slow_heartbeats(pool: PgPool) {
+    let h = Harness::new_with(&pool, |c| c.agent.heartbeat_interval_secs = 600).await;
+    let w = World::with(h, &pool).await;
+    let a = w.enrolled("original").await;
+    let mut b = a.clone_as("clone");
+    w.silent(a.id(), 240).await;
+    assert_eq!(b.beat(w.port).await, 409);
+    w.silent(a.id(), 240).await;
+    assert_eq!(
+        b.enroll(&w.h, &w.token).await,
+        (StatusCode::OK, Some(false))
+    );
+    assert_ne!(a.id(), b.id());
+    assert_eq!(a.beat(w.port).await, 200);
 }
 
 /// Nothing tells these apart before the original reports again.

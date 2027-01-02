@@ -430,6 +430,51 @@ async fn a_channel_that_fails_is_told_through_another(pool: PgPool) {
     assert!(told[1].contains("delivered again"), "{told:?}");
 }
 
+/// It works again after a message that it gave up on, and then one message has
+/// to wait for a second try. That is a hiccup, not a channel that fails.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn an_old_lost_message_does_not_make_a_hiccup_an_alarm(pool: PgPool) {
+    let s = Site::new(pool).await;
+    let gone = s.channel("gone").await;
+    host(&s.pool).await;
+    s.rule(gone).await;
+    s.silent_for(600).await;
+    s.scan().await;
+    s.notifier.tick().await.expect("tick");
+    let failing = async || {
+        alert_trace::failing_channels(&s.pool)
+            .await
+            .expect("channels")
+            .len()
+    };
+    assert_eq!(failing().await, 1);
+    // The message stays in the history as lost. A day later the channel works.
+    s.run("UPDATE notification_channels SET last_success_at = now()")
+        .await;
+    assert_eq!(failing().await, 0);
+    s.run(
+        "INSERT INTO alert_events (kind, severity, dedup_key, title, summary) \
+         VALUES ('host.offline', 'high', 'other', 'x', 'x'); \
+         INSERT INTO notification_deliveries (event_id, channel_id) \
+         SELECT e.id, c.id FROM alert_events e, notification_channels c WHERE e.dedup_key = 'other'",
+    )
+    .await;
+    let id: i64 = sqlx::query_scalar("SELECT max(id) FROM notification_deliveries")
+        .fetch_one(&s.pool)
+        .await
+        .expect("delivery");
+    let soon = time::OffsetDateTime::now_utc() + time::Duration::minutes(1);
+    alerts::mark_failed(&s.pool, id, gone, "timeout", Some(soon))
+        .await
+        .expect("failed");
+    assert_eq!(failing().await, 0);
+    // It gives up on this one as well: now it does fail.
+    alerts::mark_failed(&s.pool, id, gone, "timeout", None)
+        .await
+        .expect("dead");
+    assert_eq!(failing().await, 1);
+}
+
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
 async fn the_watchdog_is_called_only_while_alerts_get_out(pool: PgPool) {
     let s = Site::new(pool).await;
