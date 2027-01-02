@@ -567,13 +567,17 @@ fn RiskContext(host: Host, reload: RwSignal<u32>, refresh: RwSignal<u32>) -> imp
 #[component]
 pub fn VulnerabilitiesTab(
     id: String,
+    /// Shown in the search field at first.
+    find: String,
     detail: LocalResource<Result<HostDetail, api::ApiError>>,
     reload: RwSignal<u32>,
 ) -> impl IntoView {
     let id = StoredValue::new(id);
     let refresh = RwSignal::new(0u32);
-    let search = RwSignal::new(String::new());
-    let status = RwSignal::new("open".to_owned());
+    // An alert can be about a finding that is closed by now.
+    let first = if find.is_empty() { "open" } else { "all" };
+    let search = RwSignal::new(find);
+    let status = RwSignal::new(first.to_owned());
     let risk = RwSignal::new(String::new());
     let sort = RwSignal::new("risk".to_owned());
     let kev = RwSignal::new(false);

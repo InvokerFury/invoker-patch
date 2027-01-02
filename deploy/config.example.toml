@@ -119,6 +119,12 @@ enabled = true
 url = "https://linux.oracle.com/security/oval"
 interval_secs = 21600
 
+[updates]
+# The worker asks twice a day whether a newer release is published; the
+# dashboard then shows a yellow "!" to administrators. Nothing is installed.
+enabled = true
+url = "https://api.github.com/repos/InvokerFury/invoker-patch/releases/latest"
+
 [retention]
 # Days to keep history; 0 keeps it forever.
 audit_days = 400

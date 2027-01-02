@@ -49,7 +49,7 @@ const AREAS: &[(&str, &str, &str, &str, &str)] = &[
         "/integrations",
         "plug",
         "Integrations",
-        "Wazuh, Zabbix and other systems",
+        "Wazuh and other systems",
         "settings.read",
     ),
     (
@@ -125,7 +125,7 @@ pub fn SettingsPage() -> impl IntoView {
             <section class="card">
                 <div class="card-head"><h2>"Appearance"</h2></div>
                 <p class="muted">"Saved in this browser."</p>
-                <Segmented label="Theme" value=choice options=&[("dark", "Dark"), ("light", "Light")]/>
+                <Segmented label="Theme" value=choice options=&[("dark", "Dark"), ("light", "Light"), ("blue", "Blue")]/>
             </section>
             {session.can_shared("settings.write").then(|| view! { <TimeCard/><ProxyCard/><BrandingCard/> })}
             <section class="card">

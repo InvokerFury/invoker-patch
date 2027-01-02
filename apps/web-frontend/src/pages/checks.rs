@@ -2,6 +2,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_router::hooks::use_query_map;
 use serde_json::{Value, json};
 
 use crate::api;
@@ -185,7 +186,9 @@ pub fn ChecksPage() -> impl IntoView {
 #[component]
 fn Results(reload: RwSignal<u32>) -> impl IntoView {
     let search = RwSignal::new(String::new());
+    let query = use_query_map();
     let state = RwSignal::new(String::new());
+    Effect::new(move || state.set(query.with(|q| q.get("state")).unwrap_or_default()));
     let offset = RwSignal::new(0i64);
     let list = LocalResource::new(move || {
         reload.track();

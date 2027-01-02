@@ -1,5 +1,6 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_router::hooks::use_query_map;
 
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
@@ -46,7 +47,9 @@ fn target(r: &AuditRecord) -> AnyView {
 
 #[component]
 pub fn AuditPage() -> impl IntoView {
+    let query = use_query_map();
     let action = RwSignal::new(String::new());
+    Effect::new(move || action.set(query.with(|q| q.get("action")).unwrap_or_default()));
     let outcome = RwSignal::new(String::new());
     let from = RwSignal::new(String::new());
     let to = RwSignal::new(String::new());

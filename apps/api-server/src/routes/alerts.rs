@@ -272,6 +272,8 @@ pub async fn delete_rule(
 
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 pub struct AlertFilter {
+    /// Only this alert.
+    pub id: Option<i64>,
     /// open, acknowledged, resolved, or unresolved for the first two.
     pub state: Option<String>,
     pub min_severity: Option<String>,
@@ -323,7 +325,7 @@ pub async fn list_alerts(
             &state.pool,
             principal.user.id,
             &alerts::EventFilter {
-                id: None,
+                id: f.id,
                 state: f.state.as_deref(),
                 min_severity: f.min_severity.as_deref(),
                 kind: f.kind.as_deref(),

@@ -82,6 +82,9 @@ it from any other external host, which becomes excluded.
 
 ## Zabbix
 
+The dashboard no longer offers new Zabbix connections, because Invoker watches hosts itself. An existing one keeps
+working and can be changed or deleted under *Integrations*; a new one can be made through the API only.
+
 Requirements: Zabbix 5.4 or later (API tokens). Tested against the 7.0 API.
 
 1. In Zabbix, create a user with read access to the host groups you want

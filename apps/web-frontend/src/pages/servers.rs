@@ -2,6 +2,7 @@
 //! On the dashboard and on *Resource usage*.
 
 use leptos::prelude::*;
+use leptos_router::hooks::use_query_map;
 
 use crate::api;
 use crate::app::use_session;
@@ -93,6 +94,12 @@ pub fn Servers(
     let search = RwSignal::new(String::new());
     let application = RwSignal::new(String::new());
     let level = RwSignal::new(String::new());
+    let query = use_query_map();
+    Effect::new(move || {
+        if full {
+            level.set(query.with(|q| q.get("level")).unwrap_or_default());
+        }
+    });
     let criticality = RwSignal::new(String::new());
     let sort = RwSignal::new("disk".to_owned());
     let offset = RwSignal::new(0i64);

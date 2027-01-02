@@ -169,7 +169,7 @@ pub fn HostsPage() -> impl IntoView {
     let offset = RwSignal::new(0i64);
     let selected = RwSignal::new(Vec::<String>::new());
     // Links such as `/hosts?state=offline` also apply while this page is open.
-    Effect::new(move || {
+    let apply = move || {
         query.with(|q| {
             let text = |k: &str| q.get(k).unwrap_or_default();
             let flag = |k: &str| q.get(k).is_some_and(|v| v == "1");
@@ -186,7 +186,10 @@ pub fn HostsPage() -> impl IntoView {
             identity.set(flag("identity"));
             offset.set(0);
         });
-    });
+    };
+    // Already for the first request: a change before it is answered is lost.
+    untrack(apply);
+    Effect::new(apply);
     let groups = LocalResource::new(|| async {
         api::get::<Vec<HostGroup>>("/host-groups")
             .await
@@ -345,7 +348,7 @@ pub fn HostsPage() -> impl IntoView {
         <div class="toolbar">
             <SearchInput value=search offset=offset placeholder="Search hostname or IP"/>
             <FilterDropdown label="State" value=state offset=offset options=options(&[
-                ("", "All states"), ("online", "Online"), ("offline", "Offline"), ("revoked", "Revoked")])/>
+                ("", "All states"), ("online", "Online"), ("offline", "Offline"), ("failed_service", "With a failed service"), ("revoked", "Revoked")])/>
             <FilterDropdown label="Updates" value=updates offset=offset options=options(&[
                 ("", "Any update status"), ("current", "Up to date"), ("pending", "Updates available"), ("problem", "Update check failed")])/>
             <FilterDropdown label="Operating system" value=os offset=offset options=distro_options()/>
@@ -513,6 +516,14 @@ pub fn HostDetailPage() -> impl IntoView {
             "overview".into()
         });
     });
+    // What an alert is about, such as a service: filters the tab it links to.
+    let find = move |tab: &str| {
+        query.with(|q| {
+            q.get("find")
+                .filter(|_| q.get("tab").as_deref() == Some(tab))
+                .unwrap_or_default()
+        })
+    };
     let detail = LocalResource::new(move || {
         let id = id.get();
         reload.track();
@@ -541,11 +552,11 @@ pub fn HostDetailPage() -> impl IntoView {
             let id = id.get();
             match tab.get().as_str() {
                 "updates" => view! { <UpdatesTab id=id/> }.into_any(),
-                "vulnerabilities" => view! { <VulnerabilitiesTab id=id detail=detail reload=reload/> }.into_any(),
+                "vulnerabilities" => view! { <VulnerabilitiesTab id=id find=find("vulnerabilities") detail=detail reload=reload/> }.into_any(),
                 "packages" => view! { <PackagesTab id=id/> }.into_any(),
                 "history" => view! { <ChangesTab id=id/> }.into_any(),
                 "repositories" => view! { <ReposTab id=id detail=detail/> }.into_any(),
-                "services" => view! { <ServicesTab id=id/> }.into_any(),
+                "services" => view! { <ServicesTab id=id find=find("services")/> }.into_any(),
                 "metrics" => view! { <crate::pages::aiops::MetricsTab id=id/> }.into_any(),
                 "docker" => view! { <crate::pages::docker::DockerTab id=id/> }.into_any(),
                 "benchmark" => view! { <crate::pages::benchmarks::BenchmarkTab id=id/> }.into_any(),
@@ -921,8 +932,8 @@ fn ReposTab(id: String, detail: LocalResource<Result<HostDetail, api::ApiError>>
 }
 
 #[component]
-fn ServicesTab(id: String) -> impl IntoView {
-    let search = RwSignal::new(String::new());
+fn ServicesTab(id: String, find: String) -> impl IntoView {
+    let search = RwSignal::new(find);
     let host = StoredValue::new(id.clone());
     let can_plan = use_session().can("patches.plan");
     let reload = RwSignal::new(0u32);

@@ -3,6 +3,7 @@
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_router::hooks::use_query_map;
 use serde_json::{Value, json};
 
 use crate::api;
@@ -163,6 +164,18 @@ pub fn ExternalPage() -> impl IntoView {
         reload.track();
         async { api::get::<Vec<ExternalCheck>>(URL).await }
     });
+    // An alert links here with its check.
+    let query = use_query_map();
+    let only = Memo::new(move |_| query.with(|q| q.get("check")).filter(|c| !c.is_empty()));
+    let listed = move || {
+        let only = only.get();
+        list.get().map(|r| {
+            r.map(|l| match only {
+                Some(id) => l.into_iter().filter(|c| c.id == id).collect(),
+                None => l,
+            })
+        })
+    };
     let form = RwSignal::new(false);
     let editing = RwSignal::new(None::<ExternalCheck>);
     let deleting = RwSignal::new(false);
@@ -198,13 +211,16 @@ pub fn ExternalPage() -> impl IntoView {
             </Show>
         </PageHeader>
         {move || list.get().and_then(Result::ok).filter(|l| !l.is_empty()).map(|l| tiles(&l))}
+        {move || only.get().map(|_| view! {
+            <p class="muted">"Only the check of one alert is shown. "<a href="/aiops/external">"Show all checks"</a></p>
+        })}
         <DataTable label="Websites and domains">
             <thead><tr><th scope="col">"Check"</th><th scope="col">"State"</th>
                 <th scope="col" class="hide-sm">"Found"</th><th scope="col" class="hide-md">"Uptime 24 h"</th>
                 <th scope="col" class="hide-md">"Uptime 30 days"</th>
                 <th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
             <tbody>
-                {move || table_rows(list.get(), 6, "Nothing is checked yet. Add a website, a port, an SSL certificate or a domain.", move |c| {
+                {move || table_rows(listed(), 6, if only.get().is_some() { "This check does not exist any more." } else { "Nothing is checked yet. Add a website, a port, an SSL certificate or a domain." }, move |c| {
                     let row = StoredValue::new(c.clone());
                     let id = c.id.clone();
                     let timed = answers(&c.target);

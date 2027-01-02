@@ -13,7 +13,7 @@ use crate::live::{self, Live, every, use_live};
 use crate::pages::ai::AssistantPanel;
 use crate::types::{
     AlertEvent, AlertOverview, CveRow, FleetPackage, FleetSummary, FleetVulnerability, Host,
-    JobSummary, Page, PatchJob, severity_class,
+    JobSummary, Page, PatchJob, ServerVersion, severity_class,
 };
 use crate::{api, theme};
 
@@ -315,6 +315,8 @@ fn child_title(path: &str) -> Option<&'static str> {
     })
 }
 
+/// Where releases of this platform are published.
+const RELEASES: &str = "https://github.com/InvokerFury/invoker-patch/releases";
 const COLLAPSED: &str = "invoker-sidebar-collapsed";
 
 #[component]
@@ -420,6 +422,16 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
             open.set(Some(g));
         }
     });
+    let version = RwSignal::new(None::<ServerVersion>);
+    let ask = move || {
+        spawn_local(async move {
+            if let Ok(v) = api::get("/version").await {
+                let _ = version.try_set(Some(v));
+            }
+        });
+    };
+    ask();
+    every(3600, ask);
     // Badges beside entries that have something to look at.
     let counts = move |href: &str| -> AnyView {
         match href {
@@ -513,7 +525,15 @@ fn AppSidebar(collapsed: RwSignal<bool>) -> impl IntoView {
             <div class="side-user">
                 <span class="avatar" aria-hidden="true">{move || initials(&display_name(session))}</span>
                 <span class="who"><strong>{move || display_name(session)}</strong>
-                    <span class="muted small">{move || role_text(session)}</span></span>
+                    <span class="muted small">{move || role_text(session)}</span>
+                    {move || version.get().map(|v| view! { <span class="muted small">{format!("Version {}", v.version)}</span> })}</span>
+                {move || version.get().and_then(|v| v.newer).map(|new| {
+                    let text = format!("Version {new} is available. Open its release notes.");
+                    view! {
+                        <a class="newer" href=format!("{RELEASES}/tag/v{new}") target="_blank" rel="noopener noreferrer"
+                            title=text.clone() aria-label=text.clone()>"!"</a>
+                    }
+                })}
                 <button type="button" class="icon-btn" aria-label="Sign out" title="Sign out"
                     on:click=move |_| sign_out(session, toasts)><Icon name="logout"/></button>
             </div>
@@ -527,15 +547,6 @@ fn TopNavbar(nav_open: RwSignal<bool>) -> impl IntoView {
     let live = use_live();
     let mode = RwSignal::new(theme::current());
     provide_context(mode);
-    let toggle = move |_| {
-        let next = if mode.get_untracked() == "dark" {
-            "light"
-        } else {
-            "dark"
-        };
-        theme::apply(next);
-        mode.set(next.to_owned());
-    };
     view! {
         <header class="topbar">
             <button type="button" class="icon-btn only-mobile" aria-label="Open menu" on:click=move |_| nav_open.set(true)><Icon name="menu"/></button>
@@ -548,11 +559,20 @@ fn TopNavbar(nav_open: RwSignal<bool>) -> impl IntoView {
             </span>
             <Show when=move || session.can("ai.use")><AssistantPanel/></Show>
             <Show when=move || session.can("notifications.read")><NotificationDropdown/></Show>
-            <button type="button" class="icon-btn" on:click=toggle
-                aria-label=move || if mode.get() == "dark" { "Use light theme" } else { "Use dark theme" }
-                title=move || if mode.get() == "dark" { "Use light theme" } else { "Use dark theme" }>
-                {move || view! { <Icon name=if mode.get() == "dark" { "sun" } else { "moon" }/> }}
-            </button>
+            <Menu label=Signal::derive(|| "Theme".to_owned()) button_class="icon-btn"
+                trigger=ViewFn::from(move || view! { {move || view! { <Icon name=theme::icon(&mode.get())/> }} })>
+                <div class="menu-head muted small">"Theme in this browser"</div>
+                {theme::THEMES.iter().map(|(key, label, icon)| {
+                    let chosen = move || mode.with(|m| m == key);
+                    view! {
+                        <button type="button" class="menu-item" data-close="" aria-pressed=move || chosen().to_string()
+                            on:click=move |_| { theme::apply(key); mode.set((*key).to_owned()); }>
+                            <Icon name=*icon/><span class="grow">{*label}</span>
+                            {move || chosen().then(|| view! { <Icon name="check" class="icon sm"/> })}
+                        </button>
+                    }
+                }).collect_view()}
+            </Menu>
             <UserMenu/>
         </header>
     }
@@ -617,14 +637,88 @@ fn Breadcrumbs() -> impl IntoView {
 
 // ----------------------------------------------------------- notifications
 
-/// Where an alert is best looked at.
-pub fn alert_href(a: &AlertEvent) -> String {
-    match (&a.patch_job_id, &a.agent_id, &a.cve_id) {
-        (Some(j), _, _) => format!("/patching/{j}"),
-        (_, Some(h), _) => format!("/hosts/{h}"),
-        (_, _, Some(c)) => format!("/cves/{c}"),
-        _ => "/notifications".into(),
+/// What an alert or a past problem is about.
+pub struct Issue<'a> {
+    pub id: i64,
+    pub kind: &'a str,
+    pub agent_id: Option<&'a str>,
+    pub cve_id: Option<&'a str>,
+    pub patch_job_id: Option<&'a str>,
+    pub details: &'a serde_json::Value,
+}
+
+impl Issue<'_> {
+    /// The page that shows the cause: the service, check, port or CVE, not a
+    /// list to search through.
+    pub fn href(&self) -> String {
+        let detail = |k: &str| self.details[k].as_str().filter(|v| !v.is_empty());
+        // `path` with `key=value`, or alone without a value.
+        let with = |path: String, key: &str, value: Option<&str>| match value {
+            Some(v) => {
+                let sep = if path.contains('?') { '&' } else { '?' };
+                format!("{path}{sep}{key}={}", api::enc(v))
+            }
+            None => path,
+        };
+        if let Some(j) = self.patch_job_id {
+            return format!("/patching/{j}");
+        }
+        match self.kind {
+            "patch.schedule_missed" => return "/patch-schedules".into(),
+            "exception.ended" => return "/exceptions".into(),
+            "audit.forwarding_failed" => return "/audit".into(),
+            "report.failed" => return "/reports".into(),
+            "notifications.failing" => return "/notifications/channels".into(),
+            "server.clock_off" => return "/settings".into(),
+            "runbook.failed" => return with("/runbooks/runs".into(), "run", detail("run")),
+            k if k.starts_with("external.") => {
+                return with("/aiops/external".into(), "check", detail("check_id"));
+            }
+            k if k.starts_with("network.") => {
+                let Some(device) = detail("device_id") else {
+                    return "/aiops/network".into();
+                };
+                let page = format!("/aiops/network/{}", api::enc(device));
+                return with(page, "port", detail("port"));
+            }
+            _ => {}
+        }
+        let Some(host) = self.agent_id else {
+            return match self.cve_id {
+                Some(c) => format!("/cves/{}", api::enc(c)),
+                None => format!("/notifications?alert={}", self.id),
+            };
+        };
+        let (tab, find) = match self.kind {
+            "host.service_failed" => ("services", detail("service")),
+            "host.check_failed" | "host.services_outdated" | "service_restart.failed" => {
+                ("services", None)
+            }
+            "host.container_unhealthy" => ("docker", None),
+            "host.end_of_life" => ("system", None),
+            "host.cpu_high" | "host.load_high" | "host.memory_high" | "host.swap_high"
+            | "host.limit_near" | "host.inodes_low" => ("metrics", None),
+            k if k.starts_with("host.disk_") || k.starts_with("host.interface_") => {
+                ("metrics", None)
+            }
+            k if k.starts_with("vulnerability.") => ("vulnerabilities", self.cve_id),
+            _ => return format!("/hosts/{}", api::enc(host)),
+        };
+        with(format!("/hosts/{}?tab={tab}", api::enc(host)), "find", find)
     }
+}
+
+/// The page that shows the cause of an alert.
+pub fn alert_href(a: &AlertEvent) -> String {
+    Issue {
+        id: a.id,
+        kind: &a.kind,
+        agent_id: a.agent_id.as_deref(),
+        cve_id: a.cve_id.as_deref(),
+        patch_job_id: a.patch_job_id.as_deref(),
+        details: &a.details,
+    }
+    .href()
 }
 
 #[component]

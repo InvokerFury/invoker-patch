@@ -53,6 +53,7 @@ pub mod time_settings;
 pub mod tokens;
 pub mod two_factor;
 pub mod users;
+pub mod version;
 pub mod vulns;
 
 /// Marks a route that works without a signed-in user. Every other route has to
@@ -115,6 +116,7 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/audit-forwarding/test", post(audit_forwarding::test))
         .route("/proxy", get(proxy::get).put(proxy::set))
+        .route("/version", get(version::get))
         .route("/proxy/test", post(proxy::test))
         .route(
             "/time-settings",

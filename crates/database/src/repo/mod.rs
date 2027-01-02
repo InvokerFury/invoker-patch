@@ -51,6 +51,7 @@ pub mod rules;
 pub mod runbooks;
 pub mod security_events;
 pub mod server_keys;
+pub mod server_release;
 pub mod sessions;
 pub mod tenants;
 pub mod time_settings;
