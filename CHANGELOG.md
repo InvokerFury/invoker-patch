@@ -25,6 +25,7 @@ Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
 - `GET /api/v1/hosts/{id}/identity`, `POST .../identity/review`, `POST .../identity/copies/{copy}/adopt`,
   `POST .../recovery-token`, and `identity_problem` for `GET /api/v1/hosts`.
 - `invoker-agent enroll --new-identity` and `install-agent.sh --new-identity`.
+- Alert rules can be edited and turned off in the dashboard.
 
 ### Changed
 - At the upgrade, channels get every alert if no alert rule exists yet. Alerts that are open then are sent once.

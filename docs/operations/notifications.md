@@ -451,7 +451,8 @@ alerts) has four tabs:
   whether any rule sends to it. A stored
   credential is shown only as its last four characters; leave the field
   empty when editing to keep it.
-- **Alert rules**: create, mute for 4 hours, unmute and delete rules.
+- **Alert rules**: create, edit, turn off, mute for 4 hours, unmute and delete rules. Saving a rule compares open
+  alerts that nobody was told of with it again. Single hosts (`agent_ids`) are chosen through the API; the form keeps them.
 - **Alert limits**: from which figure on a host raises an alert, for all hosts or for a host group. See
   [host metrics](host-metrics.md#settings).
 - **Delivery history**: every message with its status, attempts, next

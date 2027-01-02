@@ -1048,7 +1048,12 @@ pub fn RulesPage() -> impl IntoView {
             .unwrap_or_else(|| id.chars().take(8).collect())
     };
 
+    // Form (create, or edit when `editing` is set).
+    let editing = RwSignal::new(None::<AlertRule>);
     let name = RwSignal::new(String::new());
+    let enabled = RwSignal::new(true);
+    // Only the API can choose single hosts. The form keeps them or drops them.
+    let only_hosts = RwSignal::new(Vec::<String>::new());
     let sel_kinds = RwSignal::new(Vec::<String>::new());
     let min = RwSignal::new("medium".to_owned());
     let crit = RwSignal::new(Vec::<String>::new());
@@ -1060,6 +1065,32 @@ pub fn RulesPage() -> impl IntoView {
     let escalate = RwSignal::new(String::new());
     let esc_channels = RwSignal::new(Vec::<String>::new());
 
+    let fill = move |r: Option<AlertRule>| {
+        err.set(None);
+        name.set(r.as_ref().map(|r| r.name.clone()).unwrap_or_default());
+        enabled.set(r.as_ref().is_none_or(|r| r.enabled));
+        min.set(
+            r.as_ref()
+                .map_or("medium".into(), |r| r.min_severity.clone()),
+        );
+        kev_only.set(r.as_ref().is_some_and(|r| r.kev_only));
+        recovery.set(r.as_ref().is_none_or(|r| r.notify_recovery));
+        let of = |pick: fn(&AlertRule) -> &Vec<String>| r.as_ref().map(|r| pick(r).clone());
+        sel_kinds.set(of(|r| &r.event_kinds).unwrap_or_default());
+        crit.set(of(|r| &r.criticalities).unwrap_or_default());
+        only_hosts.set(of(|r| &r.agent_ids).unwrap_or_default());
+        sel_groups.set(of(|r| &r.group_ids).unwrap_or_default());
+        envs.set(of(|r| &r.environments).unwrap_or_default().join(", "));
+        sel_channels.set(of(|r| &r.channel_ids).unwrap_or_default());
+        esc_channels.set(of(|r| &r.escalation_channel_ids).unwrap_or_default());
+        escalate.set(
+            r.as_ref()
+                .and_then(|r| r.escalate_after_minutes)
+                .map(|m| m.to_string())
+                .unwrap_or_default(),
+        );
+        editing.set(r);
+    };
     let toggle = |sig: RwSignal<Vec<String>>, v: String| {
         sig.update(|xs| {
             if let Some(i) = xs.iter().position(|x| *x == v) {
@@ -1089,24 +1120,31 @@ pub fn RulesPage() -> impl IntoView {
             .filter(|e| !e.is_empty())
             .collect();
         let body = json!({
-            "name": name.get().trim(), "event_kinds": sel_kinds.get(), "min_severity": min.get(),
+            "name": name.get().trim(), "enabled": enabled.get(), "agent_ids": only_hosts.get(),
+            "muted_until": editing.with(|r| r.as_ref().and_then(|r| r.muted_until.clone())), "event_kinds": sel_kinds.get(), "min_severity": min.get(),
             "criticalities": crit.get(), "group_ids": sel_groups.get(), "environments": environments,
             "kev_only": kev_only.get(), "channel_ids": sel_channels.get(),
             "notify_recovery": recovery.get(), "escalate_after_minutes": minutes,
             "escalation_channel_ids": if minutes.is_null() { vec![] } else { esc_channels.get() },
         });
+        let id = editing.with(|r| r.as_ref().map(|r| r.id.clone()));
         spawn_local(async move {
-            match api::post::<AlertRule, _>("/alert-rules", &body).await {
+            let saved = match &id {
+                Some(id) => {
+                    let path = format!("/alert-rules/{}", api::enc(id));
+                    api::send::<AlertRule, _>("PUT", &path, Some(&body)).await
+                }
+                None => api::post::<AlertRule, _>("/alert-rules", &body).await,
+            };
+            match saved {
                 Ok(_) => {
-                    toasts.ok("Rule created.");
+                    toasts.ok(if id.is_some() {
+                        "Rule saved."
+                    } else {
+                        "Rule created."
+                    });
                     form.set(false);
-                    name.set(String::new());
-                    sel_kinds.set(vec![]);
-                    sel_channels.set(vec![]);
-                    sel_groups.set(vec![]);
-                    envs.set(String::new());
-                    escalate.set(String::new());
-                    esc_channels.set(vec![]);
+                    fill(None);
                     reload.update(|n| *n += 1);
                 }
                 Err(e) => err.set(Some(e.message)),
@@ -1172,7 +1210,7 @@ pub fn RulesPage() -> impl IntoView {
     view! {
         <SubNav changed=reload subtitle="A rule sends matching alerts to its channels. An alert that matches several rules reaches each channel once.">
             <Show when=can_write>
-                <button type="button" on:click=move |_| { err.set(None); form.set(true); }><Icon name="plus" class="icon sm"/>"New rule"</button>
+                <button type="button" on:click=move |_| { if editing.with_untracked(Option::is_some) { fill(None); } err.set(None); form.set(true); }><Icon name="plus" class="icon sm"/>"New rule"</button>
             </Show>
         </SubNav>
         <DataTable label="Alert rules">
@@ -1200,7 +1238,8 @@ pub fn RulesPage() -> impl IntoView {
                     let now = String::from(js_sys::Date::new_0().to_iso_string());
                     let muted = r.muted_until.clone().filter(|m| *m > now);
                     let is_muted = muted.is_some();
-                    let r1 = r.clone();
+                    let (r1, r2) = (r.clone(), r.clone());
+                    if !r.agent_ids.is_empty() { limits.push(format!("{} chosen hosts", r.agent_ids.len())); }
                     let which = (r.id.clone(), r.name.clone());
                     view! {
                         <tr>
@@ -1214,6 +1253,7 @@ pub fn RulesPage() -> impl IntoView {
                                 None => badge("badge ok", "Active"),
                             }}</td>
                             <td class="right"><div class="row-actions">{can_write().then(|| view! {
+                                <button type="button" class="ghost small" on:click=move |_| { fill(Some(r2.clone())); form.set(true); }>"Edit"</button>
                                 <button type="button" class="ghost small" on:click=move |_| mute(r1.clone(), (!is_muted).then_some(4))>{if is_muted { "Unmute" } else { "Mute 4 h" }}</button>
                                 <button type="button" class="ghost small" on:click=move |_| { doomed.set(which.clone()); deleting.set(true); }>"Delete"</button>
                             })}</div></td>
@@ -1226,7 +1266,7 @@ pub fn RulesPage() -> impl IntoView {
             on_confirm=move |()| remove(doomed.get_untracked().0)>
             <p>{move || doomed.get().1}" no longer sends alerts. Alerts are still recorded."</p>
         </ConfirmDialog>
-        <DetailPanel open=form title="New alert rule">
+        <DetailPanel open=form title=Signal::derive(move || if editing.get().is_some() { "Edit alert rule".to_owned() } else { "New alert rule".to_owned() })>
             <ErrorBanner err=err/>
                 <form on:submit=submit class="form-grid">
                     <label>"Name" <input required maxlength="100" placeholder="Critical and KEV to SecOps"
@@ -1265,6 +1305,13 @@ pub fn RulesPage() -> impl IntoView {
                             }
                         }).collect_view()}
                     </fieldset>
+                    <Show when=move || editing.with(|r| r.as_ref().is_some_and(|r| !r.agent_ids.is_empty()))>
+                        <label class="check"><input type="checkbox" prop:checked=move || only_hosts.with(|h| !h.is_empty())
+                            on:change=move |e| only_hosts.set(if event_target_checked(&e) {
+                                editing.with(|r| r.as_ref().map(|r| r.agent_ids.clone()).unwrap_or_default())
+                            } else { vec![] })/>
+                            {move || format!("Only the {} hosts chosen through the API", editing.with(|r| r.as_ref().map_or(0, |r| r.agent_ids.len())))}</label>
+                    </Show>
                     <label>"Environments (comma-separated, empty: any)"
                         <input maxlength="200" placeholder="production, staging"
                             prop:value=move || envs.get() on:input=move |e| envs.set(event_target_value(&e))/></label>
@@ -1292,7 +1339,12 @@ pub fn RulesPage() -> impl IntoView {
                             {channel_boxes(esc_channels)}
                         </fieldset>
                     </Show>
-                    <div><button type="submit">"Create rule"</button></div>
+                    <label class="check"><input type="checkbox" prop:checked=move || enabled.get()
+                        on:change=move |e| enabled.set(event_target_checked(&e))/>"Enabled"</label>
+                    <Show when=move || editing.with(|r| r.as_ref().is_some_and(|r| r.automatic))>
+                        <p class="muted small">"This rule was made with its channel to send it every alert. When you narrow it or turn it off, it becomes a rule of your own."</p>
+                    </Show>
+                    <div><button type="submit">{move || if editing.get().is_some() { "Save changes" } else { "Create rule" }}</button></div>
                 </form>
         </DetailPanel>
     }
