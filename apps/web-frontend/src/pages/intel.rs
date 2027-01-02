@@ -165,7 +165,7 @@ fn change_text(field: &str) -> String {
     match field {
         "kev" => "Known exploited status".into(),
         "cvss_score" => "CVSS score".into(),
-        "epss_score" => "EPSS score".into(),
+        "epss" | "epss_score" => "EPSS score".into(),
         other => humanize(other),
     }
 }

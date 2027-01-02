@@ -1324,6 +1324,29 @@ fn IdentityTab(
     }
 }
 
+/// Every enrolled host, page by page: the server returns at most 200 at once.
+/// An error when the list changed while it was read, so none is missing.
+async fn all_hosts() -> Result<Vec<Host>, api::ApiError> {
+    let mut all: Vec<Host> = Vec::new();
+    loop {
+        let url = format!("/hosts?limit=200&sort=hostname&offset={}", all.len());
+        let page = api::get::<Page<Host>>(&url).await?;
+        let last = page.items.is_empty();
+        all.extend(page.items);
+        if last || all.len() as i64 >= page.total {
+            let ids: std::collections::HashSet<&str> = all.iter().map(|h| h.id.as_str()).collect();
+            if ids.len() == all.len() && all.len() as i64 == page.total {
+                return Ok(all);
+            }
+            return Err(api::ApiError {
+                status: 0,
+                code: "changed".into(),
+                message: "The list of hosts changed while it was loaded. Try again.".into(),
+            });
+        }
+    }
+}
+
 /// Host groups: create, rename, delete, and pick members.
 #[component]
 pub fn HostGroupsPage() -> impl IntoView {
@@ -1340,16 +1363,7 @@ pub fn HostGroupsPage() -> impl IntoView {
         reload.track();
         async { api::get::<Vec<HostGroup>>("/host-groups").await }
     });
-    // Up to 500 hosts for the member picker; larger fleets use the API.
-    let hosts = LocalResource::new(move || {
-        reload.track();
-        async {
-            api::get::<Page<Host>>("/hosts?limit=500")
-                .await
-                .map(|p| p.items)
-                .unwrap_or_default()
-        }
-    });
+    let hosts = RwSignal::new(Vec::<Host>::new());
     let name = RwSignal::new(String::new());
     let description = RwSignal::new(String::new());
     let editing = RwSignal::new(None::<HostGroup>);
@@ -1407,18 +1421,31 @@ pub fn HostGroupsPage() -> impl IntoView {
             }
         });
     };
+    // Saving replaces the members, so the list opens only when it is complete.
+    let loading = RwSignal::new(false);
     let edit = move |g: HostGroup| {
-        let ids = hosts
-            .get()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|h| h.group_ids.contains(&g.id))
-            .map(|h| h.id)
-            .collect();
-        members.set(ids);
-        filter.set(String::new());
-        editing.set(Some(g));
-        picking.set(true);
+        if loading.get_untracked() {
+            return;
+        }
+        loading.set(true);
+        spawn_local(async move {
+            let all = all_hosts().await;
+            loading.set(false);
+            let all = match all {
+                Ok(all) => all,
+                Err(e) => return toasts.error(e.message),
+            };
+            let ids = all
+                .iter()
+                .filter(|h| h.group_ids.contains(&g.id))
+                .map(|h| h.id.clone())
+                .collect();
+            hosts.set(all);
+            members.set(ids);
+            filter.set(String::new());
+            editing.set(Some(g));
+            picking.set(true);
+        });
     };
     let save_members = move |_| {
         let Some(g) = editing.get_untracked() else {
@@ -1533,7 +1560,7 @@ pub fn HostGroupsPage() -> impl IntoView {
                                 checks.join(", ").into_any()
                             }}</td>
                             <td class="right"><div class="row-actions">{can_write.then(|| view! {
-                                <button type="button" class="ghost small" on:click=move |_| edit(g1.clone())>"Members"</button>
+                                <button type="button" class="ghost small" disabled=loading on:click=move |_| edit(g1.clone())>"Members"</button>
                                 <button type="button" class="ghost small" on:click=move |_| edit_checks(g3.clone())>"Health checks"</button>
                                 <button type="button" class="ghost small" on:click=move |_| { doomed.set(Some(g2.clone())); deleting.set(true); }>"Delete"</button>
                             })}</div></td>
@@ -1554,7 +1581,7 @@ pub fn HostGroupsPage() -> impl IntoView {
             <div class="check-list">
                 {move || {
                     let f = filter.get().to_lowercase();
-                    hosts.get().unwrap_or_default().into_iter()
+                    hosts.get().into_iter()
                         .filter(|h| f.is_empty() || h.hostname.to_lowercase().contains(&f))
                         .map(|h| {
                             let (a, b) = (h.id.clone(), h.id.clone());
