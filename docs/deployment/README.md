@@ -182,7 +182,7 @@ accepts older agents, while an older server does not know what newer agents repo
 ### From 0.10.0 to 0.11.0
 
 Back up the database and the folders `pki` and `secrets`, see [Backup and restore](#backup-and-restore). Upgrade the
-server and the worker first and together. Four migrations run at start-up. They add columns and three tables, and the
+server and the worker first and together. Five migrations run at start-up. They add columns and five tables, and the
 machine-id is no longer unique. They keep all data and change no host. There is no way back except the backup.
 
 - **Alerts start to arrive.** If you have channels but never made an alert rule, each enabled channel now gets every
@@ -196,6 +196,10 @@ machine-id is no longer unique. They keep all data and change no host. There is 
 - **Offline after 3 minutes:** this is the new default. A configuration file written by an earlier version keeps its
   values; for the new ones set `offline_after_secs = 180` under `[agent]` and `offline_alert_minutes = 3` under
   `[notifications]`, then restart both services. *Notifications > Alert limits* goes before the file.
+- **Times are in Asia/Jakarta (WIB)** in the dashboard, alerts, emails and PDF reports, no longer in UTC. Another zone or
+  format: *Settings > Time*. The API, CSV files, and existing schedules and windows do not change.
+- **Time servers:** every 5 minutes the worker asks the time servers of the system (UDP port 123) whether the clock of
+  the server is right. In a container, enter your own, see [Time](../operations/time.md#time-servers-ntp).
 - **Watchdog:** set `watchdog_url` to hear of it when the server itself is down, see
   [Notifications](../operations/notifications.md#is-alerting-itself-working).
 - **Agents:** 0.10.0 agents keep working and keep their identity. Upgrade them to find clones that share one

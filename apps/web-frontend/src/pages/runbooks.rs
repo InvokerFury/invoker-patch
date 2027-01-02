@@ -14,7 +14,7 @@ use crate::components::{
     error_box, loading_block, options, table_rows, use_toasts,
 };
 use crate::live::{self, every, use_live};
-use crate::pages::short_time;
+use crate::time::full_time;
 use crate::types::{Host, HostDetail, HostServices, Page, Runbook, RunbookRun, RunbookVersion};
 
 const PAGE: i64 = 25;
@@ -386,7 +386,7 @@ fn Versions(id: String) -> impl IntoView {
             Some(Err(e)) => error_box(&e),
             Some(Ok(all)) => all.into_iter().map(|v| view! {
                 <details class="table-view">
-                    <summary>{format!("Version {}, {} UTC, {}", v.version, short_time(&v.created_at), v.author_name)}</summary>
+                    <summary>{format!("Version {}, {}, {}", v.version, full_time(&v.created_at), v.author_name)}</summary>
                     <p><strong>{v.name}</strong></p>
                     {step_list(&v.steps)}
                 </details>
@@ -875,11 +875,11 @@ fn RunDetails(id: String, #[prop(into)] on_change: Callback<()>) -> impl IntoVie
             <dl>
                 <dt>"Host"</dt><dd><a href=format!("/hosts/{}", api::enc(&r.agent_id))>{r.hostname.clone()}</a></dd>
                 <dt>"Runbook"</dt><dd>{format!("{}, version {}", r.name, r.version)}</dd>
-                <dt>"Requested"</dt><dd>{format!("{} UTC by {}", short_time(&r.requested_at), r.requester_name)}</dd>
+                <dt>"Requested"</dt><dd>{format!("{} by {}", full_time(&r.requested_at), r.requester_name)}</dd>
                 {r.decided_at.as_deref().zip(r.decider_name.clone()).map(|(t, n)| view! {
-                    <dt>"Decided"</dt><dd>{format!("{} UTC by {n}", short_time(t))}</dd>
+                    <dt>"Decided"</dt><dd>{format!("{} by {n}", full_time(t))}</dd>
                 })}
-                {r.finished_at.as_deref().map(|t| view! { <dt>"Finished"</dt><dd>{short_time(t)}" UTC"</dd> })}
+                {r.finished_at.as_deref().map(|t| view! { <dt>"Finished"</dt><dd>{full_time(t)}</dd> })}
                 {r.note.clone().map(|n| view! { <dt>"Note"</dt><dd class="pre-wrap">{n}</dd> })}
             </dl>
             {(requested && r.risk == "high").then(|| view! { <p>{badge("badge warn", "High risk")}</p> })}

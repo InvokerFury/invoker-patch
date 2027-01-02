@@ -7,7 +7,7 @@ use crate::app::ErrorBanner;
 use crate::components::{
     ConfirmDialog, DataTable, Icon, PageHeader, ago, badge, capital, table_rows, use_toasts,
 };
-use crate::pages::short_time;
+use crate::time::{heading, short_time};
 use crate::types::{CreatedEnrollmentToken, EnrollmentToken};
 
 fn origin() -> String {
@@ -180,7 +180,7 @@ pub fn EnrollmentPage() -> impl IntoView {
         <DataTable label="Enrollment tokens">
             <thead><tr>
                 <th scope="col">"Name"</th><th scope="col">"State"</th><th scope="col">"Hosts enrolled"</th>
-                <th scope="col">"Expires (UTC)"</th><th scope="col" class="hide-md">"Created"</th><th scope="col"><span class="sr-only">"Actions"</span></th>
+                <th scope="col">{heading("Expires")}</th><th scope="col" class="hide-md">"Created"</th><th scope="col"><span class="sr-only">"Actions"</span></th>
             </tr></thead>
             <tbody>
                 {move || table_rows(tokens.get(), 6, "No tokens yet.", move |t| {

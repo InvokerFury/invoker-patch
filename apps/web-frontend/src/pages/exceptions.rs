@@ -12,7 +12,7 @@ use crate::components::{
     kev_badge, options, severity_badge, table_rows, thousands, use_toasts,
 };
 use crate::live::{self, use_live};
-use crate::pages::short_time;
+use crate::time::{heading, short_date, short_time};
 use crate::types::{Exception, Host, HostDetail, HostGroup, Page};
 
 const PAGE: i64 = 50;
@@ -203,7 +203,7 @@ pub fn ExceptionsPage() -> impl IntoView {
                 <dt>"Applies to"</dt><dd>{e.scope_name.clone()}</dd>
                 <dt>"Open findings"</dt><dd>{thousands(e.findings)}</dd>
                 <dt>"Why"</dt><dd>{reason_label(&e.kind).to_owned()}</dd>
-                <dt>"Ends (UTC)"</dt><dd>{short_time(&e.expires_at)}</dd>
+                <dt>{heading("Ends")}</dt><dd>{short_time(&e.expires_at)}</dd>
                 <dt>"Requested"</dt><dd>{format!("{} by {}", short_time(&e.requested_at), e.requester_name)}</dd>
                 {e.decided_at.as_deref().zip(e.decider_name.clone()).map(|(t, n)| view! {
                     <dt>"Decided"</dt><dd>{format!("{} by {n}", short_time(t))}</dd>
@@ -275,7 +275,7 @@ pub fn ExceptionsPage() -> impl IntoView {
                             <td>{status_badge(&e)}</td>
                             <td class="num">{thousands(e.findings)}</td>
                             <td class="hide-md">{reason_label(&e.kind).to_owned()}</td>
-                            <td class="nowrap">{short_time(&e.expires_at).chars().take(10).collect::<String>()}</td>
+                            <td class="nowrap">{short_date(&e.expires_at)}</td>
                             <td class="hide-lg">{ago(Some(&e.requested_at))}<div class="muted small">{e.requester_name.clone()}</div></td>
                             <td class="right"><button type="button" class="ghost small" aria-label=label on:click=move |_| {
                                 shown.set(Some(copy.clone()));

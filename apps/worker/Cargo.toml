@@ -16,6 +16,7 @@ name = "invoker_worker"
 path = "src/lib.rs"
 
 [dependencies]
+invoker-localtime.workspace = true
 invoker-agent-protocol.workspace = true
 invoker-ai.workspace = true
 invoker-audit.workspace = true

@@ -10,6 +10,7 @@ mod components;
 mod live;
 mod pages;
 mod theme;
+mod time;
 mod types;
 
 fn main() {

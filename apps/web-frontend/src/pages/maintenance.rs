@@ -5,7 +5,6 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::use_query_map;
 use serde_json::{Value, json};
-use wasm_bindgen::JsValue;
 
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
@@ -14,44 +13,13 @@ use crate::components::{
     epoch_ms, now_ms, relative, table_rows, use_toasts,
 };
 use crate::live::every;
+use crate::time::{for_field, from_field, heading, offset_minutes, short_time};
 use crate::types::{
     ExternalCheck, Host, HostGroup, MaintenancePeriod, Named, NetworkDevice, Page, weekly_summary,
 };
 
 const URL: &str = "/maintenance-periods";
 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-
-/// `2026-12-28T07:30` in the time of this browser, as date fields want it.
-fn local(ms: f64) -> String {
-    let d = js_sys::Date::new(&JsValue::from_f64(ms));
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}",
-        d.get_full_year(),
-        d.get_month() + 1,
-        d.get_date(),
-        d.get_hours(),
-        d.get_minutes()
-    )
-}
-
-/// The other way round. A time without a zone is local to the browser.
-fn to_utc(local: &str) -> Option<String> {
-    let ms = epoch_ms(local)?;
-    Some(
-        js_sys::Date::new(&JsValue::from_f64(ms))
-            .to_iso_string()
-            .into(),
-    )
-}
-
-/// Minutes that this browser is ahead of UTC.
-fn offset_minutes() -> i32 {
-    -(js_sys::Date::new_0().get_timezone_offset() as i32)
-}
-
-pub fn local_text(ts: &str) -> String {
-    epoch_ms(ts).map_or_else(|| ts.to_owned(), |ms| local(ms).replace('T', " "))
-}
 
 fn when(p: &MaintenancePeriod) -> String {
     match (&p.days_of_week, &p.starts_at, &p.ends_at) {
@@ -61,7 +29,7 @@ fn when(p: &MaintenancePeriod) -> String {
             p.duration_minutes.unwrap_or_default(),
             p.utc_offset_minutes.unwrap_or_default(),
         ),
-        (_, Some(s), Some(e)) => format!("{} to {}", local_text(s), local_text(e)),
+        (_, Some(s), Some(e)) => format!("{} to {}", short_time(s), short_time(e)),
         _ => String::new(),
     }
 }
@@ -321,8 +289,9 @@ fn Form(
     let reason = RwSignal::new(p.map(|p| p.reason.clone()).unwrap_or_default());
     let weekly = p.and_then(|p| p.days_of_week.clone());
     let kind = RwSignal::new(if weekly.is_some() { "weekly" } else { "once" }.to_owned());
-    let at =
-        |t: Option<&String>, default: f64| local(t.and_then(|t| epoch_ms(t)).unwrap_or(default));
+    let at = |t: Option<&String>, default: f64| {
+        for_field(t.and_then(|t| epoch_ms(t)).unwrap_or(default))
+    };
     let starts = RwSignal::new(at(p.and_then(|p| p.starts_at.as_ref()), now_ms()));
     let ends = RwSignal::new(at(
         p.and_then(|p| p.ends_at.as_ref()),
@@ -439,7 +408,7 @@ fn Form(
             body["weekly"] = json!({ "days_of_week": d, "start_time": start.get_untracked(),
                 "duration_minutes": (h * 60.0).round() as i32, "utc_offset_minutes": zone });
         } else {
-            let Some(e) = to_utc(&ends.get_untracked()) else {
+            let Some(e) = from_field(&ends.get_untracked()) else {
                 err.set(Some("Say when the maintenance ends.".into()));
                 return;
             };
@@ -447,7 +416,7 @@ fn Form(
             // Not changed, it starts when the form is sent.
             let s = starts.get_untracked();
             if id.with_value(Option::is_some) || s != first_start.get_value() {
-                body["starts_at"] = to_utc(&s).map_or(Value::Null, Into::into);
+                body["starts_at"] = from_field(&s).map_or(Value::Null, Into::into);
             }
         }
         busy.set(true);
@@ -488,9 +457,9 @@ fn Form(
                 <label>"Duration (hours)"<input type="number" min="0.25" max="24" step="0.25" required
                     prop:value=move || hours.get() on:input=move |e| hours.set(event_target_value(&e))/></label>
             }.into_any() } else { view! {
-                <label>"Starts"<input type="datetime-local" required disabled=begun
+                <label>{heading("Starts")}<input type="datetime-local" required disabled=begun
                     prop:value=move || starts.get() on:input=move |e| starts.set(event_target_value(&e))/></label>
-                <label>"Ends"<input type="datetime-local" required
+                <label>{heading("Ends")}<input type="datetime-local" required
                     prop:value=move || ends.get() on:input=move |e| ends.set(event_target_value(&e))/></label>
             }.into_any() }}
             <Segmented label="For" value=scope options=&[("some", "Chosen ones"), ("all", "Everything")]/>

@@ -558,11 +558,9 @@ async fn silence(pool: &PgPool, book: &Book, stats: &mut ScanStats) -> anyhow::R
                     severity: "high".into(),
                     title: format!("{} is offline", h.hostname),
                     summary: format!(
-                        "Last heard of on {} at {:02}:{:02} UTC. The host is off, cannot reach this \
+                        "Last heard of at {}. The host is off, cannot reach this \
                          server, or its agent does not run.",
-                        h.last_seen.date(),
-                        h.last_seen.hour(),
-                        h.last_seen.minute()
+                        invoker_localtime::full(h.last_seen)
                     ),
                     details: serde_json::json!({
                         "hostname": h.hostname, "last_seen": h.last_seen.unix_timestamp(),

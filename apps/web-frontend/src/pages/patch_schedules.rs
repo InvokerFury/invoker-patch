@@ -11,8 +11,8 @@ use crate::components::{
 };
 use crate::live::{self, use_live};
 use crate::pages::patching::status_badge;
-use crate::pages::report_schedules::{WEEKDAYS, local_timezone, rhythm};
-use crate::pages::short_time;
+use crate::pages::report_schedules::{WEEKDAYS, rhythm};
+use crate::time::full_time;
 use crate::types::{HostGroup, MaintenanceWindow, PatchSchedule};
 
 const SELECTIONS: &[(&str, &str)] = &[
@@ -100,7 +100,7 @@ pub fn PatchSchedulesPage() -> impl IntoView {
         for s in [auto_start, reboot, removals] {
             s.set(false);
         }
-        timezone.set(local_timezone());
+        timezone.set(crate::time::zone_name());
         err.set(None);
         form.set(true);
     };
@@ -253,7 +253,7 @@ pub fn PatchSchedulesPage() -> impl IntoView {
                                 <div class="muted small">{format!("{}: {}", s.group_name, selection_label(&s.selection).to_lowercase())}</div></td>
                             <td>{rhythm(&s.frequency, s.weekday, s.month_day, (s.hour, s.minute))}<div class="muted small">{s.timezone.clone()}</div></td>
                             <td class="hide-md">{installs}<div class="muted small">{s.maintenance_window.clone().unwrap_or_else(|| "No maintenance window".into())}</div></td>
-                            <td class="nowrap">{if active { format!("{} UTC", short_time(&s.next_run_at)).into_any() } else { badge("badge", "Disabled") }}</td>
+                            <td class="nowrap">{if active { full_time(&s.next_run_at).into_any() } else { badge("badge", "Disabled") }}</td>
                             <td>{match s.last_status.as_deref() {
                                 None => view! { <span class="muted">"Not run yet"</span> }.into_any(),
                                 Some("planned") => view! { <span class="muted small">{ago(s.last_run_at.as_deref())}</span> }.into_any(),
