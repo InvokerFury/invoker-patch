@@ -69,7 +69,7 @@ async fn done(
         .details(serde_json::json!({
             "name": i.name, "agent_ids": i.agent_ids, "check_ids": i.check_ids }));
     invoker_audit::record(&mut *tx, &principal.actor(), &event).await?;
-    let a = repo::get(&mut tx, id, state.cfg.agent.offline_after_secs).await?;
+    let a = repo::get(&mut tx, id, state.cfg.agent.silent_secs()).await?;
     tx.commit().await?;
     Ok(Json(a))
 }
@@ -83,7 +83,7 @@ pub async fn list(
 ) -> ApiResult<Json<Vec<Application>>> {
     principal.require(Permission::MetricsRead)?;
     Ok(Json(
-        repo::list(&state.pool, state.cfg.agent.offline_after_secs).await?,
+        repo::list(&state.pool, state.cfg.agent.silent_secs()).await?,
     ))
 }
 

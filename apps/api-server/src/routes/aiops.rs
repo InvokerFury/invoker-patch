@@ -222,7 +222,7 @@ pub async fn hosts(
             &f,
             page,
             stale_secs(&state),
-            state.cfg.agent.offline_after_secs,
+            state.cfg.agent.silent_secs(),
         )
         .await?,
     ))

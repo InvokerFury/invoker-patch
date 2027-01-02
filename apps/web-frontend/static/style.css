@@ -201,6 +201,8 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 td.error { display: table-cell; background: none; border: 0; border-bottom: 1px solid var(--border); }
 .notice { background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); padding: .6rem .85rem; border-radius: var(--radius); margin-bottom: .85rem; }
 .notice.warn { background: color-mix(in srgb, var(--warn) 12%, transparent); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
+.notice p { margin: 0; }
+.notice p + p { margin-top: .35rem; }
 .secret { word-break: break-all; }
 td.long { min-width: 12rem; }
 
@@ -417,6 +419,7 @@ dialog.drawer[open] { display: flex; flex-direction: column; animation: slide 20
 .timeline li::before { content: ""; position: absolute; left: 3px; top: .35rem; width: 11px; height: 11px; border-radius: 50%; background: var(--panel); border: 2px solid var(--border-strong); }
 .timeline li.done::before { background: var(--ok); border-color: var(--ok); }
 .timeline li.now::before { border-color: var(--accent); background: var(--accent); }
+.timeline li.stopped::before { border-color: var(--warn); background: var(--warn); }
 .timeline li.failed::before { border-color: var(--bad); background: var(--bad); }
 .timeline li:not(:last-child)::after { content: ""; position: absolute; left: 8px; top: 1.2rem; bottom: -.2rem; width: 1px; background: var(--border-strong); }
 .timeline strong { font-weight: 600; display: block; }

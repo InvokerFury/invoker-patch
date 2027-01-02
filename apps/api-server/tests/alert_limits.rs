@@ -52,8 +52,8 @@ async fn limits_are_set_for_all_hosts_and_for_a_group(pool: PgPool) {
         json!({"limits": {"cpu_alert_percent": 90.5}}),
         json!({"limits": {"cpu_alert_percent": -1}}),
         json!({"limits": {"clock_alert_secs": 241}}),
-        // A host is offline only after 5 minutes here.
-        json!({"limits": {"offline_alert_minutes": 4}}),
+        // A host is offline only after 3 minutes here.
+        json!({"limits": {"offline_alert_minutes": 2}}),
         json!({"limits": {"base_backoff_secs": 1}}),
         json!({"limits": {"cpu_alert_percent": null}}),
         json!({"group_id": uuid::Uuid::new_v4(), "limits": {"cpu_alert_percent": 90}}),

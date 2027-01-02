@@ -68,7 +68,7 @@ a text they already guess is written there.
 |---|---|
 | Working, Failing | the last result |
 | No result yet | the host got the check a moment ago, or the check was changed |
-| Host is silent | no result for `agent.offline_after_secs` (5 minutes by default), or for three intervals if that is longer |
+| Host is silent | no result for `agent.offline_after_secs` (3 minutes by default), or for three intervals if that is longer |
 | Agent too old | this version of the agent does not know the check. No alert is raised for it |
 
 ## Alerts

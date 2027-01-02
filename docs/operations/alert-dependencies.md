@@ -40,7 +40,7 @@ as always.
 A website counts as down also when it answers with the wrong status. Put a port in front, not a website, if other things only
 need the machine.
 
-A host is reported as silent after `notifications.offline_alert_minutes` (5). With more than 15 minutes there, or with 0,
+A host is reported as silent after `notifications.offline_alert_minutes` (3). With more than 15 minutes there, or with 0,
 a host in front is noticed too late, or never, to hold anything back. The same goes for a
 network device, website or port that is checked less often than every 10 minutes.
 

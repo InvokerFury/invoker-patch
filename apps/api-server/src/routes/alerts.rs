@@ -9,7 +9,8 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use invoker_audit::AuditEvent;
-use invoker_database::repo::alerts::{self, KINDS, SEVERITIES};
+use invoker_database::repo::alert_trace;
+use invoker_database::repo::alerts::{self, KINDS, SEVERITIES, Way};
 use invoker_database::repo::groups;
 use invoker_database::repo::rules::{self, AlertRule, RuleInput};
 use invoker_database::{Page, PageRequest};
@@ -214,6 +215,7 @@ pub async fn create_rule(
             .details(summary(&input)),
     )
     .await?;
+    alerts::route_untold(&mut tx, Way::Rule(id)).await?;
     let r = rules::get(&mut *tx, id).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(r)))
@@ -239,6 +241,7 @@ pub async fn update_rule(
             .details(summary(&input)),
     )
     .await?;
+    alerts::route_untold(&mut tx, Way::Rule(id)).await?;
     let r = rules::get(&mut *tx, id).await?;
     tx.commit().await?;
     Ok(Json(r))
@@ -397,6 +400,21 @@ pub async fn overview(
     Ok(Json(
         alerts::overview(&state.pool, principal.user.id).await?,
     ))
+}
+
+/// How far an alert got: the rules that were compared with it, and each
+/// message with what the service answered.
+#[utoipa::path(get, path = "/api/v1/alerts/{id}/trace", tag = "notifications",
+    params(("id" = i64, Path)),
+    responses((status = 200, body = alert_trace::Trace), (status = 404)))]
+pub async fn trace(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<String>,
+) -> ApiResult<Json<alert_trace::Trace>> {
+    principal.require(Permission::NotificationsRead)?;
+    let id = id.parse().map_err(|_| ApiError::NotFound)?;
+    Ok(Json(alert_trace::trace(&state.pool, id).await?))
 }
 
 /// Mark an alert read for yourself. It does not acknowledge the alert.

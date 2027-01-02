@@ -17,7 +17,7 @@ use crate::principal::Principal;
 use crate::state::AppState;
 
 fn offline_after(state: &AppState) -> i64 {
-    state.cfg.agent.offline_after_secs
+    state.cfg.agent.silent_secs()
 }
 
 /// Fleet counts for the overview.

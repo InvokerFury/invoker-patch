@@ -627,8 +627,20 @@ pub fn VulnerabilitiesTab(
         )
     };
 
+    // The page reads the host again every few seconds. The form is drawn again
+    // only when what it shows has changed, or unsaved input would be lost.
+    let context = Memo::new(move |_| {
+        let h = detail.get()?.ok()?.host;
+        Some((
+            h.criticality,
+            h.internet_exposed,
+            h.environment,
+            h.group_ids,
+        ))
+    });
+
     view! {
-        {move || detail.get().and_then(|r| r.ok()).map(|d| view! {
+        {move || context.get().and_then(|_| detail.get_untracked()).and_then(Result::ok).map(|d| view! {
             <RiskContext host=d.host reload=reload refresh=refresh/>
         })}
         <div class="toolbar">

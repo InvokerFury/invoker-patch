@@ -51,7 +51,9 @@ inventory_interval_secs = 3600
 # CPU, memory, disk and network samples for the AIOps pages. 0 turns them
 # off, otherwise 15 to 3600.
 metrics_interval_secs = 60
-offline_after_secs = 300
+# A host is offline after this long without a heartbeat (at least three
+# heartbeats).
+offline_after_secs = 180
 # Connection limits (see docs/operations/capacity.md).
 max_connections = 4096
 # Close idle agent connections; keep below heartbeat_interval_secs.
@@ -199,7 +201,11 @@ disk_full_alert_days = 7
 # processor core (0.5 to 100, 0 = off).
 load_alert_per_core = 2.0
 # Alert when a host has not been heard of for this many minutes (0 = off).
-offline_alert_minutes = 5
+offline_alert_minutes = 3
+# Called once a minute while alerts are found and sent. Use the address of a
+# check in a service outside this server (Healthchecks, Uptime Kuma, ...),
+# which then raises the alarm when this server cannot.
+# watchdog_url = "https://hc-ping.com/<your check>"
 # Alert when the mean use of swap in 15 minutes reaches this percentage, when
 # this much of the processes or open files that the kernel allows is in use,
 # and when a network card uses this much of its speed for 15 minutes

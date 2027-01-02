@@ -411,7 +411,7 @@ impl Sender {
         secret: Option<&str>,
         to: &[String],
         mail: Mail,
-    ) -> Result<(), SendError> {
+    ) -> Result<String, SendError> {
         email::send_mail(s, secret, to, mail, self.timeout, self.reach).await
     }
 
@@ -438,13 +438,15 @@ impl Sender {
         .await
     }
 
-    /// Deliver `msg`. `secret` is the decrypted credential.
+    /// Deliver `msg`. `secret` is the decrypted credential. Returns what the
+    /// service said when it accepted the message: for email that is the mail
+    /// server, not the mailbox.
     pub async fn send(
         &self,
         settings: &ChannelSettings,
         secret: Option<&str>,
         msg: &Message,
-    ) -> Result<(), SendError> {
+    ) -> Result<String, SendError> {
         match settings {
             ChannelSettings::Telegram(t) => {
                 let token =
@@ -463,7 +465,7 @@ impl Sender {
             ChannelSettings::Jira(_) | ChannelSettings::ServiceNow(_) => self
                 .send_ticket(settings, secret, msg, None)
                 .await
-                .map(|_| ()),
+                .map(|t| t.map_or_else(String::new, |t| format!("Ticket {}", t.label))),
             ChannelSettings::Slack(_) | ChannelSettings::Teams(_) | ChannelSettings::Discord(_) => {
                 match (settings.hook(), secret) {
                     (Some(service), Some(url)) => {

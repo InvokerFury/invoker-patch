@@ -38,3 +38,4 @@ pub mod runbooks;
 pub mod sync;
 
 pub use sync::{Feed, RunOutcome, Syncer};
+pub mod watchdog;

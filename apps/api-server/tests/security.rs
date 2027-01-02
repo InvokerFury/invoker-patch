@@ -1621,9 +1621,11 @@ async fn customers_never_reach_each_other(pool: PgPool) {
     .expect("alerts");
     assert!(!alerts.is_empty());
     for id in alerts {
-        let uri = format!("/api/v1/alerts/{id}/fix");
-        let (s, v) = json_req(&h.app, "GET", &uri, None, auth).await;
-        assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+        for part in ["fix", "trace"] {
+            let uri = format!("/api/v1/alerts/{id}/{part}");
+            let (s, v) = json_req(&h.app, "GET", &uri, None, auth).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{uri}: {v}");
+        }
     }
     assert_eq!(seen_by(&pool, &first).await, before);
 }

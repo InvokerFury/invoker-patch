@@ -2,7 +2,7 @@
 
 use anyhow::Context;
 use invoker_config::{LogConfig, LogFormat};
-use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
+use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt;
 use tracing_subscriber::prelude::*;
@@ -34,6 +34,12 @@ pub fn init_metrics() -> anyhow::Result<PrometheusHandle> {
             0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
         ])
         .context("invalid histogram buckets")?
+        // From an alert to its message: seconds to hours, not milliseconds.
+        .set_buckets_for_metric(
+            Matcher::Full(names::NOTIFICATION_LATENCY.into()),
+            &[1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 900.0, 3600.0, 21600.0],
+        )
+        .context("invalid histogram buckets")?
         .install_recorder()
         .context("metrics recorder already installed")?;
     describe_metrics();
@@ -45,6 +51,7 @@ pub mod names {
     pub const HTTP_REQUESTS_TOTAL: &str = "invoker_http_requests_total";
     pub const HTTP_REQUEST_DURATION: &str = "invoker_http_request_duration_seconds";
     pub const LOGIN_ATTEMPTS_TOTAL: &str = "invoker_login_attempts_total";
+    pub const NOTIFICATION_LATENCY: &str = "invoker_notification_latency_seconds";
     pub const DB_POOL_CONNECTIONS: &str = "invoker_db_pool_connections";
 }
 

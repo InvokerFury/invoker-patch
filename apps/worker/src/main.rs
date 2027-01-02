@@ -162,6 +162,7 @@ async fn main() -> anyhow::Result<()> {
                         pool.clone(),
                         Some(metrics),
                         cfg.server.metrics_token.clone(),
+                        cfg.notifications.enabled,
                     ),
                 )
                 .with_graceful_shutdown(async move {
@@ -217,6 +218,17 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 None
             };
+            let watchdog = invoker_worker::watchdog::Watchdog::new(
+                &cfg.notifications.watchdog_url,
+                cfg.notifications.enabled,
+            )?
+            .map(|w| {
+                tokio::spawn(invoker_worker::watchdog::run_loop(
+                    w,
+                    pool.clone(),
+                    stop_rx.clone(),
+                ))
+            });
             let scanner = tokio::spawn(alerting::run_loop(
                 pool.clone(),
                 cfg.notifications.epss_alert_threshold,
@@ -252,7 +264,7 @@ async fn main() -> anyhow::Result<()> {
                     pool: pool.clone(),
                     secrets: secrets.clone(),
                     limits: invoker_worker::ai::Limits {
-                        offline_after_secs: cfg.agent.offline_after_secs,
+                        offline_after_secs: cfg.agent.silent_secs(),
                         metrics_stale_secs: cfg.agent.metrics_stale_secs(),
                     },
                     private_destinations: cfg.customers.private_destinations,
@@ -283,7 +295,7 @@ async fn main() -> anyhow::Result<()> {
             let gauges = tokio::spawn(invoker_worker::fleet_metrics::run_loop(
                 pool.clone(),
                 invoker_worker::fleet_metrics::Settings {
-                    offline_after_secs: cfg.agent.offline_after_secs,
+                    offline_after_secs: cfg.agent.silent_secs(),
                     stale_after_intervals: cfg.intel.stale_after_intervals,
                 },
                 stop_rx.clone(),
@@ -318,6 +330,9 @@ async fn main() -> anyhow::Result<()> {
             let _ = forwarder.await;
             if let Some(n) = notifier {
                 let _ = n.await;
+            }
+            if let Some(w) = watchdog {
+                let _ = w.await;
             }
             if let Some(m) = mailer {
                 let _ = m.await;
