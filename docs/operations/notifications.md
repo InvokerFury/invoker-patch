@@ -423,7 +423,9 @@ A rule sends matching alerts to 1–20 channels:
 | `event_kinds` | Kinds to send; empty means all |
 | `min_severity` | Lowest severity sent (`info` … `critical`) |
 | `criticalities` | Host criticalities (business criticality); empty means any |
+| `group_ids`, `environments` | Host groups and environments; empty means any |
 | `agent_ids` | Specific hosts; empty means any |
+| `enabled` | Off: the rule sends nothing |
 | `kev_only` | Vulnerabilities only when they are in CISA KEV. Other kinds are sent if `event_kinds` names them; with `event_kinds` empty the rule sends nothing but KEV vulnerabilities |
 | `notify_recovery` | Also send the recovery when a problem ends |
 | `escalate_after_minutes` + `escalation_channel_ids` | Still open (not acknowledged or resolved) after this delay: notify these channels too, once |
@@ -441,7 +443,7 @@ Resolved alerts and their delivery history are deleted after
 ## Dashboard
 
 *Notifications* in the sidebar (with a count of open high and critical
-alerts) has four tabs:
+alerts) has these tabs:
 
 - **Alerts**: the feed, updated as alerts open and close, filtered by state and
   severity, with acknowledgement. An open alert shows the way of its messages
@@ -455,5 +457,7 @@ alerts) has four tabs:
   alerts that nobody was told of with it again. Single hosts (`agent_ids`) are chosen through the API; the form keeps them.
 - **Alert limits**: from which figure on a host raises an alert, for all hosts or for a host group. See
   [host metrics](host-metrics.md#settings).
+- **Dependencies**: what is reached through what, so that one outage is one message. See
+  [alert dependencies](alert-dependencies.md).
 - **Delivery history**: every message with its status, attempts, next
   retry, last error and the answer of the service; dead letters can be requeued.

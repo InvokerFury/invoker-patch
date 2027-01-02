@@ -159,6 +159,9 @@ comes first, and of the SOC only the core with Wazuh. Slices 10a and 10b were ad
 | 24 | 2 | Applications: servers, websites and domains under one name; servers as a table with details; availability by kind | State and uptime come from the parts, never typed in ([applications](../operations/applications.md)) | done |
 | 25 | 2 | Alert dependencies: messages about what is behind a failed switch, host or website wait | One outage, one message, and nothing is hidden by a circle ([ADR-0026](adr/0026-alert-dependencies.md), [alert dependencies](../operations/alert-dependencies.md)) | done |
 | 26 | 2 | Service checks of log files: alert when a text is written | A text in a log raises an alert, also across a rotation, and no line leaves the host ([service checks](../operations/service-checks.md#log-files)) | done |
+| 27 | 2 | *How to fix* next to each problem: steps, and buttons for what runbooks can do | A fix runs from the panel and shows its result; what changes a host is approved ([runbooks](../operations/runbooks.md)) | done |
+| 28 | 1 | One identity for each enrolled machine, also for clones | Clones of one template are separate hosts, and a copied certificate is refused and shown ([ADR-0027](adr/0027-host-identity.md), [identity](../deployment/agent.md#identity)). Tested on containers and simulated machines, not yet on Proxmox, VMware or Hyper-V | done |
+| 29 | 2 | Alerts reach people without a rule, and say where they stopped | A host that stops is one message in the mailbox; a channel or worker that fails is shown ([notifications](../operations/notifications.md#is-alerting-itself-working)). Email tested with Postfix on the same machine only | done |
 
 The dashboard part of phase 5 is not left to the end: each slice brings its own
 pages, and slice 14 brings them together.

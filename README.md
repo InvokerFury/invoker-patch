@@ -33,6 +33,7 @@ Invoker Patch, Invoker AIOps and Invoker SOC AI in one place: see what is expose
 |---|---|
 | 🧭 **One overview** | The state of every module on the first page, by role, and Ask AI beside every page. |
 | 🖥️ **Host inventory** | A small Rust agent reports packages, repositories, pending updates, services, Docker containers and reboot state over mTLS. |
+| 🪪 **Host identity** | Every enrolled machine is its own host, also clones with the same machine-id. A copied agent certificate is refused and shown, never mixed in. |
 | 📈 **Host metrics** | CPU, memory, disk and network use of every host with history, hosts that run short first. |
 | 🚦 **Service checks** | Services, processes, ports, web pages and TLS certificates, checked by each host itself. A service that stops raises an alert. |
 | 🌐 **Websites and domains** | Websites, ports, SSL certificates and domain registrations, checked by the server, with uptime and an alert before something ends. |
@@ -48,7 +49,7 @@ Invoker Patch, Invoker AIOps and Invoker SOC AI in one place: see what is expose
 | 📊 **Compliance and reports** | Remediation targets per severity, trends, CSV or PDF export, and scheduled reports by email. |
 | 📑 **PCI DSS and ISO 27001** | Every control with status, owner, findings and evidence that cannot be changed and that ends. Figures of patching, accounts, incidents and more are collected as evidence; people judge. It prepares an assessment and is no certification. |
 | 📋 **CIS benchmarks** | OpenSCAP scans against CIS Level 1 and 2 Server, on request or on a schedule, with score and failed rules. A scan never changes a host. |
-| 🔔 **Notifications** | Telegram, email, Slack, Teams, Discord, ntfy and webhooks, tickets in Jira and ServiceNow, with alert rules, retries, escalation and recovery messages. |
+| 🔔 **Notifications** | Telegram, email, Slack, Teams, Discord, ntfy and webhooks, tickets in Jira and ServiceNow, with retries, escalation and recovery messages. A new channel gets every alert; rules narrow it. Each alert shows where its messages went, and the dashboard warns when nobody is told. |
 | 🔌 **Optional integrations** | Prometheus and Grafana, Zabbix, Wazuh, OpenBao, and the audit log to a syslog server or SIEM. Nothing depends on them. |
 | 🌐 **Restricted networks** | Server, agents and package managers work through an outbound HTTP proxy. |
 | 🔐 **Security by design** | Typed and signed agent jobs with no remote shell, role-based access, access per host group, single sign-on (OpenID Connect), two-factor login, an audit log that cannot be edited, and signed agent updates with automatic rollback. |
@@ -222,8 +223,9 @@ agent refuses to apply a transaction that differs from the approved plan.
 
 ## Known limits
 
-- The developers have not yet run it against real Zabbix, Wazuh, Suricata, firewalls, Telegram, Slack, Teams, Discord, Jira, ServiceNow or
-  SMTP servers.
+- The developers have not yet run it against real Zabbix, Wazuh, Suricata, firewalls, Telegram, Slack, Teams, Discord, Jira or ServiceNow. Email was
+  tested with a mail server on the same machine only.
+- Clones were tested with containers and simulated machines, not on Proxmox, VMware or Hyper-V.
 - The agent runs on x86_64 and 64-bit ARM. The prebuilt server is x86_64 only.
 - The prebuilt server and worker need glibc 2.34 or newer (RHEL 9, Debian 12,
   Ubuntu 22.04 and later). On RHEL 8 use the container image. The agent is

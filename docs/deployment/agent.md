@@ -40,8 +40,9 @@ DNF is preferred over YUM where both exist. The distribution is read from
   because they often hold credentials.
 - Resource use, every minute by default: CPU (total and each core), load, memory,
   swap, pressure, disks, filesystems, network interfaces and the number of TCP
-  connections. All of it comes from `/proc`, `/sys` and `statvfs`; no command
-  runs and no process, address or port is reported. See
+  connections, and the processes with the highest use (pid and name). All of it
+  comes from `/proc`, `/sys` and `statvfs`; no command runs, and no command line,
+  address or port is reported. See
   [host metrics](../operations/host-metrics.md).
 - Whether OpenSCAP and its content are installed, for
   [CIS benchmark scans](../operations/benchmarks.md).
@@ -132,7 +133,7 @@ same on two machines, and two hosts are never merged because of them.
 | Clones of a machine **with** an enrolled agent | The clone has a copy of the certificate. Its reports are refused and the host shows *Identity conflict* until the clone is enrolled as its own host |
 | The host is renamed | The new name shows after the next heartbeat. Same host |
 | The machine-id changes | Same host, with an entry under *Changes* |
-| The server moves and gets another VM UUID | Refused while the old one still reports. Goes on by itself once nothing was heard of the old one for `agent.offline_after_secs` (5 minutes) |
+| The server moves and gets another VM UUID | Refused while the old one still reports. Goes on by itself once nothing was heard of the old one for `agent.offline_after_secs` (3 minutes) |
 | `--reenroll` on the same machine | Same host. The agent proves that it has the key of the earlier certificate |
 | `--reenroll` on a clone | A new host |
 | The disk is lost, or the agent was removed with its files | *Hosts > the host > Identity > Create recovery token*, then run the command shown there. Without it the machine becomes a new host |
@@ -157,7 +158,26 @@ sudo INVOKER_ENROLL_TOKEN=ipe_... deploy/scripts/install-agent.sh --reenroll \
 If the original is switched off at that moment, the server cannot tell that
 this is a clone: add `--new-identity`.
 
-How a copy is found: with every request the agent sends the boot id, the
+### Machines that are missing from the list
+
+Before 0.11, clones of one template could share a single host: 16 machines, for
+example, then show as 8 hosts. The upgrade alone does not bring the others back.
+
+1. Upgrade the server and the worker, then the agent on **every** machine with
+   `install-agent.sh --upgrade`, also on the missing ones.
+2. Find the missing machines: those whose name is not under **Hosts**, and those
+   shown as *Refused* on the *Identity* tab of a host (filter **Identity problem**
+   in the list). If two machines took turns as one host, the one that is not
+   refused stays that host.
+3. Create one token under **Enroll Hosts**, with as many uses as machines are missing.
+4. Run the commands shown there on **one** missing machine, with `--new-identity`
+   added at the end. It makes a new host in every case, so do not run it on a
+   machine that the list already shows: that one would start again without its history.
+5. The list now has one host more. Repeat step 4 on the others.
+
+### How a copy is found
+
+With every request the agent sends the boot id, the
 machine-id, the VM UUID and the name of the system it runs on. Two running
 systems never share a boot id. A system with another VM UUID is refused at its
 first request while the original reports. Where there is no UUID (containers,

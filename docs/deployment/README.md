@@ -73,14 +73,15 @@ Agents enroll over the normal API and then use a separate mTLS listener
    between, it must pass TCP through, not terminate TLS.
 3. Back up `agent.pki_dir` (agent CA and job-signing keys) together with the
    database. Losing it forces every agent to re-enroll.
-4. In the dashboard, create an enrollment token (Hosts → Enrollment tokens or
+4. In the dashboard, create an enrollment token (**Enroll Hosts** or
    `POST /api/v1/enrollment-tokens`). The response shows the secret once and the
    CA fingerprint to pin on the agent.
 
 5. Install the agent on each host: see [agent.md](agent.md).
 
 Revoking a host (`POST /api/v1/hosts/{id}/revoke`) invalidates its certificates
-immediately. A host can re-enroll with a new token; its history is kept.
+immediately. Enrolled again with a new token, it keeps its history as long as the agent still has its files;
+otherwise use a recovery token, see [Identity](agent.md#identity).
 
 ## Configuration
 
@@ -201,7 +202,8 @@ machine-id is no longer unique. They keep all data and change no host. There is 
   certificate; until then these hosts show *Agent too old to tell*. A signed update is enough. The new unit file, which
   `install-agent.sh --upgrade` installs, also shows a name that was only set for the running system.
 - **Cloned machines:** two machines that took turns as one host do not become two by the upgrade alone. The one that is
-  refused has to be enrolled, see [Identity](agent.md#identity). The original keeps its history.
+  refused has to be enrolled, step by step in
+  [Machines that are missing from the list](agent.md#machines-that-are-missing-from-the-list). The original keeps its history.
 - **Enrolling again:** an agent before 0.11 that is enrolled again becomes a new host, because the machine-id no longer
   counts. Upgrade it with `--upgrade` and let it report once before `--reenroll`, or use a recovery token from the
   *Identity* tab.
