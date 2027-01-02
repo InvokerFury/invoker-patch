@@ -18,12 +18,21 @@ Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
   when the server is down. `GET /health/alerting` of the worker says the same.
 - Metrics and example alerts about alerting itself. See `docs/operations/notifications.md`.
 - Channels show the last test, the last alert and whether a rule sends to them. A test warns when none does.
+- *Identity* on each host: agent UUID, certificate, machine-id, VM UUID, boot id, MAC addresses, what other hosts share
+  with it, other machines that use its certificate, and what changed. Hosts with a problem are marked in the list and can
+  be filtered. Administrators can mark a warning as reviewed, choose the right one of two machines, or create a token with
+  which a machine becomes the host again. See `docs/deployment/agent.md#identity`.
+- `GET /api/v1/hosts/{id}/identity`, `POST .../identity/review`, `POST .../identity/copies/{copy}/adopt`,
+  `POST .../recovery-token`, and `identity_problem` for `GET /api/v1/hosts`.
+- `invoker-agent enroll --new-identity` and `install-agent.sh --new-identity`.
 
 ### Changed
 - At the upgrade, channels get every alert if no alert rule exists yet. Alerts that are open then are sent once.
 - A host counts as offline after 3 minutes instead of 5 (`agent.offline_after_secs`, `notifications.offline_alert_minutes`).
   Values in an existing configuration file stay.
 - A new alert rule in the dashboard starts with *Medium and above* instead of *High and above*.
+- Enrolling again keeps the host only when the agent has its earlier files (0.11.0 agent) or with a recovery token.
+  The machine-id no longer counts.
 
 ### Fixed
 - An alert rule with *Only CISA KEV vulnerabilities* never sent any other alert, also when it named kinds such as
@@ -33,6 +42,12 @@ Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
 - When one part of the search for problems failed, such as reading resources, the parts after it did not run. Silent hosts
   could go unnoticed this way.
 - The dashboard, the metrics and the alerts use the same limit for *offline*, also with a long heartbeat interval.
+- Cloned machines with the same machine-id are separate hosts. Before, enrolling the second one took over the first and
+  cut off its agent.
+- A clone of a machine with an enrolled agent no longer mixes its packages, metrics and heartbeats with those of the
+  original. It is refused and shown until it is enrolled as its own host.
+- A new host name or machine-id shows after the next heartbeat, without a restart of the agent.
+- An agent that is stopped while it stores a renewed certificate no longer ends up with a key that does not fit.
 
 ## [0.10.0] - 2026-12-29
 

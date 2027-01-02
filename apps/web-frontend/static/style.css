@@ -204,6 +204,7 @@ td.error { display: table-cell; background: none; border: 0; border-bottom: 1px 
 .notice p { margin: 0; }
 .notice p + p { margin-top: .35rem; }
 .secret { word-break: break-all; }
+td.long { min-width: 12rem; }
 
 /* ---------------------------------------------------------------- tables */
 .table-card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; margin-bottom: 1.1rem; box-shadow: var(--shadow); }

@@ -14,12 +14,20 @@ use serde::de::DeserializeOwned;
 
 use crate::state::State;
 
+use invoker_agent_protocol::identity::IDENTITY_IN_USE;
+
 /// Outcome classes the daemon reacts to differently.
 #[derive(Debug, thiserror::Error)]
 pub enum SendError {
     /// Server rejected our certificate (revoked, expired or unknown).
     #[error("server rejected the agent certificate (HTTP {0}); the agent may have been revoked")]
     Rejected(u16),
+    /// Another machine reports with the same certificate.
+    #[error(
+        "another machine reports with the identity of this host. If this machine is a clone, enroll it \
+         as its own host (install-agent.sh --reenroll with a new token)"
+    )]
+    Copied,
     /// Server refused the payload; retrying the same body will not help.
     #[error("server refused the request (HTTP {status}): {message}")]
     Refused { status: u16, message: String },
@@ -89,6 +97,7 @@ impl AgentClient {
         let mut resp = self
             .http
             .get(format!("{}{path}", self.base))
+            .headers(instance_header())
             .header(headers::PROTOCOL, PROTOCOL_VERSION.to_string())
             .header(headers::TIMESTAMP, now_unix().to_string())
             .header(
@@ -143,6 +152,7 @@ impl AgentClient {
         let mut req = self
             .http
             .post(format!("{}{path}", self.base))
+            .headers(instance_header())
             .header(headers::PROTOCOL, PROTOCOL_VERSION.to_string())
             .header(headers::TIMESTAMP, now_unix().to_string())
             .header(
@@ -176,6 +186,7 @@ impl AgentClient {
         Err(match code {
             401 => SendError::Rejected(code),
             408 | 429 => SendError::Transient(format!("HTTP {code}")),
+            409 if message.contains(IDENTITY_IN_USE) => SendError::Copied,
             c if c >= 500 => SendError::Transient(format!("HTTP {code}: {message}")),
             _ => SendError::Refused {
                 status: code,
@@ -183,6 +194,18 @@ impl AgentClient {
             },
         })
     }
+}
+
+/// Tells the server which running system this is. Read for every request, so
+/// that a changed host name or machine-id shows at once.
+fn instance_header() -> reqwest::header::HeaderMap {
+    let mut map = reqwest::header::HeaderMap::new();
+    if let Some(i) = crate::collect::system::instance()
+        && let Ok(v) = i.to_header().parse()
+    {
+        map.insert(headers::INSTANCE, v);
+    }
+    map
 }
 
 pub fn gzip(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {

@@ -331,6 +331,33 @@ pub fn csr_for_key(key_pem: &str, hostname: &str) -> Result<String> {
     Ok(params.serialize_request(&key)?.pem()?)
 }
 
+/// Agent side: show that this machine holds `key_pem`. `binding` names what the
+/// proof is for. It is a request signed with the key that nobody will sign.
+pub fn prove_key(key_pem: &str, binding: &str) -> Result<String> {
+    csr_for_key(key_pem, binding)
+}
+
+/// Check a proof of [`prove_key`] against the certificate of that key. Returns
+/// the SHA-256 fingerprint of the certificate; the caller checks whose it is.
+pub fn check_key_proof(cert_pem: &str, proof_pem: &str, binding: &str) -> Result<String> {
+    use x509_parser::certification_request::X509CertificationRequest;
+    use x509_parser::prelude::FromDer;
+    let bad = || PkiError::BadClientCert("proof does not fit the certificate");
+    let pem = |text: &str| x509_parser::pem::parse_x509_pem(text.as_bytes()).map(|(_, p)| p);
+    let cert_der = pem(cert_pem).map_err(|_| bad())?.contents;
+    let proof_der = pem(proof_pem).map_err(|_| bad())?.contents;
+    let (_, cert) = x509_parser::parse_x509_certificate(&cert_der).map_err(|_| bad())?;
+    let (_, proof) = X509CertificationRequest::from_der(&proof_der).map_err(|_| bad())?;
+    proof.verify_signature().map_err(|_| bad())?;
+    let info = &proof.certification_request_info;
+    let mut names = info.subject.iter_common_name();
+    let name = names.next().and_then(|n| n.as_str().ok());
+    if info.subject_pki.raw != cert.public_key().raw || name != Some(binding) {
+        return Err(bad());
+    }
+    Ok(sha256_hex(&cert_der))
+}
+
 /// SHA-256 fingerprint (hex) of a PEM certificate's DER encoding. Agents use
 /// this to pin the agent CA returned at enrollment.
 pub fn pem_fingerprint(cert_pem: &str) -> Result<String> {
@@ -390,6 +417,28 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn only_the_holder_of_the_key_can_prove_it() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let ca = AgentCa::load_or_create(dir.path()).expect("ca");
+        let (key, csr) = generate_agent_key_and_csr("web01").expect("csr");
+        let cert = ca
+            .sign_agent_csr(&csr, Uuid::new_v4(), Duration::days(30))
+            .expect("sign");
+        let proof = prove_key(&key, "abc").expect("proof");
+        assert_eq!(
+            check_key_proof(&cert.pem, &proof, "abc").expect("valid"),
+            cert.fingerprint_sha256
+        );
+        // For something else, with another key, or nonsense.
+        assert!(check_key_proof(&cert.pem, &proof, "abd").is_err());
+        let (other, _) = generate_agent_key_and_csr("web01").expect("csr");
+        let stolen = prove_key(&other, "abc").expect("proof");
+        assert!(check_key_proof(&cert.pem, &stolen, "abc").is_err());
+        assert!(check_key_proof(&cert.pem, "garbage", "abc").is_err());
+        assert!(check_key_proof("garbage", &proof, "abc").is_err());
     }
 
     #[test]

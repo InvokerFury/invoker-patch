@@ -67,6 +67,7 @@ so the number of series does not grow with the fleet.
 | `invoker_http_requests_total`, `invoker_http_request_duration_seconds` | API | `method`, `route`, `status` |
 | `invoker_login_attempts_total` | API | `outcome` |
 | `invoker_inventory_reports_total` | API | `unchanged` |
+| `invoker_agent_identity_conflicts_total` | API | Machines newly refused because they use the certificate of another |
 | `invoker_metric_samples_total` | API | `result` = stored, skipped |
 | `invoker_security_events_total` | API | `result` = stored, duplicate, refused |
 | `invoker_syslog_unknown_senders_total` | API | Syslog messages from addresses that no source has |

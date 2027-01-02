@@ -28,6 +28,7 @@ pub mod frameworks;
 pub mod groups;
 pub mod host_watch;
 pub mod identities;
+pub mod identity;
 pub mod incidents;
 pub mod integrations;
 pub mod inventory;

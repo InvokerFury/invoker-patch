@@ -5,7 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use invoker_audit::AuditEvent;
 use invoker_auth::token::{self, TokenKind};
-use invoker_database::repo::{agents, docker, enrollment_tokens, inventory};
+use invoker_database::repo::{agents, docker, enrollment_tokens, identity, inventory};
 use invoker_database::{Page, PageRequest};
 use invoker_rbac::Permission;
 use serde::{Deserialize, Serialize};
@@ -216,6 +216,103 @@ pub async fn revoke(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Which machine a host is: its identifiers, other machines that used its
+/// certificate, hosts that share something with it, and what changed.
+#[utoipa::path(get, path = "/api/v1/hosts/{id}/identity", tag = "hosts",
+    responses((status = 200, body = identity::IdentityReport), (status = 404)))]
+pub async fn identity_report(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<identity::IdentityReport>> {
+    principal.require_host(Permission::HostsRead, id)?;
+    let allowed = principal.require_hosts(Permission::HostsRead)?;
+    Ok(Json(identity::report(&state.pool, id, allowed).await?))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct IdentityReview {
+    /// Why the warnings are fine. Kept in the audit log.
+    pub note: Option<String>,
+}
+
+/// Mark the identity warnings of a host as looked at. What it shares with
+/// other hosts is accepted on all of them. Changes no host and merges nothing;
+/// a copy that reports again is shown again.
+#[utoipa::path(post, path = "/api/v1/hosts/{id}/identity/review", tag = "hosts", request_body = IdentityReview,
+    responses((status = 204), (status = 404)))]
+pub async fn review_identity(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+    Json(req): Json<IdentityReview>,
+) -> ApiResult<StatusCode> {
+    principal.require(Permission::AgentsEnroll)?;
+    let note = req.note.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    if note.is_some_and(|n| n.chars().count() > 500) {
+        return Err(ApiError::validation("note must be at most 500 characters"));
+    }
+    agents::get(&state.pool, id, offline_after(&state)).await?;
+    let mut tx = state.pool.begin().await?;
+    let accepted = identity::review(&mut tx, id).await?;
+    invoker_audit::record(
+        &mut *tx,
+        &principal.actor(),
+        &AuditEvent::new("agents.identity_review")
+            .target("agent", id)
+            .details(serde_json::json!({ "accepted": accepted, "note": note })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Give the identity of a host to the other machine that uses its
+/// certificate. The machine that has it now is refused from then on.
+#[utoipa::path(post, path = "/api/v1/hosts/{id}/identity/copies/{copy}/adopt", tag = "hosts",
+    responses((status = 204), (status = 404)))]
+pub async fn adopt_copy(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path((id, copy)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    principal.require(Permission::AgentsEnroll)?;
+    let mut tx = state.pool.begin().await?;
+    let now = identity::adopt(&mut tx, id, copy).await?;
+    invoker_audit::record(
+        &mut *tx,
+        &principal.actor(),
+        &AuditEvent::new("agents.identity_adopt")
+            .target("agent", id)
+            .details(serde_json::json!({
+                "hostname": now.hostname, "machine_id": now.machine_id, "vm_uuid": now.vm_uuid,
+                "boot_id": now.boot_id, "client_ip": now.client_ip,
+            })),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Create a token with which one machine becomes this host again, for example
+/// after its disk was replaced. The machine that is the host now is cut off as
+/// soon as the token is used. Valid for 24 hours.
+#[utoipa::path(post, path = "/api/v1/hosts/{id}/recovery-token", tag = "hosts",
+    responses((status = 201, body = CreatedEnrollmentToken), (status = 404)))]
+pub async fn recovery_token(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<Uuid>,
+) -> ApiResult<(StatusCode, Json<CreatedEnrollmentToken>)> {
+    principal.require(Permission::AgentsEnroll)?;
+    let host = agents::get(&state.pool, id, offline_after(&state)).await?;
+    let name: String = format!("Recover {}", host.host.hostname)
+        .chars()
+        .take(100)
+        .collect();
+    issue_token(&state, &principal, &name, 1, 24, Some(id)).await
+}
+
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct CreateEnrollmentTokenRequest {
     pub name: String,
@@ -252,7 +349,6 @@ pub async fn create_token(
     Json(req): Json<CreateEnrollmentTokenRequest>,
 ) -> ApiResult<(StatusCode, Json<CreatedEnrollmentToken>)> {
     principal.require(Permission::AgentsEnroll)?;
-    let rt = runtime(&state)?;
     let name = req.name.trim();
     if name.is_empty() || name.chars().count() > 100 {
         return Err(ApiError::validation("name must be 1-100 characters"));
@@ -267,6 +363,18 @@ pub async fn create_token(
             "expires_in_hours must be between 1 and 720",
         ));
     }
+    issue_token(&state, &principal, name, max_uses, hours, None).await
+}
+
+async fn issue_token(
+    state: &AppState,
+    principal: &Principal,
+    name: &str,
+    max_uses: i32,
+    hours: i64,
+    host: Option<Uuid>,
+) -> ApiResult<(StatusCode, Json<CreatedEnrollmentToken>)> {
+    let rt = runtime(state)?;
     let generated =
         token::generate(TokenKind::Enrollment).map_err(|e| ApiError::Internal(e.into()))?;
     let mut tx = state.pool.begin().await?;
@@ -277,6 +385,7 @@ pub async fn create_token(
         max_uses,
         OffsetDateTime::now_utc() + Duration::hours(hours),
         principal.user.id,
+        host,
     )
     .await?;
     invoker_audit::record(
@@ -284,7 +393,7 @@ pub async fn create_token(
         &principal.actor(),
         &AuditEvent::new("agents.enrollment_token_create")
             .target("enrollment_token", tok.id)
-            .details(serde_json::json!({ "name": name, "max_uses": max_uses, "expires_in_hours": hours })),
+            .details(serde_json::json!({ "name": name, "max_uses": max_uses, "expires_in_hours": hours, "host": host })),
     )
     .await?;
     tx.commit().await?;
