@@ -526,6 +526,8 @@ Alert selalu tampil di **Notifications**. Supaya terkirim ke tempat lain, Anda b
 
 ### Membuat channel
 
+![Formulir channel yang menerima semua alert](../images/guide/channel.png)
+
 1. Buka **Notifications > Channels > New channel** dan pilih jenisnya.
 2. Isi kolomnya. Password dan token disimpan terenkripsi dan tidak pernah ditampilkan lagi.
 3. Biarkan **Send every alert to this channel** aktif, kecuali Anda ingin memilih sendiri. Untuk Jira dan ServiceNow pilihan ini mati, karena setiap alert akan membuka tiket.
@@ -621,6 +623,8 @@ Single sign-on dengan OpenID Connect dan kewajiban login dua faktor diatur di se
 **Send to a SIEM** meneruskan setiap catatan baru ke server syslog, sebaiknya lewat TLS. Klik **Send a test message** sebelum menyimpan. Rincian: [Audit log ke SIEM](../operations/audit-forwarding.md).
 
 ## 18. Pengaturan, proxy dan integrasi
+
+![Pengaturan tema, zona waktu dan jam, serta outbound proxy](../images/guide/time.png)
 
 - **Theme**: gelap, terang atau biru, untuk browser Anda.
 - **Time**: zona waktu, format tanggal, dan 12 atau 24 jam, berlaku untuk semua: dashboard, alert, email dan laporan PDF. Di bawahnya terlihat apakah jam server tepat, dibandingkan dengan server waktu (NTP) dari sistem atau pilihan Anda. Invoker memberi peringatan kalau jamnya salah, tetapi tidak mengubahnya. File CSV dan API tetap UTC. Selengkapnya: [Time](../operations/time.md).

@@ -525,6 +525,8 @@ Alerts always appear under **Notifications**. To receive them elsewhere you need
 
 ### Create a channel
 
+![Form for a channel that gets every alert](../images/guide/channel.png)
+
 1. Open **Notifications > Channels > New channel** and choose the kind.
 2. Fill in the fields. Passwords and tokens are encrypted and never shown again.
 3. Leave **Send every alert to this channel** on, unless you want to choose yourself. For Jira and ServiceNow it is off, because each alert would open a ticket.
@@ -620,6 +622,8 @@ Single sign-on with OpenID Connect and mandatory two-factor login are set up on 
 **Send to a SIEM** passes every new record to a syslog server, preferably over TLS. Use **Send a test message** before you save. Details: [Audit log to a SIEM](../operations/audit-forwarding.md).
 
 ## 18. Settings, proxy and integrations
+
+![Settings with theme, time zone and clock, and outbound proxy](../images/guide/time.png)
 
 - **Theme**: dark, light or blue, for your browser.
 - **Time**: time zone, date format and 12 or 24 hours, for everyone: dashboard, alerts, emails and PDF reports. Below it you see whether the clock of the server is right, compared with time servers (NTP) of the system or your own. Invoker warns about a wrong clock and does not set it. CSV files and the API stay in UTC. More: [Time](../operations/time.md).
