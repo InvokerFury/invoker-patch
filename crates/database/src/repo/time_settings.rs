@@ -103,10 +103,12 @@ pub async fn record<'e>(
 }
 
 /// Forget machines that have no worker any more: nothing for three
-/// intervals, or all of them when nothing is compared.
+/// intervals, or all of them when nothing is compared. After a change, which
+/// may have made the interval shorter, each has some minutes to compare.
 pub async fn forget<'e>(ex: impl PgExecutor<'e>, s: &TimeSettings) -> DbResult<()> {
     sqlx::query(
-        "DELETE FROM clock_checks WHERE $1 OR checked_at < now() - make_interval(mins => 3 * $2 + 5)",
+        "DELETE FROM clock_checks WHERE $1 OR (checked_at < now() - make_interval(mins => 3 * $2 + 5) \
+           AND (SELECT check_asked_at FROM time_settings) < now() - interval '5 minutes')",
     )
     .bind(s.ntp_source == "off")
     .bind(s.poll_minutes)

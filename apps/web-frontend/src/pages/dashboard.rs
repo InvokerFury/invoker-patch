@@ -932,8 +932,12 @@ fn PackageTrends(tick: RwSignal<u32>) -> impl IntoView {
                 Some(Ok(p)) => {
                     let hourly = days.get_untracked().parse::<i32>().unwrap_or(30) <= 7;
                     let label = |t: &str| {
-                        let day = crate::time::month_day(t);
-                        if hourly { format!("{day} {}", crate::time::clock(t)) } else { day }
+                        // Otherwise a point stands for a whole day in UTC.
+                        if hourly {
+                            format!("{} {}", crate::time::month_day(t), crate::time::clock(t))
+                        } else {
+                            t.get(5..10).unwrap_or(t).to_owned()
+                        }
                     };
                     let col = |f: fn(&PackageTrendPoint) -> i64| p.iter().map(|x| Some(f(x) as f64)).collect::<Vec<_>>();
                     let series = if what.get() == "total" {

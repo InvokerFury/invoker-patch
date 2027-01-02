@@ -99,6 +99,11 @@ pub async fn set(
             servers.push(s);
         }
     }
+    // Kept for later when they are not used now, but never in the way.
+    if body.ntp_source != "custom" {
+        servers.retain(|s| ntp::valid(s));
+        servers.truncate(ntp::MAX_SERVERS);
+    }
     if let Some(wrong) = servers.iter().find(|s| !ntp::valid(s)) {
         return Err(ApiError::validation(format!(
             "{wrong:?} is not the name or address of a time server"

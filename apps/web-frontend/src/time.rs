@@ -230,7 +230,10 @@ pub fn from_field(local: &str) -> Option<String> {
     let wall = epoch_ms(&text)?;
     // The offset may change between the two moments, so look twice.
     let guess = wall - with(|s| s.ahead(wall));
-    Some(iso(wall - with(|s| s.ahead(guess))))
+    let at = wall - with(|s| s.ahead(guess));
+    // Clocks that go forward skip some times: then the moment after counts.
+    let exists = at + with(|s| s.ahead(at)) == wall;
+    Some(iso(if exists { at } else { at.max(guess) }))
 }
 
 /// The start of the day after `date`.

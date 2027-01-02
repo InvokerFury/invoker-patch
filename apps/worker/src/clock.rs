@@ -26,12 +26,17 @@ fn machine() -> String {
         .unwrap_or_else(|| "server".into())
 }
 
-/// Compare once, and raise or end the alert of this machine.
+/// Time servers refuse questions that follow each other too fast.
+const AGAIN: Duration = Duration::from_secs(8);
+
+/// Compare once, and raise or end the alert of this machine. `again` is the
+/// wait before a second look at a clock that seems wrong.
 pub async fn compare(
     pool: &PgPool,
     s: &TimeSettings,
     machine: &str,
     root: &Path,
+    again: Duration,
 ) -> anyhow::Result<Option<f64>> {
     let servers = if s.ntp_source == "custom" {
         s.ntp_servers.clone()
@@ -42,8 +47,12 @@ pub async fn compare(
     let mut offset = ntp::offset(&answers);
     // One late packet is no reason to wake somebody.
     if offset.is_some_and(|o| o.abs() >= ALERT_MS) {
-        answers = ntp::ask(&servers).await;
-        offset = ntp::offset(&answers);
+        tokio::time::sleep(again).await;
+        let second = ntp::ask(&servers).await;
+        // Without an answer now, the first one counts.
+        if let Some(o) = ntp::offset(&second) {
+            (answers, offset) = (second, Some(o));
+        }
     }
     let mut tx = pool.begin().await?;
     time_settings::record(&mut *tx, machine, offset, &serde_json::to_value(&answers)?).await?;
@@ -121,7 +130,7 @@ pub async fn run_loop(pool: PgPool, mut stop: watch::Receiver<bool>) {
                 if due {
                     last = Some((Instant::now(), s.check_asked_at));
                     if s.ntp_source != "off" {
-                        match compare(&pool, &s, &machine, Path::new("/")).await {
+                        match compare(&pool, &s, &machine, Path::new("/"), AGAIN).await {
                             Ok(offset_ms) => tracing::debug!(?offset_ms, "clock compared"),
                             Err(e) => {
                                 tracing::warn!(error = %format!("{e:#}"), "comparing the clock failed");

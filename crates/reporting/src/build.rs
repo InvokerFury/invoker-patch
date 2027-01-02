@@ -545,6 +545,9 @@ pub async fn build(
                             opt(&r.risk_level),
                             match (&r.resolution, r.accepted_until) {
                                 (Some(res), _) => format!("fixed ({})", res.replace('_', " ")),
+                                (None, Some(until)) if !pdf => {
+                                    format!("accepted until {}", until.date())
+                                }
                                 (None, Some(until)) => {
                                     format!("accepted until {}", invoker_localtime::day(until))
                                 }

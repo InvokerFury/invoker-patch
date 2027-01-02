@@ -46,6 +46,12 @@ async fn time_settings(pool: PgPool) {
         let (s, e) = call("PUT", URL, Some(body)).await;
         assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{field} {bad}: {e}");
     }
+    // A wrong server that is not used does not keep the rest from being saved.
+    let mut unused = good.clone();
+    unused["ntp_source"] = json!("system");
+    unused["ntp_servers"] = json!(["http://x"]);
+    let (s, v) = call("PUT", URL, Some(unused)).await;
+    assert_eq!((s, &v["ntp_servers"]), (StatusCode::OK, &json!([])));
     let (s, v) = call("PUT", URL, Some(good.clone())).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["ntp_servers"], json!(["id.pool.ntp.org", "10.0.0.1"]));
@@ -60,7 +66,7 @@ async fn time_settings(pool: PgPool) {
             .fetch_one(&pool)
             .await
             .expect("audit");
-    assert_eq!(audited, 1);
+    assert_eq!(audited, 2);
 
     let before: time::OffsetDateTime =
         sqlx::query_scalar("SELECT check_asked_at FROM time_settings")
