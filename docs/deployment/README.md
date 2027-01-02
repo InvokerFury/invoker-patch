@@ -19,7 +19,7 @@ docker compose -f deploy/docker/docker-compose.yml exec -T api \
 ```
 
 To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
-and `INVOKER_VERSION=v0.10.0` in `.env` and start with `up -d --no-build`. To upgrade, change
+and `INVOKER_VERSION=v0.11.0` in `.env` and start with `up -d --no-build`. To upgrade, change
 `INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
