@@ -69,12 +69,13 @@ Lakukan sekali, dengan urutan ini.
 | 1. Ganti password pertama | *My Account* | Password itu dibuat oleh installer |
 | 2. Aktifkan login dua faktor | *My Account > Two-factor login* | Password yang dicuri saja jadi tidak cukup |
 | 3. Tambah administrator kedua | *Users > Add user* | Patch job harus disetujui orang lain |
-| 4. Tunggu data keamanan | *CVE Intelligence* | Sumber harus *Current* supaya hasilnya lengkap |
-| 5. Daftarkan host pertama | *Enroll Hosts* | Lihat [Menambah host](#menambah-host) |
-| 6. Buat grup | *Hosts > Groups* | Untuk filter, laporan, alert dan jadwal |
-| 7. Tentukan tingkat kepentingan setiap host | Host > *Vulnerabilities* > *Host context* | Memengaruhi skor risiko dan urutan patch |
-| 8. Buat channel dan rule | *Notifications* | Tanpa ini, alert hanya tampil di dashboard |
-| 9. Jalankan patch job kecil di host uji | *Patch Jobs* | Kenali alurnya sebelum produksi |
+| 4. Periksa zona waktu | *Settings > Time* | Awalnya Asia/Jakarta (WIB) |
+| 5. Tunggu data keamanan | *CVE Intelligence* | Sumber harus *Current* supaya hasilnya lengkap |
+| 6. Daftarkan host pertama | *Enroll Hosts* | Lihat [Menambah host](#menambah-host) |
+| 7. Buat grup | *Hosts > Groups* | Untuk filter, laporan, alert dan jadwal |
+| 8. Tentukan tingkat kepentingan setiap host | Host > *Vulnerabilities* > *Host context* | Memengaruhi skor risiko dan urutan patch |
+| 9. Buat channel | *Notifications > Channels* | Channel menerima semua alert. Tanpa channel, alert hanya tampil di dashboard |
+| 10. Jalankan patch job kecil di host uji | *Patch Jobs* | Kenali alurnya sebelum produksi |
 
 ## 3. Mengenal dashboard
 
@@ -107,7 +108,7 @@ Klik **How to fix** di samping sebuah masalah. Anda melihat artinya, langkah unt
 - Menu di samping **Refresh** di dashboard mengatur seberapa sering datanya dimuat ulang sendiri: **Live** (begitu ada perubahan, dan setiap menit), setiap 30 detik sampai setiap jam, atau **Off**. Hanya untuk browser Anda.
 - Di bawah nama Anda di kiri bawah ada versi server. Tanda **!** kuning di sampingnya berarti ada rilis yang lebih baru; klik untuk membaca isinya. Hanya administrator yang melihatnya, dan tidak ada yang dipasang otomatis.
 - **Customize** di dashboard mengatur panel yang tampil, hanya untuk browser Anda.
-- Waktu bertanda *UTC* adalah UTC. WIB adalah UTC+7.
+- Waktu tampil menurut zona waktu di *Settings > Time*, awalnya WIB. Hari yang dihitung, misalnya di *Availability (SLA)*, bertanda *UTC*.
 
 ## 4. Host
 
@@ -122,7 +123,7 @@ Klik **How to fix** di samping sebuah masalah. Anda melihat artinya, langkah unt
 3. Jalankan sebagai administrator di setiap host Linux. Kalau server memakai CA privat, salin dulu `ca.pem` ke host seperti dijelaskan di halaman itu. Jangan pernah menyalin `ca.key`.
 4. Dalam satu menit host tampil di **Hosts**.
 
-Host harus bisa menjangkau server di TCP 443 dan 8443. Klik **Revoke** pada token yang tidak dipakai lagi; host yang sudah terdaftar tetap bekerja. Kalau lewat proxy, lihat [Outbound proxy](../operations/proxy.md#agents).
+Host harus bisa menjangkau server di TCP 443 dan 8443. Klik **Revoke** pada token yang tidak dipakai lagi; host yang sudah terdaftar tetap bekerja. Setiap clone dari satu template VM menjadi host sendiri. Pasang agent di template tanpa mendaftarkannya, lihat [Identity](../deployment/agent.md#identity). Kalau lewat proxy, lihat [Outbound proxy](../operations/proxy.md#agents).
 
 ### Membaca halaman host
 
@@ -140,6 +141,7 @@ Klik nama host untuk membukanya.
 | Docker | Container dan image, hanya baca |
 | CIS benchmark | Hasil scan terakhir |
 | System | Hardware, disk dan jaringan |
+| Identity | Yang membuat mesin ini dikenali sebagai satu host, dan mesin lain yang memakai identitasnya |
 | Monitoring & security | Data dari Wazuh, kalau terhubung |
 
 **Refresh** memuat ulang halaman. **Plan patch job** membuat job untuk host ini.
@@ -156,7 +158,7 @@ Di tab *Metrics* sebuah host, klik nama filesystem, disk, atau kartu jaringan un
 
 Halaman host juga menampilkan sudah berapa lama host menyala, jumlah proses, file yang terbuka, user yang login, dan apakah jamnya tepat. Alert dikirim untuk swap, inode, disk yang lambat, filesystem yang berubah menjadi read-only, kartu jaringan yang kehilangan koneksi, dan jam yang salah. Kalau host di-reboot atau daftar akunnya berubah, Anda diberi tahu satu kali. Fitur ini butuh agent versi 0.8 atau lebih baru.
 
-*Not reporting* berarti host memakai agent yang lebih lama dari 0.7. *No recent data* berarti host mati atau agent-nya tidak bisa terhubung. Kalau host tidak terdengar selama 5 menit, alert dikirim, dan alert itu selesai sendiri saat host kembali. Selengkapnya: [Host metrics](../operations/host-metrics.md).
+*Not reporting* berarti host memakai agent yang lebih lama dari 0.7. *No recent data* berarti host mati atau agent-nya tidak bisa terhubung. Kalau host tidak terdengar selama 3 menit, statusnya menjadi *Offline* dan alert dikirim; alert itu selesai sendiri saat host kembali. Server yang dipasang sebelum 0.11 mungkin masih memakai 5 menit. Selengkapnya: [Host metrics](../operations/host-metrics.md).
 
 ### Service check
 
@@ -274,9 +276,24 @@ Untuk mengelola grup, buka **Hosts > Groups**: **New group**, lalu **Members**. 
 
 Centang host di daftar, lalu pilih **Plan patch job** atau **Reassess**. Filter mempersempit daftar menurut status, update, sistem, grup dan environment. **Export CSV** menyimpan daftarnya.
 
+### Mesin clone dan identitas
+
+Tab *Identity* sebuah host menunjukkan apakah ada mesin lain yang mengganggunya. **Identity problem** di atas daftar host hanya menampilkan host seperti itu.
+
+| Status | Artinya | Yang perlu dilakukan |
+|---|---|---|
+| Healthy | Satu mesin, satu host | Tidak ada |
+| Shared identity | Beberapa clone punya machine-id atau VM UUID yang sama. Tetap dihitung sebagai host terpisah | **Mark as reviewed**, atau beri setiap clone machine-id sendiri |
+| Identity conflict | Ada mesin lain yang di-clone bersama file agent milik host ini. Laporannya ditolak | Daftarkan mesin itu sebagai host sendiri |
+| Agent too old to tell | Agent lebih lama dari 0.11 | Upgrade agent-nya |
+
+- **Ada mesin yang tidak muncul di daftar?** Ikuti [Machines that are missing from the list](../deployment/agent.md#machines-that-are-missing-from-the-list).
+- **Nama host berubah?** Nama baru tampil sendiri setelah heartbeat berikutnya.
+- **Disk diganti, atau agent terhapus?** Klik **Create recovery token** lebih dulu dan jalankan perintah yang tampil, supaya riwayat host tetap ada.
+
 ### Mengeluarkan host
 
-Buka host, lalu menu **⋯** > **Revoke agent**. Host langsung terputus. Host itu tidak bisa melapor atau di-patch sampai didaftarkan lagi dengan token baru. Program agent tetap ada di host; [hapus di sana](../deployment/agent.md#uninstall).
+Buka host, lalu menu **⋯** > **Revoke agent**. Host langsung terputus. Host itu tidak bisa melapor atau di-patch sampai didaftarkan lagi dengan token baru dan `--reenroll`. Setelah itu ia kembali sebagai host yang sama. Program agent tetap ada di host; [hapus di sana](../deployment/agent.md#uninstall).
 
 ## 5. Paket, repository dan container
 
@@ -505,13 +522,18 @@ Memeriksa seberapa jauh host mengikuti rekomendasi CIS. **Scan tidak pernah meng
 
 ## 14. Notifikasi dan tiket
 
-Alert selalu tampil di **Notifications**. Supaya terkirim ke tempat lain, Anda butuh **channel** (ke mana) dan **rule** (apa yang dikirim).
+Alert selalu tampil di **Notifications**. Supaya terkirim ke tempat lain, Anda butuh **channel** (ke mana). Channel langsung menerima semua alert; **rule** hanya perlu kalau Anda ingin memilih apa yang dikirim.
 
 ### Membuat channel
 
+![Formulir channel yang menerima semua alert](../images/guide/channel.png)
+
 1. Buka **Notifications > Channels > New channel** dan pilih jenisnya.
 2. Isi kolomnya. Password dan token disimpan terenkripsi dan tidak pernah ditampilkan lagi.
-3. Klik **Test** di daftar.
+3. Biarkan **Send every alert to this channel** aktif, kecuali Anda ingin memilih sendiri. Untuk Jira dan ServiceNow pilihan ini mati, karena setiap alert akan membuka tiket.
+4. Klik **Test** di daftar. *Gets no alerts* di samping channel berarti tidak ada rule yang mengirim ke sana: test sampai, tetapi alert tidak.
+
+Buat dua channel yang berbeda jenis: kalau satu gagal, yang lain memberi tahu Anda.
 
 | Jenis | Yang dibutuhkan |
 |---|---|
@@ -523,20 +545,22 @@ Alert selalu tampil di **Notifications**. Supaya terkirim ke tempat lain, Anda b
 | Jira | Alamat, project key, serta email dengan API token |
 | ServiceNow | Alamat, tabel, serta user dengan password atau API key |
 
-### Membuat rule
+### Memilih apa yang dikirim
 
 ![Formulir alert rule](../images/guide/alert-rule.png)
 
-Buka **Alert rules > New rule**. Rule yang baik untuk memulai:
+Matikan dulu **Send every alert to this channel** di formulir channel; selama itu aktif, rule tidak mengurangi apa pun. Lalu buka **Alert rules > New rule**. Rule yang baik untuk memulai:
 
 | Rule | Jenis alert | Severity terendah |
 |---|---|---|
 | Risiko mendesak | Vulnerability: KEV, Vulnerability: critical | Critical |
 | Tugas penyetuju | Patch: approval needed, Exception: approval needed, Service restart: approval needed | Info |
-| Service yang berhenti | Host: check failed, Host: service failed | Low |
+| Host dan service yang berhenti | Host: offline, Host: check failed, Host: service failed | Low |
 | Website, SSL, dan domain | External: unavailable, External: certificate, External: domain | Low |
 | Perangkat jaringan | Network: device down, Network: port down, Network: port errors | Low |
 | Masalah saat patch | Patch: failed, Patch: health failed, Patch: schedule missed | Medium |
+
+**Edit** mengubah rule atau mematikannya. Alert yang masih terbuka dan belum terkirim ke siapa pun langsung dikirim begitu ada rule yang cocok. Dengan *Vulnerabilities only when known to be exploited (CISA KEV)* dan tanpa jenis yang dicentang, rule hanya mengirim kerentanan itu; centang *Host: offline* dan lainnya supaya ikut terkirim.
 
 Pilihan yang dikosongkan berarti semuanya. *Also send recoveries* memberi tahu kalau masalah sudah selesai. *Escalate* memberi tahu channel lain kalau tidak ada yang menanggapi.
 
@@ -553,6 +577,7 @@ Perubahan berlaku dalam satu menit.
 
 - **Acknowledge** berarti ada yang menangani, dan eskalasi berhenti. Masalahnya tetap terbuka sampai benar-benar selesai.
 - **Mute 4 h** menghentikan sebuah rule sementara. Alert tetap dicatat.
+- **Way to the channels** di alert yang masih terbuka menunjukkan rule mana yang mengirimnya, jawaban dari layanan tujuan, atau di mana pesannya berhenti.
 - **Delivery history** menampilkan setiap pesan. **Queue again** mengirim ulang pesan yang gagal setelah channel diperbaiki.
 
 Dengan **Jira** atau **ServiceNow**, setiap masalah atau patch job mendapat satu tiket; kabar berikutnya menjadi komentar. Invoker Patch tidak pernah menutup tiket. **Test** membuka tiket sungguhan. Rincian dan semua jenis alert: [Notifications](../operations/notifications.md).
@@ -599,7 +624,10 @@ Single sign-on dengan OpenID Connect dan kewajiban login dua faktor diatur di se
 
 ## 18. Pengaturan, proxy dan integrasi
 
-- **Theme**: gelap atau terang, untuk browser Anda.
+![Pengaturan tema, zona waktu dan jam, serta outbound proxy](../images/guide/time.png)
+
+- **Theme**: gelap, terang atau biru, untuk browser Anda.
+- **Time**: zona waktu, format tanggal, dan 12 atau 24 jam, berlaku untuk semua: dashboard, alert, email dan laporan PDF. Di bawahnya terlihat apakah jam server tepat, dibandingkan dengan server waktu (NTP) dari sistem atau pilihan Anda. Invoker memberi peringatan kalau jamnya salah, tetapi tidak mengubahnya. File CSV dan API tetap UTC. Selengkapnya: [Time](../operations/time.md).
 - **Outbound proxy**: untuk server tanpa akses internet langsung. Isi alamatnya, daftarkan nama internal di *Reached without the proxy*, simpan, lalu klik **Test the saved setting**. Host punya pengaturan sendiri: [Outbound proxy](../operations/proxy.md).
 - **Branding**: nama dan logo organisasi Anda di menu, halaman login dan laporan PDF.
 - **Customers**: layani beberapa pelanggan dari satu instalasi, masing-masing dengan user dan host sendiri. Hanya user dari pelanggan pertama yang melihatnya. Lihat [Customers](../operations/tenants.md).
@@ -672,11 +700,14 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 | Halaman atau tombol tidak ada | Role Anda tidak memilikinya. |
 | Host *Offline* | Di host: `systemctl status invoker-agent` dan `journalctl -u invoker-agent`. Periksa TCP 8443 ke server. |
 | Host *Not assessed* | Buka tab *Vulnerabilities*-nya. Sering kali sumber data untuk distribusinya belum dimuat. |
+| Waktunya salah, atau zona waktunya lain | *Settings > Time* |
 | Dry-run tidak menemukan apa pun untuk sebuah CVE | Mirror host belum punya perbaikannya. |
 | `plan_changed` | Update berubah setelah disetujui. Klik **Plan again**. |
 | *Restart needed* tetap ada setelah patch | Service masih memakai file lama. Lihat [Restart service](#10-restart-service). |
 | CVE masih terbuka setelah patch | Tunggu inventaris berikutnya, atau klik **Reassess now**. Pastikan host memasang versi yang sudah diperbaiki. |
-| Pesan tidak sampai | **Channels > Test**, lalu lihat error di **Delivery history**. Pastikan ada rule yang cocok. |
+| Pesan tidak sampai | Buka alert di **Notifications** dan baca *Way to the channels*. *Delivered* berarti layanan tujuan sudah menerimanya: untuk email, periksa juga folder spam. Selengkapnya: [An alert did not arrive](../operations/notifications.md#an-alert-did-not-arrive). |
+| Siapa yang memberi tahu kalau server Invoker sendiri mati? | Layanan di luar server itu. Isi `watchdog_url`, lihat [Notifications](../operations/notifications.md#is-alerting-itself-working). |
+| Dua mesin tampil sebagai satu host | Lihat [Mesin clone dan identitas](#mesin-clone-dan-identitas). |
 | Bisakah patch dibatalkan? | Tidak otomatis. Job menampilkan yang mungkin dilakukan sebelum disetujui. Pakai snapshot. |
 | HP hilang dan tidak ada administrator lain | Di server: [reset login dua faktor](../deployment/README.md#two-factor-login). |
 | *the database cannot be reached* | PostgreSQL mati atau sedang dijalankan ulang. Tidak ada yang hilang: halaman berfungsi lagi setelah PostgreSQL kembali, dan host mengirim ulang laporannya. |

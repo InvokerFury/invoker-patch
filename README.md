@@ -31,8 +31,9 @@ Invoker Patch, Invoker AIOps and Invoker SOC AI in one place: see what is expose
 
 | | |
 |---|---|
-| 🧭 **One overview** | The state of every module on the first page, by role, and Ask AI beside every page. |
+| 🧭 **One overview** | The state of every module on the first page, by role, and Ask AI beside every page. Each problem opens its cause. Refreshes live or at a time you choose, in a dark, light or blue theme. |
 | 🖥️ **Host inventory** | A small Rust agent reports packages, repositories, pending updates, services, Docker containers and reboot state over mTLS. |
+| 🪪 **Host identity** | Every enrolled machine is its own host, also clones with the same machine-id. A copied agent certificate is refused and shown, never mixed in. |
 | 📈 **Host metrics** | CPU, memory, disk and network use of every host with history, hosts that run short first. |
 | 🚦 **Service checks** | Services, processes, ports, web pages and TLS certificates, checked by each host itself. A service that stops raises an alert. |
 | 🌐 **Websites and domains** | Websites, ports, SSL certificates and domain registrations, checked by the server, with uptime and an alert before something ends. |
@@ -48,8 +49,8 @@ Invoker Patch, Invoker AIOps and Invoker SOC AI in one place: see what is expose
 | 📊 **Compliance and reports** | Remediation targets per severity, trends, CSV or PDF export, and scheduled reports by email. |
 | 📑 **PCI DSS and ISO 27001** | Every control with status, owner, findings and evidence that cannot be changed and that ends. Figures of patching, accounts, incidents and more are collected as evidence; people judge. It prepares an assessment and is no certification. |
 | 📋 **CIS benchmarks** | OpenSCAP scans against CIS Level 1 and 2 Server, on request or on a schedule, with score and failed rules. A scan never changes a host. |
-| 🔔 **Notifications** | Telegram, email, Slack, Teams, Discord, ntfy and webhooks, tickets in Jira and ServiceNow, with alert rules, retries, escalation and recovery messages. |
-| 🔌 **Optional integrations** | Prometheus and Grafana, Zabbix, Wazuh, OpenBao, and the audit log to a syslog server or SIEM. Nothing depends on them. |
+| 🔔 **Notifications** | Telegram, email, Slack, Teams, Discord, ntfy and webhooks, tickets in Jira and ServiceNow, with retries, escalation and recovery messages. A new channel gets every alert; rules narrow it. Each alert shows where its messages went, and the dashboard warns when nobody is told. |
+| 🔌 **Optional integrations** | Wazuh, OpenBao, metrics for Prometheus, and the audit log to a syslog server or SIEM. Nothing depends on them. |
 | 🌐 **Restricted networks** | Server, agents and package managers work through an outbound HTTP proxy. |
 | 🔐 **Security by design** | Typed and signed agent jobs with no remote shell, role-based access, access per host group, single sign-on (OpenID Connect), two-factor login, an audit log that cannot be edited, and signed agent updates with automatic rollback. |
 
@@ -169,7 +170,7 @@ flowchart LR
   W <--> DB
   F[NVD, KEV, EPSS,<br/>vendor advisories] --> W
   W --> N[Telegram, email, Slack, Teams, Discord, ntfy, webhooks, Jira, ServiceNow]
-  I[Zabbix, Wazuh] -. optional .-> W
+  I[Wazuh] -. optional .-> W
 ```
 
 Agents always connect out to the server. Jobs are typed and signed, and an
@@ -194,6 +195,7 @@ agent refuses to apply a transaction that differs from the approved plan.
 | `crates/vulnerability-engine` | Distribution-aware matching and risk score |
 | `crates/patch-engine` | Patch selection, windows and rollout rules |
 | `crates/notification`, `crates/secrets` | Alert channels, tickets and syslog; encrypted credentials and key sources |
+| `crates/localtime` | Times in the chosen time zone and format |
 | `crates/egress` | Outbound proxy for connections to the internet |
 | `crates/security-events`, `crates/redact` | Security events of other products in one form; removing secrets from text |
 | `crates/external-checks` | Checks of websites, ports, certificates and domains |
@@ -217,13 +219,14 @@ agent refuses to apply a transaction that differs from the approved plan.
 | Vulnerabilities | [CVE intelligence](docs/operations/cve-intelligence.md) · [Assessment](docs/operations/vulnerability-assessment.md) · [Risk score](docs/operations/risk-scoring.md) · [Accepted CVEs](docs/operations/exceptions.md) |
 | Operate | [Approvals and policies](docs/operations/approvals.md) · [AI](docs/operations/ai.md) · [Customers](docs/operations/tenants.md) · [CIS benchmarks](docs/operations/benchmarks.md) · [Applications](docs/operations/applications.md) · [Docker](docs/operations/docker.md) · [Branding](docs/operations/branding.md) · [Patching](docs/operations/patching.md) · [Health checks](docs/operations/health-checks.md) · [Service checks](docs/operations/service-checks.md) · [External checks](docs/operations/external-checks.md) · [Availability (SLA)](docs/operations/availability.md) · [Maintenance periods](docs/operations/maintenance.md) · [Network devices](docs/operations/network-devices.md) · [Service restarts](docs/operations/service-restarts.md) · [Compliance](docs/operations/compliance.md) · [PCI DSS and ISO 27001](docs/operations/frameworks.md) · [Risk register](docs/operations/risks.md) · [Notifications](docs/operations/notifications.md) · [Alert dependencies](docs/operations/alert-dependencies.md) · [Agent updates](docs/operations/agent-updates.md) |
 | Integrate | [Integrations](docs/operations/integrations.md) · [Security events](docs/operations/security-events.md) · [Audit log to a SIEM](docs/operations/audit-forwarding.md) · [Metrics](docs/operations/metrics.md) · API reference at `/api/v1/openapi.json` |
-| Run at scale | [Capacity](docs/operations/capacity.md) · [Disaster recovery](docs/operations/disaster-recovery.md) · [Retention](docs/operations/retention.md) · [Outbound proxy](docs/operations/proxy.md) |
+| Run at scale | [Capacity](docs/operations/capacity.md) · [Disaster recovery](docs/operations/disaster-recovery.md) · [Retention](docs/operations/retention.md) · [Time zone and NTP](docs/operations/time.md) · [Outbound proxy](docs/operations/proxy.md) |
 | Develop | [Product](docs/PRODUCT.md) · [Architecture](docs/architecture/overview.md) · [Development](docs/development/README.md) · [Design system](docs/development/ui-redesign.md) · [Decisions](docs/architecture/adr) · [Host access](docs/security/host-access.md) · [Threat model](docs/security/threat-model.md) · [Security testing](docs/security/testing.md) |
 
 ## Known limits
 
-- The developers have not yet run it against real Zabbix, Wazuh, Suricata, firewalls, Telegram, Slack, Teams, Discord, Jira, ServiceNow or
-  SMTP servers.
+- The developers have not yet run it against real Wazuh, Suricata, firewalls, Telegram, Slack, Teams, Discord, Jira or ServiceNow. Email was
+  tested with a mail server on the same machine only.
+- Clones were tested with containers and simulated machines, not on Proxmox, VMware or Hyper-V.
 - The agent runs on x86_64 and 64-bit ARM. The prebuilt server is x86_64 only.
 - The prebuilt server and worker need glibc 2.34 or newer (RHEL 9, Debian 12,
   Ubuntu 22.04 and later). On RHEL 8 use the container image. The agent is

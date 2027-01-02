@@ -70,4 +70,5 @@ who need evidence.
 - Runbooks: [operations/runbooks.md](operations/runbooks.md)
 - Approvals and policies: [operations/approvals.md](operations/approvals.md)
 - Several customers in one installation: [operations/tenants.md](operations/tenants.md)
+- Time zone, format and time servers: [operations/time.md](operations/time.md)
 - Measured speed and limits: [operations/capacity.md](operations/capacity.md)

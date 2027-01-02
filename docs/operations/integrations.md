@@ -11,7 +11,7 @@ slow integration never blocks inventory, assessment or patching.
 | Wazuh | Wazuh agent status and recent security alerts |
 | Grafana | See [metrics.md](metrics.md): Prometheus metrics and an example dashboard |
 
-Configure integrations in the dashboard under **Settings → Integrations** or
+Configure integrations in the dashboard under **Platform > Integrations** or
 with the API (`/api/v1/integrations`). Reading the configuration needs
 `settings.read`; creating, changing, testing, syncing and linking need
 `integrations.write` (administrators only by default). A host's external
