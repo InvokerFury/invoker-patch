@@ -181,7 +181,7 @@ accepts older agents, while an older server does not know what newer agents repo
 ### From 0.10.0 to 0.11.0
 
 Back up the database and the folders `pki` and `secrets`, see [Backup and restore](#backup-and-restore). Upgrade the
-server and the worker first and together. `20270310000001_agent_identity` runs at start-up: it adds three columns to
+server and the worker first and together. `20270310000001_agent_identity` runs at start-up: it adds four columns to
 `agents`, one to `enrollment_tokens` and two tables, and the machine-id is no longer unique. It keeps all data and
 changes no host. There is no way back except the backup.
 
@@ -191,7 +191,8 @@ changes no host. There is no way back except the backup.
 - **Cloned machines:** two machines that took turns as one host do not become two by the upgrade alone. The one that is
   refused has to be enrolled, see [Identity](agent.md#identity). The original keeps its history.
 - **Enrolling again:** an agent before 0.11 that is enrolled again becomes a new host, because the machine-id no longer
-  counts. Use the 0.11.0 agent, or a recovery token from the *Identity* tab.
+  counts. Upgrade it with `--upgrade` and let it report once before `--reenroll`, or use a recovery token from the
+  *Identity* tab.
 - **Several API servers:** stop all of them before the first new one starts. An old one cannot enroll hosts any more.
 
 ### From 0.9.0 to 0.10.0

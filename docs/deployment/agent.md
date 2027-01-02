@@ -174,7 +174,9 @@ missing.
 
 On the *Identity* tab an administrator with *agents.enroll* can mark warnings
 as reviewed, or decide that the refused machine is the right one. Nothing there
-merges or deletes a host. Every action is in the audit log
+merges or deletes a host. If the certificate of the refused machine was replaced
+in the meantime, it cannot be made the host that way: give it a recovery token.
+A replaced key does not continue a host either. Every action is in the audit log
 (`agents.identity_conflict`, `agents.identity_review`, `agents.identity_adopt`).
 
 ### Check it

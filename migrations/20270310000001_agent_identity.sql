@@ -11,7 +11,11 @@ ALTER TABLE agents
     -- 'machine_id:0123...': no warning for these.
     ADD COLUMN identity_accepted TEXT[] NOT NULL DEFAULT '{}',
     -- Copies that last tried before this are no longer shown as a conflict.
-    ADD COLUMN identity_reviewed_at TIMESTAMPTZ;
+    ADD COLUMN identity_reviewed_at TIMESTAMPTZ,
+    -- To find hosts with the same name. Row level security keeps an index on
+    -- lower(hostname) from being used.
+    ADD COLUMN hostname_key TEXT NOT NULL GENERATED ALWAYS AS (lower(hostname)) STORED;
+CREATE INDEX agents_hostname_key_idx ON agents (tenant_id, hostname_key);
 CREATE INDEX agents_vm_uuid_idx ON agents (tenant_id, vm_uuid) WHERE vm_uuid IS NOT NULL;
 
 -- The running systems that used the identity of a host. Only one may at a
@@ -27,6 +31,8 @@ CREATE TABLE agent_instances (
     -- the host name is part of what tells them apart. Otherwise empty.
     name_key      TEXT NOT NULL DEFAULT '',
     client_ip     TEXT,
+    -- With which it tried last. Once that is replaced, it cannot be the host.
+    certificate_serial TEXT,
     -- former: an earlier boot; separated: this machine has its own host now.
     state         TEXT NOT NULL CHECK (state IN ('current', 'former', 'refused', 'separated')),
     -- It was there at the same time as the right one, or a person decided.

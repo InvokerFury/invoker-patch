@@ -143,10 +143,6 @@ pub async fn enroll(
         }
         None => agents::insert_enrolled(&mut tx, &me).await?,
     };
-    if let Some(i) = &instance {
-        let ip = ctx.client_ip.map(|ip| ip.to_string());
-        identity::enrolled(&mut tx, agent_id, i, ip.as_deref()).await?;
-    }
     let issued = rt
         .ca
         .sign_agent_csr(
@@ -171,6 +167,10 @@ pub async fn enroll(
         },
     )
     .await?;
+    if let Some(i) = &instance {
+        let ip = ctx.client_ip.map(|ip| ip.to_string());
+        identity::enrolled(&mut tx, agent_id, i, ip.as_deref(), &issued.serial_hex).await?;
+    }
     identity::note_certificate(&mut *tx, agent_id, &issued.fingerprint_sha256).await?;
     invoker_audit::record(
         &mut *tx,
@@ -221,7 +221,6 @@ async fn earlier_host(
         tx,
         p.agent_id,
         &fingerprint,
-        &req.hostname,
         instance,
         state.cfg.agent.offline_after_secs,
     )
@@ -258,6 +257,8 @@ async fn report_copy(
 pub struct AgentPrincipal {
     pub agent_id: Uuid,
     pub serial_hex: String,
+    /// The system it runs on; none before 0.11.
+    pub instance: Option<Instance>,
     /// Seconds that its clock is ahead of ours.
     pub clock_offset: i32,
     pub ctx: RequestContext,
@@ -327,7 +328,15 @@ impl FromRequestParts<AppState> for AgentPrincipal {
         if let Some(i) = instance.as_ref().filter(|_| !known) {
             let mut tx = state.pool.begin().await?;
             let window = state.cfg.agent.offline_after_secs;
-            let answer = identity::admit(&mut tx, ident.agent_id, i, ip.as_deref(), window).await?;
+            let answer = identity::admit(
+                &mut tx,
+                ident.agent_id,
+                i,
+                ip.as_deref(),
+                &ident.serial_hex,
+                window,
+            )
+            .await?;
             if answer == (identity::Admission::Refused { new: true }) {
                 report_copy(&mut tx, ident.agent_id, i, &ctx).await?;
             }
@@ -339,6 +348,7 @@ impl FromRequestParts<AppState> for AgentPrincipal {
         Ok(AgentPrincipal {
             agent_id: ident.agent_id,
             serial_hex: ident.serial_hex,
+            instance,
             // The check above keeps it small.
             clock_offset: i32::try_from(sent - now).unwrap_or(0),
             ctx,
@@ -413,7 +423,8 @@ async fn inventory_report(
         return Err(ApiError::RateLimited(30));
     };
     let mut tx = state.pool.begin().await?;
-    let out = inventory::apply_report(&mut tx, agent.agent_id, &report).await?;
+    let out =
+        inventory::apply_report(&mut tx, agent.agent_id, &report, agent.instance.as_ref()).await?;
     if !out.unchanged && out.changes > 0 {
         invoker_audit::record(
             &mut *tx,

@@ -1249,7 +1249,7 @@ fn IdentityTab(
                                         <td class="nowrap">{opt(&c.client_ip)}</td>
                                         <td class="hide-md"><code>{opt(&c.vm_uuid)}</code></td>
                                         <td>{ago(Some(&c.last_seen_at))}</td>
-                                        <td class="right">{(can_change && refused).then(|| view! {
+                                        <td class="right">{(can_change && c.adoptable).then(|| view! {
                                             <button type="button" class="ghost small" on:click=move |_| { chosen.set(pick.clone()); adopting.set(true); }>"This is the right machine"</button>
                                         })}</td>
                                     </tr>

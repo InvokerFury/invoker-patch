@@ -294,6 +294,7 @@ pub struct IdentityCopy {
     pub state: String,
     pub confirmed: bool,
     pub open: bool,
+    pub adoptable: bool,
     pub first_seen_at: String,
     pub last_seen_at: String,
 }

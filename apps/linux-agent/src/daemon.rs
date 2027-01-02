@@ -413,6 +413,9 @@ impl Agent {
                 };
                 tracing::warn!(error = %e, retry_in_secs = delay.as_secs(), "heartbeat failed");
                 self.note_error("heartbeat", &e.to_string());
+                if matches!(e, SendError::Copied) {
+                    self.note_reached();
+                }
                 self.check_probation().await;
                 self.next_heartbeat = Instant::now() + delay;
                 // The next one that arrives has to tell how it is then.
@@ -576,6 +579,21 @@ impl Agent {
         update::Marker::clear(&self.state.dir);
         self.update = None;
         self.set_result(result).await;
+    }
+
+    /// A refused copy did reach the server. Going back to a version that does
+    /// not say where it runs would mix it with the original again.
+    fn note_reached(&mut self) {
+        if let Some(m) = self.update.as_mut()
+            && m.to_version == update::RUNNING_VERSION
+            && m.state == update::MarkerState::Installed
+            && !m.reached_server
+        {
+            m.reached_server = true;
+            if let Err(e) = m.save(&self.state.dir) {
+                tracing::warn!(error = %format!("{e:#}"), "cannot record that the server answered");
+            }
+        }
     }
 
     /// Roll back when a new binary has not reached the server in time.
@@ -807,7 +825,8 @@ impl Agent {
     fn retry_delay(&self, e: &SendError, failures: u32) -> Duration {
         match e {
             SendError::Rejected(_) => REJECTED_RETRY,
-            SendError::Copied => COPIED_RETRY,
+            // Collected again once a heartbeat is accepted.
+            SendError::Copied => self.inv_interval(),
             _ => backoff(failures),
         }
     }

@@ -60,7 +60,7 @@ async fn real_reports_are_assessed() {
         .await
         .expect("agent");
         let mut tx = pool.begin().await.expect("tx");
-        inventory::apply_report(&mut tx, agent, &report)
+        inventory::apply_report(&mut tx, agent, &report, None)
             .await
             .expect("ingest");
         tx.commit().await.expect("commit");

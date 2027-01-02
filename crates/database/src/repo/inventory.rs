@@ -58,6 +58,7 @@ pub async fn apply_report(
     tx: &mut Transaction<'_, Postgres>,
     agent_id: Uuid,
     report: &InventoryReport,
+    from: Option<&invoker_agent_protocol::Instance>,
 ) -> DbResult<IngestOutcome> {
     let prev_hash: Option<Option<String>> = sqlx::query_scalar(
         "SELECT inventory_hash FROM agents WHERE id = $1 AND status = 'active' FOR UPDATE",
@@ -90,7 +91,7 @@ pub async fn apply_report(
             .await?,
         )
     };
-    super::identity::observe(tx, agent_id, f).await?;
+    super::identity::observe(tx, agent_id, f, from).await?;
     let facts_json = serde_json::to_value(f).map_err(|e| DbError::Constraint(e.to_string()))?;
     sqlx::query(
         "UPDATE agents SET hostname = $2, fqdn = $3, operating_system_id = $4, kernel_version = $5, \

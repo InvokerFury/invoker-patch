@@ -9,8 +9,11 @@ use uuid::Uuid;
 
 use crate::{DbError, DbResult};
 
-/// Rows of other systems kept per host.
+/// Rows of other systems kept per host and state.
 const KEEP: i64 = 20;
+/// New copies per host and day that are reported, and, with a certificate
+/// that no longer works, stored. Each boot of a copy is a new one.
+const NEW_COPIES_PER_DAY: i64 = 5;
 
 #[derive(Clone, Debug, FromRow)]
 struct Row {
@@ -98,6 +101,15 @@ fn decide(
     }
     let alive = last_seen.is_some_and(|t| t > now - offline_after);
     match rows.iter().find(|r| r.is(i)) {
+        // Within one boot it is one machine that got another name or
+        // machine-id and then the earlier one again.
+        Some(r) if r.state == "former" && current.boot_id == i.boot_id && !current.other_vm(i) => {
+            if current.differs(i) && alive {
+                Decision::Refuse { confirmed: false }
+            } else {
+                Decision::Take
+            }
+        }
         Some(r) if r.state == "former" => Decision::Return,
         Some(r) => {
             // The present one reported after this one had been refused.
@@ -140,16 +152,17 @@ async fn put(
     agent_id: Uuid,
     i: &Instance,
     client_ip: Option<&str>,
+    serial: &str,
     state: &str,
     confirmed: bool,
 ) -> DbResult<()> {
     sqlx::query(
         "INSERT INTO agent_instances AS n (agent_id, boot_id, machine_id, vm_uuid, hostname, name_key, client_ip, \
-           state, confirmed, refused_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CASE WHEN $8 = 'refused' THEN now() END) \
+           state, confirmed, certificate_serial, refused_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $8 = 'refused' THEN now() END) \
          ON CONFLICT (agent_id, boot_id, machine_id, name_key) DO UPDATE SET vm_uuid = EXCLUDED.vm_uuid, \
            hostname = COALESCE(EXCLUDED.hostname, n.hostname), client_ip = COALESCE(EXCLUDED.client_ip, n.client_ip), \
-           state = EXCLUDED.state, confirmed = EXCLUDED.confirmed, last_seen_at = now(), \
+           state = EXCLUDED.state, confirmed = EXCLUDED.confirmed, certificate_serial = EXCLUDED.certificate_serial, last_seen_at = now(), \
            refused_at = CASE WHEN EXCLUDED.state = 'refused' THEN COALESCE(n.refused_at, now()) END",
     )
     .bind(agent_id)
@@ -161,12 +174,14 @@ async fn put(
     .bind(client_ip)
     .bind(state)
     .bind(confirmed)
+    .bind(serial.trim_start_matches("00"))
     .execute(&mut **tx)
     .await?;
+    // Per state: the earlier boots of the host show who was first.
     sqlx::query(
-        "DELETE FROM agent_instances WHERE id IN (SELECT id FROM agent_instances \
-         WHERE agent_id = $1 AND state <> 'current' \
-         ORDER BY (state = 'refused' AND confirmed) DESC, last_seen_at DESC OFFSET $2)",
+        "DELETE FROM agent_instances WHERE id IN (SELECT id FROM (SELECT id, row_number() OVER \
+           (PARTITION BY state ORDER BY confirmed DESC, last_seen_at DESC) AS n \
+           FROM agent_instances WHERE agent_id = $1 AND state <> 'current') o WHERE n > $2)",
     )
     .bind(agent_id)
     .bind(KEEP)
@@ -191,10 +206,21 @@ async fn retire_current(
     Ok(())
 }
 
+async fn copies_today(tx: &mut Transaction<'_, Postgres>, agent_id: Uuid) -> DbResult<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM agent_instances WHERE agent_id = $1 AND state = 'refused' \
+           AND first_seen_at > now() - interval '1 day'",
+    )
+    .bind(agent_id)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admission {
     Admitted,
-    /// Another machine holds this identity. `new` on the first refusal.
+    /// Another machine holds this identity. `new` on the first refusal, unless
+    /// there were many today.
     Refused {
         new: bool,
     },
@@ -207,6 +233,7 @@ pub async fn admit(
     agent_id: Uuid,
     i: &Instance,
     client_ip: Option<&str>,
+    serial_hex: &str,
     offline_after_secs: i64,
 ) -> DbResult<Admission> {
     let (last_seen, now): (Option<OffsetDateTime>, OffsetDateTime) =
@@ -221,12 +248,23 @@ pub async fn admit(
         Decision::Known => Ok(Admission::Admitted),
         d @ (Decision::Take | Decision::Return) => {
             retire_current(tx, agent_id, d == Decision::Return).await?;
-            put(tx, agent_id, i, client_ip, "current", false).await?;
+            put(tx, agent_id, i, client_ip, serial_hex, "current", false).await?;
+            // It waited, and was started again in the meantime.
+            for r in rows
+                .iter()
+                .filter(|r| r.state == "refused" && !r.confirmed && !r.is(i) && r.same_machine(i))
+            {
+                sqlx::query("DELETE FROM agent_instances WHERE id = $1")
+                    .bind(r.id)
+                    .execute(&mut **tx)
+                    .await?;
+            }
             Ok(Admission::Admitted)
         }
         Decision::Refuse { confirmed } => {
-            let new = !rows.iter().any(|r| r.is(i) && r.state == "refused");
-            put(tx, agent_id, i, client_ip, "refused", confirmed).await?;
+            let new = !rows.iter().any(|r| r.is(i) && r.state == "refused")
+                && copies_today(tx, agent_id).await? < NEW_COPIES_PER_DAY;
+            put(tx, agent_id, i, client_ip, serial_hex, "refused", confirmed).await?;
             Ok(Admission::Refused { new })
         }
     }
@@ -266,7 +304,11 @@ pub async fn note_outdated(
         return Ok(false);
     }
     let new = !rows.iter().any(|r| r.is(i) && r.state == "refused");
-    put(tx, agent_id, i, client_ip, "refused", true).await?;
+    // The certificate gives no access, so it must not fill the tables either.
+    if new && copies_today(tx, agent_id).await? >= NEW_COPIES_PER_DAY {
+        return Ok(false);
+    }
+    put(tx, agent_id, i, client_ip, serial_hex, "refused", true).await?;
     Ok(new)
 }
 
@@ -276,35 +318,43 @@ pub async fn may_continue(
     tx: &mut Transaction<'_, Postgres>,
     agent_id: Uuid,
     certificate_fingerprint: &str,
-    hostname: &str,
     i: Option<&Instance>,
     offline_after_secs: i64,
 ) -> DbResult<bool> {
-    let host: Option<(String, String, bool)> = sqlx::query_as(
-        "SELECT status, hostname, COALESCE(last_seen_at > now() - make_interval(secs => $2), false) \
+    let host: Option<(String, bool)> = sqlx::query_as(
+        "SELECT status, COALESCE(last_seen_at > now() - make_interval(secs => $2), false) \
          FROM agents WHERE id = $1 FOR UPDATE",
     )
     .bind(agent_id)
     .bind(offline_after_secs as f64)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some((status, known_as, alive)) = host else {
+    let Some((status, alive)) = host else {
         return Ok(false);
     };
-    // A replaced certificate may come from an old backup.
-    let ours: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM agent_certificates WHERE agent_id = $1 AND fingerprint_sha256 = $2 \
-           AND (revoked_at IS NULL OR revocation_reason = 'agent revoked'))",
+    // A replaced certificate may come from an old backup, and one that was
+    // revoked before the host was enrolled again from whoever it was revoked for.
+    // But until the new one was used, its machine may not have received it.
+    let usable: Option<Option<bool>> = sqlx::query_scalar(
+        "SELECT CASE WHEN c.revoked_at IS NULL OR (c.revocation_reason = 'agent revoked' \
+               AND a.status = 'revoked' AND c.revoked_at >= a.enrolled_at) THEN false \
+             WHEN c.revocation_reason IN ('agent revoked', 're-enrolled') \
+               AND (a.last_seen_at IS NULL OR a.last_seen_at <= a.enrolled_at) THEN true END \
+         FROM agent_certificates c JOIN agents a ON a.id = c.agent_id \
+         WHERE c.agent_id = $1 AND c.fingerprint_sha256 = $2",
     )
     .bind(agent_id)
     .bind(certificate_fingerprint)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await?;
-    if !ours {
+    let Some(only_enrolled) = usable.flatten() else {
         return Ok(false);
-    }
+    };
     let rows = rows(tx, agent_id).await?;
     let current = rows.iter().find(|r| r.state == "current");
+    if only_enrolled {
+        return Ok(current.zip(i).is_some_and(|(c, i)| c.is(i)));
+    }
     if let Some(i) = i
         && (known_copy(&rows, i)
             || rows
@@ -322,8 +372,8 @@ pub async fn may_continue(
                 || (c.boot_id == i.boot_id
                     && (c.shared_vm(i) || (c.hostname.is_some() && !c.differs(i))))
         }
-        // Its agent was too old to say which machine it runs on.
-        _ => known_as.eq_ignore_ascii_case(hostname),
+        // Its agent is too old to say which machine it runs on, and it is there.
+        _ => false,
     })
 }
 
@@ -333,19 +383,24 @@ pub async fn enrolled(
     agent_id: Uuid,
     i: &Instance,
     client_ip: Option<&str>,
+    serial_hex: &str,
 ) -> DbResult<()> {
     retire_current(tx, agent_id, false).await?;
-    put(tx, agent_id, i, client_ip, "current", false).await?;
-    // It was a copy of another host and is no longer.
+    put(tx, agent_id, i, client_ip, serial_hex, "current", false).await?;
+    // It was a copy of another host and is no longer, also as it was before it
+    // was started again. If that was a third machine, it is refused again.
     sqlx::query(
-        "UPDATE agent_instances SET state = 'separated' WHERE agent_id <> $1 AND boot_id = $2 \
-           AND machine_id = $3 AND name_key = $4 AND state = 'refused' \
+        "UPDATE agent_instances SET state = 'separated' WHERE agent_id <> $1 AND state = 'refused' \
+           AND ((boot_id = $2 AND machine_id = $3 AND name_key = $4) OR vm_uuid = $5 \
+             OR ($5 IS NULL AND vm_uuid IS NULL AND machine_id = $3 AND lower(hostname) = lower($6))) \
            AND agent_id IN (SELECT id FROM agents)",
     )
     .bind(agent_id)
     .bind(i.boot_id)
     .bind(&i.machine_id)
     .bind(name_key(i))
+    .bind(i.vm_uuid)
+    .bind(i.hostname.as_deref())
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -389,10 +444,12 @@ fn joined(macs: &serde_json::Value) -> String {
 
 /// Keep what the host says about itself and write down what changed. Call it
 /// before the facts are replaced. Nothing here changes which host it is.
+/// `from` is the system that sent it, if its agent says so.
 pub async fn observe(
     tx: &mut Transaction<'_, Postgres>,
     agent_id: Uuid,
     f: &HostFacts,
+    from: Option<&Instance>,
 ) -> DbResult<()> {
     let k: Known = sqlx::query_as(
         "SELECT hostname, machine_id, vm_uuid, facts->'identity'->'mac_addresses' AS macs FROM agents WHERE id = $1",
@@ -409,12 +466,18 @@ pub async fn observe(
             Some(&f.hostname),
         )
         .await?;
-        // After a reboot with the new name it is still the same machine.
+    }
+    if let Some(i) = from {
+        // After a reboot with a new name it is still the same machine.
         sqlx::query(
-            "UPDATE agent_instances SET hostname = $2 WHERE agent_id = $1 AND state = 'current'",
+            "UPDATE agent_instances SET hostname = $2 WHERE agent_id = $1 AND state = 'current' \
+               AND boot_id = $3 AND machine_id = $4 AND name_key = $5 AND hostname IS DISTINCT FROM $2",
         )
         .bind(agent_id)
         .bind(&f.hostname)
+        .bind(i.boot_id)
+        .bind(&i.machine_id)
+        .bind(name_key(i))
         .execute(&mut **tx)
         .await?;
     }
@@ -487,8 +550,8 @@ const SHARED: [(&str, &str, &str); 3] = [
     ("vm_uuid", "a.vm_uuid::text", "b.vm_uuid = a.vm_uuid"),
     (
         "hostname",
-        "lower(a.hostname)",
-        "lower(b.hostname) = lower(a.hostname)",
+        "a.hostname_key",
+        "b.hostname_key = a.hostname_key",
     ),
 ];
 
@@ -518,6 +581,10 @@ pub fn health_sql() -> String {
 const OPEN_COPY: &str = "n.state = 'refused' AND n.last_seen_at >= n.refused_at \
     AND (a.identity_reviewed_at IS NULL OR n.last_seen_at > a.identity_reviewed_at)";
 
+/// Whether the certificate that the system `n` used still works.
+const STILL_VALID: &str = "EXISTS (SELECT 1 FROM agent_certificates c WHERE c.agent_id = n.agent_id \
+    AND c.serial = n.certificate_serial AND c.revoked_at IS NULL AND c.not_after > now())";
+
 #[derive(Clone, Debug, Serialize, FromRow, utoipa::ToSchema)]
 pub struct Copy {
     pub id: Uuid,
@@ -533,6 +600,9 @@ pub struct Copy {
     pub confirmed: bool,
     /// Not looked at yet, see `POST /hosts/{id}/identity/review`.
     pub open: bool,
+    /// Its certificate still works, so it can be made the host. Otherwise only
+    /// a recovery token helps.
+    pub adoptable: bool,
     #[serde(with = "time::serde::rfc3339")]
     pub first_seen_at: OffsetDateTime,
     #[serde(with = "time::serde::rfc3339")]
@@ -630,7 +700,7 @@ pub async fn report(pool: &PgPool, id: Uuid, allowed: Option<&[Uuid]>) -> DbResu
     .await?;
     let copies = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT n.id, n.boot_id, n.machine_id, n.vm_uuid, n.hostname, n.client_ip, n.state, n.confirmed, \
-           ({OPEN_COPY}) AS open, n.first_seen_at, n.last_seen_at \
+           ({OPEN_COPY}) AS open, (n.state = 'refused' AND {STILL_VALID}) AS adoptable, n.first_seen_at, n.last_seen_at \
          FROM agent_instances n JOIN agents a ON a.id = n.agent_id \
          WHERE n.agent_id = $1 AND n.state IN ('refused', 'separated') ORDER BY n.last_seen_at DESC"
     )))
@@ -734,10 +804,22 @@ pub async fn adopt(tx: &mut Transaction<'_, Postgres>, id: Uuid, copy: Uuid) -> 
     if !found {
         return Err(DbError::NotFound);
     }
+    let valid: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {STILL_VALID} FROM agent_instances n WHERE n.id = $1"
+    )))
+    .bind(copy)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !valid {
+        // It would be refused all the same, and the present one too.
+        return Err(DbError::Conflict(
+            "the certificate of this machine was replaced; enroll it with a recovery token for this host".into(),
+        ));
+    }
     retire_current(tx, id, true).await?;
     Ok(sqlx::query_as(
         "UPDATE agent_instances SET state = 'current', confirmed = false, refused_at = NULL WHERE id = $1 \
-         RETURNING id, boot_id, machine_id, vm_uuid, hostname, client_ip, state, confirmed, false AS open, \
+         RETURNING id, boot_id, machine_id, vm_uuid, hostname, client_ip, state, confirmed, false AS open, false AS adoptable, \
            first_seen_at, last_seen_at",
     )
     .bind(copy)
@@ -879,5 +961,25 @@ mod tests {
         ];
         assert_eq!(ask(&rows, &machine(3, 10, "db"), 5), COPY);
         assert_eq!(ask(&rows, &machine(3, 10, "web"), 5), Decision::Take);
+    }
+
+    #[test]
+    fn a_name_and_back_in_one_boot_is_one_machine() {
+        let (web, db) = (machine(1, 0, "web"), machine(1, 0, "db"));
+        let rows = [
+            row(&web, "former", None, false),
+            row(&db, "current", None, false),
+        ];
+        assert_eq!(ask(&rows, &web, 5), WAIT);
+        assert_eq!(ask(&rows, &web, 181), Decision::Take);
+        // With a UUID there is nothing to wait for.
+        let a = machine(1, 10, "web");
+        let mut b = a.clone();
+        b.machine_id = "1".repeat(32);
+        let rows = [
+            row(&a, "former", None, false),
+            row(&b, "current", None, false),
+        ];
+        assert_eq!(ask(&rows, &a, 5), Decision::Take);
     }
 }

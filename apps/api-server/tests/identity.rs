@@ -177,7 +177,8 @@ impl World {
     /// As if nothing had been heard of the host for so long.
     async fn silent(&self, id: Uuid, secs: i32) {
         sqlx::query(
-            "UPDATE agents SET last_seen_at = now() - make_interval(secs => $2) WHERE id = $1",
+            "UPDATE agents SET last_seen_at = now() - make_interval(secs => $2), \
+               enrolled_at = now() - make_interval(secs => $2 + 1) WHERE id = $1",
         )
         .bind(id)
         .bind(f64::from(secs))
@@ -643,4 +644,198 @@ async fn a_bad_header_and_a_viewer_are_refused(pool: PgPool) {
         let (s, v) = json_req(&w.h.app, method, &uri, body, Some((&c, &t))).await;
         assert_eq!(s.as_u16(), want, "{method} {uri}: {v}");
     }
+}
+
+/// Send an inventory like an agent of 0.10 that has the files of `vm`.
+async fn old_agent_inventory(w: &World, vm: &Vm, name: &str) -> u16 {
+    let (e, key) = vm.enrolled.as_ref().expect("enrolled");
+    let mut r = report(vec![pkg("bash", "1", "1")], '1');
+    r.facts.hostname = name.into();
+    let sent = agent_post(&client(e, key), w.port, paths::INVENTORY, &r, &nonce()).await;
+    sent.expect("sent").status().as_u16()
+}
+
+/// The clone was faster: it has the only certificate that works.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_machine_without_a_certificate_cannot_be_made_the_host(pool: PgPool) {
+    let w = World::new(&pool).await;
+    let a = w.enrolled("web").await;
+    let mut b = a.clone_as("clone");
+    w.silent(a.id(), 301).await;
+    assert_eq!(b.beat(w.port).await, 200);
+    let (key, csr_pem) = invoker_pki::generate_agent_key_and_csr("x").expect("csr");
+    let r = b
+        .post(w.port, paths::RENEW, &RenewRequest { csr_pem })
+        .await;
+    let new: RenewResponse = r.json().await.expect("renewed");
+    let e = b.enrolled.as_mut().expect("files");
+    e.0.certificate_pem = new.certificate_pem;
+    e.1 = key;
+    assert_eq!((b.beat(w.port).await, a.beat(w.port).await), (200, 401));
+    let i = w.identity(a.id()).await;
+    assert_eq!(i["copies"][0]["hostname"], "web");
+    assert_eq!(i["copies"][0]["adoptable"], false);
+    let copy = i["copies"][0]["id"].as_str().expect("copy");
+    let uri = format!("/api/v1/hosts/{}/identity/copies/{copy}/adopt", a.id());
+    assert_eq!(w.h.admin("POST", &uri, None).await.0, StatusCode::CONFLICT);
+    assert_eq!(b.beat(w.port).await, 200, "nobody lost the host");
+}
+
+/// Original and clone still run 0.10 and have one name.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_clone_cannot_take_an_old_host_by_enrolling(pool: PgPool) {
+    let w = World::new(&pool).await;
+    let (_, e, key) = w.h.enroll(&w.token).await;
+    let mut vm = Vm::new("web01");
+    vm.enrolled = Some((serde_json::from_value(e).expect("enrolled"), key));
+    assert_eq!(old_agent_inventory(&w, &vm, "web01").await, 200);
+    let mut clone = vm.clone_as("web01");
+    assert_eq!(
+        clone.enroll(&w.h, &w.token).await,
+        (StatusCode::OK, Some(false))
+    );
+    assert_eq!(
+        (vm.beat(w.port).await, clone.beat(w.port).await),
+        (200, 200)
+    );
+    assert_ne!(vm.id(), clone.id());
+}
+
+/// The original is upgraded, its clone is not yet.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn an_old_clone_does_not_rename_the_original(pool: PgPool) {
+    let w = World::new(&pool).await;
+    let mut a = Vm::new("web");
+    a.instance.vm_uuid = None;
+    a.enroll(&w.h, &w.token).await;
+    assert_eq!(a.beat(w.port).await, 200);
+    assert_eq!(old_agent_inventory(&w, &a, "db").await, 200);
+    a.reboot();
+    assert_eq!(a.beat(w.port).await, 200);
+}
+
+/// Who was first is known however often the copy was started.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn many_starts_of_a_copy_do_not_hide_the_original(pool: PgPool) {
+    let w = World::new(&pool).await;
+    let mut a = Vm::new("web");
+    a.instance.vm_uuid = None;
+    a.enroll(&w.h, &w.token).await;
+    assert_eq!(a.beat(w.port).await, 200);
+    let mut b = a.clone_as("web");
+    for _ in 0..23 {
+        b.reboot();
+        assert_eq!(b.beat(w.port).await, 200, "like a reboot");
+        assert_eq!((a.beat(w.port).await, b.beat(w.port).await), (200, 409));
+    }
+    let (rows, audited): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM agent_instances WHERE state = 'refused'), \
+           (SELECT count(*) FROM audit_logs WHERE action = 'agents.identity_conflict')",
+    )
+    .fetch_one(&w.pool)
+    .await
+    .expect("counts");
+    assert!(rows <= 20 && audited <= 5, "{rows} rows, {audited} records");
+}
+
+/// Its key leaked, so it was revoked, and another machine is the host now.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_revoked_key_does_not_bring_the_host_back(pool: PgPool) {
+    let w = World::new(&pool).await;
+    let mut old = w.enrolled("web").await;
+    let id = old.id();
+    w.h.admin("POST", &format!("/api/v1/hosts/{id}/revoke"), None)
+        .await;
+    let uri = format!("/api/v1/hosts/{id}/recovery-token");
+    let (_, t) = w.h.admin("POST", &uri, None).await;
+    let mut new = Vm::new("web");
+    let secret = t["secret"].as_str().expect("secret");
+    assert_eq!(new.enroll(&w.h, secret).await, (StatusCode::OK, Some(true)));
+    // Not before the new machine reported, and not when it is off.
+    let mut early = old.clone();
+    assert_eq!(
+        early.enroll(&w.h, &w.token).await,
+        (StatusCode::OK, Some(false))
+    );
+    assert_eq!(new.beat(w.port).await, 200);
+    sqlx::query(
+        "UPDATE agents SET last_seen_at = now() + interval '1 second' - interval '1 hour', \
+         enrolled_at = now() - interval '1 hour' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&w.pool)
+    .await
+    .expect("off");
+    sqlx::query("UPDATE agent_certificates SET revoked_at = revoked_at - interval '2 hours' WHERE agent_id = $1")
+        .bind(id)
+        .execute(&w.pool)
+        .await
+        .expect("off");
+    assert_eq!(
+        old.enroll(&w.h, &w.token).await,
+        (StatusCode::OK, Some(false))
+    );
+    assert_ne!(old.id(), id);
+}
+
+/// The answer to an enrollment got lost, so it is done again.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_lost_answer_does_not_cost_the_host(pool: PgPool) {
+    let w = World::new(&pool).await;
+    let mut vm = w.enrolled("web").await;
+    let mut lost = vm.clone();
+    assert_eq!(
+        lost.enroll(&w.h, &w.token).await,
+        (StatusCode::OK, Some(true))
+    );
+    assert_eq!(
+        vm.enroll(&w.h, &w.token).await,
+        (StatusCode::OK, Some(true))
+    );
+    assert_eq!((vm.id(), vm.beat(w.port).await), (lost.id(), 200));
+}
+
+/// The copy was started again before somebody enrolled it.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn the_conflict_ends_when_the_copy_is_enrolled(pool: PgPool) {
+    let w = World::new(&pool).await;
+    let a = w.enrolled("web").await;
+    let mut b = a.clone_as("clone");
+    for _ in 0..3 {
+        assert_eq!(b.beat(w.port).await, 409);
+        b.reboot();
+    }
+    assert_eq!(w.identity(a.id()).await["health"], "conflict");
+    assert_eq!(
+        b.enroll(&w.h, &w.token).await,
+        (StatusCode::OK, Some(false))
+    );
+    assert_ne!(w.identity(a.id()).await["health"], "conflict");
+}
+
+/// A certificate that gives no access must not fill the audit log.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_replaced_certificate_cannot_flood_the_audit_log(pool: PgPool) {
+    let w = World::new(&pool).await;
+    let mut a = w.enrolled("web").await;
+    let mut b = a.clone_as("clone");
+    a.enroll(&w.h, &w.token).await;
+    assert_eq!(a.beat(w.port).await, 200);
+    for _ in 0..12 {
+        b.reboot();
+        assert_eq!(b.beat(w.port).await, 401);
+    }
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE action = 'agents.identity_conflict'",
+    )
+    .fetch_one(&w.pool)
+    .await
+    .expect("count");
+    assert_eq!(n, 5);
+    assert_eq!(
+        w.identity(a.id()).await["copies"]
+            .as_array()
+            .map(|c| c.len()),
+        Some(5)
+    );
 }
