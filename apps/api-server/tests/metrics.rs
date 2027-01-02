@@ -362,6 +362,7 @@ async fn disks_and_problems_have_a_history(pool: PgPool) {
     assert_eq!((&d[26]["severe"], &d[26]["other"]), (&json!(1), &json!(0)));
     assert_eq!(all["problems"][0]["title"], "lasts");
     assert_eq!(all["problems"][0]["resolved_at"], Value::Null);
+    assert!(all["problems"][0]["details"].is_object());
     let one = ok(&h, &format!("/api/v1/alerts/history?agent_id={id}")).await;
     assert_eq!(one["total"], 1);
     assert_eq!(one["problems"][0]["title"], "over");

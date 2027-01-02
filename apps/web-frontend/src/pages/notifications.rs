@@ -441,6 +441,20 @@ pub fn AlertsPage() -> impl IntoView {
         chosen.set(Some(a));
         panel.set(true);
     };
+    // A link to one alert opens it.
+    let wanted = Memo::new(move |_| query.with(|q| q.get("alert")?.parse::<i64>().ok()));
+    Effect::new(move || {
+        let Some(id) = wanted.get() else { return };
+        spawn_local(async move {
+            match api::get::<Page<AlertEvent>>(&format!("/alerts?id={id}")).await {
+                Ok(p) => match p.items.into_iter().next() {
+                    Some(a) => show(a),
+                    None => toasts.error("This alert does not exist any more."),
+                },
+                Err(e) => toasts.error(e.message),
+            }
+        });
+    });
     let read_all = move |_| {
         spawn_local(async move {
             // The newest alert of all, not of the filtered page.
@@ -533,6 +547,7 @@ pub fn AlertsPage() -> impl IntoView {
                     (Some(_), _, _) => Some("Open patch job".to_owned()),
                     (_, Some(h), _) => Some(format!("Open {h}")),
                     (_, _, Some(c)) => Some(format!("Open {c}")),
+                    _ if !href.starts_with("/notifications") => Some("Show the cause".to_owned()),
                     _ => None,
                 };
                 view! {

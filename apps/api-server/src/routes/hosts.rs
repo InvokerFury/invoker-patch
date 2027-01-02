@@ -46,7 +46,7 @@ pub async fn list(
         return Err(ApiError::validation("search term too long"));
     }
     if let Some(s) = filter.state.as_deref()
-        && !matches!(s, "online" | "offline" | "revoked")
+        && !matches!(s, "online" | "offline" | "revoked" | "failed_service")
     {
         return Err(ApiError::validation(
             "state must be online, offline or revoked",

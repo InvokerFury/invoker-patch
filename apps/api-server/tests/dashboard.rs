@@ -305,6 +305,11 @@ async fn alert_reads_are_personal(pool: PgPool) {
         (1, &json!(false))
     );
     let id = n(&list["items"][0], "id");
+    let one = get(&format!("/api/v1/alerts?id={id}")).await;
+    assert_eq!(
+        (n(&one, "total"), &one["items"][0]["title"]),
+        (1, &json!("Patch failed"))
+    );
     let (s, _) = h
         .admin("POST", &format!("/api/v1/alerts/{id}/read"), None)
         .await;

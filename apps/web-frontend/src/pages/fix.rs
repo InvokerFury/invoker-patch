@@ -8,9 +8,9 @@ use serde_json::json;
 
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
+use crate::components::alert_href;
 use crate::components::{DetailPanel, Icon, badge, error_box, loading_block};
 use crate::live::every;
-use crate::pages::dashboard::problem_href;
 use crate::pages::runbooks::{is_open, status_badge, step_list, step_results, warning};
 use crate::types::{AlertEvent, Fix, FixAction, RunbookRun};
 
@@ -242,7 +242,7 @@ pub fn FixPanel(open: RwSignal<bool>, chosen: RwSignal<Option<AlertEvent>>) -> i
         <DetailPanel open=open title=title>
             {move || chosen.get().map(|a| view! {
                 <FixSteps id=a.id host=a.agent_id.clone()/>
-                <p class="section-title"><a href=problem_href(&a)>"See the details of this problem"</a></p>
+                <p class="section-title"><a href=alert_href(&a)>"See the details of this problem"</a></p>
             })}
         </DetailPanel>
     }

@@ -181,7 +181,7 @@ accepts older agents, while an older server does not know what newer agents repo
 ### From 0.10.0 to 0.11.0
 
 Back up the database and the folders `pki` and `secrets`, see [Backup and restore](#backup-and-restore). Upgrade the
-server and the worker first and together. Three migrations run at start-up. They add columns and two tables, and the
+server and the worker first and together. Four migrations run at start-up. They add columns and three tables, and the
 machine-id is no longer unique. They keep all data and change no host. There is no way back except the backup.
 
 - **Alerts start to arrive.** If you have channels but never made an alert rule, each enabled channel now gets every
@@ -206,6 +206,9 @@ machine-id is no longer unique. They keep all data and change no host. There is 
   counts. Upgrade it with `--upgrade` and let it report once before `--reenroll`, or use a recovery token from the
   *Identity* tab.
 - **Several API servers:** stop all of them before the first new one starts. An old one cannot enroll hosts any more.
+- **Check for new releases:** the worker now asks `api.github.com` twice a day for the newest version. The request carries
+  only the version of this server. Without internet access nothing breaks. To turn it off, set `enabled = false` under
+  `[updates]` (`INVOKER_UPDATES__ENABLED=false` with Docker).
 
 ### From 0.9.0 to 0.10.0
 

@@ -103,7 +103,9 @@ Klik **How to fix** di samping sebuah masalah. Anda melihat artinya, langkah unt
 - **Ctrl K** mencari host, paket, CVE dan patch job.
 - Ikon **✦** di bagian atas membuka *Ask AI* di samping halaman yang sedang Anda buka. Di halaman sebuah host, AI langsung mendiagnosis host itu.
 - **Live** di bagian atas berarti halaman diperbarui sendiri. **Timed** berarti halaman dimuat ulang secara berkala.
-- Ikon matahari atau bulan mengganti tema gelap dan terang.
+- Ikon matahari, bulan atau tetes air memilih tema: **Dark**, **Light** atau **Blue**.
+- Menu di samping **Refresh** di dashboard mengatur seberapa sering datanya dimuat ulang sendiri: **Live** (begitu ada perubahan, dan setiap menit), setiap 30 detik sampai setiap jam, atau **Off**. Hanya untuk browser Anda.
+- Di bawah nama Anda di kiri bawah ada versi server. Tanda **!** kuning di sampingnya berarti ada rilis yang lebih baru; klik untuk membaca isinya. Hanya administrator yang melihatnya, dan tidak ada yang dipasang otomatis.
 - **Customize** di dashboard mengatur panel yang tampil, hanya untuk browser Anda.
 - Waktu bertanda *UTC* adalah UTC. WIB adalah UTC+7.
 
@@ -138,7 +140,7 @@ Klik nama host untuk membukanya.
 | Docker | Container dan image, hanya baca |
 | CIS benchmark | Hasil scan terakhir |
 | System | Hardware, disk dan jaringan |
-| Monitoring & security | Data dari Zabbix dan Wazuh, kalau terhubung |
+| Monitoring & security | Data dari Wazuh, kalau terhubung |
 
 **Refresh** memuat ulang halaman. **Plan patch job** membuat job untuk host ini.
 
@@ -601,7 +603,7 @@ Single sign-on dengan OpenID Connect dan kewajiban login dua faktor diatur di se
 - **Outbound proxy**: untuk server tanpa akses internet langsung. Isi alamatnya, daftarkan nama internal di *Reached without the proxy*, simpan, lalu klik **Test the saved setting**. Host punya pengaturan sendiri: [Outbound proxy](../operations/proxy.md).
 - **Branding**: nama dan logo organisasi Anda di menu, halaman login dan laporan PDF.
 - **Customers**: layani beberapa pelanggan dari satu instalasi, masing-masing dengan user dan host sendiri. Hanya user dari pelanggan pertama yang melihatnya. Lihat [Customers](../operations/tenants.md).
-- **Integrations**: hubungkan Zabbix atau Wazuh untuk melihat datanya di samping setiap host. Keduanya hanya dibaca. [Integrations](../operations/integrations.md) juga menjelaskan Grafana dan OpenBao.
+- **Integrations**: hubungkan Wazuh untuk melihat datanya di samping setiap host. Datanya hanya dibaca. [Integrations](../operations/integrations.md) menjelaskan detailnya, juga untuk OpenBao.
 
 ## 19. Update agent
 
