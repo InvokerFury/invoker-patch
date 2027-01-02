@@ -266,17 +266,20 @@ pub async fn poll(
                 .post_json_auth(&url, Auth::Basic(user, ipw), &q)
                 .await?;
             let (page, last_sort) = parse_alerts(&resp)?;
-            let n = page.len();
             if let Some(t) = page.iter().map(|e| e.occurred_at).max() {
                 latest = latest.max(t);
             }
             events.extend(page);
+            // What was sent, not what could be read: a skipped alert does not
+            // make this the last page.
+            let mut sent = 0;
             if let Some(hits) = resp["hits"]["hits"].as_array() {
+                sent = hits.len();
                 security_events.extend(hits.iter().filter_map(|h| {
                     invoker_security_events::wazuh::parse(&h["_source"], h["_id"].as_str())
                 }));
             }
-            if n < ALERT_PAGE || last_sort.is_none() {
+            if sent < ALERT_PAGE || last_sort.is_none() {
                 break;
             }
             search_after = last_sort;

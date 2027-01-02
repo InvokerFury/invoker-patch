@@ -92,7 +92,10 @@ fn headers(s: &EmailSettings, to: &[String], subject: &str) -> Result<MessageBui
         .from
         .parse()
         .map_err(|_| SendError::permanent("invalid sender address"))?;
+    // Some mail servers refuse or mark as spam what has no Message-ID.
+    let id = format!("<{}@{}>", uuid::Uuid::new_v4(), from.email.domain());
     let mut builder = lettre::Message::builder()
+        .message_id(Some(id))
         .from(from)
         .subject(crate::one_line(subject));
     for t in to {
@@ -236,6 +239,26 @@ mod tests {
             from: "Invoker Patch <alerts@example.com>".into(),
             to: vec!["secops@example.com".into()],
         }
+    }
+
+    #[test]
+    fn every_mail_has_its_own_id() {
+        let id = || {
+            let m = headers(&settings(), &settings().to, "hello")
+                .expect("headers")
+                .body(String::new())
+                .expect("mail");
+            let raw = String::from_utf8(m.formatted()).expect("text");
+            raw.lines()
+                .find_map(|l| l.strip_prefix("Message-ID: ").map(str::to_owned))
+                .expect("Message-ID")
+        };
+        let first = id();
+        assert!(
+            first.starts_with('<') && first.ends_with("@example.com>"),
+            "{first}"
+        );
+        assert_ne!(first, id());
     }
 
     #[tokio::test]
