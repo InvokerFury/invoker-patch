@@ -18,7 +18,7 @@ use crate::components::{
 };
 use crate::pages::risks::RiskList;
 use crate::pages::settings::read_base64;
-use crate::pages::short_time;
+use crate::time::{heading, short_time};
 use crate::types::{
     ControlChange, ControlDetail, ControlEvidence, ControlFinding, ControlLink, ControlOwner,
     ControlState, FrameworkOverview, Judgement, Page,
@@ -805,7 +805,7 @@ fn EvidencePanel(
         })}
         <dl>
             <dt>"From"</dt><dd>{format!("{}, {}", name(KINDS, &e.kind), e.creator_name)}</dd>
-            <dt>"Collected (UTC)"</dt><dd>{short_time(&e.collected_at)}</dd>
+            <dt>{heading("Collected")}</dt><dd>{short_time(&e.collected_at)}</dd>
             <dt>"Valid until"</dt><dd>{e.expires_on.clone()}</dd>
             {reviewed.map(|(r, by)| view! { <dt>"Review"</dt><dd>{format!("{} by {by}", capital(&r))}</dd> })}
             {e.link.clone().map(|l| view! { <dt>"Original"</dt><dd><a href=l.clone() target="_blank" rel="noopener noreferrer">{l.clone()}</a></dd> })}

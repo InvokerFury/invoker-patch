@@ -669,6 +669,7 @@ impl Issue<'_> {
             "audit.forwarding_failed" => return "/audit".into(),
             "report.failed" => return "/reports".into(),
             "notifications.failing" => return "/notifications/channels".into(),
+            "server.clock_off" => return "/settings".into(),
             "runbook.failed" => return with("/runbooks/runs".into(), "run", detail("run")),
             k if k.starts_with("external.") => {
                 return with("/aiops/external".into(), "check", detail("check_id"));

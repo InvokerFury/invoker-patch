@@ -13,11 +13,11 @@ use crate::components::{
     thousands, use_shell, use_toasts,
 };
 use crate::live::{self, every, every_idle, use_live};
+use crate::pages::distro_options;
 use crate::pages::integrations::ExternalTab;
-use crate::pages::maintenance::local_text;
 use crate::pages::runbooks::run_href;
 use crate::pages::vulns::{VulnerabilitiesTab, host_risk_cell};
-use crate::pages::{distro_options, short_time};
+use crate::time::{full_time, heading, short_date, short_time};
 use crate::types::{
     AvailableUpdate, CreatedEnrollmentToken, FleetSummary, HealthCheck, Host, HostDetail,
     HostGroup, HostIdentity, HostRepository, HostService, HostServices, InstalledPackage,
@@ -77,7 +77,7 @@ fn security_cell(h: &Host) -> AnyView {
 }
 
 fn maintenance_badge(h: &Host) -> Option<AnyView> {
-    let until = local_text(h.maintenance_until.as_deref()?);
+    let until = full_time(h.maintenance_until.as_deref()?);
     Some(
         view! { <span class="badge info" title=format!("Until {until}")>"In maintenance"</span> }
             .into_any(),
@@ -715,7 +715,7 @@ fn OverviewTab(
                         <dl>
                             <dt>"Health"</dt><dd>{healthy}</dd>
                             <dt>"Version"</dt><dd>{h.agent_version.clone()}</dd>
-                            <dt>"Enrolled"</dt><dd>{short_time(&h.enrolled_at)}" UTC"</dd>
+                            <dt>"Enrolled"</dt><dd>{full_time(&h.enrolled_at)}</dd>
                             <dt>"Last heartbeat"</dt><dd>{ago(h.last_seen_at.as_deref())}</dd>
                             <dt>"Last inventory"</dt><dd>{ago(h.last_inventory_at.as_deref())}</dd>
                             <dt>"Pending reports"</dt><dd>{pending.map_or_else(|| "Not reported".to_owned(), |p| p.to_string())}</dd>
@@ -735,7 +735,7 @@ fn freshness(h: &Host) -> AnyView {
     };
     let now = String::from(js_sys::Date::new_0().to_iso_string());
     let age_days = (js_sys::Date::parse(&now) - js_sys::Date::parse(&ts)) / 86_400_000.0;
-    let label = format!("{} UTC", short_time(&ts));
+    let label = full_time(&ts);
     if age_days > 7.0 {
         view! { {label} " " <span class="badge warn">{format!("{age_days:.0} days old")}</span> }
             .into_any()
@@ -812,7 +812,7 @@ fn PackagesTab(id: String) -> impl IntoView {
         <DataTable label="Installed packages" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
             <thead><tr>
                 <th scope="col">"Package"</th><th scope="col">"Version"</th><th scope="col" class="hide-sm">"Arch"</th>
-                <th scope="col" class="hide-md">"Source package"</th><th scope="col">"Installed (UTC)"</th>
+                <th scope="col" class="hide-md">"Source package"</th><th scope="col">{heading("Installed")}</th>
                 <th scope="col" class="hide-md">"First seen"</th>
             </tr></thead>
             <tbody>
@@ -849,8 +849,7 @@ fn ChangesTab(id: String) -> impl IntoView {
         items
             .into_iter()
             .map(|c| {
-                let when = short_time(&c.observed_at);
-                let (d, time) = when.split_once(' ').unwrap_or((&when, ""));
+                let (d, time) = (short_date(&c.observed_at), crate::time::clock(&c.observed_at));
                 let heading = (d != day).then(|| {
                     day = d.to_owned();
                     view! { <h3 class="day">{d.to_owned()}</h3> }
@@ -881,7 +880,7 @@ fn ChangesTab(id: String) -> impl IntoView {
     };
     view! {
         <section class="card">
-            <div class="card-head"><h2>"Package changes (UTC)"</h2></div>
+            <div class="card-head"><h2>{heading("Package changes")}</h2></div>
             {move || match changes.get() {
                 None => loading_block(),
                 Some(Err(e)) => error_box(&e),
@@ -1211,7 +1210,7 @@ fn IdentityTab(
                                 <dt>"Identity"</dt><dd>{health}</dd>
                                 <dt>"Agent UUID"</dt><dd><code>{i.agent_id.clone()}</code></dd>
                                 <dt>"Certificate"</dt><dd>{match &i.certificate {
-                                    Some(c) => view! { <code class="secret">{c.fingerprint_sha256.clone()}</code><br/><span class="muted">"SHA-256, valid until "{short_time(&c.not_after)}" UTC"</span> }.into_any(),
+                                    Some(c) => view! { <code class="secret">{c.fingerprint_sha256.clone()}</code><br/><span class="muted">"SHA-256, valid until "{full_time(&c.not_after)}</span> }.into_any(),
                                     None => view! { <span class="muted">"None that works"</span> }.into_any(),
                                 }}</dd>
                                 <dt>"Agent version"</dt><dd>{d.as_ref().map(|d| d.host.agent_version.clone())}</dd>
@@ -1272,7 +1271,7 @@ fn IdentityTab(
                     })}
                     <h2 class="section-title">"Changes"</h2>
                     <DataTable label="Identity changes">
-                        <thead><tr><th scope="col">"Time (UTC)"</th><th scope="col">"What"</th><th scope="col">"Before"</th><th scope="col">"After"</th></tr></thead>
+                        <thead><tr><th scope="col">{heading("Time")}</th><th scope="col">"What"</th><th scope="col">"Before"</th><th scope="col">"After"</th></tr></thead>
                         <tbody>{if i.history.is_empty() {
                             view! { <tr><td colspan="4"><EmptyState icon="server" title="No changes yet"/></td></tr> }.into_any()
                         } else {

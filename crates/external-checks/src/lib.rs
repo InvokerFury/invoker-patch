@@ -7,6 +7,7 @@
 //! is used; nothing else is kept.
 
 mod domain;
+pub mod ntp;
 mod tls;
 
 use std::time::{Duration, Instant};

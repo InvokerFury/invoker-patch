@@ -567,7 +567,7 @@ struct FailedService {
     hostname: String,
     name: String,
     description: String,
-    since: String,
+    since: OffsetDateTime,
     /// A service check on this host looks at it too.
     checked: bool,
 }
@@ -598,7 +598,7 @@ async fn scan_services(
     }
     let rows: Vec<FailedService> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT a.id AS agent_id, a.hostname, s.name, s.description, \
-           to_char(s.since AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS since, \
+           s.since, \
            EXISTS (SELECT 1 FROM service_check_results r \
              JOIN service_checks c ON c.id = r.check_id AND {ASSIGNED} \
              WHERE r.agent_id = a.id AND c.probe->>'kind' = 'service' \
@@ -649,9 +649,10 @@ async fn scan_services(
                 dedup_key: key,
                 title: format!("{}: service {} failed", r.hostname, r.name),
                 summary: format!(
-                    "systemd reports {}.service{what} as failed, first reported {} UTC. \
+                    "systemd reports {}.service{what} as failed, first reported {}. \
                      On the host, `systemctl status` and `journalctl -u` show the reason.",
-                    r.name, r.since
+                    r.name,
+                    invoker_localtime::full(r.since)
                 ),
                 details: serde_json::json!({
                     "hostname": r.hostname, "service": r.name, "description": r.description,
@@ -743,18 +744,15 @@ async fn scan_checks(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()>
 }
 
 fn failed_check(kind: &str, r: &FailedCheck) -> NewEvent {
-    let since = r.since.to_offset(time::UtcOffset::UTC);
     NewEvent {
         kind: kind.into(),
         severity: r.severity.clone(),
         dedup_key: format!("{kind}:{}:{}:{}", r.agent_id, r.check_id, r.severity),
         title: format!("{}: check {} failed", r.hostname, r.name),
         summary: format!(
-            "Found: {}. Failing since {} {:02}:{:02} UTC.",
+            "Found: {}. Failing since {}.",
             r.detail.as_deref().unwrap_or("no reason given"),
-            since.date(),
-            since.hour(),
-            since.minute()
+            invoker_localtime::full(r.since)
         ),
         details: serde_json::json!({
             "hostname": r.hostname, "check": r.name, "check_id": r.check_id, "found": r.detail,
@@ -848,7 +846,7 @@ struct BadContainer {
     name: String,
     image: String,
     state: String,
-    since: String,
+    since: OffsetDateTime,
 }
 
 /// A container that crashes in a loop runs for a moment after each start.
@@ -869,7 +867,7 @@ async fn scan_containers(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result
     }
     let rows: Vec<BadContainer> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT a.id AS agent_id, a.hostname, c.name, c.image, c.state, \
-           to_char(c.since AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS since \
+           c.since \
          FROM host_containers c JOIN agents a ON a.id = c.agent_id AND a.status = 'active' \
          WHERE {}",
         invoker_database::repo::docker::PROBLEM
@@ -929,9 +927,10 @@ async fn scan_containers(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result
                 dedup_key: key,
                 title: format!("{}: container {} {what}", r.hostname, r.name),
                 summary: format!(
-                    "Image {}, first reported {} UTC. On the host, `docker logs` and \
+                    "Image {}, first reported {}. On the host, `docker logs` and \
                      `docker inspect` show the reason.",
-                    r.image, r.since
+                    r.image,
+                    invoker_localtime::full(r.since)
                 ),
                 details: serde_json::json!({
                     "hostname": r.hostname, "container": r.name, "image": r.image,

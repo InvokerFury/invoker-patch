@@ -538,7 +538,7 @@ pub fn ReportsPage() -> impl IntoView {
         <section class="card">
             <div class="card-head"><h2>{title}</h2></div>
             <div class="filters">
-                <Show when=move || has("dates")><DateRangePicker from=from to=to/></Show>
+                <Show when=move || has("dates")><DateRangePicker from=from to=to utc=Signal::derive(move || kind.get() == "availability")/></Show>
                 <Show when=move || !whole(kind.get())>
                     <label>"Host"<FilterDropdown label="Host" value=host options=host_options/></label>
                     <label>"Operating system"<FilterDropdown label="Operating system" value=os options=os_options/></label>

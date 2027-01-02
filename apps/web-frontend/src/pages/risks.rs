@@ -18,7 +18,7 @@ use crate::components::{
 use crate::pages::frameworks::{
     ControlPicker, FRAMEWORKS, OwnerSelect, Tabs, control_href, name, refused, some,
 };
-use crate::pages::short_time;
+use crate::time::short_time;
 use crate::types::{ControlLink, Risk, RiskDetail};
 
 const LIKELIHOOD: [&str; 5] = ["Rare", "Unlikely", "Possible", "Likely", "Almost certain"];

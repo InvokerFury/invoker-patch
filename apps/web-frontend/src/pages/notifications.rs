@@ -18,7 +18,7 @@ use crate::components::{
 };
 use crate::live::{self, every, use_live};
 use crate::pages::fix::FixSteps;
-use crate::pages::short_time;
+use crate::time::full_time;
 use crate::types::{
     AlertEvent, AlertHealth, AlertKind, AlertRule, CHANNEL_KINDS, Channel, Delivery, HostGroup,
     Page, RuleCheck, TestResult, Trace,
@@ -298,7 +298,7 @@ fn delivery_steps(d: &Delivery) -> impl IntoView + use<> {
             steps.push(step(
                 "now",
                 "Waits for the worker",
-                format!("Due {} UTC", short_time(&d.next_attempt_at)),
+                format!("Due {}", full_time(&d.next_attempt_at)),
             ));
         }
         _ => {
@@ -316,10 +316,10 @@ fn delivery_steps(d: &Delivery) -> impl IntoView + use<> {
                     }));
                 }
                 "sending" => steps.push(step("now", "Asking the service", "No answer yet")),
-                "pending" => steps.push(step("now", "Queued again", format!("Due {} UTC", short_time(&d.next_attempt_at)))),
+                "pending" => steps.push(step("now", "Queued again", format!("Due {}", full_time(&d.next_attempt_at)))),
                 _ => steps.push(step(if d.status == "dead" { "stopped" } else { "now" }, if d.status == "dead" { "Stopped: the service refused it" } else { "The service did not take it" }, view! {
                     <span class="error">{d.last_error.clone().unwrap_or_default()}</span>
-                    {(d.status == "failed").then(|| format!(" Next try {} UTC", short_time(&d.next_attempt_at)))}
+                    {(d.status == "failed").then(|| format!(" Next try {}", full_time(&d.next_attempt_at)))}
                 })),
             }
         }
@@ -1263,7 +1263,7 @@ pub fn RulesPage() -> impl IntoView {
                             <td>{to}</td>
                             <td class="hide-md">{esc.unwrap_or_else(|| "None".into())}</td>
                             <td>{match &muted {
-                                Some(m) => badge("badge warn", format!("Muted until {} UTC", short_time(m))),
+                                Some(m) => badge("badge warn", format!("Muted until {}", full_time(m))),
                                 None if !r.enabled => badge("badge", "Disabled"),
                                 None => badge("badge ok", "Active"),
                             }}</td>
@@ -1423,7 +1423,7 @@ pub fn DeliveriesPage() -> impl IntoView {
                             <td class="desc">{severity_badge(Some(&d.severity))}" "{d.event_title.clone()}{kind.map(|k| view! { " "<span class="tag">{k}</span> })}</td>
                             <td>{d.channel_name.clone()}<div class="muted small">{d.rule_name.clone()}</div></td>
                             <td>{stage_badge(&d.stage)}{d.sent_at.as_ref().map(|s| view! { " "<span class="muted small">{ago(Some(s))}</span> })}
-                                {(d.status == "failed").then(|| view! { <div class="muted small">{format!("Next try {} UTC", short_time(&d.next_attempt_at))}</div> })}
+                                {(d.status == "failed").then(|| view! { <div class="muted small">{format!("Next try {}", full_time(&d.next_attempt_at))}</div> })}
                                 {d.ticket_label.clone().map(|l| view! { <div class="small">{ticket_link(&l, d.ticket_url.as_deref())}</div> })}
                                 {d.response.clone().map(|r| view! { <div class="muted small">{r}</div> })}
                                 {d.last_error.clone().map(|e| view! { <div class="error small">{e}</div> })}</td>

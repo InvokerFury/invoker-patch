@@ -23,6 +23,7 @@ use crate::routes;
         routes::branding::get, routes::branding::set,
         routes::audit_forwarding::get, routes::audit_forwarding::set, routes::audit_forwarding::test,
         routes::proxy::get, routes::proxy::set, routes::proxy::test,
+        routes::time_settings::get, routes::time_settings::set, routes::time_settings::check,
         routes::events::stream,
         routes::roles::permissions, routes::roles::list, routes::roles::get, routes::roles::create,
         routes::roles::update, routes::roles::delete,

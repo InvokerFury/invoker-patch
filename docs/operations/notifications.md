@@ -361,6 +361,7 @@ On a host: `systemctl status invoker-agent` and `journalctl -u invoker-agent -n 
 | `runbook.failed` | A runbook that changes a host failed, or the host did not answer | high | Fact |
 | `audit.forwarding_failed` | The [audit log](audit-forwarding.md) has not reached the syslog server for 5 minutes | high | Fact |
 | `notifications.failing` | A channel does not deliver, see [above](#is-alerting-itself-working); one alert per channel | high | Problem |
+| `server.clock_off` | The clock of the Invoker server differs by 10 seconds or more from the [time servers](time.md#time-servers-ntp) | high | Problem |
 | `report.failed` | A scheduled report could not be sent | high | Fact |
 | `patch.health_failed` | A host failed its [health checks](health-checks.md) after patching, or did not come back from the reboot | high | Fact |
 | `patch.verification_failed` | A host's packages do not match its approved plan after patching | high | Problem |

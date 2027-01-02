@@ -12,7 +12,7 @@ use crate::components::{
     table_rows, use_toasts,
 };
 use crate::live::{self, every, use_live};
-use crate::pages::short_time;
+use crate::time::short_time;
 use crate::types::{HostService, Page, ServiceRestart};
 
 const PAGE: i64 = 50;

@@ -16,7 +16,7 @@ use crate::components::{
     stat_skeletons, table_rows, thousands, use_shell, use_toasts,
 };
 use crate::live::{self, use_live};
-use crate::pages::short_time;
+use crate::time::{full_time, short_time};
 use crate::types::{
     CreatedJob, HealthCheck, HealthResult, HealthState, Host, JobSummary, MaintenanceWindow, Page,
     PatchJob, PatchJobDetail, PatchTarget, TargetDetail, patch_badge,
@@ -705,7 +705,7 @@ pub fn PatchJobPage() -> impl IntoView {
                     })}
                     <div class="grid">
                         <section class="card">
-                            <div class="card-head"><h2>"Execution timeline"</h2><span class="muted small">"UTC"</span></div>
+                            <div class="card-head"><h2>"Execution timeline"</h2><span class="muted small">{crate::time::zone()}</span></div>
                             <ol class="timeline">
                                 {timeline.into_iter().map(|s| view! {
                                     <li class=s.class><strong>{s.title}</strong><span class="muted">{s.text}</span></li>
@@ -739,7 +739,7 @@ pub fn PatchJobPage() -> impl IntoView {
                                     <li>{if a.decision.starts_with("approve") { badge("badge ok", "Approved") } else { badge("badge bad", capital(&humanize(&a.decision))) }}
                                         <div class="grow"><span>{a.username.clone().unwrap_or_else(|| "Unknown".into())}</span>
                                             {a.reboot_authorized.then_some(" (reboot authorised)")}
-                                            <div class="muted small">{short_time(&a.decided_at)}" UTC"</div>
+                                            <div class="muted small">{full_time(&a.decided_at)}</div>
                                             {a.comment.clone().map(|c| view! { <div class="small">{c}</div> })}</div></li>
                                 }).collect_view()}</ul> }.into_any()
                             }}
@@ -915,7 +915,7 @@ pub fn WindowsPage() -> impl IntoView {
     let days = RwSignal::new(vec![6i16]);
     let start = RwSignal::new("22:00".to_owned());
     let hours = RwSignal::new("4".to_owned());
-    let offset = RwSignal::new("420".to_owned());
+    let offset = RwSignal::new(crate::time::offset_minutes().to_string());
 
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();

@@ -183,7 +183,6 @@ pub async fn scan(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()> {
 }
 
 fn event(kind: &str, r: &Failed) -> NewEvent {
-    let since = r.since.to_offset(time::UtcOffset::UTC);
     let found = r.detail.as_deref().unwrap_or("no reason given");
     NewEvent {
         kind: kind.into(),
@@ -195,10 +194,8 @@ fn event(kind: &str, r: &Failed) -> NewEvent {
             _ => format!("{}: problem with the domain registration", r.name),
         },
         summary: format!(
-            "Found from the Invoker server: {found}. Failing since {} {:02}:{:02} UTC.",
-            since.date(),
-            since.hour(),
-            since.minute()
+            "Found from the Invoker server: {found}. Failing since {}.",
+            invoker_localtime::full(r.since)
         ),
         details: serde_json::json!({ "check": r.name, "check_id": r.id, "found": r.detail }),
         tenant_id: Some(r.tenant_id),

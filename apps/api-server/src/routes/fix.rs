@@ -412,6 +412,25 @@ fn advice(kind: &str, details: &serde_json::Value) -> Option<Advice> {
             ],
             [SET_CLOCK],
         ),
+        "server.clock_off" => fix(
+            "The clock of the Invoker server is wrong. Hosts are then refused or look wrong, and codes for \
+             logging in fail.",
+            [
+                run(
+                    "On the server, see whether the clock is synchronized.",
+                    "timedatectl",
+                ),
+                run("Turn synchronization on.", "sudo timedatectl set-ntp true"),
+                step(
+                    "To use your own time server, enter it in /etc/chrony.conf, /etc/chrony/chrony.conf or \
+                     /etc/systemd/timesyncd.conf, whichever the server has, and restart that service.",
+                ),
+                step(
+                    "If it stays wrong, allow the server to reach the time server on UDP port 123.",
+                ),
+            ],
+            [],
+        ),
         "external.unavailable" => fix(
             "The address does not answer as expected when this server asks for it.",
             [

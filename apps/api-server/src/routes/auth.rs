@@ -6,6 +6,7 @@ use axum_extra::extract::cookie::{Cookie, SameSite};
 use invoker_audit::{AuditEvent, Outcome};
 use invoker_auth::token::{self, TokenKind};
 use invoker_auth::{PasswordPolicy, password};
+use invoker_database::repo::time_settings::{self, TimeDisplay};
 use invoker_database::repo::{sessions, users};
 use invoker_database::scope;
 use invoker_observability::names;
@@ -45,6 +46,8 @@ pub struct MeResponse {
     /// The server requires two-factor login and this account has none yet;
     /// until it is set up, only the setup is available.
     pub two_factor_setup_required: bool,
+    /// How to write times for people.
+    pub time: TimeDisplay,
 }
 
 /// How the identity of a user was proven.
@@ -69,6 +72,7 @@ async fn me_response(
         permissions: perms.iter().collect(),
         csrf_token: csrf,
         two_factor_setup_required,
+        time: time_settings::get(&state.pool).await?.display,
     })
 }
 
