@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::alerts::{self, NewEvent};
 use super::channels::{self, Delivery};
+use crate::scope::DEFAULT_TENANT;
 use crate::{DbError, DbResult, PageRequest};
 
 /// The state of a delivery `d` for people.
@@ -109,7 +110,7 @@ pub async fn trace(pool: &PgPool, id: i64) -> DbResult<Trace> {
 /// Parts of the worker that alerts depend on, by their row in
 /// `alert_scan_state`, and after how many seconds without a finished pass
 /// something is wrong.
-pub const PARTS: [(&str, i64); 3] = [(DISPATCH, 180), (SCAN, 300), (HOST_SCAN, 300)];
+pub const PARTS: [(&str, i64); 3] = [(DISPATCH, 300), (SCAN, 300), (HOST_SCAN, 300)];
 /// Routing and sending.
 pub const DISPATCH: &str = "done.dispatch";
 /// Alerts about services, checks, vulnerabilities and devices.
@@ -133,9 +134,13 @@ pub async fn done(pool: &PgPool, part: &str) -> DbResult<()> {
     Ok(())
 }
 
-/// Parts of [`PARTS`] that did not finish a pass for too long.
-pub async fn stuck(pool: &PgPool) -> DbResult<Vec<String>> {
-    let (names, secs): (Vec<&str>, Vec<i64>) = PARTS.into_iter().unzip();
+/// Parts of [`PARTS`] that did not finish a pass for too long. `delivers` is
+/// `notifications.enabled`: without it, nobody is expected to send.
+pub async fn stuck(pool: &PgPool, delivers: bool) -> DbResult<Vec<String>> {
+    let (names, secs): (Vec<&str>, Vec<i64>) = PARTS
+        .into_iter()
+        .filter(|(part, _)| delivers || *part != DISPATCH)
+        .unzip();
     Ok(sqlx::query_scalar(
         "SELECT p.name FROM unnest($1::text[], $2::bigint[]) WITH ORDINALITY p(name, secs, n) \
          LEFT JOIN alert_scan_state s ON s.name = p.name \
@@ -182,7 +187,8 @@ pub async fn queue(pool: &PgPool) -> DbResult<Queue> {
 /// Whether alerts can reach people.
 #[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub struct Health {
-    /// What is wrong: `no_channel`, `no_rule` (alerts are recorded, but sent
+    /// What is wrong: `delivery_off` (`notifications.enabled` is off, and
+    /// only `worker_stuck` is looked at then), `no_channel`, `no_rule` (alerts are recorded, but sent
     /// to nobody), `worker_stuck`, `late` (messages are due for more than
     /// 15 minutes), `channel_failing` or `unmatched` (an open alert of high or
     /// critical severity that no rule sends). Empty when all is well.
@@ -197,9 +203,9 @@ pub struct Health {
     pub unmatched: i64,
 }
 
-pub async fn health(pool: &PgPool) -> DbResult<Health> {
+pub async fn health(pool: &PgPool, delivers: bool) -> DbResult<Health> {
     let (stuck, queue, failing) =
-        tokio::try_join!(stuck(pool), queue(pool), failing_channels(pool))?;
+        tokio::try_join!(stuck(pool, delivers), queue(pool), failing_channels(pool))?;
     let (channels, rules, unmatched): (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM notification_channels WHERE enabled), \
            (SELECT count(*) FROM alert_rules r WHERE r.enabled AND EXISTS \
@@ -212,12 +218,13 @@ pub async fn health(pool: &PgPool) -> DbResult<Health> {
     .await?;
     let mut problems = vec![];
     for (found, problem) in [
-        (channels == 0, "no_channel"),
-        (channels > 0 && rules == 0, "no_rule"),
+        (!delivers, "delivery_off"),
+        (delivers && channels == 0, "no_channel"),
+        (delivers && channels > 0 && rules == 0, "no_rule"),
         (!stuck.is_empty(), "worker_stuck"),
-        (queue.overdue > 0, "late"),
-        (!failing.is_empty(), "channel_failing"),
-        (rules > 0 && unmatched > 0, "unmatched"),
+        (delivers && queue.overdue > 0, "late"),
+        (delivers && !failing.is_empty(), "channel_failing"),
+        (delivers && rules > 0 && unmatched > 0, "unmatched"),
     ] {
         if found {
             problems.push(problem);
@@ -238,18 +245,30 @@ pub struct FailingChannel {
     pub tenant_id: Uuid,
     pub name: String,
     pub last_error: Option<String>,
+    /// It gave up on a message, or has been trying for more than
+    /// [`LATE_SECS`]. Without that it may only be a short hiccup, or a message
+    /// that was queued again and not tried yet.
+    pub gave_up: bool,
 }
 
 /// Enabled channels that gave up on a message, or have been trying for more
 /// than [`LATE_SECS`], and accepted nothing since: no alert and no test.
 pub async fn failing_channels(pool: &PgPool) -> DbResult<Vec<FailingChannel>> {
+    let mut all = unproven_channels(pool).await?;
+    all.retain(|c| c.gave_up);
+    Ok(all)
+}
+
+/// Enabled channels that accepted nothing since their last failure.
+pub async fn unproven_channels(pool: &PgPool) -> DbResult<Vec<FailingChannel>> {
     Ok(sqlx::query_as(
-        "SELECT c.id, c.tenant_id, c.name, c.last_error FROM notification_channels c \
+        "SELECT c.id, c.tenant_id, c.name, c.last_error, \
+           EXISTS (SELECT 1 FROM notification_deliveries d WHERE d.channel_id = c.id \
+             AND (d.status = 'dead' OR (d.status IN ('failed', 'sending') \
+               AND d.created_at < now() - make_interval(secs => $1)))) AS gave_up \
+         FROM notification_channels c \
          WHERE c.enabled AND c.last_failure_at > GREATEST(COALESCE(c.last_success_at, '-infinity'), \
              CASE WHEN c.last_test_error IS NULL THEN COALESCE(c.last_test_at, '-infinity') ELSE '-infinity' END) \
-           AND EXISTS (SELECT 1 FROM notification_deliveries d WHERE d.channel_id = c.id \
-             AND (d.status = 'dead' OR (d.status IN ('failed', 'sending') \
-               AND d.created_at < now() - make_interval(secs => $1)))) \
          ORDER BY c.name",
     )
     .bind(LATE_SECS as f64)
@@ -278,20 +297,48 @@ pub fn failing_event(c: &FailingChannel) -> NewEvent {
 
 /// Why no alert can reach anybody now, for somebody outside who watches
 /// this. `None` while alerts are found and sent. One channel that fails is
-/// said through the others.
-pub async fn blocked(pool: &PgPool) -> DbResult<Option<String>> {
-    let stuck = stuck(pool).await?;
+/// said through the others. Channels of other customers do not count: they
+/// must not be able to silence the watchdog of the operator.
+pub async fn blocked(pool: &PgPool, delivers: bool) -> DbResult<Option<String>> {
+    let stuck = stuck(pool, delivers).await?;
     if !stuck.is_empty() {
         return Ok(Some(format!("no finished pass: {}", stuck.join(", "))));
+    }
+    // Without a server for the agents, a silent host cannot be told from one
+    // that only cannot report. It is looked at only where hosts reported.
+    let unreachable: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM alert_scan_state WHERE name = $1 \
+           AND scanned_until < now() - make_interval(secs => $2)) \
+         AND EXISTS (SELECT 1 FROM agents WHERE status = 'active')",
+    )
+    .bind(alerts::REACHABLE_UNTIL)
+    .bind(alerts::REACHABLE_GAP_SECS)
+    .fetch_one(pool)
+    .await?;
+    if unreachable {
+        return Ok(Some("hosts cannot reach a server".to_owned()));
+    }
+    if !delivers {
+        return Ok(None);
     }
     let overdue = queue(pool).await?.overdue;
     if overdue > 0 {
         return Ok(Some(format!("{overdue} messages are overdue")));
     }
-    let failing = failing_channels(pool).await?.len() as i64;
-    let enabled: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM notification_channels WHERE enabled")
-            .fetch_one(pool)
-            .await?;
-    Ok((failing > 0 && failing >= enabled).then(|| "every channel fails".to_owned()))
+    let failing: Vec<Uuid> = failing_channels(pool)
+        .await?
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    // Channels that alerts go to, and how many of them work.
+    let (used, working): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE c.id <> ALL($2)) FROM notification_channels c \
+         WHERE c.enabled AND c.tenant_id = $1 AND EXISTS (SELECT 1 FROM alert_rules r \
+           WHERE r.enabled AND r.tenant_id = c.tenant_id AND c.id = ANY(r.channel_ids))",
+    )
+    .bind(DEFAULT_TENANT)
+    .bind(failing)
+    .fetch_one(pool)
+    .await?;
+    Ok((used > 0 && working == 0).then(|| "every channel of the alert rules fails".to_owned()))
 }

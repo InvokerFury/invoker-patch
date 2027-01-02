@@ -216,12 +216,14 @@ send_timeout_secs = 30
 ## Is alerting itself working?
 
 `GET /api/v1/notifications/health` lists what keeps alerts from reaching people.
-The dashboard and every page of *Notifications* show the same as a warning:
+The dashboard and every page of *Notifications* show the same as a warning
+(`unmatched` under *Notifications* only):
 
 | Problem | Meaning |
 |---|---|
+| `delivery_off` | `notifications.enabled` is off. Shown on those pages only |
 | `no_channel`, `no_rule` | Alerts are recorded, but nobody is told |
-| `worker_stuck` | A part of the worker has not finished a pass for 3 (sending) or 5 minutes (finding problems) |
+| `worker_stuck` | A part of the worker (finding problems, sending) has not finished a pass for 5 minutes |
 | `late` | Messages are due for more than 15 minutes |
 | `channel_failing` | A channel gave up on a message, or has been trying for 15 minutes, and accepted nothing since |
 | `unmatched` | An open alert of high or critical severity that no rule sends |
@@ -234,7 +236,8 @@ network is down, nobody is told by Invoker Patch. Use one of these:
 
 - `watchdog_url`: the worker calls this address once a minute while problems are
   looked for and messages go out. It stops when the worker or the database is down, a part
-  of the worker is stuck, messages are overdue or every channel fails. Create a
+  of the worker is stuck, hosts cannot reach the server, messages are overdue, or
+  every channel that the alert rules of the operator use fails. Create a
   check for it in a service that runs elsewhere (Healthchecks, Uptime Kuma,
   Dead Man's Snitch, ...) and let that one raise the alarm after about 5
   minutes without a call. Only https, or http to localhost. Nothing but the

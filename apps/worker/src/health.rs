@@ -13,10 +13,17 @@ struct HealthState {
     pool: PgPool,
     metrics: Option<PrometheusHandle>,
     token: Option<String>,
+    delivers: bool,
 }
 
 /// `token`: optional bearer token required on `/metrics` (`server.metrics_token`).
-pub fn router(pool: PgPool, metrics: Option<PrometheusHandle>, token: Option<String>) -> Router {
+/// `delivers`: `notifications.enabled`.
+pub fn router(
+    pool: PgPool,
+    metrics: Option<PrometheusHandle>,
+    token: Option<String>,
+    delivers: bool,
+) -> Router {
     Router::new()
         .route("/health/live", get(|| async { "ok" }))
         .route("/health/ready", get(ready))
@@ -26,6 +33,7 @@ pub fn router(pool: PgPool, metrics: Option<PrometheusHandle>, token: Option<Str
             pool,
             metrics,
             token,
+            delivers,
         })
 }
 
@@ -41,7 +49,7 @@ async fn ready(State(s): State<HealthState>) -> impl IntoResponse {
 
 /// Whether alerts are found and sent, for a monitor outside this server.
 async fn alerting(State(s): State<HealthState>) -> impl IntoResponse {
-    match invoker_database::repo::alert_trace::blocked(&s.pool).await {
+    match invoker_database::repo::alert_trace::blocked(&s.pool, s.delivers).await {
         Ok(None) => (StatusCode::OK, "ok".to_owned()),
         Ok(Some(why)) => (StatusCode::SERVICE_UNAVAILABLE, why),
         Err(e) => {

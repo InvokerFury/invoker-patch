@@ -162,6 +162,7 @@ async fn main() -> anyhow::Result<()> {
                         pool.clone(),
                         Some(metrics),
                         cfg.server.metrics_token.clone(),
+                        cfg.notifications.enabled,
                     ),
                 )
                 .with_graceful_shutdown(async move {
@@ -219,6 +220,7 @@ async fn main() -> anyhow::Result<()> {
             };
             let watchdog = invoker_worker::watchdog::Watchdog::new(
                 &cfg.notifications.watchdog_url,
+                cfg.notifications.enabled,
             )?
             .map(|w| {
                 tokio::spawn(invoker_worker::watchdog::run_loop(

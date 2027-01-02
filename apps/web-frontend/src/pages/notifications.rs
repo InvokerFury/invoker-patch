@@ -16,7 +16,7 @@ use crate::components::{
     StatCard, ago, alert_href, badge, capital, humanize, kev_badge, options, severity_badge,
     stat_skeletons, table_rows, thousands, use_shell, use_toasts,
 };
-use crate::live::{self, every, every_idle, use_live};
+use crate::live::{self, every, use_live};
 use crate::pages::fix::FixSteps;
 use crate::pages::short_time;
 use crate::types::{
@@ -78,7 +78,7 @@ pub(crate) fn AlertingProblems(#[prop(optional)] everything: bool) -> impl IntoV
         let lines = h
             .problems
             .iter()
-            .filter(|p| everything || *p != "unmatched")
+            .filter(|p| everything || !matches!(p.as_str(), "unmatched" | "delivery_off"))
             .filter_map(|p| problem_line(p, &h))
             .map(|(text, href, link)| {
                 view! { <p>{text}" "{(!href.is_empty()).then(|| view! { <a href=href>{link}</a> })}</p> }
@@ -98,6 +98,11 @@ fn problem_line(problem: &str, h: &AlertHealth) -> Option<(String, &'static str,
         }
     };
     Some(match problem {
+        "delivery_off" => (
+            "Messages are turned off in the configuration of the server (notifications.enabled). Alerts are recorded only.".to_owned(),
+            "",
+            "",
+        ),
         "no_channel" => (
             "Nobody is told about alerts: there is no enabled channel.".to_owned(),
             "/notifications/channels",
@@ -192,7 +197,7 @@ fn rule_result(r: &RuleCheck) -> String {
 #[component]
 fn TraceView(id: i64) -> impl IntoView {
     let tick = RwSignal::new(0u32);
-    every_idle(10, move || tick.update(|n| *n += 1));
+    every(10, move || tick.update(|n| *n += 1));
     let loaded = LocalResource::new(move || {
         tick.track();
         async move { api::get::<Trace>(&format!("/alerts/{id}/trace")).await }

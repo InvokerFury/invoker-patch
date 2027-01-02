@@ -16,11 +16,12 @@ const TICK: Duration = Duration::from_secs(60);
 pub struct Watchdog {
     http: reqwest::Client,
     url: String,
+    delivers: bool,
 }
 
 impl Watchdog {
-    /// `None` when no address is set.
-    pub fn new(url: &str) -> anyhow::Result<Option<Self>> {
+    /// `None` when no address is set. `delivers` is `notifications.enabled`.
+    pub fn new(url: &str, delivers: bool) -> anyhow::Result<Option<Self>> {
         if url.is_empty() {
             return Ok(None);
         }
@@ -35,13 +36,14 @@ impl Watchdog {
         Ok(Some(Self {
             http,
             url: url.to_owned(),
+            delivers,
         }))
     }
 
     /// Call the address, unless alerts do not get out. Returns whether it
     /// was called.
     pub async fn tick(&self, pool: &PgPool) -> anyhow::Result<bool> {
-        if let Some(why) = blocked(pool).await? {
+        if let Some(why) = blocked(pool, self.delivers).await? {
             tracing::error!(%why, "alerts are not delivered; the watchdog is not called");
             return Ok(false);
         }

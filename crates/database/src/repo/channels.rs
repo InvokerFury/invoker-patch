@@ -198,6 +198,16 @@ pub async fn delete(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
             "a scheduled report is still sent through this channel".into(),
         ));
     }
+    // Its deliveries go with it. Who was told of an open problem must not be
+    // told again as if it were new.
+    sqlx::query(
+        "UPDATE alert_events e SET told_before = TRUE WHERE e.state <> 'resolved' AND NOT e.told_before \
+         AND EXISTS (SELECT 1 FROM notification_deliveries d \
+           WHERE d.event_id = e.id AND d.channel_id = $1 AND d.status = 'sent')",
+    )
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
     let n = sqlx::query("DELETE FROM notification_channels WHERE id = $1")
         .bind(id)
         .execute(conn)

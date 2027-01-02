@@ -418,7 +418,9 @@ pub async fn health(
     principal: Principal,
 ) -> ApiResult<Json<alert_trace::Health>> {
     principal.require(Permission::NotificationsRead)?;
-    Ok(Json(alert_trace::health(&state.pool).await?))
+    Ok(Json(
+        alert_trace::health(&state.pool, state.cfg.notifications.enabled).await?,
+    ))
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]

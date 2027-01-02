@@ -470,6 +470,23 @@ The hosts ran on the same machine as the server.
 | Alerts, hosts, availability, runbooks | below 30 ms |
 | Packages | 0.18 s, 0.83 s while all hosts report |
 
+### A whole fleet goes down (measured 2027-01-02)
+
+All simulated hosts stopped at the same moment, so each of them is one `host.offline` and one email. Release build of the
+worker, one worker, one email channel, Postfix on the same machine (4 vCPU, 15 GiB RAM, `fsync = off`), heartbeat every 15
+seconds, `offline_after_secs = 45`, `offline_alert_minutes = 1`.
+
+| Hosts | Alerts | Emails in the mailbox | First alert to last email | Worker CPU | Worker memory | Database connections, all |
+|---|---|---|---|---|---|---|
+| 100 | 100 | 100 | 61 s | 0.2 s | 20 MiB | 38 |
+| 500 | 500 | 500 | 72 s | 0.6 s | 25 MiB | 39 |
+| 1,000 | 1,000 | 1,000 | 98 s | 1.1 s | 28 MiB | 39 |
+
+Two scans, a minute apart, find them, because hosts do not report at the same second. That is most of the time. Messages
+go out in batches of 50 every five seconds, about 10 a second. A mail server on the internet takes longer for each: with
+one second for each message, 1,000 would take about 18 minutes. For such a case put what the hosts are reached through under
+[dependencies](alert-dependencies.md), so that one outage is one message.
+
 ## Not measured yet
 
 - Assessment of 5,000 hosts in one run (disk, see above).

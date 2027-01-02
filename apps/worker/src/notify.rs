@@ -92,6 +92,8 @@ impl Notifier {
         let lock = i64::try_from(self.cfg.send_timeout_secs.saturating_mul(4)).unwrap_or(600) + 30;
         let claimed = alerts::claim_due(&self.pool, BATCH, lock).await?;
         for d in claimed {
+            // A slow channel is not a worker that stands still.
+            alert_trace::done(&self.pool, alert_trace::DISPATCH).await?;
             // Two workers must not open two tickets for one problem.
             let _ticket = if matches!(d.channel_kind.as_str(), "jira" | "servicenow") {
                 Some(alerts::lock_ticket(&self.pool, d.channel_id, &ticket_subject(&d)).await?)
@@ -298,6 +300,7 @@ pub async fn run_loop(n: Notifier, mut stop: watch::Receiver<bool>) {
             "no secrets master key is configured: channels with credentials cannot be used"
         );
     }
+    metrics::gauge!("invoker_notification_last_pass_timestamp_seconds").set(0.0);
     loop {
         match n.tick().await {
             Ok(s) if s != TickStats::default() => tracing::debug!(?s, "notification tick"),

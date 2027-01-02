@@ -144,6 +144,13 @@ impl Parts {
         }
     }
 
+    /// Before the first pass: a scan that never succeeds must show as such,
+    /// not as a figure that is missing.
+    pub(crate) fn not_yet(scan: &'static str) {
+        metrics::gauge!("invoker_alert_scan_last_success_timestamp_seconds", "scan" => scan.trim_start_matches("done."))
+            .set(0.0);
+    }
+
     /// Note that all went well, or say what did not.
     pub(crate) async fn finish(self, pool: &PgPool, scan: &'static str) -> anyhow::Result<()> {
         if !self.failed.is_empty() {
@@ -167,11 +174,13 @@ async fn scan_channels(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<(
     if !locked {
         return Ok(());
     }
-    let mut failing: HashMap<String, NewEvent> = alert_trace::failing_channels(pool)
+    // Only a message or a test that arrives ends the problem, not one that
+    // was queued again and may fail again.
+    let mut failing: HashMap<String, (bool, NewEvent)> = alert_trace::unproven_channels(pool)
         .await?
         .iter()
-        .map(alert_trace::failing_event)
-        .map(|e| (e.dedup_key.clone(), e))
+        .map(|c| (c.gave_up, alert_trace::failing_event(c)))
+        .map(|(gave_up, e)| (e.dedup_key.clone(), (gave_up, e)))
         .collect();
     for ev in alerts::open_problems(&mut tx, KIND).await? {
         if failing.remove(&ev.dedup_key).is_some() {
@@ -191,7 +200,7 @@ async fn scan_channels(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<(
         alerts::resolve(&mut tx, &ev.dedup_key, &over).await?;
         stats.resolved += 1;
     }
-    for e in failing.into_values() {
+    for (_, e) in failing.into_values().filter(|(gave_up, _)| *gave_up) {
         if let Emitted::New(_) = alerts::emit(&mut tx, &e).await? {
             stats.raised += 1;
         }
@@ -536,6 +545,7 @@ pub async fn run_loop(
     ignored_services: Vec<String>,
     mut stop: watch::Receiver<bool>,
 ) {
+    Parts::not_yet(alert_trace::SCAN);
     loop {
         match scan(&pool, epss_threshold, &ignored_services).await {
             Ok(s) if s != ScanStats::default() => tracing::info!(?s, "alert scan"),

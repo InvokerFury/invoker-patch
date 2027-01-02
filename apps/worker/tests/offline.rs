@@ -307,7 +307,7 @@ async fn one_broken_part_does_not_stop_the_others(pool: PgPool) {
     assert!(!error.contains("silent hosts"), "{error}");
     assert_eq!(s.count(OUTAGE).await, 1);
     // It is not noted as a scan that went well.
-    let stuck = alert_trace::stuck(&s.pool).await.expect("stuck");
+    let stuck = alert_trace::stuck(&s.pool, true).await.expect("stuck");
     assert!(stuck.iter().any(|p| p == alert_trace::HOST_SCAN));
 }
 
@@ -325,7 +325,7 @@ async fn a_rule_that_comes_later_sends_what_is_still_open(pool: PgPool) {
         .expect("alert");
     let stage = async || alert_trace::trace(&s.pool, id).await.expect("trace").stage;
     assert_eq!(stage().await, "unmatched");
-    let health = alert_trace::health(&s.pool).await.expect("health");
+    let health = alert_trace::health(&s.pool, true).await.expect("health");
     assert!(health.problems.contains(&"no_rule"), "{health:?}");
 
     let rule = s.rule(ops).await;
@@ -410,7 +410,16 @@ async fn a_channel_that_fails_is_told_through_another(pool: PgPool) {
     assert!(told[0].contains("bot was kicked"), "{told:?}");
     // One channel works, so alerts as a whole do.
     s.scan().await;
-    assert_eq!(alert_trace::blocked(&s.pool).await.expect("state"), None);
+    assert_eq!(
+        alert_trace::blocked(&s.pool, true).await.expect("state"),
+        None
+    );
+
+    // Queued again, but not tried yet: nobody knows whether it works.
+    s.run("UPDATE notification_deliveries SET status = 'pending' WHERE status = 'dead'")
+        .await;
+    all().await;
+    assert_eq!(s.told("ops").await.len(), 1);
 
     // A test that arrives ends it.
     channels::record_test(&s.pool, gone, None)
@@ -424,8 +433,8 @@ async fn a_channel_that_fails_is_told_through_another(pool: PgPool) {
 #[sqlx::test(migrator = "invoker_database::MIGRATOR")]
 async fn the_watchdog_is_called_only_while_alerts_get_out(pool: PgPool) {
     let s = Site::new(pool).await;
-    assert!(Watchdog::new("").expect("none").is_none());
-    let w = Watchdog::new(&format!("{}/alive", s.api))
+    assert!(Watchdog::new("", true).expect("none").is_none());
+    let w = Watchdog::new(&format!("{}/alive", s.api), true)
         .expect("client")
         .expect("watchdog");
     let called = || s.calls.lock().expect("calls").len();
@@ -443,4 +452,64 @@ async fn the_watchdog_is_called_only_while_alerts_get_out(pool: PgPool) {
         .await;
     assert!(!w.tick(&s.pool).await.expect("tick"));
     assert_eq!(called(), 1);
+    // Back again, but hosts reach no server, so none would be found silent.
+    s.scan().await;
+    s.run("UPDATE alert_scan_state SET scanned_until = now() WHERE name = 'done.host_scan'")
+        .await;
+    assert!(w.tick(&s.pool).await.expect("tick"));
+    s.run("UPDATE alert_scan_state SET scanned_until = now() - interval '5 minutes' WHERE name = 'agents.reachable_until'")
+        .await;
+    host(&s.pool).await;
+    assert!(!w.tick(&s.pool).await.expect("tick"));
+}
+
+/// A channel that only reports use does not count as a way for alerts, and a
+/// server on which messages are turned off is not broken.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn the_only_channel_of_the_rules_fails(pool: PgPool) {
+    let s = Site::new(pool).await;
+    let gone = s.channel("gone").await;
+    s.channel("reports").await;
+    host(&s.pool).await;
+    s.rule(gone).await;
+    s.silent_for(600).await;
+    invoker_worker::alerting::scan(&s.pool, 0.5, &[])
+        .await
+        .expect("scan");
+    s.scan().await;
+    s.notifier.tick().await.expect("tick");
+    let why = alert_trace::blocked(&s.pool, true).await.expect("state");
+    assert!(why.is_some_and(|w| w.contains("every channel")));
+
+    s.run("DELETE FROM alert_scan_state WHERE name = 'done.dispatch'")
+        .await;
+    assert_eq!(
+        alert_trace::blocked(&s.pool, false).await.expect("state"),
+        None
+    );
+    let health = alert_trace::health(&s.pool, false).await.expect("health");
+    assert_eq!(health.problems, ["delivery_off"]);
+}
+
+/// The deliveries of a channel go with it, but not that somebody was told.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_deleted_channel_does_not_make_old_alerts_new(pool: PgPool) {
+    let s = Site::new(pool).await;
+    let (old, new) = (s.channel("old").await, s.channel("new").await);
+    host(&s.pool).await;
+    s.rule(old).await;
+    s.silent_for(600).await;
+    s.scan().await;
+    s.notifier.tick().await.expect("tick");
+    assert_eq!(s.told("old").await.len(), 1);
+    s.run("DELETE FROM alert_rules").await;
+    let mut conn = s.pool.acquire().await.expect("conn");
+    channels::delete(&mut conn, old).await.expect("delete");
+    let rule = s.rule(new).await;
+    let n = alerts::route_untold(&mut conn, alerts::Way::Rule(rule))
+        .await
+        .expect("route");
+    assert_eq!(n, 0);
+    let health = alert_trace::health(&s.pool, true).await.expect("health");
+    assert_eq!(health.unmatched, 0);
 }

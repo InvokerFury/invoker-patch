@@ -670,6 +670,7 @@ pub async fn run_loop(
     cfg: std::sync::Arc<AppConfig>,
     mut stop: watch::Receiver<bool>,
 ) {
+    Parts::not_yet(alert_trace::HOST_SCAN);
     loop {
         let done = match Book::load(&pool, &cfg).await {
             Ok(book) => scan_with(&pool, &book).await,
