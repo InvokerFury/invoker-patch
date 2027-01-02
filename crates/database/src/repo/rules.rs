@@ -12,6 +12,9 @@ use crate::{DbError, DbResult};
 pub struct AlertRule {
     pub id: Uuid,
     pub name: String,
+    /// Made with its channel to send it every alert (`all_alerts` of the
+    /// channel). A rule that is narrowed is an ordinary one from then on.
+    pub automatic: bool,
     pub enabled: bool,
     pub event_kinds: Vec<String>,
     pub min_severity: String,
@@ -37,7 +40,7 @@ pub struct AlertRule {
     pub updated_at: OffsetDateTime,
 }
 
-const COLS: &str = "id, name, enabled, event_kinds, min_severity, criticalities, agent_ids, group_ids, environments, kev_only, \
+const COLS: &str = "id, name, automatic, enabled, event_kinds, min_severity, criticalities, agent_ids, group_ids, environments, kev_only, \
     channel_ids, notify_recovery, escalate_after_minutes, escalation_channel_ids, muted_until, \
     created_at, updated_at";
 
@@ -119,6 +122,8 @@ pub async fn update(conn: &mut PgConnection, id: Uuid, r: &RuleInput) -> DbResul
         "UPDATE alert_rules SET name = $2, enabled = $3, event_kinds = $4, min_severity = $5, \
            criticalities = $6, agent_ids = $7, kev_only = $8, channel_ids = $9, notify_recovery = $10, \
            escalate_after_minutes = $11, escalation_channel_ids = $12, muted_until = $13, group_ids = $14, environments = $15, \
+           automatic = automatic AND $3 AND cardinality($4) = 0 AND $5 = 'info' AND cardinality($6) = 0 \
+             AND cardinality($7) = 0 AND NOT $8 AND channel_ids = $9 AND cardinality($14) = 0 AND cardinality($15) = 0, \
            updated_at = now() \
          WHERE id = $1",
     )
@@ -145,6 +150,36 @@ pub async fn update(conn: &mut PgConnection, id: Uuid, r: &RuleInput) -> DbResul
         return Err(DbError::NotFound);
     }
     Ok(())
+}
+
+/// Send every alert to a channel. Returns the new rule, or `None` when the
+/// channel has such a rule already.
+pub async fn send_all(conn: &mut PgConnection, channel: Uuid, by: Uuid) -> DbResult<Option<Uuid>> {
+    // The name of another rule may be the same.
+    sqlx::query_scalar(
+        "INSERT INTO alert_rules (name, min_severity, channel_ids, automatic, created_by) \
+         SELECT CASE WHEN length(c.name) > 88 OR EXISTS (SELECT 1 FROM alert_rules r WHERE r.name = 'All alerts: ' || c.name) \
+             THEN 'All alerts: ' || left(c.name, 79) || ' ' || left(c.id::text, 8) ELSE 'All alerts: ' || c.name END, \
+           'info', ARRAY[c.id], TRUE, $2 \
+         FROM notification_channels c WHERE c.id = $1 \
+           AND NOT EXISTS (SELECT 1 FROM alert_rules r WHERE r.automatic AND r.channel_ids = ARRAY[c.id]) \
+         RETURNING id",
+    )
+    .bind(channel)
+    .bind(by)
+    .fetch_optional(conn)
+    .await
+    .map_err(DbError::classify)
+}
+
+/// Take back [`send_all`]. Returns the rule that was deleted.
+pub async fn send_all_no_more(conn: &mut PgConnection, channel: Uuid) -> DbResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "DELETE FROM alert_rules WHERE automatic AND channel_ids = ARRAY[$1] RETURNING id",
+    )
+    .bind(channel)
+    .fetch_optional(conn)
+    .await?)
 }
 
 /// Delete a rule. Its past deliveries stay in the history (rule_id is

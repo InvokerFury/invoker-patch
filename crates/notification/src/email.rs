@@ -92,7 +92,10 @@ fn headers(s: &EmailSettings, to: &[String], subject: &str) -> Result<MessageBui
         .from
         .parse()
         .map_err(|_| SendError::permanent("invalid sender address"))?;
+    // Some mail servers refuse or mark as spam what has no Message-ID.
+    let id = format!("<{}@{}>", uuid::Uuid::new_v4(), from.email.domain());
     let mut builder = lettre::Message::builder()
+        .message_id(Some(id))
         .from(from)
         .subject(crate::one_line(subject));
     for t in to {
@@ -114,7 +117,7 @@ pub(crate) async fn send(
     msg: &Message,
     timeout: Duration,
     reach: Reach,
-) -> Result<(), SendError> {
+) -> Result<String, SendError> {
     let email = headers(s, &s.to, &msg.subject())?
         .header(ContentType::TEXT_PLAIN)
         .body(msg.text())
@@ -129,7 +132,7 @@ pub(crate) async fn send_mail(
     mail: Mail,
     timeout: Duration,
     reach: Reach,
-) -> Result<(), SendError> {
+) -> Result<String, SendError> {
     let kind = ContentType::parse(mail.attachment.content_type).map_err(build_error)?;
     let email = headers(s, to, &mail.subject)?
         .multipart(
@@ -170,7 +173,7 @@ async fn transmit(
     email: lettre::Message,
     timeout: Duration,
     reach: Reach,
-) -> Result<(), SendError> {
+) -> Result<String, SendError> {
     let host = s.host.trim();
     // Connect to the address that was checked, not to a second lookup of the
     // name. The certificate still has to be for the name.
@@ -207,7 +210,16 @@ async fn transmit(
         return Err(SendError::retry("SMTP error: the server stopped answering"));
     };
     match sent {
-        Ok(_) => Ok(()),
+        // What the mail server said, usually with its queue number. Whether
+        // the mail then reaches the mailbox is up to that server.
+        Ok(r) => Ok(crate::truncate(
+            &crate::one_line(&format!(
+                "{} {}",
+                r.code(),
+                r.message().collect::<Vec<_>>().join(" ")
+            )),
+            300,
+        )),
         // 5xx replies (bad recipient, authentication refused) are permanent.
         Err(e) if e.is_permanent() => Err(SendError::permanent(format!("SMTP refused: {e}"))),
         Err(e) => Err(SendError::retry(format!("SMTP error: {e}"))),
@@ -227,6 +239,26 @@ mod tests {
             from: "Invoker Patch <alerts@example.com>".into(),
             to: vec!["secops@example.com".into()],
         }
+    }
+
+    #[test]
+    fn every_mail_has_its_own_id() {
+        let id = || {
+            let m = headers(&settings(), &settings().to, "hello")
+                .expect("headers")
+                .body(String::new())
+                .expect("mail");
+            let raw = String::from_utf8(m.formatted()).expect("text");
+            raw.lines()
+                .find_map(|l| l.strip_prefix("Message-ID: ").map(str::to_owned))
+                .expect("Message-ID")
+        };
+        let first = id();
+        assert!(
+            first.starts_with('<') && first.ends_with("@example.com>"),
+            "{first}"
+        );
+        assert_ne!(first, id());
     }
 
     #[tokio::test]

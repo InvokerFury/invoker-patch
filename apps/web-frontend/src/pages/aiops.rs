@@ -15,7 +15,7 @@ use crate::pages::devices::{self, DevicePanel, Kind, name_button};
 use crate::pages::history::{DiskHistory, FleetHistory, Problems};
 use crate::pages::hosts::bytes;
 use crate::pages::servers::Servers;
-use crate::pages::short_time;
+use crate::time;
 use crate::types::{
     FilesystemForecast, FilesystemUsage, FillingFilesystem, HostMetrics, HostPoint, MetricSample,
     MetricsOverview, Page,
@@ -105,12 +105,13 @@ pub(crate) fn periods(ats: &[&str], secs: i64, bucket: i64) -> Periods {
         }
         let ms = s as f64 * step;
         out.x.push(ms);
-        let iso = String::from(js_sys::Date::new(&ms.into()).to_iso_string());
-        let time = short_time(&iso);
-        let part = if secs <= 86_400 { 11..16 } else { 5..10 };
-        out.short
-            .push(time.get(part).unwrap_or_default().to_owned());
-        out.labels.push(format!("{time} UTC"));
+        let at = time::timestamp(ms);
+        out.short.push(if secs <= 86_400 {
+            time::clock(&at)
+        } else {
+            time::month_day(&at)
+        });
+        out.labels.push(time::full_time(&at));
         out.index.push(found);
     }
     out
@@ -253,8 +254,7 @@ fn full_when(f: Option<&FilesystemForecast>) -> AnyView {
     };
     match (f.status.as_str(), &f.full_at) {
         ("filling", Some(at)) => {
-            let day =
-                |t: &Option<String>| t.as_deref().and_then(|t| t.get(..10)).map(str::to_owned);
+            let day = |t: &Option<String>| t.as_deref().map(crate::time::short_date);
             let from = day(&f.full_earliest).unwrap_or_default();
             let between = match day(&f.full_latest) {
                 Some(to) if to == from => from,
@@ -492,8 +492,7 @@ fn system_tiles(s: &MetricSample, clock: Option<i64>) -> impl IntoView + use<> {
         format!("{files:.0}% of {}", count(y.open_files_max))
     };
     let since = js_sys::Date::now() as i64 / 1000 - y.booted_at;
-    let booted = js_sys::Date::new(&(y.booted_at as f64 * 1000.0).into());
-    let booted = booted.to_iso_string().as_string().unwrap_or_default();
+    let booted = time::timestamp(y.booted_at as f64 * 1000.0);
     let blocked = if y.tasks_blocked > 0 {
         format!(", {} waiting for a disk", y.tasks_blocked)
     } else {
@@ -515,7 +514,7 @@ fn system_tiles(s: &MetricSample, clock: Option<i64>) -> impl IntoView + use<> {
         })}
         <div class="tiles">
             <StatCard icon="server" label="Running for" value=Some(long_time(since.max(0)))
-                hint=format!("since {} UTC", booted.get(..16).unwrap_or_default().replace('T', " "))/>
+                hint=format!("since {}", time::full_time(&booted))/>
             <StatCard icon="layers" label="Processes" value=Some(count(y.processes.into())) tone=tone(tasks)
                 hint=format!("{} running{blocked}; {} with threads, {tasks:.0}% of the limit", y.tasks_running, count(y.tasks.into()))/>
             <StatCard icon="report" label="Open files" value=Some(count(y.open_files)) tone=tone(files) hint=of_files/>

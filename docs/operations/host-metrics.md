@@ -52,7 +52,7 @@ What the kernel does not offer is shown as not available, never as 0.
 | Critical | CPU, memory or the fullest filesystem is at least 90 % used |
 | Warning | at least 80 % |
 | Normal | below that |
-| No recent data | no sample for `agent.offline_after_secs` (5 minutes by default), or for three intervals if that is longer |
+| No recent data | no sample for `agent.offline_after_secs` (3 minutes by default), or for three intervals if that is longer |
 | Not reporting | never sent a sample: an older agent, or metrics are off |
 
 The CPU figure for the state is the mean of the last 15 minutes. These limits are
@@ -93,7 +93,7 @@ And these are told once, without an end, and at most one of a kind every 10 minu
 Cards without a device (bridges, bonds, containers) raise no alert. Name others in `ignored_interfaces`. After a gap in
 the samples the 5 and 15 minutes start again.
 
-`host.offline` (high) is about the host itself: it has not been heard of for 5 minutes. It ends with the next
+`host.offline` (high) is about the host itself: it has not been heard of for 3 minutes. It ends with the next
 heartbeat. After the Invoker server was away the count starts again, so its restart or upgrade does not report
 every host as offline.
 
@@ -183,7 +183,7 @@ interface_errors_alert = 2.0  # per second, 0 = off
 ignored_interfaces = []       # names, * only at the end
 disk_latency_alert_ms = 50    # at most 1000000, 0 = off
 clock_alert_secs = 30         # 5 to 240, 0 = off
-offline_alert_minutes = 5     # at most 1440, 0 = off
+offline_alert_minutes = 3     # at most 1440, 0 = off
 
 [retention]
 metrics_days = 14             # every sample; at least 2, 0 = keep

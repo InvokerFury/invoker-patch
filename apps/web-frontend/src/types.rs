@@ -27,12 +27,69 @@ pub struct Me {
     /// Belongs to the operator of the installation.
     pub operator: bool,
     pub two_factor_setup_required: bool,
+    pub time: TimeDisplay,
+}
+
+/// How times are written for people.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct TimeDisplay {
+    pub timezone: String,
+    /// `iso`, `dmy` or `text`.
+    pub date_format: String,
+    pub hour12: bool,
+}
+
+impl Default for TimeDisplay {
+    fn default() -> Self {
+        Self {
+            timezone: "UTC".into(),
+            date_format: "iso".into(),
+            hour12: false,
+        }
+    }
+}
+
+/// The time settings and the last comparisons with time servers.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TimeSettings {
+    #[serde(flatten)]
+    pub display: TimeDisplay,
+    /// `system`, `custom` or `off`.
+    pub ntp_source: String,
+    pub ntp_servers: Vec<String>,
+    pub poll_minutes: i32,
+    pub checks: Vec<ClockCheck>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ClockCheck {
+    pub machine: String,
+    pub checked_at: String,
+    /// Milliseconds that the clock is ahead.
+    pub offset_ms: Option<f64>,
+    pub answers: Vec<NtpAnswer>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct NtpAnswer {
+    pub server: String,
+    pub offset_ms: Option<f64>,
+    pub delay_ms: Option<f64>,
+    pub error: Option<String>,
 }
 
 impl Me {
     pub fn can(&self, permission: &str) -> bool {
         self.permissions.iter().any(|p| p == permission)
     }
+}
+
+/// The version of the server.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ServerVersion {
+    pub version: String,
+    /// A newer release, for those who can install it.
+    pub newer: Option<String>,
 }
 
 /// A customer of the installation.
@@ -247,6 +304,8 @@ pub struct Host {
     #[serde(default)]
     pub environment: Option<String>,
     #[serde(default)]
+    pub identity_health: Option<String>,
+    #[serde(default)]
     pub group_ids: Vec<String>,
     #[serde(default)]
     pub group_names: Vec<String>,
@@ -273,6 +332,66 @@ pub struct HostDetail {
     pub machine_id: String,
     pub facts: serde_json::Value,
     pub health: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IdentityCertificate {
+    pub serial: String,
+    pub fingerprint_sha256: String,
+    pub not_after: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IdentityCopy {
+    pub id: String,
+    pub machine_id: String,
+    pub vm_uuid: Option<String>,
+    pub hostname: Option<String>,
+    pub client_ip: Option<String>,
+    pub state: String,
+    pub confirmed: bool,
+    pub open: bool,
+    pub adoptable: bool,
+    pub first_seen_at: String,
+    pub last_seen_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SharingHost {
+    pub id: String,
+    pub hostname: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SharedIdentity {
+    pub kind: String,
+    pub value: String,
+    pub accepted: bool,
+    pub hosts: Vec<SharingHost>,
+    pub total: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct IdentityChange {
+    pub observed_at: String,
+    pub field: String,
+    pub old_value: Option<String>,
+    pub new_value: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HostIdentity {
+    pub agent_id: String,
+    pub hostname: String,
+    pub machine_id: String,
+    pub vm_uuid: Option<String>,
+    pub health: Option<String>,
+    pub reviewed_at: Option<String>,
+    pub certificate: Option<IdentityCertificate>,
+    pub boot_id: Option<String>,
+    pub copies: Vec<IdentityCopy>,
+    pub shared: Vec<SharedIdentity>,
+    pub history: Vec<IdentityChange>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1143,6 +1262,7 @@ pub struct AlertEvent {
     pub severity: String,
     pub title: String,
     pub summary: String,
+    pub details: serde_json::Value,
     pub agent_id: Option<String>,
     pub hostname: Option<String>,
     pub cve_id: Option<String>,
@@ -1157,6 +1277,9 @@ pub struct AlertEvent {
     pub escalated_at: Option<String>,
     pub deliveries_sent: i64,
     pub deliveries_failed: i64,
+    /// How far its messages got, see [`stage_badge`](crate::pages::notifications).
+    #[serde(default)]
+    pub delivery_stage: String,
     #[serde(default)]
     pub tickets: Vec<TicketLink>,
     pub held: bool,
@@ -1177,8 +1300,44 @@ pub struct Channel {
     pub last_success_at: Option<String>,
     pub last_failure_at: Option<String>,
     pub last_error: Option<String>,
+    pub last_test_at: Option<String>,
+    pub last_test_error: Option<String>,
+    /// Enabled rules that send to it.
+    pub rules: i64,
+    /// It gets every alert without a rule made by hand.
+    pub all_alerts: bool,
     pub pending: i64,
     pub dead: i64,
+}
+
+/// A rule compared with an alert.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RuleCheck {
+    pub name: String,
+    pub enabled: bool,
+    pub muted: bool,
+    pub unmet: Vec<String>,
+    pub min_severity: String,
+    pub channels: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Trace {
+    pub stage: String,
+    pub generated_at: String,
+    pub routed_at: Option<String>,
+    pub recovery: bool,
+    pub rules: Vec<RuleCheck>,
+    pub deliveries: Vec<Delivery>,
+}
+
+/// Whether alerts can reach people.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AlertHealth {
+    pub problems: Vec<String>,
+    pub overdue: i64,
+    pub failing_channels: Vec<String>,
+    pub unmatched: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1315,6 +1474,9 @@ impl Channel {
 pub struct TestResult {
     pub sent: bool,
     pub error: Option<String>,
+    pub response: Option<String>,
+    /// Enabled rules that send alerts to the channel.
+    pub rules: i64,
 }
 
 /// A limit of the alerts on hosts. 0 turns the alert off.
@@ -1354,6 +1516,8 @@ pub struct AlertKind {
 pub struct AlertRule {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub automatic: bool,
     pub enabled: bool,
     pub event_kinds: Vec<String>,
     pub min_severity: String,
@@ -1393,12 +1557,16 @@ pub struct Delivery {
     pub event_title: String,
     pub severity: String,
     pub channel_name: String,
+    pub channel_kind: String,
     pub rule_name: Option<String>,
     pub purpose: String,
     pub recovery: bool,
     pub status: String,
+    pub stage: String,
     pub attempts: i32,
     pub next_attempt_at: String,
+    pub claimed_at: Option<String>,
+    pub response: Option<String>,
     pub ticket_label: Option<String>,
     pub ticket_url: Option<String>,
     pub last_error: Option<String>,
@@ -2052,6 +2220,7 @@ pub struct PastProblem {
     pub severity: String,
     pub title: String,
     pub agent_id: Option<String>,
+    pub details: serde_json::Value,
     pub created_at: String,
     pub resolved_at: Option<String>,
 }

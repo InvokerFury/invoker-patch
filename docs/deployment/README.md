@@ -19,7 +19,7 @@ docker compose -f deploy/docker/docker-compose.yml exec -T api \
 ```
 
 To run a released image instead of building one, set `INVOKER_IMAGE=ghcr.io/invokerfury/invoker-patch`
-and `INVOKER_VERSION=v0.10.0` in `.env` and start with `up -d --no-build`. To upgrade, change
+and `INVOKER_VERSION=v0.11.0` in `.env` and start with `up -d --no-build`. To upgrade, change
 `INVOKER_VERSION` and run the same command again.
 
 The API container runs as UID 10001 with a read-only root filesystem, no capabilities and
@@ -73,14 +73,15 @@ Agents enroll over the normal API and then use a separate mTLS listener
    between, it must pass TCP through, not terminate TLS.
 3. Back up `agent.pki_dir` (agent CA and job-signing keys) together with the
    database. Losing it forces every agent to re-enroll.
-4. In the dashboard, create an enrollment token (Hosts → Enrollment tokens or
+4. In the dashboard, create an enrollment token (**Enroll Hosts** or
    `POST /api/v1/enrollment-tokens`). The response shows the secret once and the
    CA fingerprint to pin on the agent.
 
 5. Install the agent on each host: see [agent.md](agent.md).
 
 Revoking a host (`POST /api/v1/hosts/{id}/revoke`) invalidates its certificates
-immediately. A host can re-enroll with a new token; its history is kept.
+immediately. Enrolled again with a new token, it keeps its history as long as the agent still has its files;
+otherwise use a recovery token, see [Identity](agent.md#identity).
 
 ## Configuration
 
@@ -177,6 +178,43 @@ start-up (set `database.run_migrations = false` to run `invoker-api migrate` man
 
 Upgrade the server and the worker first, then the agents: a newer server
 accepts older agents, while an older server does not know what newer agents report.
+
+### From 0.10.0 to 0.11.0
+
+Back up the database and the folders `pki` and `secrets`, see [Backup and restore](#backup-and-restore). Upgrade the
+server and the worker first and together. Five migrations run at start-up. They add columns and five tables, and the
+machine-id is no longer unique. They keep all data and change no host. There is no way back except the backup.
+
+- **Alerts start to arrive.** If you have channels but never made an alert rule, each enabled channel now gets every
+  alert, and the alerts that are open are sent once, right after the upgrade. Channels of scheduled reports, Jira and
+  ServiceNow are left out. To stop it, edit the channel and turn off *Send every alert to this channel*. If you have
+  any rule, also a disabled one, none is made.
+- **Rules with *KEV only*** now also send the other kinds that they name, such as *Host: offline*. Before, they sent
+  nothing but vulnerabilities. Open alerts that were held back this way are sent once.
+- **Check that alerts reach you.** The dashboard now warns when no alert rule sends to a channel. Alerts that are open
+  and were sent to nobody go out as soon as a matching rule is added or changed.
+- **Offline after 3 minutes:** this is the new default. A configuration file written by an earlier version keeps its
+  values; for the new ones set `offline_after_secs = 180` under `[agent]` and `offline_alert_minutes = 3` under
+  `[notifications]`, then restart both services. *Notifications > Alert limits* goes before the file.
+- **Times are in Asia/Jakarta (WIB)** in the dashboard, alerts, emails and PDF reports, no longer in UTC. Another zone or
+  format: *Settings > Time*. The API, CSV files, and existing schedules and windows do not change.
+- **Time servers:** every 5 minutes the worker asks the time servers of the system (UDP port 123) whether the clock of
+  the server is right. In a container, enter your own, see [Time](../operations/time.md#time-servers-ntp).
+- **Watchdog:** set `watchdog_url` to hear of it when the server itself is down, see
+  [Notifications](../operations/notifications.md#is-alerting-itself-working).
+- **Agents:** 0.10.0 agents keep working and keep their identity. Upgrade them to find clones that share one
+  certificate; until then these hosts show *Agent too old to tell*. A signed update is enough. The new unit file, which
+  `install-agent.sh --upgrade` installs, also shows a name that was only set for the running system.
+- **Cloned machines:** two machines that took turns as one host do not become two by the upgrade alone. The one that is
+  refused has to be enrolled, step by step in
+  [Machines that are missing from the list](agent.md#machines-that-are-missing-from-the-list). The original keeps its history.
+- **Enrolling again:** an agent before 0.11 that is enrolled again becomes a new host, because the machine-id no longer
+  counts. Upgrade it with `--upgrade` and let it report once before `--reenroll`, or use a recovery token from the
+  *Identity* tab.
+- **Several API servers:** stop all of them before the first new one starts. An old one cannot enroll hosts any more.
+- **Check for new releases:** the worker now asks `api.github.com` twice a day for the newest version. The request carries
+  only the version of this server. Without internet access nothing breaks. To turn it off, set `enabled = false` under
+  `[updates]` (`INVOKER_UPDATES__ENABLED=false` with Docker).
 
 ### From 0.9.0 to 0.10.0
 

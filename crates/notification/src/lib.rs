@@ -157,7 +157,9 @@ impl Message {
         out
     }
 
-    /// Telegram HTML body, within the 4096-character message limit.
+    /// Telegram HTML body. Telegram allows 4096 characters, counted without
+    /// tags and with each entity as one, so each text is cut before it is
+    /// escaped: cutting the HTML would leave half a tag, which Telegram refuses.
     pub fn telegram_html(&self) -> String {
         let mut out = format!(
             "<b>{}</b>\n\n{}",
@@ -168,7 +170,10 @@ impl Message {
         if !facts.is_empty() {
             out.push('\n');
             for (k, v) in facts {
-                out.push_str(&format!("\n<b>{k}:</b> {}", html_escape(&v)));
+                out.push_str(&format!(
+                    "\n<b>{k}:</b> {}",
+                    html_escape(&truncate(&v, 250))
+                ));
             }
         }
         if let Some(l) = &self.link {
@@ -177,7 +182,7 @@ impl Message {
                 html_escape(&one_line(l))
             ));
         }
-        truncate(&out, 4000)
+        out
     }
 }
 
@@ -411,7 +416,7 @@ impl Sender {
         secret: Option<&str>,
         to: &[String],
         mail: Mail,
-    ) -> Result<(), SendError> {
+    ) -> Result<String, SendError> {
         email::send_mail(s, secret, to, mail, self.timeout, self.reach).await
     }
 
@@ -438,13 +443,15 @@ impl Sender {
         .await
     }
 
-    /// Deliver `msg`. `secret` is the decrypted credential.
+    /// Deliver `msg`. `secret` is the decrypted credential. Returns what the
+    /// service said when it accepted the message: for email that is the mail
+    /// server, not the mailbox.
     pub async fn send(
         &self,
         settings: &ChannelSettings,
         secret: Option<&str>,
         msg: &Message,
-    ) -> Result<(), SendError> {
+    ) -> Result<String, SendError> {
         match settings {
             ChannelSettings::Telegram(t) => {
                 let token =
@@ -463,7 +470,7 @@ impl Sender {
             ChannelSettings::Jira(_) | ChannelSettings::ServiceNow(_) => self
                 .send_ticket(settings, secret, msg, None)
                 .await
-                .map(|_| ()),
+                .map(|t| t.map_or_else(String::new, |t| format!("Ticket {}", t.label))),
             ChannelSettings::Slack(_) | ChannelSettings::Teams(_) | ChannelSettings::Discord(_) => {
                 match (settings.hook(), secret) {
                     (Some(service), Some(url)) => {
@@ -533,6 +540,18 @@ mod tests {
             ..msg()
         };
         assert!(long.telegram_html().chars().count() <= 4000);
+
+        // Escaping makes this text five times as long.
+        let amps = Message {
+            summary: "&".repeat(10_000),
+            hostname: Some("&".repeat(5_000)),
+            ..msg()
+        };
+        let html = amps.telegram_html();
+        assert!(html.ends_with("Open in Invoker Unified Platform</a>"));
+        assert_eq!(html.matches("<b>").count(), html.matches("</b>").count());
+        let shown = html.replace("&amp;", "&");
+        assert!(shown.chars().count() <= 4096, "{}", shown.chars().count());
     }
 
     #[test]

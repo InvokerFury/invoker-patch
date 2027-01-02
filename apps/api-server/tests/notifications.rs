@@ -142,7 +142,10 @@ async fn credentials_are_write_only(pool: PgPool) {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(r, json!({"sent": true, "error": null}));
+    assert_eq!(
+        r,
+        json!({"sent": true, "error": null, "response": "Telegram accepted it", "rules": 0})
+    );
     assert_eq!(calls.lock().expect("ok")[0].0, format!("bot{TOKEN}"));
 
     // Update without a secret keeps it; a new chat that Telegram refuses
@@ -634,7 +637,10 @@ async fn webhook_channels(pool: PgPool) {
     assert_eq!(s, StatusCode::CREATED, "{c}");
     let one = format!("{PATH}/{}", c["id"].as_str().expect("ok"));
     let (_, r) = call(&h, &app, "POST", &format!("{one}/test"), None).await;
-    assert_eq!(r, json!({"sent": true, "error": null}));
+    assert_eq!(
+        r,
+        json!({"sent": true, "error": null, "response": "HTTP 202", "rules": 0})
+    );
     assert_eq!(got.lock().expect("ok")[0]["title"], "Test notification");
 
     // The stored key does not go to another server, nor out in clear as a
@@ -692,4 +698,340 @@ async fn webhook_channels(pool: PgPool) {
         .expect("ok");
     let all = format!("{list}{audit:?}");
     assert!(!all.contains("SECRETVALUE"), "{all}");
+}
+
+/// Everything is set up in the wrong order: an alert, a channel whose test
+/// arrives, and the rule last. Each step says what is still missing, and the
+/// alert is sent in the end.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn an_alert_says_where_it_stopped(pool: PgPool) {
+    let (h, app, _) = setup(&pool, true).await;
+    let alerts::Emitted::New(event) = alerts::emit(
+        &mut pool.acquire().await.expect("ok"),
+        &NewEvent {
+            kind: "host.load_high".into(),
+            severity: "medium".into(),
+            dedup_key: "load".into(),
+            title: "web-1 is busy".into(),
+            summary: "s".into(),
+            ..NewEvent::default()
+        },
+    )
+    .await
+    .expect("ok") else {
+        panic!("not new")
+    };
+    let trace = format!("/api/v1/alerts/{event}/trace");
+    let health = "/api/v1/notifications/health";
+    let problem = |h: &Value, p: &str| h["problems"].as_array().expect("ok").contains(&json!(p));
+
+    let (s, t) = call(&h, &app, "GET", &trace, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        (&t["stage"], &t["routed_at"]),
+        (&json!("generated"), &Value::Null)
+    );
+    let (_, now) = call(&h, &app, "GET", health, None).await;
+    assert!(problem(&now, "no_channel") && problem(&now, "worker_stuck"));
+
+    // The test arrives, and says that alerts will not.
+    let (_, ch) = call(
+        &h,
+        &app,
+        "POST",
+        "/api/v1/notification-channels",
+        Some(json!({
+            "name": "SecOps", "settings": {"kind": "telegram", "chat_id": "-1001"}, "secret": TOKEN
+        })),
+    )
+    .await;
+    let id = ch["id"].as_str().expect("ok").to_owned();
+    let test = format!("/api/v1/notification-channels/{id}/test");
+    let (_, r) = call(&h, &app, "POST", &test, None).await;
+    assert_eq!((&r["sent"], &r["rules"]), (&json!(true), &json!(0)));
+    let (_, list) = call(&h, &app, "GET", "/api/v1/notification-channels", None).await;
+    assert!(list[0]["last_test_at"].is_string() && list[0]["last_test_error"].is_null());
+    alerts::route_pending(&pool, 10).await.expect("ok");
+    let (_, t) = call(&h, &app, "GET", &trace, None).await;
+    assert_eq!(t["stage"], "unmatched");
+    assert_eq!(t["rules"], json!([]));
+    let (_, now) = call(&h, &app, "GET", health, None).await;
+    assert!(problem(&now, "no_rule") && !problem(&now, "no_channel"));
+
+    // A rule that is too strict is named with the reason.
+    let rule = |name: &str, min: &str| {
+        json!({"name": name, "event_kinds": [], "min_severity": min, "criticalities": [],
+            "channel_ids": [id], "notify_recovery": true, "escalation_channel_ids": []})
+    };
+    let (s, _) = call(
+        &h,
+        &app,
+        "POST",
+        "/api/v1/alert-rules",
+        Some(rule("strict", "high")),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED);
+    alerts::route_pending(&pool, 10).await.expect("ok");
+    let (_, t) = call(&h, &app, "GET", &trace, None).await;
+    assert_eq!(t["stage"], "unmatched");
+    assert_eq!(t["rules"][0]["unmet"], json!(["severity"]));
+
+    // One that matches sends the alert that was already open.
+    call(
+        &h,
+        &app,
+        "POST",
+        "/api/v1/alert-rules",
+        Some(rule("wide", "low")),
+    )
+    .await;
+    alerts::route_pending(&pool, 10).await.expect("ok");
+    let (_, t) = call(&h, &app, "GET", &trace, None).await;
+    assert_eq!(t["stage"], "queued");
+    assert_eq!(t["deliveries"][0]["channel_kind"], "telegram");
+    let url = format!("/api/v1/notification-deliveries?event_id={event}");
+    assert_eq!(call(&h, &app, "GET", &url, None).await.1["total"], 1);
+    let none = "/api/v1/notification-deliveries?event_id=0";
+    assert_eq!(call(&h, &app, "GET", none, None).await.1["total"], 0);
+    let (_, feed) = call(&h, &app, "GET", "/api/v1/alerts", None).await;
+    assert_eq!(feed["items"][0]["delivery_stage"], "queued");
+
+    let (s, _) = call(&h, &app, "GET", "/api/v1/alerts/0/trace", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+/// A channel that is saved with `all_alerts` needs no rule made by hand.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_channel_gets_every_alert_by_itself(pool: PgPool) {
+    const CHANNELS: &str = "/api/v1/notification-channels";
+    let (h, app, _) = setup(&pool, true).await;
+    let emit = async |key: &str, severity: &str| {
+        let e = NewEvent {
+            kind: "patch.started".into(),
+            severity: severity.into(),
+            dedup_key: key.into(),
+            title: key.into(),
+            summary: "s".into(),
+            ..NewEvent::default()
+        };
+        alerts::emit(&mut pool.acquire().await.expect("ok"), &e)
+            .await
+            .expect("ok");
+        alerts::route_pending(&pool, 10).await.expect("ok");
+    };
+    let sent = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notification_deliveries")
+            .fetch_one(&pool)
+            .await
+            .expect("ok")
+    };
+    let body = |all: Option<bool>| {
+        let mut b = json!({"name": "Ops", "settings": {"kind": "telegram", "chat_id": "-1001"}, "secret": TOKEN});
+        if let Some(all) = all {
+            b["all_alerts"] = json!(all);
+        }
+        Some(b)
+    };
+    emit("early", "info").await;
+    let (s, c) = call(&h, &app, "POST", CHANNELS, body(Some(true))).await;
+    assert_eq!(s, StatusCode::CREATED, "{c}");
+    assert_eq!((&c["all_alerts"], &c["rules"]), (&json!(true), &json!(1)));
+    let one = format!("{CHANNELS}/{}", c["id"].as_str().expect("ok"));
+    emit("late", "info").await;
+    assert_eq!(sent().await, 2, "what was open, and what came after");
+
+    // Saving it again, or without a word about it, changes nothing.
+    for all in [Some(true), None] {
+        let (_, c) = call(&h, &app, "PUT", &one, body(all)).await;
+        assert_eq!((&c["all_alerts"], &c["rules"]), (&json!(true), &json!(1)));
+    }
+    let (_, c) = call(&h, &app, "PUT", &one, body(Some(false))).await;
+    assert_eq!((&c["all_alerts"], &c["rules"]), (&json!(false), &json!(0)));
+    emit("off", "critical").await;
+    assert_eq!(sent().await, 2);
+
+    // A rule that is muted stays automatic; one that is narrowed is not.
+    call(&h, &app, "PUT", &one, body(Some(true))).await;
+    let rules = async || call(&h, &app, "GET", "/api/v1/alert-rules", None).await.1;
+    let mut r = rules().await[0].clone();
+    assert_eq!(
+        (&r["automatic"], &r["name"]),
+        (&json!(true), &json!("All alerts: Ops"))
+    );
+    let uri = format!("/api/v1/alert-rules/{}", r["id"].as_str().expect("ok"));
+    for field in ["id", "automatic", "created_at", "updated_at"] {
+        r.as_object_mut().expect("ok").remove(field);
+    }
+    r["muted_until"] = json!("2099-01-01T00:00:00Z");
+    let (s, v) = call(&h, &app, "PUT", &uri, Some(r.clone())).await;
+    assert_eq!((s, &v["automatic"]), (StatusCode::OK, &json!(true)), "{v}");
+    r["min_severity"] = json!("high");
+    let (_, v) = call(&h, &app, "PUT", &uri, Some(r)).await;
+    assert_eq!(v["automatic"], false);
+    // That one is somebody's own, so the channel cannot go before it.
+    let (s, _) = call(&h, &app, "DELETE", &one, None).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    call(&h, &app, "DELETE", &uri, None).await;
+    call(&h, &app, "PUT", &one, body(Some(true))).await;
+    let (s, _) = call(&h, &app, "DELETE", &one, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(rules().await, json!([]));
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_logs WHERE action IN ('alert_rule.create', 'alert_rule.delete') \
+         AND details ? 'all_alerts_of_channel'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("ok");
+    assert_eq!(n, 5);
+}
+
+/// The rule that is made with a channel does not get in the way of others:
+/// theirs escalates, and a problem that was told of is also told to be over
+/// after the one was replaced by the other.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn a_rule_by_hand_works_next_to_the_automatic_one(pool: PgPool) {
+    let (h, app, _) = setup(&pool, true).await;
+    let channel = |name: &str, all: bool| {
+        json!({"name": name, "settings": {"kind": "telegram", "chat_id": "-1001"},
+               "secret": TOKEN, "all_alerts": all})
+    };
+    const CHANNELS: &str = "/api/v1/notification-channels";
+    let ops = call(&h, &app, "POST", CHANNELS, Some(channel("Ops", true)))
+        .await
+        .1;
+    let boss = call(&h, &app, "POST", CHANNELS, Some(channel("Boss", false)))
+        .await
+        .1;
+    let rule = json!({"name": "Mine", "min_severity": "low", "channel_ids": [ops["id"]], "notify_recovery": false,
+                      "escalate_after_minutes": 5, "escalation_channel_ids": [boss["id"]]});
+    let (s, rule) = call(&h, &app, "POST", "/api/v1/alert-rules", Some(rule)).await;
+    assert_eq!(s, StatusCode::CREATED, "{rule}");
+    let event = |key: &str| NewEvent {
+        kind: "host.offline".into(),
+        severity: "high".into(),
+        dedup_key: key.into(),
+        title: key.into(),
+        summary: "s".into(),
+        ..NewEvent::default()
+    };
+    let emit = async |key: &str| {
+        alerts::emit(&mut pool.acquire().await.expect("ok"), &event(key))
+            .await
+            .expect("ok");
+        alerts::route_pending(&pool, 10).await.expect("ok");
+    };
+    let told = async |purpose: &str, recovery: bool| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT c.name || ':' || e.dedup_key FROM notification_deliveries d \
+             JOIN alert_events e ON e.id = d.event_id JOIN notification_channels c ON c.id = d.channel_id \
+             WHERE d.purpose = $1 AND (e.recovery_of IS NOT NULL) = $2 ORDER BY d.id",
+        )
+        .bind(purpose)
+        .bind(recovery)
+        .fetch_all(&pool)
+        .await
+        .expect("ok")
+    };
+    let over = async |key: &str| {
+        sqlx::query("UPDATE notification_deliveries SET status = 'sent'")
+            .execute(&pool)
+            .await
+            .expect("ok");
+        alerts::resolve(&mut pool.acquire().await.expect("ok"), key, &event(key))
+            .await
+            .expect("ok");
+        alerts::route_pending(&pool, 10).await.expect("ok");
+    };
+    emit("one").await;
+    sqlx::query(
+        "UPDATE alert_events SET created_at = now() - interval '10 minutes', released_at = NULL",
+    )
+    .execute(&pool)
+    .await
+    .expect("ok");
+    alerts::escalate_due(&pool).await.expect("ok");
+    assert_eq!(told("escalation", false).await, ["Boss:one"]);
+    over("one").await;
+    let n = told("notify", true).await.len();
+    assert_eq!(
+        n, 1,
+        "the channel that gets everything hears that it is over"
+    );
+
+    // Only the automatic rule told of this one. Then a rule takes its place.
+    let uri = format!("/api/v1/alert-rules/{}", rule["id"].as_str().expect("ok"));
+    call(&h, &app, "DELETE", &uri, None).await;
+    emit("two").await;
+    let one = format!("{CHANNELS}/{}", ops["id"].as_str().expect("ok"));
+    call(&h, &app, "PUT", &one, Some(channel("Ops", false))).await;
+    let next = json!({"name": "Next", "min_severity": "low", "channel_ids": [ops["id"]]});
+    call(&h, &app, "POST", "/api/v1/alert-rules", Some(next)).await;
+    over("two").await;
+    assert_eq!(told("notify", true).await.len(), n + 1);
+}
+
+/// "KEV only" is about vulnerabilities. It does not keep back the other kinds
+/// that the same rule names.
+#[sqlx::test(migrator = "invoker_database::MIGRATOR")]
+async fn kev_only_does_not_hold_back_an_offline_host(pool: PgPool) {
+    let (h, app, _) = setup(&pool, true).await;
+    let channel = json!({"name": "Ops", "settings": {"kind": "telegram", "chat_id": "-1001"}, "secret": TOKEN});
+    let c = call(
+        &h,
+        &app,
+        "POST",
+        "/api/v1/notification-channels",
+        Some(channel),
+    )
+    .await
+    .1;
+    let titles = async || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT e.title FROM notification_deliveries d JOIN alert_events e ON e.id = d.event_id ORDER BY e.id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("ok")
+    };
+    for (kinds, want) in [
+        (
+            json!(["host.offline", "vulnerability.critical"]),
+            vec!["host.offline", "vulnerability.critical kev"],
+        ),
+        // Without kinds it stays a rule for known exploited vulnerabilities.
+        (json!([]), vec!["vulnerability.critical kev"]),
+    ] {
+        sqlx::raw_sql("DELETE FROM alert_rules; DELETE FROM alert_events")
+            .execute(&pool)
+            .await
+            .expect("ok");
+        let rule = json!({"name": "Critical", "min_severity": "high", "kev_only": true,
+                          "event_kinds": kinds, "channel_ids": [c["id"]]});
+        let (s, r) = call(&h, &app, "POST", "/api/v1/alert-rules", Some(rule)).await;
+        assert_eq!(s, StatusCode::CREATED, "{r}");
+        for (kind, kev) in [
+            ("host.offline", false),
+            ("host.disk_full", false),
+            ("vulnerability.critical", false),
+            ("vulnerability.critical", true),
+        ] {
+            let title = format!("{kind}{}", if kev { " kev" } else { "" });
+            let e = NewEvent {
+                kind: kind.into(),
+                severity: "critical".into(),
+                dedup_key: title.clone(),
+                title,
+                summary: "s".into(),
+                kev,
+                ..NewEvent::default()
+            };
+            alerts::emit(&mut pool.acquire().await.expect("ok"), &e)
+                .await
+                .expect("ok");
+        }
+        alerts::route_pending(&pool, 10).await.expect("ok");
+        assert_eq!(titles().await, want);
+    }
 }

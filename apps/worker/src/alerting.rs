@@ -20,6 +20,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
+use invoker_database::repo::alert_trace;
 use invoker_database::repo::alerts::{self, Emitted, NewEvent};
 use invoker_database::repo::checks::{self, ASSIGNED, FailedCheck};
 use sha2::{Digest, Sha256};
@@ -103,21 +104,109 @@ pub async fn scan(
     epss_threshold: f64,
     ignored_services: &[String],
 ) -> anyhow::Result<ScanStats> {
-    let mut stats = ScanStats::default();
+    let (mut s, mut parts) = (ScanStats::default(), Parts::default());
     for p in PROBLEMS {
-        scan_problem(pool, p, epss_threshold, &mut stats).await?;
+        parts.note(p.kind, scan_problem(pool, p, epss_threshold, &mut s).await);
     }
-    scan_reboots(pool, &mut stats).await?;
-    scan_outdated_services(pool, &mut stats).await?;
-    scan_end_of_life(pool, &mut stats).await?;
-    scan_services(pool, ignored_services, &mut stats).await?;
-    scan_checks(pool, &mut stats).await?;
-    crate::external::scan(pool, &mut stats).await?;
-    crate::network::scan(pool, &mut stats).await?;
-    crate::incidents::scan(pool, &mut stats).await?;
-    scan_containers(pool, &mut stats).await?;
-    scan_facts(pool, &mut stats).await?;
-    Ok(stats)
+    parts.note("reboots", scan_reboots(pool, &mut s).await);
+    parts.note(
+        "outdated services",
+        scan_outdated_services(pool, &mut s).await,
+    );
+    parts.note("end of life", scan_end_of_life(pool, &mut s).await);
+    parts.note(
+        "failed services",
+        scan_services(pool, ignored_services, &mut s).await,
+    );
+    parts.note("service checks", scan_checks(pool, &mut s).await);
+    parts.note("websites", crate::external::scan(pool, &mut s).await);
+    parts.note("network devices", crate::network::scan(pool, &mut s).await);
+    parts.note("incidents", crate::incidents::scan(pool, &mut s).await);
+    parts.note("containers", scan_containers(pool, &mut s).await);
+    parts.note("channels", scan_channels(pool, &mut s).await);
+    parts.note("vulnerability news", scan_facts(pool, &mut s).await);
+    parts.finish(pool, alert_trace::SCAN).await?;
+    Ok(s)
+}
+
+/// The parts of a scan. One that fails must not keep the others from
+/// finding their problems.
+#[derive(Default)]
+pub(crate) struct Parts {
+    failed: Vec<String>,
+}
+
+impl Parts {
+    pub(crate) fn note(&mut self, name: &'static str, result: anyhow::Result<()>) {
+        if let Err(e) = result {
+            metrics::counter!("invoker_alert_scan_failures_total", "part" => name).increment(1);
+            self.failed.push(format!("{name}: {e:#}"));
+        }
+    }
+
+    /// Before the first pass: a scan that never succeeds must show as such,
+    /// not as a figure that is missing.
+    pub(crate) fn not_yet(scan: &'static str) {
+        metrics::gauge!("invoker_alert_scan_last_success_timestamp_seconds", "scan" => scan.trim_start_matches("done."))
+            .set(0.0);
+    }
+
+    /// Note that all went well, or say what did not.
+    pub(crate) async fn finish(self, pool: &PgPool, scan: &'static str) -> anyhow::Result<()> {
+        if !self.failed.is_empty() {
+            anyhow::bail!("{}", self.failed.join("; "));
+        }
+        alert_trace::done(pool, scan).await?;
+        metrics::gauge!("invoker_alert_scan_last_success_timestamp_seconds", "scan" => scan.trim_start_matches("done."))
+            .set(time::OffsetDateTime::now_utc().unix_timestamp() as f64);
+        Ok(())
+    }
+}
+
+/// Channels that do not deliver.
+async fn scan_channels(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()> {
+    const KIND: &str = "notifications.failing";
+    let mut tx = pool.begin().await?;
+    let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
+        .bind(KIND)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !locked {
+        return Ok(());
+    }
+    // Only a message or a test that arrives ends the problem, not one that
+    // was queued again and may fail again.
+    let mut failing: HashMap<String, (bool, NewEvent)> = alert_trace::unproven_channels(pool)
+        .await?
+        .iter()
+        .map(|c| (c.gave_up, alert_trace::failing_event(c)))
+        .map(|(gave_up, e)| (e.dedup_key.clone(), (gave_up, e)))
+        .collect();
+    for ev in alerts::open_problems(&mut tx, KIND).await? {
+        if failing.remove(&ev.dedup_key).is_some() {
+            continue;
+        }
+        let name = ev.details.0["channel"].as_str().unwrap_or("a channel");
+        let over = NewEvent {
+            kind: KIND.into(),
+            title: format!("Messages to {name} are delivered again"),
+            summary:
+                "The channel works again, or is no longer used. Messages that were given up are \
+                listed under Notifications > Delivery history."
+                    .into(),
+            details: ev.details.0.clone(),
+            ..NewEvent::default()
+        };
+        alerts::resolve(&mut tx, &ev.dedup_key, &over).await?;
+        stats.resolved += 1;
+    }
+    for (_, e) in failing.into_values().filter(|(gave_up, _)| *gave_up) {
+        if let Emitted::New(_) = alerts::emit(&mut tx, &e).await? {
+            stats.raised += 1;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 #[derive(sqlx::FromRow)]
@@ -456,6 +545,7 @@ pub async fn run_loop(
     ignored_services: Vec<String>,
     mut stop: watch::Receiver<bool>,
 ) {
+    Parts::not_yet(alert_trace::SCAN);
     loop {
         match scan(&pool, epss_threshold, &ignored_services).await {
             Ok(s) if s != ScanStats::default() => tracing::info!(?s, "alert scan"),
@@ -477,7 +567,7 @@ struct FailedService {
     hostname: String,
     name: String,
     description: String,
-    since: String,
+    since: OffsetDateTime,
     /// A service check on this host looks at it too.
     checked: bool,
 }
@@ -508,7 +598,7 @@ async fn scan_services(
     }
     let rows: Vec<FailedService> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT a.id AS agent_id, a.hostname, s.name, s.description, \
-           to_char(s.since AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS since, \
+           s.since, \
            EXISTS (SELECT 1 FROM service_check_results r \
              JOIN service_checks c ON c.id = r.check_id AND {ASSIGNED} \
              WHERE r.agent_id = a.id AND c.probe->>'kind' = 'service' \
@@ -559,9 +649,10 @@ async fn scan_services(
                 dedup_key: key,
                 title: format!("{}: service {} failed", r.hostname, r.name),
                 summary: format!(
-                    "systemd reports {}.service{what} as failed, first reported {} UTC. \
+                    "systemd reports {}.service{what} as failed, first reported {}. \
                      On the host, `systemctl status` and `journalctl -u` show the reason.",
-                    r.name, r.since
+                    r.name,
+                    invoker_localtime::full(r.since)
                 ),
                 details: serde_json::json!({
                     "hostname": r.hostname, "service": r.name, "description": r.description,
@@ -653,18 +744,15 @@ async fn scan_checks(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()>
 }
 
 fn failed_check(kind: &str, r: &FailedCheck) -> NewEvent {
-    let since = r.since.to_offset(time::UtcOffset::UTC);
     NewEvent {
         kind: kind.into(),
         severity: r.severity.clone(),
         dedup_key: format!("{kind}:{}:{}:{}", r.agent_id, r.check_id, r.severity),
         title: format!("{}: check {} failed", r.hostname, r.name),
         summary: format!(
-            "Found: {}. Failing since {} {:02}:{:02} UTC.",
+            "Found: {}. Failing since {}.",
             r.detail.as_deref().unwrap_or("no reason given"),
-            since.date(),
-            since.hour(),
-            since.minute()
+            invoker_localtime::full(r.since)
         ),
         details: serde_json::json!({
             "hostname": r.hostname, "check": r.name, "check_id": r.check_id, "found": r.detail,
@@ -758,7 +846,7 @@ struct BadContainer {
     name: String,
     image: String,
     state: String,
-    since: String,
+    since: OffsetDateTime,
 }
 
 /// A container that crashes in a loop runs for a moment after each start.
@@ -779,7 +867,7 @@ async fn scan_containers(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result
     }
     let rows: Vec<BadContainer> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT a.id AS agent_id, a.hostname, c.name, c.image, c.state, \
-           to_char(c.since AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS since \
+           c.since \
          FROM host_containers c JOIN agents a ON a.id = c.agent_id AND a.status = 'active' \
          WHERE {}",
         invoker_database::repo::docker::PROBLEM
@@ -839,9 +927,10 @@ async fn scan_containers(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result
                 dedup_key: key,
                 title: format!("{}: container {} {what}", r.hostname, r.name),
                 summary: format!(
-                    "Image {}, first reported {} UTC. On the host, `docker logs` and \
+                    "Image {}, first reported {}. On the host, `docker logs` and \
                      `docker inspect` show the reason.",
-                    r.image, r.since
+                    r.image,
+                    invoker_localtime::full(r.since)
                 ),
                 details: serde_json::json!({
                     "hostname": r.hostname, "container": r.name, "image": r.image,

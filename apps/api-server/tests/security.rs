@@ -33,7 +33,8 @@ const PUBLIC: &[(&str, &str)] = &[
     ("GET", "/api/v1/openapi.json"),
 ];
 
-/// Routes any signed-in user may call for their own account.
+/// Routes any signed-in user may call: for their own account, and the version
+/// of the server, which `/health/live` tells everybody.
 const SELF_SERVICE: &[(&str, &str)] = &[
     ("POST", "/api/v1/auth/logout"),
     ("GET", "/api/v1/auth/me"),
@@ -52,6 +53,7 @@ const SELF_SERVICE: &[(&str, &str)] = &[
     ("GET", "/api/v1/auth/tokens"),
     ("POST", "/api/v1/auth/tokens"),
     ("DELETE", "/api/v1/auth/tokens/{id}"),
+    ("GET", "/api/v1/version"),
 ];
 
 /// Routes for systems that hold a token of their own. No session and no API
@@ -1298,6 +1300,10 @@ async fn rest_of_a_customer(h: &Harness, pool: &PgPool) {
     for sql in [
         "INSERT INTO agent_certificates (serial, agent_id, fingerprint_sha256, not_before, not_after) \
          SELECT md5(id::text), id, md5(id::text) || md5(id::text), now(), now() + interval '1 day' FROM agents",
+        "INSERT INTO agent_instances (agent_id, boot_id, machine_id, hostname, state) \
+         SELECT id, gen_random_uuid(), machine_id, 'zzhidden', 'refused' FROM agents",
+        "INSERT INTO agent_identity_history (agent_id, field, old_value, new_value) \
+         SELECT id, 'hostname', 'zzhidden', 'zzhidden-2' FROM agents",
         "INSERT INTO maintenance_windows (name, days_of_week, start_time, duration_minutes) VALUES ('zzhidden', '{1}', '01:00', 60)",
         "INSERT INTO notification_channels (name, kind) VALUES ('zzhidden', 'webhook')",
         "INSERT INTO alert_limits (group_id, limits, updater_name) SELECT id, '{\"cpu_alert_percent\": 77}', 'zzhidden' FROM host_groups LIMIT 1",
@@ -1433,6 +1439,7 @@ const SHARED_TABLES: &[&str] = &[
     "audit_outbox",
     "benchmark_schedule",
     "branding",
+    "clock_checks",
     "cve_history",
     "cve_references",
     "cve_sources",
@@ -1443,6 +1450,8 @@ const SHARED_TABLES: &[&str] = &[
     "outbound_proxy",
     "permissions",
     "server_keys",
+    "server_release",
+    "time_settings",
     "vendor_advisories",
 ];
 
@@ -1617,9 +1626,11 @@ async fn customers_never_reach_each_other(pool: PgPool) {
     .expect("alerts");
     assert!(!alerts.is_empty());
     for id in alerts {
-        let uri = format!("/api/v1/alerts/{id}/fix");
-        let (s, v) = json_req(&h.app, "GET", &uri, None, auth).await;
-        assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+        for part in ["fix", "trace"] {
+            let uri = format!("/api/v1/alerts/{id}/{part}");
+            let (s, v) = json_req(&h.app, "GET", &uri, None, auth).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{uri}: {v}");
+        }
     }
     assert_eq!(seen_by(&pool, &first).await, before);
 }

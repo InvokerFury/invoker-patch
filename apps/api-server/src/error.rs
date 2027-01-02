@@ -32,6 +32,9 @@ pub enum ApiError {
     NotFound,
     #[error("{0}")]
     Conflict(String),
+    /// An agent whose identity another machine holds.
+    #[error("another machine reports with this identity; enroll this one as its own host")]
+    IdentityInUse,
     #[error("{0}")]
     Validation(String),
     #[error("too many attempts, retry in {0} seconds")]
@@ -67,7 +70,7 @@ impl ApiError {
             | ApiError::PasswordChangeRequired
             | ApiError::TwoFactorSetupRequired => StatusCode::FORBIDDEN,
             ApiError::NotFound => StatusCode::NOT_FOUND,
-            ApiError::Conflict(_) => StatusCode::CONFLICT,
+            ApiError::Conflict(_) | ApiError::IdentityInUse => StatusCode::CONFLICT,
             ApiError::Validation(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::RateLimited(_) => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
@@ -87,6 +90,7 @@ impl ApiError {
             ApiError::TwoFactorSetupRequired => "two_factor_setup_required",
             ApiError::NotFound => "not_found",
             ApiError::Conflict(_) => "conflict",
+            ApiError::IdentityInUse => invoker_agent_protocol::identity::IDENTITY_IN_USE,
             ApiError::Validation(_) => "validation_failed",
             ApiError::RateLimited(_) => "rate_limited",
             ApiError::Unavailable(_) => "unavailable",

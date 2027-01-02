@@ -4,6 +4,92 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.11.0] - 2027-01-02
+
+Alerts arrive without a rule by hand, cloned machines are separate hosts, and times are shown in your own time zone.
+0.10.0 agents keep working. Five database migrations. Read
+[the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
+
+### Added
+- The dashboard refreshes at a time of your choice, next to *Refresh*: 30 seconds to 1 hour, *Live* as before, or *Off*.
+  The choice is kept in the browser.
+- The version of the server below the name of the user in the sidebar. A yellow *!* beside it tells administrators that a
+  newer release is published and opens its notes. The worker asks GitHub twice a day; `updates.enabled = false` turns
+  that off. Also `GET /api/v1/version`.
+- Filter *With a failed service* in the list of hosts.
+- A third theme, *Blue*, in the top bar and under *Settings*.
+- A new channel gets every alert by itself. A rule by hand is only needed to choose what is sent. In the API:
+  `all_alerts` of a channel.
+- Each alert shows the way of its messages and where they stopped: which rule matched or why none did, when the worker
+  took a message, and what the service answered. Also `GET /api/v1/alerts/{id}/trace`.
+- A warning on the dashboard and under *Notifications* when alerts reach nobody: no channel, no rule, a worker that
+  is stuck, late messages or a failing channel. Also `GET /api/v1/notifications/health`.
+- Alert `notifications.failing` when a channel does not deliver, sent through the other channels.
+- `notifications.watchdog_url`: called once a minute while alerting works, so that a service outside can raise the alarm
+  when the server is down. `GET /health/alerting` of the worker says the same.
+- Metrics and example alerts about alerting itself. See `docs/operations/notifications.md`.
+- Channels show the last test, the last alert and whether a rule sends to them. A test warns when none does.
+- *Identity* on each host: agent UUID, certificate, machine-id, VM UUID, boot id, MAC addresses, what other hosts share
+  with it, other machines that use its certificate, and what changed. Hosts with a problem are marked in the list and can
+  be filtered. Administrators can mark a warning as reviewed, choose the right one of two machines, or create a token with
+  which a machine becomes the host again. See `docs/deployment/agent.md#identity`.
+- `GET /api/v1/hosts/{id}/identity`, `POST .../identity/review`, `POST .../identity/copies/{copy}/adopt`,
+  `POST .../recovery-token`, and `identity_problem` for `GET /api/v1/hosts`.
+- `invoker-agent enroll --new-identity` and `install-agent.sh --new-identity`.
+- Alert rules can be edited and turned off in the dashboard.
+- *Settings > Time*: time zone, date format and 12 or 24 hours for the dashboard, alerts, emails and PDF reports. Also
+  `GET` and `PUT /api/v1/time-settings`, and `time` in `/auth/me`. See `docs/operations/time.md`.
+- The clock of the server is compared with time servers (NTP), those of the system or your own. Alert
+  `server.clock_off` from 10 seconds on.
+
+### Changed
+- Times are shown in Asia/Jakarta instead of UTC until another zone is chosen. The API and CSV files stay in UTC.
+- `from` and `to` of `GET /api/v1/reports/{kind}` are days in the chosen time zone, except for availability.
+- Maintenance periods are entered and shown in the chosen time zone instead of that of the browser.
+- *Integrations* no longer offers Zabbix and Grafana. A Zabbix connection that exists keeps working and can be changed or
+  deleted there. `/metrics` stays as it is.
+- Every problem and figure on the dashboard, in the bell and in *Notifications* opens what it is about: the service, check,
+  port, CVE or patch job, or the hosts that are offline, instead of a general list.
+- At the upgrade, channels get every alert if no alert rule exists yet. Alerts that are open then are sent once.
+- A host counts as offline after 3 minutes instead of 5 (`agent.offline_after_secs`, `notifications.offline_alert_minutes`).
+  Values in an existing configuration file stay.
+- A new alert rule in the dashboard starts with *Medium and above* instead of *High and above*.
+- Enrolling again keeps the host only when the agent has its earlier files (0.11.0 agent) or with a recovery token.
+  The machine-id no longer counts.
+
+### Fixed
+- Saving the members of a host group removed hosts from it without a word when there are more than 200 hosts, because the
+  form knew only the first 200. It now loads all of them, and does not open when that fails.
+- The history of a CVE said *Epss* instead of *EPSS score*.
+- Links to a part of the hosts, such as *Offline* or *Reboots needed* on the dashboard, showed all hosts.
+- An alert rule with *Only CISA KEV vulnerabilities* never sent any other alert, also when it named kinds such as
+  *Host: offline*. The option now filters vulnerabilities only. Open alerts that it held back are sent once at the upgrade.
+- The page of a host kept showing *Online* after the host went offline, until it was loaded again.
+- An alert that was open before a rule or channel was added or corrected was never sent. It is now, once.
+- When one part of the search for problems failed, such as reading resources, the parts after it did not run. Silent hosts
+  could go unnoticed this way.
+- The dashboard, the metrics and the alerts use the same limit for *offline*, also with a long heartbeat interval.
+- Cloned machines with the same machine-id are separate hosts. Before, enrolling the second one took over the first and
+  cut off its agent.
+- A clone of a machine with an enrolled agent no longer mixes its packages, metrics and heartbeats with those of the
+  original. It is refused and shown until it is enrolled as its own host.
+- A new host name or machine-id shows after the next heartbeat, without a restart of the agent.
+- An agent that is stopped while it stores a renewed certificate no longer ends up with a key that does not fit.
+- An API server that ran for 90 days without a restart lost all agents, because the certificate of its agent listener ran
+  out. It now gets a new one every day.
+- With a heartbeat interval longer than `agent.offline_after_secs`, a clone could take the place of the original between two
+  heartbeats. The limit is now the one that the dashboard uses.
+- A channel with an old message that was never delivered raised *Messages to … are not delivered* as soon as one new
+  message had to be tried again. Only messages lost since the channel last worked count.
+- Telegram refused an alert whose long text has many `&`, `<` or `>`, and it was never delivered.
+- Emails have a `Message-ID`, which some mail servers ask for.
+- A vendor advisory that was corrected and no longer names a release kept its packages marked as vulnerable there. This
+  works for corrections from now on.
+- When an advisory lists several fixed builds of the same package version, a host with the lower one no longer counts as
+  vulnerable. Advisories that are stored already change when the vendor updates them.
+- One alert from Wazuh that cannot be read no longer ends the import of the alerts after it until the next one.
+- When one step of the daily deletion of old data failed, the steps after it did not run.
+
 ## [0.10.0] - 2026-12-29
 
 Problems can be repaired from the dashboard: every problem has its steps, and many have a button that runs the fix.

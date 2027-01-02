@@ -490,12 +490,7 @@ fn changes(h: &Watched, before: &Memory) -> Vec<(Change, NewEvent)> {
         if before.boot_id.as_ref().is_some_and(|b| *b != y.boot_id) {
             let at = OffsetDateTime::from_unix_timestamp(y.booted_at)
                 .unwrap_or(OffsetDateTime::UNIX_EPOCH);
-            let when = format!(
-                "It started on {} at {:02}:{:02} UTC.",
-                at.date(),
-                at.hour(),
-                at.minute()
-            );
+            let when = format!("It started at {}.", invoker_localtime::full(at));
             if h.patched {
                 add(
                     Change::Boot,

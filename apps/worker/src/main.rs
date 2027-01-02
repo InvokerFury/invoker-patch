@@ -149,6 +149,9 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Run => {
+            invoker_database::repo::time_settings::apply(&pool)
+                .await
+                .context("reading the time settings")?;
             let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
             let listener = tokio::net::TcpListener::bind(intel.worker_bind)
                 .await
@@ -162,6 +165,7 @@ async fn main() -> anyhow::Result<()> {
                         pool.clone(),
                         Some(metrics),
                         cfg.server.metrics_token.clone(),
+                        cfg.notifications.enabled,
                     ),
                 )
                 .with_graceful_shutdown(async move {
@@ -217,6 +221,17 @@ async fn main() -> anyhow::Result<()> {
             } else {
                 None
             };
+            let watchdog = invoker_worker::watchdog::Watchdog::new(
+                &cfg.notifications.watchdog_url,
+                cfg.notifications.enabled,
+            )?
+            .map(|w| {
+                tokio::spawn(invoker_worker::watchdog::run_loop(
+                    w,
+                    pool.clone(),
+                    stop_rx.clone(),
+                ))
+            });
             let scanner = tokio::spawn(alerting::run_loop(
                 pool.clone(),
                 cfg.notifications.epss_alert_threshold,
@@ -242,6 +257,10 @@ async fn main() -> anyhow::Result<()> {
                 pool.clone(),
                 stop_rx.clone(),
             ));
+            let clock = tokio::spawn(invoker_worker::clock::run_loop(
+                pool.clone(),
+                stop_rx.clone(),
+            ));
             let proxy = tokio::spawn(invoker_worker::proxy::run_loop(
                 pool.clone(),
                 secrets.clone(),
@@ -252,7 +271,7 @@ async fn main() -> anyhow::Result<()> {
                     pool: pool.clone(),
                     secrets: secrets.clone(),
                     limits: invoker_worker::ai::Limits {
-                        offline_after_secs: cfg.agent.offline_after_secs,
+                        offline_after_secs: cfg.agent.silent_secs(),
                         metrics_stale_secs: cfg.agent.metrics_stale_secs(),
                     },
                     private_destinations: cfg.customers.private_destinations,
@@ -283,9 +302,14 @@ async fn main() -> anyhow::Result<()> {
             let gauges = tokio::spawn(invoker_worker::fleet_metrics::run_loop(
                 pool.clone(),
                 invoker_worker::fleet_metrics::Settings {
-                    offline_after_secs: cfg.agent.offline_after_secs,
+                    offline_after_secs: cfg.agent.silent_secs(),
                     stale_after_intervals: cfg.intel.stale_after_intervals,
                 },
+                stop_rx.clone(),
+            ));
+            let updates = tokio::spawn(invoker_worker::updates::run_loop(
+                pool.clone(),
+                cfg.updates.clone(),
                 stop_rx.clone(),
             ));
             let retention = tokio::spawn(retention::run_loop(
@@ -314,14 +338,19 @@ async fn main() -> anyhow::Result<()> {
             let _ = incidents.await;
             let _ = integrations.await;
             let _ = assistant.await;
+            let _ = clock.await;
             let _ = proxy.await;
             let _ = forwarder.await;
             if let Some(n) = notifier {
                 let _ = n.await;
             }
+            if let Some(w) = watchdog {
+                let _ = w.await;
+            }
             if let Some(m) = mailer {
                 let _ = m.await;
             }
+            let _ = updates.await;
             let _ = retention.await;
             health.await??;
             pool.close().await;

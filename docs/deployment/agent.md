@@ -24,7 +24,8 @@ DNF is preferred over YUM where both exist. The distribution is read from
 
 ## What is collected
 
-- Hostname, machine-id, OS release, kernel, architecture, CPU model and
+- Hostname (running and configured), machine-id, VM UUID from the firmware,
+  boot id, kind of hypervisor, MAC addresses of network cards, OS release, kernel, architecture, CPU model and
   cores, memory, mounted disks (real filesystems only), non-loopback IPs,
   uptime and load.
 - Every installed package: name, epoch, version, release, architecture,
@@ -39,8 +40,9 @@ DNF is preferred over YUM where both exist. The distribution is read from
   because they often hold credentials.
 - Resource use, every minute by default: CPU (total and each core), load, memory,
   swap, pressure, disks, filesystems, network interfaces and the number of TCP
-  connections. All of it comes from `/proc`, `/sys` and `statvfs`; no command
-  runs and no process, address or port is reported. See
+  connections, and the processes with the highest use (pid and name). All of it
+  comes from `/proc`, `/sys` and `statvfs`; no command runs, and no command line,
+  address or port is reported. See
   [host metrics](../operations/host-metrics.md).
 - Whether OpenSCAP and its content are installed, for
   [CIS benchmark scans](../operations/benchmarks.md).
@@ -115,7 +117,104 @@ Behind a proxy, add `--proxy` (to the server) and `--package-proxy` (for dnf, yu
   spooled report.
 - Enrolling again, for example after the host was revoked, needs a new token
   and `install-agent.sh --reenroll` (`--force` for `invoker-agent enroll`).
-  The server recognises the host by machine-id and keeps its history.
+  The host keeps its history, see [Identity](#identity).
+
+## Identity
+
+A host is its **agent UUID**. The server makes it at enrollment, the client
+certificate carries it, and the agent keeps it in `identity.json` through
+restarts, reboots, upgrades, a new name and a new machine-id. Nothing else
+identifies a host: machine-id, VM UUID, host name and addresses can all be the
+same on two machines, and two hosts are never merged because of them.
+
+| Situation | Result |
+|---|---|
+| Clones of a template **without** an enrolled agent, also with the same machine-id or name | Each enrolls as its own host. Shared values show as *Shared identity* |
+| Clones of a machine **with** an enrolled agent | The clone has a copy of the certificate. Its reports are refused and the host shows *Identity conflict* until the clone is enrolled as its own host |
+| The host is renamed | The new name shows after the next heartbeat. Same host |
+| The machine-id changes | Same host, with an entry under *Changes* |
+| The server moves and gets another VM UUID | Refused while the old one still reports. Goes on by itself once nothing was heard of the old one for `agent.offline_after_secs` (3 minutes), or for three heartbeats if that is longer |
+| `--reenroll` on the same machine | Same host. The agent proves that it has the key of the earlier certificate |
+| `--reenroll` on a clone | A new host |
+| The disk is lost, or the agent was removed with its files | *Hosts > the host > Identity > Create recovery token*, then run the command shown there. Without it the machine becomes a new host |
+
+To prepare a template, install the agent without enrolling it, or remove the
+files before you turn the machine into a template:
+
+```sh
+systemctl disable --now invoker-agent
+rm -rf /var/lib/invoker-agent
+truncate -s 0 /etc/machine-id      # systemd makes a new one at the next boot
+```
+
+To repair a clone that was made with an enrolled agent, run this on the clone
+with a new token:
+
+```sh
+sudo INVOKER_ENROLL_TOKEN=ipe_... deploy/scripts/install-agent.sh --reenroll \
+    --binary ./invoker-agent --server https://patch.example.com --ca-fingerprint <fingerprint>
+```
+
+If the original is switched off at that moment, the server cannot tell that
+this is a clone: add `--new-identity`.
+
+### Machines that are missing from the list
+
+Before 0.11, clones of one template could share a single host: 16 machines, for
+example, then show as 8 hosts. The upgrade alone does not bring the others back.
+
+1. Upgrade the server and the worker, then the agent on **every** machine with
+   `install-agent.sh --upgrade`, also on the missing ones.
+2. Find the missing machines: those whose name is not under **Hosts**, and those
+   shown as *Refused* on the *Identity* tab of a host (filter **Identity problem**
+   in the list). If two machines took turns as one host, the one that is not
+   refused stays that host.
+3. Create one token under **Enroll Hosts**, with as many uses as machines are missing.
+4. Run the commands shown there on **one** missing machine, with `--new-identity`
+   added at the end. It makes a new host in every case, so do not run it on a
+   machine that the list already shows: that one would start again without its history.
+5. The list now has one host more. Repeat step 4 on the others.
+
+### How a copy is found
+
+With every request the agent sends the boot id, the
+machine-id, the VM UUID and the name of the system it runs on. Two running
+systems never share a boot id. A system with another VM UUID is refused at its
+first request while the original reports. Where there is no UUID (containers,
+some physical machines) the name is used in its place. If these are the same
+too, the first report of the copy looks like a reboot, and it is refused as
+soon as the original reports again, usually within a minute.
+
+Agents before 0.11 do not send this. Until both the original and its clones are
+upgraded, clones with a copied certificate still mix in one host.
+
+A container does not report the UUID of the machine it runs on. UUIDs that
+firmware vendors leave in place of a real one (all zeros, for example) count as
+missing.
+
+On the *Identity* tab an administrator with *agents.enroll* can mark warnings
+as reviewed, or decide that the refused machine is the right one. Nothing there
+merges or deletes a host. If the certificate of the refused machine was replaced
+in the meantime, it cannot be made the host that way: give it a recovery token.
+A replaced key does not continue a host either. Every action is in the audit log
+(`agents.identity_conflict`, `agents.identity_review`, `agents.identity_adopt`).
+
+### Check it
+
+```sh
+sudo invoker-agent status                     # agent id, certificate, machine id, VM UUID, boot id
+journalctl -u invoker-agent | grep identity   # "another machine reports with the identity of this host"
+```
+
+On the server, hosts that share a machine-id:
+
+```sql
+SELECT machine_id, array_agg(hostname) FROM agents WHERE status = 'active'
+GROUP BY tenant_id, machine_id HAVING count(*) > 1;
+```
+
+Over the API: `GET /api/v1/hosts?identity_problem=true` and
+`GET /api/v1/hosts/{id}/identity`.
 
 ## Runtime behaviour
 
@@ -132,6 +231,8 @@ Behind a proxy, add `--proxy` (to the server) and `--package-proxy` (for dnf, yu
   supersedes it. A report the server refuses (HTTP 4xx) is dropped.
 - If the server answers 401 (agent revoked or certificate unknown) the
   agent keeps running but only checks every 15 minutes.
+- If the server answers 409 `identity_in_use`, another machine reports with the
+  same certificate. The agent says so in its log and tries every two minutes.
 - The agent warns when its clock differs from the server by more than two
   minutes; requests more than five minutes off are rejected (replay window).
 
@@ -142,7 +243,7 @@ Behind a proxy, add `--proxy` (to the server) and `--package-proxy` (for dnf, yu
 | `invoker-agent enroll` | One-time enrollment |
 | `invoker-agent run` | Daemon (systemd) |
 | `invoker-agent collect` | Print the inventory report as JSON without sending it |
-| `invoker-agent status` | Show identity, certificate expiry and spool state |
+| `invoker-agent status` | Show identity, certificate expiry and spool state. Needs root |
 
 Logging uses `RUST_LOG` (default `info`) and goes to the journal.
 
@@ -154,8 +255,9 @@ rm -rf /var/lib/invoker-agent /etc/invoker-agent /etc/systemd/system/invoker-age
 systemctl daemon-reload
 ```
 
-Then revoke the host in the dashboard. Do not revoke it when you install the
-agent again: enrolling replaces the old certificate.
+Then revoke the host in the dashboard. To install the agent again on the same
+host, create a recovery token on its *Identity* tab first; with any other token it
+becomes a new host.
 
 ## Self-update
 

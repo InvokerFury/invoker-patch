@@ -60,6 +60,7 @@ dibatasi 512 MB (untuk query package manager yang dijalankannya) dan seperempat 
 | Browser, host | Server | TCP 443 | Dashboard dan pendaftaran host |
 | Host | Server | TCP 8443 | Jalur agent (mutual TLS, tidak boleh lewat proxy TLS) |
 | Server | Internet | TCP 443 | Data CVE, unduhan dari GitHub. Bisa juga lewat [outbound proxy](../operations/proxy.md) |
+| Server | Server waktu (NTP) | UDP 123 | Membandingkan jam server, lihat [Time](../operations/time.md#time-servers-ntp) |
 | Host | Repository paketnya | | Update |
 
 Port 80 hanya mengalihkan ke HTTPS. Jam semua mesin harus sinkron: server
@@ -171,7 +172,7 @@ konfigurasi nginx di `/etc/nginx/conf.d/invoker-patch.conf`.
 3. Di host:
 
    ```bash
-   V=0.10.0
+   V=0.11.0
    AGENT=invoker-agent-$V-$(uname -m)-linux-musl
    BASE=https://github.com/InvokerFury/invoker-patch/releases/download/v$V
    curl -fLO $BASE/$AGENT -fLO $BASE/invoker-deploy-$V.tar.gz -fLO $BASE/SHA256SUMS

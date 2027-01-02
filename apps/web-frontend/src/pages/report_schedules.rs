@@ -3,14 +3,13 @@
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use serde_json::{Value, json};
-use wasm_bindgen::JsValue;
 
 use crate::api;
 use crate::app::{ErrorBanner, use_session};
 use crate::components::{
     ConfirmDialog, DataTable, DetailPanel, Icon, ago, badge, capital, table_rows, use_toasts,
 };
-use crate::pages::short_time;
+use crate::time::full_time;
 use crate::types::{Channel, HostGroup, ReportSchedule};
 
 pub(super) const WEEKDAYS: [&str; 7] = [
@@ -22,15 +21,6 @@ pub(super) const WEEKDAYS: [&str; 7] = [
     "Saturday",
     "Sunday",
 ];
-
-/// The browser's time zone, e.g. `Asia/Jakarta`.
-pub(super) fn local_timezone() -> String {
-    let format = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), &js_sys::Object::new());
-    js_sys::Reflect::get(&format.resolved_options(), &JsValue::from_str("timeZone"))
-        .ok()
-        .and_then(|v| v.as_string())
-        .unwrap_or_else(|| "UTC".into())
-}
 
 /// When a schedule runs, in words. `at` is its hour and minute.
 pub(super) fn rhythm(
@@ -110,7 +100,7 @@ pub fn ReportSchedules() -> impl IntoView {
         weekday.set("1".into());
         month_day.set("1".into());
         at.set("08:00".into());
-        timezone.set(local_timezone());
+        timezone.set(crate::time::zone_name());
         channel.set(
             channels
                 .get_untracked()
@@ -267,7 +257,7 @@ pub fn ReportSchedules() -> impl IntoView {
                                 <div class="muted small">{format!("{} as {}", capital(&s.kind), s.format.to_uppercase())}{(!scope.is_empty()).then(|| format!(", {scope}"))}</div></td>
                             <td>{rhythm(&s.frequency, s.weekday, s.month_day, (s.hour, s.minute))}<div class="muted small">{s.timezone.clone()}</div></td>
                             <td class="hide-md desc">{to}</td>
-                            <td class="nowrap">{if active { format!("{} UTC", short_time(&s.next_run_at)).into_any() } else { badge("badge", "Disabled") }}</td>
+                            <td class="nowrap">{if active { full_time(&s.next_run_at).into_any() } else { badge("badge", "Disabled") }}</td>
                             <td>{match s.last_status.as_deref() {
                                 Some("sent") => view! { {badge("badge ok", "Sent")}" "<span class="muted small">{ago(s.last_run_at.as_deref())}</span> }.into_any(),
                                 Some(x) => view! { {if x == "retrying" { badge("badge warn", "Retrying") } else { badge("badge bad", "Not sent") }}

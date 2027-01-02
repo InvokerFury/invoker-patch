@@ -579,7 +579,7 @@ pub async fn diagnose(
 ) -> ApiResult<(StatusCode, Json<AiQuestion>)> {
     principal.require_hosts(Permission::AiUse)?;
     principal.require_host(Permission::HostsRead, b.host_id)?;
-    let secs = state.cfg.agent.offline_after_secs;
+    let secs = state.cfg.agent.silent_secs();
     agents::get(&state.pool, b.host_id, secs).await?;
     if let Some(id) = b.alert_id {
         principal.require(Permission::NotificationsRead)?;

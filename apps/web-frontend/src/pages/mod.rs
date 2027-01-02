@@ -39,16 +39,10 @@ pub mod runbooks;
 pub mod servers;
 pub mod settings;
 pub mod sso;
+pub mod time_settings;
 pub mod two_factor;
 pub mod users;
 pub mod vulns;
-
-/// Format an RFC 3339 timestamp for tables: `2026-12-20 17:30`.
-pub fn short_time(ts: &str) -> String {
-    ts.get(..16)
-        .map(|s| s.replace('T', " "))
-        .unwrap_or_else(|| ts.to_owned())
-}
 
 /// Name of a distribution id from os-release.
 pub fn distro_name(id: &str) -> String {

@@ -335,10 +335,11 @@ async fn converse(
     let defs = tool_defs(task);
     let now = OffsetDateTime::now_utc();
     let now = format!(
-        "It is {} {:02}:{:02} UTC.",
+        "It is {} {:02}:{:02} UTC. The tools give times in UTC; the reader wants them in the time zone {}.",
         now.date(),
         now.hour(),
-        now.minute()
+        now.minute(),
+        invoker_localtime::describe(now)
     );
     let first = match task {
         Task::Question => {

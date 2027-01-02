@@ -11,11 +11,12 @@ use crate::components::{
     loading_block, severity_badge, stat_skeletons, strip, thousands, use_shell,
 };
 use crate::live::{self, every, use_live};
+use crate::pages::distro_name;
 use crate::pages::fix::{FixButton, FixPanel};
 use crate::pages::frameworks::{FRAMEWORKS, name};
 use crate::pages::history::{FleetHistory, Problems};
+use crate::pages::notifications::AlertingProblems;
 use crate::pages::servers::Servers;
-use crate::pages::{distro_name, short_time};
 use crate::theme;
 use crate::types::{
     AiQuestion, AiStatus, AlertEvent, AuditRecord, FleetOverview, FleetVulnerability, Host,
@@ -26,6 +27,21 @@ use crate::types::{
 const HIDDEN: &str = "invoker-dashboard-hidden";
 /// Hidden until the user asks for them: other pages show the same.
 const HIDDEN_AT_FIRST: &str = "os,compliance,collection";
+const REFRESH: &str = "invoker-dashboard-refresh";
+const LIVE: &str = "live";
+/// How often the dashboard loads its data: key, label and seconds. Live also
+/// loads after a change; its timer shows what is not announced. Shorter
+/// times would only load the server: hosts report about once a minute.
+const REFRESH_TIMES: &[(&str, &str, Option<u32>)] = &[
+    ("off", "Off", None),
+    (LIVE, "Live", Some(60)),
+    ("30s", "30 sec", Some(30)),
+    ("1m", "1 min", Some(60)),
+    ("5m", "5 min", Some(300)),
+    ("15m", "15 min", Some(900)),
+    ("30m", "30 min", Some(1800)),
+    ("1h", "1 hour", Some(3600)),
+];
 /// Hosts and problems on the first page.
 const HOSTS_SHOWN: i64 = 8;
 const PROBLEMS_SHOWN: usize = 5;
@@ -61,22 +77,70 @@ fn load<T: serde::de::DeserializeOwned + Clone + 'static>(
     })
 }
 
+/// The entry of `REFRESH_TIMES` with this key, otherwise live.
+fn refresh_time(key: Option<&str>) -> &'static (&'static str, &'static str, Option<u32>) {
+    REFRESH_TIMES
+        .iter()
+        .find(|t| Some(t.0) == key)
+        .unwrap_or(&REFRESH_TIMES[1])
+}
+
+/// Whether `secs` have passed since `since`, in milliseconds. A clock that was
+/// set back counts as passed, or nothing would load for a long time.
+fn passed(since: f64, secs: u32) -> bool {
+    let gone = js_sys::Date::now() - since;
+    gone < 0.0 || gone >= f64::from(secs) * 1000.0
+}
+
 #[component]
 pub fn DashboardPage() -> impl IntoView {
     let session = use_session();
     let shell = use_shell();
     let tick = RwSignal::new(0u32);
-    // Offline hosts and administrative actions are not announced, hence the
-    // timer as well.
     let again = move || tick.update(|n| *n += 1);
-    use_live().on(&[live::HOSTS, live::PATCH_JOBS], 15, again);
-    every(60, again);
     // The vulnerability list is the most expensive query of this page.
     let findings = RwSignal::new(0u32);
-    let find_again = move || findings.update(|n| *n += 1);
+    let found_at = StoredValue::new(js_sys::Date::now());
+    let find_again = move || {
+        found_at.set_value(js_sys::Date::now());
+        findings.update(|n| *n += 1);
+    };
+    let refresh = RwSignal::new(refresh_time(theme::load(REFRESH).as_deref()));
+    let is_live = move || refresh.get_untracked().0 == LIVE;
+    use_live().on(&[live::HOSTS, live::PATCH_JOBS], 15, move || {
+        if is_live() {
+            again();
+        }
+    });
     use_live().on(&[live::VULNERABILITIES], 60, move || {
+        if is_live() {
+            again();
+            find_again();
+        }
+    });
+    let loaded_at = StoredValue::new(js_sys::Date::now());
+    let reload_all = move || {
+        loaded_at.set_value(js_sys::Date::now());
         again();
         find_again();
+        shell.refresh();
+    };
+    // Nobody looks at a hidden tab. It catches up when it is shown again.
+    every(1, move || {
+        let Some(secs) = refresh.get_untracked().2 else {
+            return;
+        };
+        if !live::visible() || !passed(loaded_at.get_value(), secs) {
+            return;
+        }
+        loaded_at.set_value(js_sys::Date::now());
+        again();
+        if !is_live() {
+            shell.refresh();
+            if passed(found_at.get_value(), 60) {
+                find_again();
+            }
+        }
     });
     let hidden = RwSignal::new(
         theme::load(HIDDEN)
@@ -161,11 +225,33 @@ pub fn DashboardPage() -> impl IntoView {
                     </label>
                 }).collect_view()}
             </Menu>
-            <button type="button" class="ghost" on:click=move |_| { again(); find_again(); shell.refresh(); }>
-                <Icon name="refresh" class="icon sm"/>"Refresh"</button>
+            <div class="split" role="group" aria-label="Refresh">
+                <button type="button" class="ghost" on:click=move |_| reload_all()>
+                    <Icon name="refresh" class="icon sm"/>"Refresh"</button>
+                <Menu label=Signal::derive(move || format!("Auto refresh: {}", refresh.get().1)) button_class="ghost"
+                    trigger=ViewFn::from(move || view! { {move || refresh.get().1}<Icon name="chevron-down" class="icon sm"/> })>
+                    <div class="menu-head muted small">"Auto refresh in this browser"</div>
+                    {REFRESH_TIMES.iter().map(|t| {
+                        let chosen = move || refresh.get().0 == t.0;
+                        view! {
+                            <button type="button" class="menu-item" data-close="" aria-pressed=move || chosen().to_string()
+                                on:click=move |_| {
+                                    refresh.set(t);
+                                    theme::store(REFRESH, t.0);
+                                    if t.2.is_some() { reload_all(); }
+                                }>
+                                <span class="grow">{t.1}
+                                    {(t.0 == LIVE).then(|| view! { <span class="muted small">" · when something changes"</span> })}</span>
+                                {move || chosen().then(|| view! { <Icon name="check" class="icon sm"/> })}
+                            </button>
+                        }
+                    }).collect_view()}
+                </Menu>
+            </div>
             </div>
         </header>
 
+        <AlertingProblems/>
         {move || problems.get().flatten().and_then(|p| match p {
             Err(e) => Some(error_box(&e)),
             Ok(p) => (p.total > 0).then(|| problem_list(p, fixing)),
@@ -328,25 +414,45 @@ fn headline(
     };
     let mut parts = vec![];
     if let Some((online, offline)) = contact {
-        parts.push(format!(
+        let text = format!(
             "{} of {} online",
             thousands(online),
             plural(online + offline, "host", "hosts")
-        ));
+        );
+        parts.push((text, hosts_href(offline)));
     }
-    for (n, one, many) in [
-        (short, "host short of resources", "hosts short of resources"),
-        (services, "failed service", "failed services"),
-        (near, "close to a limit", "close to a limit"),
-        (silent, "host without figures", "hosts without figures"),
-        (maintained, "host in maintenance", "hosts in maintenance"),
+    for (n, one, many, href) in [
+        (
+            short,
+            "host short of resources",
+            "hosts short of resources",
+            "/aiops?level=critical",
+        ),
+        (services, "failed service", "failed services", FAILED),
+        (near, "close to a limit", "close to a limit", "/aiops"),
+        (
+            silent,
+            "host without figures",
+            "hosts without figures",
+            if m.as_ref().is_some_and(|m| m.hosts.stale > 0) {
+                "/aiops?level=stale"
+            } else {
+                "/aiops?level=none"
+            },
+        ),
+        (
+            maintained,
+            "host in maintenance",
+            "hosts in maintenance",
+            "/maintenance",
+        ),
     ] {
         if n > 0 {
-            parts.push(plural(n, one, many));
+            parts.push((plural(n, one, many), href));
         }
     }
     if total > 0 {
-        parts.push(match failing {
+        let text = match failing {
             0 if unanswered == 0 => plural(total, "check, none failing", "checks, none failing"),
             0 => format!(
                 "{} of {} without an answer",
@@ -354,12 +460,27 @@ fn headline(
                 plural(total, "check", "checks")
             ),
             f => format!("{} of {} failing", f, plural(total, "check", "checks")),
-        });
+        };
+        // The first kind with something wrong.
+        let wrong = |w: Option<&Watched>| w.is_some_and(|w| w.failing + w.unknown > 0);
+        let href = match m.as_ref() {
+            Some(m) if wrong(m.external_checks.as_ref()) && !wrong(Some(&m.service_checks)) => {
+                "/aiops/external"
+            }
+            Some(m) if wrong(m.network_devices.as_ref()) && !wrong(Some(&m.service_checks)) => {
+                "/aiops/network"
+            }
+            Some(m) => checks_href(&m.service_checks),
+            None => "/aiops/checks",
+        };
+        parts.push((text, href));
     }
     view! {
         <div class=format!("state tone-{tone}")>
             <span class="state-mark" aria-hidden="true"><Icon name=icon/></span>
-            <div><h1>{title}</h1><p>{parts.join(" · ")}</p></div>
+            <div><h1>{title}</h1><p>{parts.into_iter().enumerate().map(|(i, (text, href))| view! {
+                {(i > 0).then_some(" · ")}<a href=href>{text}</a>
+            }).collect_view()}</p></div>
         </div>
     }
 }
@@ -376,7 +497,7 @@ fn problem_list(
                 <li>
                     {severity_badge(Some(&a.severity))}
                     <div class="grow">
-                        <a class="line" href=problem_href(&a)>{a.title.clone()}</a>
+                        <a class="line" href=alert_href(&a)>{a.title.clone()}</a>
                         <span class="muted small line">{a.summary.clone()}</span>
                     </div>
                     {(a.state == "acknowledged").then(|| badge("badge info", "Acknowledged"))}
@@ -392,18 +513,31 @@ fn problem_list(
     .into_any()
 }
 
-/// The page that shows the cause of a problem.
-pub fn problem_href(a: &AlertEvent) -> String {
-    match (&a.agent_id, a.kind.as_str()) {
-        (Some(id), "host.offline") => format!("/hosts/{id}"),
-        (Some(id), "host.service_failed") => format!("/hosts/{id}?tab=services"),
-        (_, "host.check_failed") => "/aiops/checks".into(),
-        (Some(id), k) if k.ends_with("_high") || k.starts_with("host.disk") => {
-            format!("/hosts/{id}?tab=metrics")
-        }
-        (_, k) if k.starts_with("external.") => "/aiops/external".into(),
-        (_, k) if k.starts_with("network.") => "/aiops/network".into(),
-        _ => alert_href(a),
+/// Hosts with a failed service.
+const FAILED: &str = "/hosts?state=failed_service";
+
+fn hosts_href(offline: i64) -> &'static str {
+    if offline > 0 {
+        "/hosts?state=offline"
+    } else {
+        "/hosts"
+    }
+}
+
+fn checks_href(w: &Watched) -> &'static str {
+    if w.failing > 0 {
+        "/aiops/checks?state=failing"
+    } else {
+        "/aiops/checks"
+    }
+}
+
+/// Resource usage, of the hosts that are short of something if there are any.
+fn usage_href(short: i64) -> &'static str {
+    if short > 0 {
+        "/aiops?level=critical"
+    } else {
+        "/aiops"
     }
 }
 
@@ -443,7 +577,7 @@ fn monitoring(m: &Monitoring, contact: Option<(i64, i64)>) -> AnyView {
                     0 => "all of them".to_owned(),
                     n => format!("{} offline", thousands(n)),
                 },
-                "/hosts",
+                hosts_href(offline),
             )
         });
     }
@@ -456,7 +590,7 @@ fn monitoring(m: &Monitoring, contact: Option<(i64, i64)>) -> AnyView {
                 0 => "mean of all hosts".to_owned(),
                 n => format!("{} at 90% or more", plural(n, "host", "hosts")),
             },
-            "/aiops",
+            usage_href(h.critical_cpu),
         )
     });
     all.push(Figure {
@@ -468,7 +602,7 @@ fn monitoring(m: &Monitoring, contact: Option<(i64, i64)>) -> AnyView {
                 0 => "mean of all hosts".to_owned(),
                 n => format!("{} at 90% or more", plural(n, "host", "hosts")),
             },
-            "/aiops",
+            usage_href(h.critical_memory),
         )
     });
     all.push(Figure {
@@ -484,7 +618,7 @@ fn monitoring(m: &Monitoring, contact: Option<(i64, i64)>) -> AnyView {
                 0 => "hosts at 90% or more".to_owned(),
                 n => format!("{} full within 90 days", thousands(n)),
             },
-            "/aiops",
+            usage_href(h.critical_disk),
         )
     });
     all.push(Figure {
@@ -493,11 +627,19 @@ fn monitoring(m: &Monitoring, contact: Option<(i64, i64)>) -> AnyView {
             "Failed services",
             Some(thousands(h.failed_services)),
             "reported by systemd",
-            "/hosts",
+            if h.failed_services > 0 {
+                FAILED
+            } else {
+                "/hosts"
+            },
         )
     });
     for (label, w, href) in [
-        ("Service checks", Some(&m.service_checks), "/aiops/checks"),
+        (
+            "Service checks",
+            Some(&m.service_checks),
+            checks_href(&m.service_checks),
+        ),
         (
             "Websites & domains",
             m.external_checks.as_ref(),
@@ -751,7 +893,7 @@ fn next_windows(all: Vec<NextWindow>) -> AnyView {
         <ul class="list">{all.into_iter().map(|w| view! {
             <li>
                 <div class="grow">
-                    <span class="line">{w.name}</span>
+                    <a class="line" href="/maintenance-windows">{w.name}</a>
                     <span class="muted small line">{if w.jobs == 0 { "no patch job waits for it".to_owned() } else { plural(w.jobs, "patch job", "patch jobs") }}</span>
                 </div>
                 {w.open.then(|| badge("badge ok", "Open now"))}
@@ -930,8 +1072,12 @@ fn PackageTrends(tick: RwSignal<u32>) -> impl IntoView {
                 Some(Ok(p)) => {
                     let hourly = days.get_untracked().parse::<i32>().unwrap_or(30) <= 7;
                     let label = |t: &str| {
-                        let s = short_time(t);
-                        if hourly { s.get(5..).unwrap_or(&s).to_owned() } else { s.get(5..10).unwrap_or(&s).to_owned() }
+                        // Otherwise a point stands for a whole day in UTC.
+                        if hourly {
+                            format!("{} {}", crate::time::month_day(t), crate::time::clock(t))
+                        } else {
+                            t.get(5..10).unwrap_or(t).to_owned()
+                        }
                     };
                     let col = |f: fn(&PackageTrendPoint) -> i64| p.iter().map(|x| Some(f(x) as f64)).collect::<Vec<_>>();
                     let series = if what.get() == "total" {
@@ -1083,7 +1229,7 @@ fn RecentActivity(tick: RwSignal<u32>) -> impl IntoView {
                 <EmptyState icon="log" title="No activity recorded yet"/>
             }.into_any(), |r| view! {
                 <div class="grow">
-                    <span class="line">{crate::pages::audit::action_text(&r.action)}</span>
+                    <a class="line" href=format!("/audit?action={}", api::enc(&r.action))>{crate::pages::audit::action_text(&r.action)}</a>
                     <span class="muted small line">{r.actor_name.clone().unwrap_or_else(|| humanize(&r.actor_type))}</span>
                 </div>
                 {(r.outcome != "success").then(|| badge("badge bad", humanize(&r.outcome)))}

@@ -661,6 +661,15 @@ pub async fn apply_osv(
         .execute(&mut **tx)
         .await?;
     }
+    // A record without packages matters only when an earlier revision had
+    // some: those are removed below.
+    sqlx::query(
+        "DELETE FROM osv_in i WHERE i.withdrawn IS NULL \
+           AND NOT EXISTS (SELECT 1 FROM osv_pkg_in p WHERE p.advisory_id = i.id) \
+           AND NOT EXISTS (SELECT 1 FROM advisory_packages p WHERE p.advisory_id = i.id)",
+    )
+    .execute(&mut **tx)
+    .await?;
     let changed = sqlx::query(
         "CREATE TEMP TABLE osv_changed ON COMMIT DROP AS \
          SELECT i.id, (va.id IS NULL OR va.modified_at IS NULL) AS is_new FROM osv_in i \

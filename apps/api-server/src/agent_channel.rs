@@ -18,17 +18,18 @@ use axum::http::request::Parts;
 use axum::routing::post;
 use axum::{Extension, Json, Router};
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use invoker_agent_protocol::identity::{proof_binding, usable_vm_uuid};
 use invoker_agent_protocol::replay::{self, ReplayError};
 use invoker_agent_protocol::{
-    AgentConfig, EnrollRequest, EnrollResponse, Heartbeat, HeartbeatResponse, InventoryReport,
-    PROTOCOL_VERSION, RenewRequest, RenewResponse, headers,
+    AgentConfig, EnrollRequest, EnrollResponse, Heartbeat, HeartbeatResponse, Instance,
+    InventoryReport, PROTOCOL_VERSION, RenewRequest, RenewResponse, headers,
     jobs::{self as agent_jobs, Job, JobResult, SignedJob},
     telemetry::{MetricsAck, MetricsReport},
 };
 use invoker_audit::{Actor, ActorType, AuditEvent, Outcome};
 use invoker_auth::token::{self, TokenKind};
 use invoker_database::repo::{
-    agents, checks, enrollment_tokens, inventory, metrics as host_metrics, patches,
+    agents, checks, enrollment_tokens, identity, inventory, metrics as host_metrics, patches,
 };
 use invoker_database::scope;
 use invoker_pki::ClientIdentity;
@@ -103,8 +104,7 @@ pub async fn enroll(
     }
 
     let mut tx = state.pool.begin().await?;
-    let Some((token_id, tenant)) =
-        enrollment_tokens::consume(&mut *tx, &token::hash_token(&req.token)).await?
+    let Some(used) = enrollment_tokens::consume(&mut *tx, &token::hash_token(&req.token)).await?
     else {
         drop(tx);
         rt.enroll_limiter.fail(&ip_key);
@@ -117,18 +117,32 @@ pub async fn enroll(
         return Err(ApiError::InvalidCredentials);
     };
     // The host belongs to the customer that issued the token.
-    scope::within(&mut tx, tenant).await?;
-    let (agent_id, reenrolled) = agents::upsert_enrolled(
-        &mut tx,
-        &req.machine_id.to_lowercase(),
-        &req.hostname,
-        &req.agent_version,
-        token_id,
-    )
-    .await?;
-    if reenrolled {
-        agents::revoke_certificates(&mut *tx, agent_id, "re-enrolled").await?;
-    }
+    scope::within(&mut tx, used.tenant_id).await?;
+    let instance = req.instance.clone().map(|i| Instance {
+        machine_id: req.machine_id.to_lowercase(),
+        vm_uuid: i.vm_uuid.and_then(usable_vm_uuid),
+        ..i
+    });
+    let me = agents::Enrolling {
+        machine_id: &req.machine_id.to_lowercase(),
+        hostname: &req.hostname,
+        agent_version: &req.agent_version,
+        vm_uuid: instance.as_ref().and_then(|i| i.vm_uuid),
+        token_id: used.id,
+    };
+    let host = match used.agent_id {
+        // An administrator chose the host.
+        Some(id) => Some(id),
+        None => earlier_host(&state, &mut tx, &req, instance.as_ref()).await?,
+    };
+    let reenrolled = host.is_some();
+    let agent_id = match host {
+        Some(id) => {
+            agents::continue_enrolled(&mut tx, id, &me).await?;
+            id
+        }
+        None => agents::insert_enrolled(&mut tx, &me).await?,
+    };
     let issued = rt
         .ca
         .sign_agent_csr(
@@ -153,6 +167,11 @@ pub async fn enroll(
         },
     )
     .await?;
+    if let Some(i) = &instance {
+        let ip = ctx.client_ip.map(|ip| ip.to_string());
+        identity::enrolled(&mut tx, agent_id, i, ip.as_deref(), &issued.serial_hex).await?;
+    }
+    identity::note_certificate(&mut *tx, agent_id, &issued.fingerprint_sha256).await?;
     invoker_audit::record(
         &mut *tx,
         &agent_actor(agent_id, &req.hostname, &ctx),
@@ -160,8 +179,11 @@ pub async fn enroll(
             .target("agent", agent_id)
             .details(serde_json::json!({
                 "hostname": req.hostname,
-                "enrollment_token": token_id,
+                "enrollment_token": used.id,
                 "reenrolled": reenrolled,
+                "recovery": used.agent_id.is_some(),
+                "machine_id": me.machine_id,
+                "vm_uuid": me.vm_uuid,
                 "certificate_serial": issued.serial_hex,
             })),
     )
@@ -174,7 +196,60 @@ pub async fn enroll(
         ca_certificate_pem: rt.ca.ca_pem().to_owned(),
         agent_endpoint: state.cfg.agent.public_endpoint.clone(),
         config: agent_config(&state, rt),
+        continued: Some(reenrolled),
     }))
+}
+
+/// The host that this machine was before, if it proves that it has the key
+/// of that host and is not a clone of it.
+async fn earlier_host(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    req: &EnrollRequest,
+    instance: Option<&Instance>,
+) -> ApiResult<Option<Uuid>> {
+    let Some(p) = &req.previous else {
+        return Ok(None);
+    };
+    let binding = proof_binding(&req.token, &req.csr_pem);
+    let Ok(fingerprint) = invoker_pki::check_key_proof(&p.certificate_pem, &p.proof_pem, &binding)
+    else {
+        tracing::warn!(agent = %p.agent_id, "enrollment without a valid proof of the earlier identity");
+        return Ok(None);
+    };
+    let same = identity::may_continue(
+        tx,
+        p.agent_id,
+        &fingerprint,
+        instance,
+        state.cfg.agent.silent_secs(),
+    )
+    .await?;
+    Ok(same.then_some(p.agent_id))
+}
+
+/// Tell people about a machine that uses the identity of another one.
+async fn report_copy(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    agent_id: Uuid,
+    i: &Instance,
+    ctx: &RequestContext,
+) -> ApiResult<()> {
+    tracing::warn!(agent = %agent_id, boot_id = %i.boot_id, hostname = i.hostname.as_deref(),
+        ip = ?ctx.client_ip, "a second machine reports with the identity of this host; refused");
+    metrics::counter!("invoker_agent_identity_conflicts_total").increment(1);
+    invoker_audit::record(
+        &mut **tx,
+        &agent_actor(agent_id, "agent", ctx),
+        &AuditEvent::new("agents.identity_conflict")
+            .target("agent", agent_id)
+            .outcome(Outcome::Failure)
+            .details(serde_json::json!({
+                "hostname": i.hostname, "machine_id": i.machine_id, "vm_uuid": i.vm_uuid, "boot_id": i.boot_id,
+            })),
+    )
+    .await?;
+    Ok(())
 }
 
 /// An authenticated agent on the mTLS channel.
@@ -182,6 +257,8 @@ pub async fn enroll(
 pub struct AgentPrincipal {
     pub agent_id: Uuid,
     pub serial_hex: String,
+    /// The system it runs on; none before 0.11.
+    pub instance: Option<Instance>,
     /// Seconds that its clock is ahead of ours.
     pub clock_offset: i32,
     pub ctx: RequestContext,
@@ -208,14 +285,39 @@ impl FromRequestParts<AppState> for AgentPrincipal {
         let replay_err = |e: ReplayError| ApiError::Denied(format!("replay protection: {e}"));
         let sent = replay::check_timestamp(header(headers::TIMESTAMP), now).map_err(replay_err)?;
         let nonce = replay::check_nonce_format(header(headers::NONCE)).map_err(replay_err)?;
-        let tenant = scope::platform(agents::authenticate_certificate(
+        let instance = header(headers::INSTANCE)
+            .map(Instance::from_header)
+            .transpose()
+            .map_err(|e| ApiError::validation(e.to_string()))?;
+        let mut ctx = RequestContext::from_parts(parts, 0);
+        if let Some(peer) = parts.extensions.get::<PeerAddr>() {
+            ctx.client_ip = Some(peer.0.ip());
+        }
+        let ip = ctx.client_ip.map(|ip| ip.to_string());
+        let host = scope::platform(agents::authenticate_certificate(
             &state.pool,
             ident.agent_id,
             &ident.serial_hex,
+            instance.as_ref(),
         ))
         .await?;
-        let Some(tenant) = tenant else {
+        let Some((tenant, known)) = host else {
             tracing::warn!(agent = %ident.agent_id, serial = %ident.serial_hex, "rejected revoked or unknown agent certificate");
+            if let Some(i) = &instance {
+                // Perhaps a clone whose certificate the original has replaced.
+                let noted: ApiResult<()> = scope::platform(async {
+                    let mut tx = state.pool.begin().await?;
+                    let (id, serial) = (ident.agent_id, &ident.serial_hex);
+                    if identity::note_outdated(&mut tx, id, serial, i, ip.as_deref()).await? {
+                        report_copy(&mut tx, id, i, &ctx).await?;
+                    }
+                    Ok(tx.commit().await?)
+                })
+                .await;
+                if let Err(e) = noted {
+                    tracing::error!(error = ?e, "could not record an outdated certificate");
+                }
+            }
             return Err(ApiError::Unauthenticated);
         };
         // An agent reaches only the data of its customer.
@@ -223,13 +325,30 @@ impl FromRequestParts<AppState> for AgentPrincipal {
         rt.nonces
             .check_and_insert(&ident.agent_id.to_string(), nonce, now)
             .map_err(replay_err)?;
-        let mut ctx = RequestContext::from_parts(parts, 0);
-        if let Some(peer) = parts.extensions.get::<PeerAddr>() {
-            ctx.client_ip = Some(peer.0.ip());
+        if let Some(i) = instance.as_ref().filter(|_| !known) {
+            let mut tx = state.pool.begin().await?;
+            let window = state.cfg.agent.silent_secs();
+            let answer = identity::admit(
+                &mut tx,
+                ident.agent_id,
+                i,
+                ip.as_deref(),
+                &ident.serial_hex,
+                window,
+            )
+            .await?;
+            if answer == (identity::Admission::Refused { new: true }) {
+                report_copy(&mut tx, ident.agent_id, i, &ctx).await?;
+            }
+            tx.commit().await?;
+            if answer != identity::Admission::Admitted {
+                return Err(ApiError::IdentityInUse);
+            }
         }
         Ok(AgentPrincipal {
             agent_id: ident.agent_id,
             serial_hex: ident.serial_hex,
+            instance,
             // The check above keeps it small.
             clock_offset: i32::try_from(sent - now).unwrap_or(0),
             ctx,
@@ -304,7 +423,8 @@ async fn inventory_report(
         return Err(ApiError::RateLimited(30));
     };
     let mut tx = state.pool.begin().await?;
-    let out = inventory::apply_report(&mut tx, agent.agent_id, &report).await?;
+    let out =
+        inventory::apply_report(&mut tx, agent.agent_id, &report, agent.instance.as_ref()).await?;
     if !out.unchanged && out.changes > 0 {
         invoker_audit::record(
             &mut *tx,
@@ -389,6 +509,7 @@ async fn renew(
         },
     )
     .await?;
+    identity::note_certificate(&mut *tx, agent.agent_id, &issued.fingerprint_sha256).await?;
     invoker_audit::record(
         &mut *tx,
         &agent_actor(agent.agent_id, "agent", &agent.ctx),
@@ -547,6 +668,11 @@ pub fn agent_router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(crate::middleware::host_scope))
 }
 
+const SERVER_CERT_VALIDITY: Duration = Duration::days(90);
+/// How often a running server replaces its certificate. Far below the
+/// validity, so that a failed try has many more before agents notice.
+const SERVER_CERT_RENEWAL: StdDuration = StdDuration::from_secs(24 * 3600);
+
 /// Build the rustls server config: our server cert, client certs required
 /// and verified against the agent CA.
 pub fn tls_config(state: &AppState) -> anyhow::Result<rustls::ServerConfig> {
@@ -561,7 +687,7 @@ pub fn tls_config(state: &AppState) -> anyhow::Result<rustls::ServerConfig> {
         WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone()).build()?;
     let (chain_pem, key_pem) = rt
         .ca
-        .issue_server_cert(&state.cfg.agent.server_names, Duration::days(90))?;
+        .issue_server_cert(&state.cfg.agent.server_names, SERVER_CERT_VALIDITY)?;
     let chain: Vec<CertificateDer<'static>> =
         CertificateDer::pem_slice_iter(chain_pem.as_bytes()).collect::<Result<_, _>>()?;
     let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())?;
@@ -583,9 +709,23 @@ struct Activity {
 pub async fn serve(
     listener: tokio::net::TcpListener,
     state: AppState,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(&state)?));
+    serve_renewing(listener, state, shutdown, SERVER_CERT_RENEWAL).await
+}
+
+/// [`serve`] with a server certificate that is replaced every `renew_every`.
+/// Open connections keep the one they started with.
+pub async fn serve_renewing(
+    listener: tokio::net::TcpListener,
+    state: AppState,
+    mut shutdown: watch::Receiver<bool>,
+    renew_every: StdDuration,
+) -> anyhow::Result<()> {
+    let mut renewal = tokio::time::interval(renew_every);
+    renewal.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    renewal.tick().await;
+    let mut acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(&state)?));
     let app = agent_router(state.clone());
     let permits = Arc::new(Semaphore::new(state.cfg.agent.max_connections));
     let idle_timeout = StdDuration::from_secs(state.cfg.agent.idle_timeout_secs.max(1));
@@ -599,6 +739,14 @@ pub async fn serve(
                     continue;
                 }
             },
+            _ = renewal.tick() => {
+                match tls_config(&state) {
+                    Ok(c) => acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(c)),
+                    Err(e) => tracing::error!(error = %format!("{e:#}"),
+                        "could not renew the certificate of the agent listener; trying again later"),
+                }
+                continue;
+            }
             _ = shutdown.changed() => break,
         };
         let Ok(permit) = permits.clone().try_acquire_owned() else {

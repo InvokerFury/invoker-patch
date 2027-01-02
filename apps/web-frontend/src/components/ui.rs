@@ -41,12 +41,12 @@ pub fn relative(ts: &str) -> String {
     }
 }
 
-/// Relative time with the exact UTC time on hover.
+/// Relative time with the exact time on hover.
 pub fn ago(ts: Option<&str>) -> AnyView {
     match ts {
         None => view! { <span class="muted">"never"</span> }.into_any(),
         Some(t) => view! {
-            <time class="nowrap" datetime=t.to_owned() title=format!("{} UTC", crate::pages::short_time(t))>{relative(t)}</time>
+            <time class="nowrap" datetime=t.to_owned() title=crate::time::full_time(t)>{relative(t)}</time>
         }
         .into_any(),
     }
@@ -437,13 +437,28 @@ pub fn FilterCheck(
 
 /// From and to dates (`YYYY-MM-DD`); empty means open-ended.
 #[component]
-pub fn DateRangePicker(from: RwSignal<String>, to: RwSignal<String>) -> impl IntoView {
+pub fn DateRangePicker(
+    from: RwSignal<String>,
+    to: RwSignal<String>,
+    /// The days are in UTC, not in the zone of the installation.
+    #[prop(optional, into)]
+    utc: Signal<bool>,
+) -> impl IntoView {
+    let head = move |what: &'static str| {
+        move || {
+            if utc.get() {
+                format!("{what} (UTC)")
+            } else {
+                crate::time::heading(what)
+            }
+        }
+    };
     view! {
-        <label>"From (UTC)"
+        <label>{head("From")}
             <input type="date" max=move || to.get() prop:value=move || from.get()
                 on:change=move |e| from.set(event_target_value(&e))/>
         </label>
-        <label>"To (UTC)"
+        <label>{head("To")}
             <input type="date" min=move || from.get() prop:value=move || to.get()
                 on:change=move |e| to.set(event_target_value(&e))/>
         </label>
@@ -477,6 +492,24 @@ pub fn TabNavigation(
     label: &'static str,
 ) -> impl IntoView {
     let list = NodeRef::<leptos::html::Div>::new();
+    // A long list scrolls sideways: keep the open tab in sight.
+    Effect::new(move || {
+        active.track();
+        tabs.track();
+        request_animation_frame(move || {
+            let Some(l) = list.try_get_untracked().flatten() else {
+                return;
+            };
+            if let Some(tab) = l.query_selector("[aria-selected='true']").ok().flatten() {
+                let (l_box, tab) = (l.get_bounding_client_rect(), tab.get_bounding_client_rect());
+                let hidden =
+                    (tab.right() - l_box.right()).max(0.0) - (l_box.left() - tab.left()).max(0.0);
+                if hidden != 0.0 {
+                    l.set_scroll_left(l.scroll_left() + hidden.round() as i32);
+                }
+            }
+        });
+    });
     let on_key = move |e: leptos::ev::KeyboardEvent| {
         let step = match e.key().as_str() {
             "ArrowRight" => 1,

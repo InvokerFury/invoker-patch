@@ -68,12 +68,13 @@ Do this once, in this order.
 | 1. Change the first password | *My Account* | The installer created it |
 | 2. Turn on two-factor login | *My Account > Two-factor login* | A stolen password alone is then not enough |
 | 3. Add a second administrator | *Users > Add user* | Someone else has to approve patch jobs |
-| 4. Wait for the security data | *CVE Intelligence* | Sources must be *Current* before the results are complete |
-| 5. Enroll the first host | *Enroll Hosts* | See [Add a host](#add-a-host) |
-| 6. Create groups | *Hosts > Groups* | For filters, reports, alerts and schedules |
-| 7. Set the criticality of each host | Host > *Vulnerabilities* > *Host context* | It feeds the risk score and the order of patching |
-| 8. Create a channel and a rule | *Notifications* | Otherwise alerts stay in the dashboard |
-| 9. Run a small patch job on a test host | *Patch Jobs* | Learn the flow before production |
+| 4. Check the time zone | *Settings > Time* | It is Asia/Jakarta (WIB) until you choose another |
+| 5. Wait for the security data | *CVE Intelligence* | Sources must be *Current* before the results are complete |
+| 6. Enroll the first host | *Enroll Hosts* | See [Add a host](#add-a-host) |
+| 7. Create groups | *Hosts > Groups* | For filters, reports, alerts and schedules |
+| 8. Set the criticality of each host | Host > *Vulnerabilities* > *Host context* | It feeds the risk score and the order of patching |
+| 9. Create a channel | *Notifications > Channels* | It gets every alert. Without one, alerts stay in the dashboard |
+| 10. Run a small patch job on a test host | *Patch Jobs* | Learn the flow before production |
 
 ## 3. Find your way around
 
@@ -102,9 +103,11 @@ Click **How to fix** next to a problem. You see what it means, the steps to repa
 - **Ctrl K** searches hosts, packages, CVEs and patch jobs.
 - The **✦** icon in the top bar opens *Ask AI* beside the page you are on. On the page of a host it diagnoses that host.
 - **Live** in the top bar means that pages update by themselves. **Timed** means that they refresh on a timer.
-- The sun or moon icon switches between the dark and the light theme.
+- The sun, moon or drop icon chooses the theme: **Dark**, **Light** or **Blue**.
+- The menu beside **Refresh** on the dashboard sets how often it loads new data by itself: **Live** (when something changes, and every minute), every 30 seconds up to every hour, or **Off**. This is for your browser only.
+- Below your name at the bottom left is the version of the server. A yellow **!** beside it means that a newer release is published; click it to read what is new. Only administrators see it, and nothing is installed by itself.
 - **Customize** on the dashboard chooses its panels, for your browser only.
-- Times marked *UTC* are UTC. Jakarta (WIB) is UTC+7.
+- Times are in the time zone under *Settings > Time*, WIB at first. Days that are counted, such as in *Availability (SLA)*, are marked *UTC*.
 
 ## 4. Hosts
 
@@ -119,7 +122,7 @@ Click **How to fix** next to a problem. You see what it means, the steps to repa
 3. Run them as an administrator on each Linux host. If the server uses its own private CA, first copy `ca.pem` to the host, as the page explains. Never copy `ca.key`.
 4. The host appears under **Hosts** within a minute.
 
-The host must reach the server on TCP 443 and 8443. Click **Revoke** on a token that is no longer needed; enrolled hosts keep working. Behind a proxy, see [Outbound proxy](../operations/proxy.md#agents).
+The host must reach the server on TCP 443 and 8443. Click **Revoke** on a token that is no longer needed; enrolled hosts keep working. Clones of one virtual machine template each become their own host. Install the agent in a template without enrolling it, see [Identity](../deployment/agent.md#identity). Behind a proxy, see [Outbound proxy](../operations/proxy.md#agents).
 
 ### Read a host
 
@@ -137,7 +140,8 @@ Click a host name to open it.
 | Docker | Containers and images, read-only |
 | CIS benchmark | Result of the last scan |
 | System | Hardware, disks and network |
-| Monitoring & security | Data from Zabbix and Wazuh, when connected |
+| Identity | What makes this machine one host, and other machines that use its identity |
+| Monitoring & security | Data from Wazuh, when connected |
 
 **Refresh** reloads the page. **Plan patch job** starts a job for this host.
 
@@ -153,7 +157,7 @@ On the *Metrics* tab of a host, choose the name of a filesystem, disk or network
 
 The page of a host also shows since when it runs, its processes, open files, logged-in users and whether its clock is right. Alerts are raised for swap, inodes, slow disks, a filesystem that became read-only, a network card without a link, and a clock that is wrong. When a host was rebooted, or its list of accounts changed, you are told once. This needs an agent of version 0.8 or later.
 
-*Not reporting* means that the host runs an agent older than 0.7. *No recent data* means that the host is off or its agent cannot connect. When a host is not heard of for 5 minutes, an alert is raised; it ends by itself when the host is back. More: [Host metrics](../operations/host-metrics.md).
+*Not reporting* means that the host runs an agent older than 0.7. *No recent data* means that the host is off or its agent cannot connect. When a host is not heard of for 3 minutes, it is *Offline* and an alert is raised; the alert ends by itself when the host is back. A server installed before 0.11 may still use 5 minutes. More: [Host metrics](../operations/host-metrics.md).
 
 ### Service checks
 
@@ -271,9 +275,24 @@ To manage groups, open **Hosts > Groups**: **New group**, then **Members**. A ho
 
 Tick hosts in the list, then choose **Plan patch job** or **Reassess**. Filters narrow the list by state, updates, system, group and environment. **Export CSV** saves the list.
 
+### Cloned machines and identity
+
+The *Identity* tab of a host says whether another machine interferes with it. **Identity problem** above the list of hosts shows only those.
+
+| Status | Meaning | What to do |
+|---|---|---|
+| Healthy | One machine, one host | Nothing |
+| Shared identity | Clones have the same machine-id or VM UUID. They are separate hosts all the same | **Mark as reviewed**, or give each clone its own machine-id |
+| Identity conflict | Another machine was cloned with the agent files of this host. Its reports are refused | Enroll that machine as its own host |
+| Agent too old to tell | The agent is older than 0.11 | Upgrade it |
+
+- **A machine is missing from the list?** Follow [Machines that are missing from the list](../deployment/agent.md#machines-that-are-missing-from-the-list).
+- **A host got a new name?** It shows by itself after the next heartbeat.
+- **The disk was replaced, or the agent was removed?** Click **Create recovery token** first and run the command shown, so that the machine keeps its history.
+
 ### Remove a host
 
-Open the host, then the **⋯** menu > **Revoke agent**. The host is cut off at once and can neither report nor be patched until it is enrolled again with a new token. The agent stays on the host; [remove it there](../deployment/agent.md#uninstall).
+Open the host, then the **⋯** menu > **Revoke agent**. The host is cut off at once and can neither report nor be patched until it is enrolled again with a new token and `--reenroll`. It then continues as the same host. The agent stays on the host; [remove it there](../deployment/agent.md#uninstall).
 
 ## 5. Packages, repositories and containers
 
@@ -502,13 +521,18 @@ Checks how far a host follows the CIS recommendations. **A scan never changes a 
 
 ## 14. Notifications and tickets
 
-Alerts always appear under **Notifications**. To receive them elsewhere you need a **channel** (where to) and a **rule** (what).
+Alerts always appear under **Notifications**. To receive them elsewhere you need a **channel** (where to). It gets every alert by itself; a **rule** is only needed to choose what is sent.
 
 ### Create a channel
 
+![Form for a channel that gets every alert](../images/guide/channel.png)
+
 1. Open **Notifications > Channels > New channel** and choose the kind.
 2. Fill in the fields. Passwords and tokens are encrypted and never shown again.
-3. Click **Test** in the list.
+3. Leave **Send every alert to this channel** on, unless you want to choose yourself. For Jira and ServiceNow it is off, because each alert would open a ticket.
+4. Click **Test** in the list. *Gets no alerts* next to a channel means that no rule sends to it: a test arrives, an alert does not.
+
+Have two channels of different kinds: when one fails, the other tells you.
 
 | Kind | What you need |
 |---|---|
@@ -520,20 +544,22 @@ Alerts always appear under **Notifications**. To receive them elsewhere you need
 | Jira | Address, project key, and email with API token |
 | ServiceNow | Address, table, and user with password or an API key |
 
-### Create a rule
+### Choose what is sent
 
 ![Form for an alert rule](../images/guide/alert-rule.png)
 
-Open **Alert rules > New rule**. Good rules to start with:
+First turn off **Send every alert to this channel** in the form of the channel; while it is on, a rule takes nothing away. Then open **Alert rules > New rule**. Good rules to start with:
 
 | Rule | Alert kinds | Lowest severity |
 |---|---|---|
 | Urgent risks | Vulnerability: KEV, Vulnerability: critical | Critical |
 | Work for approvers | Patch: approval needed, Exception: approval needed, Service restart: approval needed | Info |
-| Services that stop | Host: check failed, Host: service failed | Low |
+| Hosts and services that stop | Host: offline, Host: check failed, Host: service failed | Low |
 | Websites, SSL and domains | External: unavailable, External: certificate, External: domain | Low |
 | Network devices | Network: device down, Network: port down, Network: port errors | Low |
 | Problems when patching | Patch: failed, Patch: health failed, Patch: schedule missed | Medium |
+
+**Edit** changes a rule later or turns it off. An alert that is still open and was sent to nobody is sent as soon as a rule matches it. With *Vulnerabilities only when known to be exploited (CISA KEV)* and no kinds ticked, a rule sends nothing but those vulnerabilities; tick *Host: offline* and others to get them too.
 
 An empty choice means everything. *Also send recoveries* tells you when a problem is over. *Escalate* informs another channel when nobody reacts.
 
@@ -550,6 +576,7 @@ A change applies within a minute.
 
 - **Acknowledge** says that someone is on it and stops the escalation. The problem stays open until it is really solved.
 - **Mute 4 h** pauses a rule. Alerts are still recorded.
+- **Way to the channels** in an open alert shows which rule sent it, what the service answered, or where the message stopped.
 - **Delivery history** shows every message. **Queue again** repeats a failed one after you fixed the channel.
 
 With **Jira** or **ServiceNow**, each problem or patch job gets one ticket; later news become comments. Invoker Patch never closes a ticket. **Test** opens a real one. Details and every kind of alert: [Notifications](../operations/notifications.md).
@@ -596,11 +623,14 @@ Single sign-on with OpenID Connect and mandatory two-factor login are set up on 
 
 ## 18. Settings, proxy and integrations
 
-- **Theme**: dark or light, for your browser.
+![Settings with theme, time zone and clock, and outbound proxy](../images/guide/time.png)
+
+- **Theme**: dark, light or blue, for your browser.
+- **Time**: time zone, date format and 12 or 24 hours, for everyone: dashboard, alerts, emails and PDF reports. Below it you see whether the clock of the server is right, compared with time servers (NTP) of the system or your own. Invoker warns about a wrong clock and does not set it. CSV files and the API stay in UTC. More: [Time](../operations/time.md).
 - **Outbound proxy**: for a server without direct internet access. Enter the address, list internal names under *Reached without the proxy*, save, then **Test the saved setting**. Hosts have a setting of their own: [Outbound proxy](../operations/proxy.md).
 - **Branding**: name and logo of your organization in the menu, on the login page and on PDF reports.
 - **Customers**: serve several customers from one installation, each with its own users and hosts. Only users of the first customer see it. See [Customers](../operations/tenants.md).
-- **Integrations**: connect Zabbix or Wazuh to see their data beside each host. Both are only read. [Integrations](../operations/integrations.md) also covers Grafana and OpenBao.
+- **Integrations**: connect Wazuh to see its data beside each host. It is only read. [Integrations](../operations/integrations.md) has the details, also for OpenBao.
 
 ## 19. Agent updates
 
@@ -669,11 +699,14 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 | A page or button is missing | Your role does not include it. |
 | A host is *Offline* | On the host: `systemctl status invoker-agent` and `journalctl -u invoker-agent`. Check TCP 8443 to the server. |
 | A host is *Not assessed* | Open its *Vulnerabilities* tab. Often the source for its distribution has not been loaded yet. |
+| Times are wrong, or in another time zone | *Settings > Time* |
 | The dry-run found nothing for a CVE | The mirror of the host does not have the fix yet. |
 | `plan_changed` | The updates changed after the approval. Click **Plan again**. |
 | *Restart needed* stays after patching | The service still runs old files. See [Service restarts](#10-service-restarts). |
 | A CVE is still open after patching | Wait for the next inventory, or click **Reassess now**. Check that the host installed the fixed version. |
-| No message arrives | **Channels > Test**, then **Delivery history** for the error. Check that a rule matches. |
+| No message arrives | Open the alert under **Notifications** and read *Way to the channels*. *Delivered* means that the service took it: for email, look in the spam folder too. More: [An alert did not arrive](../operations/notifications.md#an-alert-did-not-arrive). |
+| Who tells me that the Invoker server itself is down? | A service outside it. Set `watchdog_url`, see [Notifications](../operations/notifications.md#is-alerting-itself-working). |
+| Two machines show as one host | See [Cloned machines and identity](#cloned-machines-and-identity). |
 | Can I undo a patch? | Not automatically. The job shows what is possible before the approval. Use snapshots. |
 | Lost phone, and no other administrator | On the server: [reset two-factor login](../deployment/README.md#two-factor-login). |
 | *the database cannot be reached* | PostgreSQL is down or restarting. Nothing is lost: pages work again when it is back, and hosts send their reports again. |

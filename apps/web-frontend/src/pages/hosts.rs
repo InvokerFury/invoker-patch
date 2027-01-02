@@ -12,15 +12,16 @@ use crate::components::{
     error_box, humanize, loading_block, options, severity_badge, stat_skeletons, table_rows,
     thousands, use_shell, use_toasts,
 };
-use crate::live::{self, every, use_live};
+use crate::live::{self, every, every_idle, use_live};
+use crate::pages::distro_options;
 use crate::pages::integrations::ExternalTab;
-use crate::pages::maintenance::local_text;
 use crate::pages::runbooks::run_href;
 use crate::pages::vulns::{VulnerabilitiesTab, host_risk_cell};
-use crate::pages::{distro_options, short_time};
+use crate::time::{full_time, heading, short_date, short_time};
 use crate::types::{
-    AvailableUpdate, FleetSummary, HealthCheck, Host, HostDetail, HostGroup, HostRepository,
-    HostService, HostServices, InstalledPackage, PackageChange, Page,
+    AvailableUpdate, CreatedEnrollmentToken, FleetSummary, HealthCheck, Host, HostDetail,
+    HostGroup, HostIdentity, HostRepository, HostService, HostServices, InstalledPackage,
+    PackageChange, Page,
 };
 
 const PAGE: i64 = 50;
@@ -76,11 +77,20 @@ fn security_cell(h: &Host) -> AnyView {
 }
 
 fn maintenance_badge(h: &Host) -> Option<AnyView> {
-    let until = local_text(h.maintenance_until.as_deref()?);
+    let until = full_time(h.maintenance_until.as_deref()?);
     Some(
         view! { <span class="badge info" title=format!("Until {until}")>"In maintenance"</span> }
             .into_any(),
     )
+}
+
+/// Only when a person should look; `None` for a healthy host.
+fn identity_badge(health: Option<&str>) -> Option<AnyView> {
+    match health? {
+        "conflict" => Some(badge("badge bad", "Identity conflict")),
+        "warning" => Some(badge("badge warn", "Shared identity")),
+        _ => None,
+    }
 }
 
 fn support_badges(h: &Host) -> AnyView {
@@ -152,13 +162,14 @@ pub fn HostsPage() -> impl IntoView {
     let security = RwSignal::new(false);
     let eol = RwSignal::new(false);
     let vulnerable = RwSignal::new(false);
+    let identity = RwSignal::new(false);
     let sort = RwSignal::new("hostname".to_owned());
     let group = RwSignal::new(String::new());
     let environment = RwSignal::new(String::new());
     let offset = RwSignal::new(0i64);
     let selected = RwSignal::new(Vec::<String>::new());
     // Links such as `/hosts?state=offline` also apply while this page is open.
-    Effect::new(move || {
+    let apply = move || {
         query.with(|q| {
             let text = |k: &str| q.get(k).unwrap_or_default();
             let flag = |k: &str| q.get(k).is_some_and(|v| v == "1");
@@ -172,9 +183,13 @@ pub fn HostsPage() -> impl IntoView {
             security.set(flag("security"));
             eol.set(flag("eol"));
             vulnerable.set(flag("vulnerable"));
+            identity.set(flag("identity"));
             offset.set(0);
         });
-    });
+    };
+    // Already for the first request: a change before it is answered is lost.
+    untrack(apply);
+    Effect::new(apply);
     let groups = LocalResource::new(|| async {
         api::get::<Vec<HostGroup>>("/host-groups")
             .await
@@ -214,6 +229,7 @@ pub fn HostsPage() -> impl IntoView {
             ("security_updates", security.get()),
             ("end_of_life", eol.get()),
             ("vulnerable", vulnerable.get()),
+            ("identity_problem", identity.get()),
         ] {
             if on {
                 url.push_str(&format!("&{key}=true"));
@@ -262,7 +278,7 @@ pub fn HostsPage() -> impl IntoView {
             for s in [search, state, updates, os, group, environment] {
                 s.set(String::new());
             }
-            for s in [reboot, security, eol, vulnerable] {
+            for s in [reboot, security, eol, vulnerable, identity] {
                 s.set(false);
             }
             offset.set(0);
@@ -332,7 +348,7 @@ pub fn HostsPage() -> impl IntoView {
         <div class="toolbar">
             <SearchInput value=search offset=offset placeholder="Search hostname or IP"/>
             <FilterDropdown label="State" value=state offset=offset options=options(&[
-                ("", "All states"), ("online", "Online"), ("offline", "Offline"), ("revoked", "Revoked")])/>
+                ("", "All states"), ("online", "Online"), ("offline", "Offline"), ("failed_service", "With a failed service"), ("revoked", "Revoked")])/>
             <FilterDropdown label="Updates" value=updates offset=offset options=options(&[
                 ("", "Any update status"), ("current", "Up to date"), ("pending", "Updates available"), ("problem", "Update check failed")])/>
             <FilterDropdown label="Operating system" value=os offset=offset options=distro_options()/>
@@ -349,6 +365,7 @@ pub fn HostsPage() -> impl IntoView {
             <FilterCheck label="Security updates" value=security offset=offset/>
             <FilterCheck label="Reboot required" value=reboot offset=offset/>
             <FilterCheck label="Past end of support" value=eol offset=offset/>
+            <FilterCheck label="Identity problem" value=identity offset=offset/>
             {show_risk.then(|| view! { <FilterCheck label="Vulnerable" value=vulnerable offset=offset/> })}
             {move || filtered().then(|| view! { <button type="button" class="link" on:click=clear.clone()>"Clear filters"</button> })}
         </div>
@@ -420,13 +437,14 @@ fn host_row(
                     })/></td>
             })}
             <td>
-                <a href=href>{h.hostname.clone()}</a>
+                <a href=href.clone()>{h.hostname.clone()}</a>
                 <div class="tags">
                     {h.environment.clone().map(|e| view! { <span class="tag env">{e}</span> })}
                     {h.group_names.iter().map(|g| view! { <span class="tag">{g.clone()}</span> }).collect_view()}
                 </div>
             </td>
-            <td>{state_badge(h.state())}{maintenance_badge(h).map(|b| view! { <div>{b}</div> })}</td>
+            <td>{state_badge(h.state())}{maintenance_badge(h).map(|b| view! { <div>{b}</div> })}
+                {identity_badge(h.identity_health.as_deref()).map(|b| view! { <div><a href=format!("{href}?tab=identity")>{b}</a></div> })}</td>
             <td class="hide-sm nowrap" title=h.ip_addresses.join(", ")>{ip}</td>
             <td>{opt(&h.os_name)}<div class="tags">{support_badges(h)}</div></td>
             <td class="hide-lg">{h.agent_version.clone()}</td>
@@ -483,6 +501,7 @@ pub fn HostDetailPage() -> impl IntoView {
         }
         t.extend([
             ("system", "System".to_owned()),
+            ("identity", "Identity".to_owned()),
             ("monitoring", "Monitoring & security".to_owned()),
         ]);
         t
@@ -497,6 +516,14 @@ pub fn HostDetailPage() -> impl IntoView {
             "overview".into()
         });
     });
+    // What an alert is about, such as a service: filters the tab it links to.
+    let find = move |tab: &str| {
+        query.with(|q| {
+            q.get("find")
+                .filter(|_| q.get("tab").as_deref() == Some(tab))
+                .unwrap_or_default()
+        })
+    };
     let detail = LocalResource::new(move || {
         let id = id.get();
         reload.track();
@@ -507,9 +534,11 @@ pub fn HostDetailPage() -> impl IntoView {
             shell.crumb.set(Some(d.host.hostname));
         }
     });
-    use_live().on(&[live::HOSTS, live::VULNERABILITIES], 10, move || {
-        reload.update(|n| *n += 1);
-    });
+    let again = move || reload.update(|n| *n += 1);
+    use_live().on(&[live::HOSTS, live::VULNERABILITIES], 10, again);
+    // Nothing is announced when heartbeats stop, so without this an open page
+    // would show a host online for ever.
+    every_idle(30, again);
 
     view! {
         <p class="back"><a href="/hosts"><Icon name="arrow-left" class="icon sm"/>"All hosts"</a></p>
@@ -523,15 +552,16 @@ pub fn HostDetailPage() -> impl IntoView {
             let id = id.get();
             match tab.get().as_str() {
                 "updates" => view! { <UpdatesTab id=id/> }.into_any(),
-                "vulnerabilities" => view! { <VulnerabilitiesTab id=id detail=detail reload=reload/> }.into_any(),
+                "vulnerabilities" => view! { <VulnerabilitiesTab id=id find=find("vulnerabilities") detail=detail reload=reload/> }.into_any(),
                 "packages" => view! { <PackagesTab id=id/> }.into_any(),
                 "history" => view! { <ChangesTab id=id/> }.into_any(),
                 "repositories" => view! { <ReposTab id=id detail=detail/> }.into_any(),
-                "services" => view! { <ServicesTab id=id/> }.into_any(),
+                "services" => view! { <ServicesTab id=id find=find("services")/> }.into_any(),
                 "metrics" => view! { <crate::pages::aiops::MetricsTab id=id/> }.into_any(),
                 "docker" => view! { <crate::pages::docker::DockerTab id=id/> }.into_any(),
                 "benchmark" => view! { <crate::pages::benchmarks::BenchmarkTab id=id/> }.into_any(),
                 "system" => view! { <FactsTab detail=detail/> }.into_any(),
+                "identity" => view! { <IdentityTab id=id detail=detail reload=reload/> }.into_any(),
                 "monitoring" => view! { <ExternalTab id=id/> }.into_any(),
                 _ => view! { <OverviewTab detail=detail tab=tab/> }.into_any(),
             }
@@ -580,7 +610,7 @@ fn HostHeader(h: Host, reload: RwSignal<u32>, tab: RwSignal<String>) -> impl Int
     view! {
         <div class="page-head">
             <div>
-                <h1 class="host-title">{h.hostname.clone()}{state_badge(h.state())}{maintenance_badge(&h)}
+                <h1 class="host-title">{h.hostname.clone()}{state_badge(h.state())}{maintenance_badge(&h)}{identity_badge(h.identity_health.as_deref())}
                     {h.environment.clone().map(|e| view! { <span class="tag env">{e}</span> })}</h1>
                 <div class="facts-line">
                     <span><Icon name="server" class="icon sm"/>{h.os_name.clone().unwrap_or_else(|| "System not reported".into())}</span>
@@ -685,7 +715,7 @@ fn OverviewTab(
                         <dl>
                             <dt>"Health"</dt><dd>{healthy}</dd>
                             <dt>"Version"</dt><dd>{h.agent_version.clone()}</dd>
-                            <dt>"Enrolled"</dt><dd>{short_time(&h.enrolled_at)}" UTC"</dd>
+                            <dt>"Enrolled"</dt><dd>{full_time(&h.enrolled_at)}</dd>
                             <dt>"Last heartbeat"</dt><dd>{ago(h.last_seen_at.as_deref())}</dd>
                             <dt>"Last inventory"</dt><dd>{ago(h.last_inventory_at.as_deref())}</dd>
                             <dt>"Pending reports"</dt><dd>{pending.map_or_else(|| "Not reported".to_owned(), |p| p.to_string())}</dd>
@@ -705,7 +735,7 @@ fn freshness(h: &Host) -> AnyView {
     };
     let now = String::from(js_sys::Date::new_0().to_iso_string());
     let age_days = (js_sys::Date::parse(&now) - js_sys::Date::parse(&ts)) / 86_400_000.0;
-    let label = format!("{} UTC", short_time(&ts));
+    let label = full_time(&ts);
     if age_days > 7.0 {
         view! { {label} " " <span class="badge warn">{format!("{age_days:.0} days old")}</span> }
             .into_any()
@@ -782,7 +812,7 @@ fn PackagesTab(id: String) -> impl IntoView {
         <DataTable label="Installed packages" footer=view! { <Pager total=total offset=offset limit=PAGE/> }.into_any()>
             <thead><tr>
                 <th scope="col">"Package"</th><th scope="col">"Version"</th><th scope="col" class="hide-sm">"Arch"</th>
-                <th scope="col" class="hide-md">"Source package"</th><th scope="col">"Installed (UTC)"</th>
+                <th scope="col" class="hide-md">"Source package"</th><th scope="col">{heading("Installed")}</th>
                 <th scope="col" class="hide-md">"First seen"</th>
             </tr></thead>
             <tbody>
@@ -819,8 +849,7 @@ fn ChangesTab(id: String) -> impl IntoView {
         items
             .into_iter()
             .map(|c| {
-                let when = short_time(&c.observed_at);
-                let (d, time) = when.split_once(' ').unwrap_or((&when, ""));
+                let (d, time) = (short_date(&c.observed_at), crate::time::clock(&c.observed_at));
                 let heading = (d != day).then(|| {
                     day = d.to_owned();
                     view! { <h3 class="day">{d.to_owned()}</h3> }
@@ -851,7 +880,7 @@ fn ChangesTab(id: String) -> impl IntoView {
     };
     view! {
         <section class="card">
-            <div class="card-head"><h2>"Package changes (UTC)"</h2></div>
+            <div class="card-head"><h2>{heading("Package changes")}</h2></div>
             {move || match changes.get() {
                 None => loading_block(),
                 Some(Err(e)) => error_box(&e),
@@ -903,8 +932,8 @@ fn ReposTab(id: String, detail: LocalResource<Result<HostDetail, api::ApiError>>
 }
 
 #[component]
-fn ServicesTab(id: String) -> impl IntoView {
-    let search = RwSignal::new(String::new());
+fn ServicesTab(id: String, find: String) -> impl IntoView {
+    let search = RwSignal::new(find);
     let host = StoredValue::new(id.clone());
     let can_plan = use_session().can("patches.plan");
     let reload = RwSignal::new(0u32);
@@ -1072,6 +1101,252 @@ fn FactsTab(detail: LocalResource<Result<HostDetail, api::ApiError>>) -> impl In
     }
 }
 
+fn shared_name(kind: &str) -> &'static str {
+    match kind {
+        "machine_id" => "machine-id",
+        "vm_uuid" => "VM UUID",
+        _ => "host name",
+    }
+}
+
+/// Which machine this host is, who else says to be it, and what to do.
+#[component]
+fn IdentityTab(
+    id: String,
+    detail: LocalResource<Result<HostDetail, api::ApiError>>,
+    reload: RwSignal<u32>,
+) -> impl IntoView {
+    let can_change = use_session().can("agents.enroll") && !use_session().limited();
+    let toasts = use_toasts();
+    let id = StoredValue::new(id);
+    let (reviewing, adopting, recovering) = (
+        RwSignal::new(false),
+        RwSignal::new(false),
+        RwSignal::new(false),
+    );
+    let chosen = RwSignal::new((String::new(), String::new()));
+    let note = RwSignal::new(String::new());
+    let token = RwSignal::new(None::<CreatedEnrollmentToken>);
+    let data = LocalResource::new(move || {
+        reload.track();
+        async move {
+            api::get::<HostIdentity>(&format!("/hosts/{}/identity", api::enc(&id.get_value())))
+                .await
+        }
+    });
+    let send = move |path: String, body: serde_json::Value, done: &'static str| {
+        spawn_local(async move {
+            let url = format!("/hosts/{}/{path}", id.get_value());
+            match api::send::<(), _>("POST", &url, Some(&body)).await {
+                Ok(()) => {
+                    toasts.ok(done);
+                    reload.update(|n| *n += 1);
+                }
+                Err(e) => toasts.error(e.message),
+            }
+        });
+    };
+    let recover = move || {
+        spawn_local(async move {
+            let url = format!("/hosts/{}/recovery-token", id.get_value());
+            match api::post::<CreatedEnrollmentToken, _>(&url, &serde_json::json!({})).await {
+                Ok(t) => token.set(Some(t)),
+                Err(e) => toasts.error(e.message),
+            }
+        });
+    };
+    view! {
+        {move || token.get().map(|t| view! {
+            <crate::pages::enrollment::TokenCard token=t again=true on_done=move |()| token.set(None)/>
+        })}
+        {move || match data.get() {
+            None => loading_block(),
+            Some(Err(e)) => error_box(&e),
+            Some(Ok(i)) => {
+                let d = detail.get().and_then(Result::ok);
+                let fact = |k: &str| d.as_ref().and_then(|d| d.facts["identity"][k].as_str().map(str::to_owned));
+                let macs = d.as_ref().and_then(|d| d.facts["identity"]["mac_addresses"].as_array().cloned()).unwrap_or_default()
+                    .iter().filter_map(|m| m.as_str()).collect::<Vec<_>>().join(", ");
+                let conflicts: Vec<_> = i.copies.iter().filter(|c| c.open).cloned().collect();
+                let shared: Vec<_> = i.shared.iter().filter(|s| !s.accepted).cloned().collect();
+                let problems = !conflicts.is_empty() || !shared.is_empty();
+                let health = match i.health.as_deref() {
+                    Some("ok") => badge("badge ok", "Healthy"),
+                    Some("unknown") => badge("badge", "Agent too old to tell"),
+                    None => badge("badge bad", "Revoked"),
+                    other => identity_badge(other).unwrap_or_else(|| badge("badge", "Unknown")),
+                };
+                let none = || "Not reported".to_owned();
+                let or_none = |v: Option<String>| v.filter(|s| !s.is_empty()).unwrap_or_else(none);
+                view! {
+                    {problems.then(|| view! {
+                        <section class="card notice" role="status">
+                            {(!conflicts.is_empty()).then(|| view! {
+                                <h2>"Another machine uses the identity of this host"</h2>
+                                <p>"It was probably cloned with the files of the agent. Its reports are refused, so they do not mix with those of this host. "
+                                   "To get it into the list, enroll it on that machine with a new token and --reenroll: it becomes its own host."</p>
+                            })}
+                            {shared.iter().map(|s| {
+                                let more = s.total - i64::try_from(s.hosts.len()).unwrap_or(0);
+                                view! {
+                                    <p>"Same "{shared_name(&s.kind)}" as "
+                                        {s.hosts.iter().enumerate().map(|(n, h)| view! {
+                                            {(n > 0).then_some(", ")}<a href=format!("/hosts/{}?tab=identity", h.id)>{h.hostname.clone()}</a>
+                                        }).collect_view()}
+                                        {(more > 0).then(|| format!(" and {more} more"))}
+                                        ". They are separate hosts and stay separate."
+                                        {(s.kind == "machine_id").then_some(" Give each clone its own machine-id when you can: other programs rely on it.")}</p>
+                                }
+                            }).collect_view()}
+                            {can_change.then(|| view! {
+                                <button type="button" on:click=move |_| reviewing.set(true)>"Mark as reviewed"</button>
+                            })}
+                        </section>
+                    })}
+                    <div class="grid">
+                        <section class="card">
+                            <div class="card-head"><h2><Icon name="server"/>"This host"</h2></div>
+                            <dl>
+                                <dt>"Identity"</dt><dd>{health}</dd>
+                                <dt>"Agent UUID"</dt><dd><code>{i.agent_id.clone()}</code></dd>
+                                <dt>"Certificate"</dt><dd>{match &i.certificate {
+                                    Some(c) => view! { <code class="secret">{c.fingerprint_sha256.clone()}</code><br/><span class="muted">"SHA-256, valid until "{full_time(&c.not_after)}</span> }.into_any(),
+                                    None => view! { <span class="muted">"None that works"</span> }.into_any(),
+                                }}</dd>
+                                <dt>"Agent version"</dt><dd>{d.as_ref().map(|d| d.host.agent_version.clone())}</dd>
+                                <dt>"Last heartbeat"</dt><dd>{d.as_ref().map(|d| ago(d.host.last_seen_at.as_deref()))}</dd>
+                            </dl>
+                        </section>
+                        <section class="card">
+                            <div class="card-head"><h2><Icon name="cpu"/>"What the machine reports"</h2></div>
+                            <dl>
+                                <dt>"Host name"</dt><dd>{i.hostname.clone()}</dd>
+                                <dt>"Configured name"</dt><dd>{or_none(fact("static_hostname"))}</dd>
+                                <dt>"Machine ID"</dt><dd><code>{i.machine_id.clone()}</code></dd>
+                                <dt>"VM UUID"</dt><dd><code>{or_none(i.vm_uuid.clone())}</code></dd>
+                                <dt>"Runs on"</dt><dd>{match fact("hypervisor").as_deref() {
+                                    Some("none") => "Physical machine".to_owned(),
+                                    Some("kvm") => "KVM or Proxmox".to_owned(),
+                                    Some("vmware") => "VMware".to_owned(),
+                                    Some("hyperv") => "Hyper-V".to_owned(),
+                                    Some("other") => "Virtual machine".to_owned(),
+                                    other => or_none(other.map(capital)),
+                                }}</dd>
+                                <dt>"Boot ID"</dt><dd><code>{or_none(i.boot_id.clone())}</code></dd>
+                                <dt>"MAC addresses"</dt><dd>{or_none(Some(macs))}</dd>
+                                <dt>"IP addresses"</dt><dd>{or_none(d.as_ref().map(|d| d.host.ip_addresses.join(", ")))}</dd>
+                                <dt>"System"</dt><dd>{or_none(d.as_ref().and_then(|d| d.host.os_name.clone()))}</dd>
+                                <dt>"Kernel"</dt><dd><code>{or_none(d.as_ref().and_then(|d| d.host.kernel_version.clone()))}</code></dd>
+                            </dl>
+                        </section>
+                    </div>
+                    {(!i.copies.is_empty()).then(|| view! {
+                        <h2 class="section-title">"Other machines with this identity"</h2>
+                        <DataTable label="Other machines with this identity">
+                            <thead><tr><th scope="col">"Machine"</th><th scope="col">"State"</th><th scope="col">"Address"</th>
+                                <th scope="col" class="hide-md">"VM UUID"</th><th scope="col">"Last attempt"</th><th scope="col"><span class="sr-only">"Actions"</span></th></tr></thead>
+                            <tbody>{i.copies.iter().map(|c| {
+                                let name = c.hostname.clone().unwrap_or_else(|| "Unnamed".into());
+                                let pick = (c.id.clone(), name.clone());
+                                let refused = c.state == "refused";
+                                let state = match (refused, c.open) {
+                                    (false, _) => badge("badge ok", "Own host now"),
+                                    (true, true) => badge("badge bad", "Refused"),
+                                    (true, false) => badge("badge", "Refused, reviewed"),
+                                };
+                                view! {
+                                    <tr>
+                                        <td><strong>{name}</strong></td>
+                                        <td>{state}</td>
+                                        <td class="nowrap">{opt(&c.client_ip)}</td>
+                                        <td class="hide-md"><code>{opt(&c.vm_uuid)}</code></td>
+                                        <td>{ago(Some(&c.last_seen_at))}</td>
+                                        <td class="right">{(can_change && c.adoptable).then(|| view! {
+                                            <button type="button" class="ghost small" on:click=move |_| { chosen.set(pick.clone()); adopting.set(true); }>"This is the right machine"</button>
+                                        })}</td>
+                                    </tr>
+                                }
+                            }).collect_view()}</tbody>
+                        </DataTable>
+                    })}
+                    <h2 class="section-title">"Changes"</h2>
+                    <DataTable label="Identity changes">
+                        <thead><tr><th scope="col">{heading("Time")}</th><th scope="col">"What"</th><th scope="col">"Before"</th><th scope="col">"After"</th></tr></thead>
+                        <tbody>{if i.history.is_empty() {
+                            view! { <tr><td colspan="4"><EmptyState icon="server" title="No changes yet"/></td></tr> }.into_any()
+                        } else {
+                            i.history.iter().map(|c| {
+                                let what = match c.field.as_str() {
+                                    "hostname" => "Host name",
+                                    "machine_id" => "Machine ID",
+                                    "vm_uuid" => "VM UUID",
+                                    "mac_addresses" => "MAC addresses",
+                                    _ => "New certificate",
+                                };
+                                view! {
+                                    <tr>
+                                        <td class="nowrap">{short_time(&c.observed_at)}</td>
+                                        <td>{what}</td>
+                                        <td class="long"><code class="secret">{opt(&c.old_value)}</code></td>
+                                        <td class="long"><code class="secret">{opt(&c.new_value)}</code></td>
+                                    </tr>
+                                }
+                            }).collect_view().into_any()
+                        }}</tbody>
+                    </DataTable>
+                    {can_change.then(|| view! {
+                        <h2 class="section-title">"Recover this host"</h2>
+                        <section class="card">
+                            <p>"Was the disk replaced or the agent removed? Create a token with which a machine becomes this host again and keeps its history."</p>
+                            <button type="button" class="ghost" on:click=move |_| recovering.set(true)>"Create recovery token"</button>
+                        </section>
+                    })}
+                }.into_any()
+            }
+        }}
+        <ConfirmDialog open=reviewing title="Mark as reviewed?" confirm="Mark as reviewed"
+            on_confirm=move |()| {
+                send("identity/review".into(), serde_json::json!({ "note": note.get_untracked() }), "Marked as reviewed.");
+                note.set(String::new());
+            }>
+            <p>"What the hosts share is accepted on all of them. No host is changed, merged or deleted. A machine that uses the identity of this host again is shown again."</p>
+            <label>"Note for the audit log"<input maxlength="500" prop:value=move || note.get()
+                on:input=move |e| note.set(event_target_value(&e))/></label>
+        </ConfirmDialog>
+        <ConfirmDialog open=adopting title="Give the identity to this machine?" confirm="Use this machine" danger=true
+            on_confirm=move |()| send(format!("identity/copies/{}/adopt", chosen.get_untracked().0), serde_json::json!({}), "The other machine is this host now.")>
+            <p>{move || chosen.get().1}" reports as this host from now on. The machine that does so today is refused."</p>
+        </ConfirmDialog>
+        <ConfirmDialog open=recovering title="Create a recovery token?" confirm="Create token"
+            on_confirm=move |()| recover()>
+            <p>"Whoever uses the token becomes this host. The machine that is this host now is cut off at that moment. The token works once, for 24 hours."</p>
+        </ConfirmDialog>
+    }
+}
+
+/// Every enrolled host, page by page: the server returns at most 200 at once.
+/// An error when the list changed while it was read, so none is missing.
+async fn all_hosts() -> Result<Vec<Host>, api::ApiError> {
+    let mut all: Vec<Host> = Vec::new();
+    loop {
+        let url = format!("/hosts?limit=200&sort=hostname&offset={}", all.len());
+        let page = api::get::<Page<Host>>(&url).await?;
+        let last = page.items.is_empty();
+        all.extend(page.items);
+        if last || all.len() as i64 >= page.total {
+            let ids: std::collections::HashSet<&str> = all.iter().map(|h| h.id.as_str()).collect();
+            if ids.len() == all.len() && all.len() as i64 == page.total {
+                return Ok(all);
+            }
+            return Err(api::ApiError {
+                status: 0,
+                code: "changed".into(),
+                message: "The list of hosts changed while it was loaded. Try again.".into(),
+            });
+        }
+    }
+}
+
 /// Host groups: create, rename, delete, and pick members.
 #[component]
 pub fn HostGroupsPage() -> impl IntoView {
@@ -1088,16 +1363,7 @@ pub fn HostGroupsPage() -> impl IntoView {
         reload.track();
         async { api::get::<Vec<HostGroup>>("/host-groups").await }
     });
-    // Up to 500 hosts for the member picker; larger fleets use the API.
-    let hosts = LocalResource::new(move || {
-        reload.track();
-        async {
-            api::get::<Page<Host>>("/hosts?limit=500")
-                .await
-                .map(|p| p.items)
-                .unwrap_or_default()
-        }
-    });
+    let hosts = RwSignal::new(Vec::<Host>::new());
     let name = RwSignal::new(String::new());
     let description = RwSignal::new(String::new());
     let editing = RwSignal::new(None::<HostGroup>);
@@ -1155,18 +1421,31 @@ pub fn HostGroupsPage() -> impl IntoView {
             }
         });
     };
+    // Saving replaces the members, so the list opens only when it is complete.
+    let loading = RwSignal::new(false);
     let edit = move |g: HostGroup| {
-        let ids = hosts
-            .get()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|h| h.group_ids.contains(&g.id))
-            .map(|h| h.id)
-            .collect();
-        members.set(ids);
-        filter.set(String::new());
-        editing.set(Some(g));
-        picking.set(true);
+        if loading.get_untracked() {
+            return;
+        }
+        loading.set(true);
+        spawn_local(async move {
+            let all = all_hosts().await;
+            loading.set(false);
+            let all = match all {
+                Ok(all) => all,
+                Err(e) => return toasts.error(e.message),
+            };
+            let ids = all
+                .iter()
+                .filter(|h| h.group_ids.contains(&g.id))
+                .map(|h| h.id.clone())
+                .collect();
+            hosts.set(all);
+            members.set(ids);
+            filter.set(String::new());
+            editing.set(Some(g));
+            picking.set(true);
+        });
     };
     let save_members = move |_| {
         let Some(g) = editing.get_untracked() else {
@@ -1281,7 +1560,7 @@ pub fn HostGroupsPage() -> impl IntoView {
                                 checks.join(", ").into_any()
                             }}</td>
                             <td class="right"><div class="row-actions">{can_write.then(|| view! {
-                                <button type="button" class="ghost small" on:click=move |_| edit(g1.clone())>"Members"</button>
+                                <button type="button" class="ghost small" disabled=loading on:click=move |_| edit(g1.clone())>"Members"</button>
                                 <button type="button" class="ghost small" on:click=move |_| edit_checks(g3.clone())>"Health checks"</button>
                                 <button type="button" class="ghost small" on:click=move |_| { doomed.set(Some(g2.clone())); deleting.set(true); }>"Delete"</button>
                             })}</div></td>
@@ -1302,7 +1581,7 @@ pub fn HostGroupsPage() -> impl IntoView {
             <div class="check-list">
                 {move || {
                     let f = filter.get().to_lowercase();
-                    hosts.get().unwrap_or_default().into_iter()
+                    hosts.get().into_iter()
                         .filter(|h| f.is_empty() || h.hostname.to_lowercase().contains(&f))
                         .map(|h| {
                             let (a, b) = (h.id.clone(), h.id.clone());

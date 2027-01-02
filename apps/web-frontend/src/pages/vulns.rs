@@ -17,7 +17,8 @@ use crate::components::{
 };
 use crate::live::{self, use_live};
 use crate::pages::dashboard::remediation_badge;
-use crate::pages::{distro_options, short_time};
+use crate::pages::distro_options;
+use crate::time::{full_time, heading, short_date, short_time};
 use crate::types::{
     AffectedHost, FleetVulnerability, Host, HostContextUpdate, HostDetail, HostGroup,
     HostVulnerability, Page, VulnSummary,
@@ -491,7 +492,7 @@ fn RiskContext(host: Host, reload: RwSignal<u32>, refresh: RwSignal<u32>) -> imp
                 <dl>
                     <dt>"Status"</dt><dd>{status}</dd>
                     {host.assessment_detail.clone().map(|d| view! { <dt>"Detail"</dt><dd>{d}</dd> })}
-                    <dt>"Last assessed (UTC)"</dt>
+                    <dt>{heading("Last assessed")}</dt>
                     <dd>{host.assessed_at.as_deref().map(short_time).unwrap_or_else(|| "never".into())}</dd>
                     <dt>"Open findings"</dt><dd>{host.vulnerability_count}" in "{host.cve_count}" CVEs"</dd>
                     {(host.accepted_count > 0).then(|| view! { <dt>"Accepted"</dt><dd>{host.accepted_count}</dd> })}
@@ -566,13 +567,17 @@ fn RiskContext(host: Host, reload: RwSignal<u32>, refresh: RwSignal<u32>) -> imp
 #[component]
 pub fn VulnerabilitiesTab(
     id: String,
+    /// Shown in the search field at first.
+    find: String,
     detail: LocalResource<Result<HostDetail, api::ApiError>>,
     reload: RwSignal<u32>,
 ) -> impl IntoView {
     let id = StoredValue::new(id);
     let refresh = RwSignal::new(0u32);
-    let search = RwSignal::new(String::new());
-    let status = RwSignal::new("open".to_owned());
+    // An alert can be about a finding that is closed by now.
+    let first = if find.is_empty() { "open" } else { "all" };
+    let search = RwSignal::new(find);
+    let status = RwSignal::new(first.to_owned());
     let risk = RwSignal::new(String::new());
     let sort = RwSignal::new("risk".to_owned());
     let kev = RwSignal::new(false);
@@ -627,8 +632,20 @@ pub fn VulnerabilitiesTab(
         )
     };
 
+    // The page reads the host again every few seconds. The form is drawn again
+    // only when what it shows has changed, or unsaved input would be lost.
+    let context = Memo::new(move |_| {
+        let h = detail.get()?.ok()?.host;
+        Some((
+            h.criticality,
+            h.internet_exposed,
+            h.environment,
+            h.group_ids,
+        ))
+    });
+
     view! {
-        {move || detail.get().and_then(|r| r.ok()).map(|d| view! {
+        {move || context.get().and_then(|_| detail.get_untracked()).and_then(Result::ok).map(|d| view! {
             <RiskContext host=d.host reload=reload refresh=refresh/>
         })}
         <div class="toolbar">
@@ -648,7 +665,7 @@ pub fn VulnerabilitiesTab(
             <thead><tr>
                 <th scope="col">"Risk"</th><th scope="col">"CVE"</th><th scope="col">"Package"</th>
                 <th scope="col">"Installed → fixed"</th><th scope="col">"CVSS"</th><th scope="col">"EPSS"</th>
-                <th scope="col">"Status"</th><th scope="col">"Due (UTC)"</th><th scope="col">"First seen"</th>
+                <th scope="col">"Status"</th><th scope="col">{heading("Due")}</th><th scope="col">"First seen"</th>
                 <th scope="col"><span class="sr-only">"Details"</span></th>
             </tr></thead>
             {move || findings.get().map_or_else(|| view! { <tbody>{loading_rows(10)}</tbody> }.into_any(), |res| match res {
@@ -691,7 +708,7 @@ fn FindingRow(v: HostVulnerability, host: String) -> impl IntoView {
         <span class=format!("badge conf-{}", v.confidence) title=format!("Confidence: {}", v.confidence)>
             {state_label(&v.state)}</span>
         {v.accepted_until.clone().map(|t| view! {
-            " "<span class="badge" title="Accepted by a second person until this date">{format!("Accepted until {}", t.get(..10).unwrap_or(&t))}</span>
+            " "<span class="badge" title="Accepted by a second person until this date">{format!("Accepted until {}", short_date(&t))}</span>
         })}
         {v.resolved_at.clone().map(|r| view! {
             " "<span class="badge ok" title=format!("Resolved {}", short_time(&r))>
@@ -747,7 +764,7 @@ fn finding_details(v: HostVulnerability, host: &str) -> impl IntoView + use<> {
                     "Confidence: "<strong>{v.confidence.clone()}</strong>"."</p>
                 {(v.fix_in_repositories == Some(false) && !v.fix_requires_subscription).then(|| view! {
                     <p>"The fix is released, but the repositories of this host did not offer it at the last report (package list from "
-                        {v.repositories_refreshed_at.as_deref().map_or_else(|| "an unknown time".into(), |t| format!("{} UTC", short_time(t)))}
+                        {v.repositories_refreshed_at.as_deref().map_or_else(|| "an unknown time".into(), full_time)}
                         "). Plan a patch job for this CVE: the dry-run downloads the current package list first. "
                         "If it still finds nothing, the mirror of this host has not received the fix yet."</p>
                 })}
@@ -792,7 +809,7 @@ fn finding_details(v: HostVulnerability, host: &str) -> impl IntoView + use<> {
                             {v.risk_score.unwrap_or_default()}" of 100."</p>
                     }.into_any()
                 }}
-                <p class="muted">"Last detected "{short_time(&v.last_detected_at)}" UTC."</p>
+                <p class="muted">"Last detected "{full_time(&v.last_detected_at)}"."</p>
                 {accept.map(|href| view! { <p><a class="button small" href=href>"Accept this finding"</a></p> })}
             </section>
         </div>

@@ -31,9 +31,10 @@ pub const CSV_LIMIT: i64 = 100_000;
 pub struct ReportQuery {
     /// `csv` (default) or `pdf`.
     pub format: Option<String>,
-    /// First day included, `YYYY-MM-DD` (UTC).
+    /// First day included, `YYYY-MM-DD`, in the time zone of the installation
+    /// (availability: UTC).
     pub from: Option<String>,
-    /// Last day included, `YYYY-MM-DD` (UTC).
+    /// Last day included, `YYYY-MM-DD`, like `from`.
     pub to: Option<String>,
     pub group_id: Option<Uuid>,
     pub environment: Option<String>,
@@ -73,9 +74,15 @@ const TARGET_STATUSES: &[&str] = &[
     "skipped",
 ];
 
-fn day(s: &str, end: bool) -> ApiResult<OffsetDateTime> {
+fn day(kind: &str, s: &str, end: bool) -> ApiResult<OffsetDateTime> {
     let d = Date::parse(s, format_description!("[year]-[month]-[day]"))
         .map_err(|_| ApiError::validation("dates must be YYYY-MM-DD"))?;
+    // Availability is recorded for each UTC day.
+    if kind != "availability"
+        && let Some((first, last)) = invoker_localtime::day_bounds(d)
+    {
+        return Ok(if end { last } else { first });
+    }
     let t = if end {
         Time::from_hms_nano(23, 59, 59, 999_999_999).unwrap_or(Time::MIDNIGHT)
     } else {
@@ -97,12 +104,12 @@ fn filter(kind: &str, q: &ReportQuery) -> ApiResult<ReportFilter> {
         .from
         .as_deref()
         .filter(|s| !s.is_empty())
-        .map(|s| day(s, false))
+        .map(|s| day(kind, s, false))
         .transpose()?;
     let to =
         q.to.as_deref()
             .filter(|s| !s.is_empty())
-            .map(|s| day(s, true))
+            .map(|s| day(kind, s, true))
             .transpose()?;
     if let (Some(f), Some(t)) = (from, to)
         && f > t
@@ -197,6 +204,7 @@ pub async fn export(
         Some("pdf") => true,
         Some(_) => return Err(ApiError::validation("format must be csv or pdf")),
     };
+    invoker_database::repo::time_settings::apply(&state.pool).await?;
     let mut f = filter(&kind, &q)?;
     if whole(&kind) {
         principal.require(Permission::ReportsRead)?;

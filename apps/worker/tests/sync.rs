@@ -424,6 +424,29 @@ async fn retention_purges_only_expired_history(pool: PgPool) {
             .cve_history,
         0
     );
+
+    // An early step fails: the later ones still run, and the pass says so.
+    sqlx::query("UPDATE cve_history SET changed_at = now() - interval '800 days'")
+        .execute(&pool)
+        .await
+        .expect("age");
+    sqlx::query("ALTER TABLE package_inventory_history RENAME TO moved")
+        .execute(&pool)
+        .await
+        .expect("break");
+    let e = invoker_worker::retention::run_once(&pool, &Default::default())
+        .await
+        .expect_err("a step failed");
+    assert!(
+        e.to_string()
+            .contains("inventory::purge_history_older_than"),
+        "{e}"
+    );
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM cve_history")
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+    assert_eq!(left, 0);
 }
 
 // ------------------------------------------------------------------ NVD
@@ -852,6 +875,38 @@ async fn osv_full_load_then_incremental_changes(pool: PgPool) {
     // Nothing new: no requests for records, no changes.
     let out = syncer.run_now(&feed).await.expect("idle");
     assert_eq!(out.detail["changed_in_index"], 0);
+
+    // The vendor corrects ALSA-2026:3: AlmaLinux 9 is not affected after all.
+    // ALSA-2026:4 never listed a managed release and is not stored.
+    let only_7 = |id: &str, modified: &str| {
+        let mut v: Value =
+            serde_json::from_str(&alsa(id, modified, &["CVE-2026-3333"], None, false))
+                .expect("json");
+        v["affected"].as_array_mut().expect("affected").remove(0);
+        v.to_string().into_bytes()
+    };
+    {
+        let mut f = files.lock().expect("lock");
+        f.insert("/AlmaLinux/modified_id.csv".into(), b"2026-12-07T00:00:00Z,ALSA-2026:4\n2026-12-06T00:00:00Z,ALSA-2026:3\n2026-12-05T00:00:00Z,ALSA-2026:2\n".to_vec());
+        f.insert(
+            "/AlmaLinux/ALSA-2026:3.json".into(),
+            only_7("ALSA-2026:3", "2026-12-06T00:00:00Z"),
+        );
+        f.insert(
+            "/AlmaLinux/ALSA-2026:4.json".into(),
+            only_7("ALSA-2026:4", "2026-12-07T00:00:00Z"),
+        );
+    }
+    let out = syncer.run_now(&feed).await.expect("correction");
+    assert_eq!(out.detail["outcome"]["changed"], 1, "{}", out.detail);
+    let left: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT advisory_id FROM advisory_packages ORDER BY 1")
+            .fetch_all(&pool)
+            .await
+            .expect("packages");
+    assert_eq!(left, ["ALSA-2026:1"]);
+    let d = cves::get(&pool, "CVE-2026-3333").await.expect("cve");
+    assert_eq!(d.advisories.len(), 1, "ALSA-2026:4 is not stored");
 }
 
 // ------------------------------------------------------------ Oracle ELSA
@@ -1038,7 +1093,12 @@ async fn feeds_with_the_same_cves_do_not_block_each_other(pool: PgPool) {
             modified: time::OffsetDateTime::UNIX_EPOCH,
             withdrawn: None,
             cve_ids,
-            packages: Vec::new(),
+            packages: vec![cves::OsvPackage {
+                distro: "almalinux",
+                distro_version: "9",
+                package: "openssl",
+                fixed_version: None,
+            }],
         };
         cves::apply_osv(tx, feed, &[record], false)
             .await

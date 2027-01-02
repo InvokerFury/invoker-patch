@@ -67,6 +67,8 @@ so the number of series does not grow with the fleet.
 | `invoker_http_requests_total`, `invoker_http_request_duration_seconds` | API | `method`, `route`, `status` |
 | `invoker_login_attempts_total` | API | `outcome` |
 | `invoker_inventory_reports_total` | API | `unchanged` |
+| `invoker_agent_release_downloads_total` | API | Agent updates handed to hosts |
+| `invoker_agent_identity_conflicts_total` | API | Machines newly refused because they use the certificate of another |
 | `invoker_metric_samples_total` | API | `result` = stored, skipped |
 | `invoker_security_events_total` | API | `result` = stored, duplicate, refused |
 | `invoker_syslog_unknown_senders_total` | API | Syslog messages from addresses that no source has |
@@ -82,9 +84,10 @@ so the number of series does not grow with the fleet.
 | `invoker_patch_schedule_runs_total` | worker | `status` (`planned`, `skipped`, `failed`, `error`) |
 | `invoker_patch_dispatched_total`, `invoker_patch_verified_total`, `invoker_patch_health_failed_total`, `invoker_patch_tick_errors_total` | worker | `result` |
 | `invoker_notifications_sent_total`, `invoker_notifications_failed_total`, `invoker_notification_deliveries` | worker | `channel`, `status` |
+| `invoker_notification_*`, `invoker_alert_events_*`, `invoker_alert_scan_*`: whether alerting itself works ([list](notifications.md#metrics)) | worker | `channel`, `scan`, `part` |
 | `invoker_audit_forwarded_total`, `invoker_forecast_failures_total` | worker | |
 | `invoker_evidence_collected_total`, `invoker_evidence_failures_total` | worker | |
-| `invoker_compliance_snapshots_total`, `invoker_retention_deleted_rows_total` | worker | |
+| `invoker_compliance_snapshots_total`, `invoker_compliance_snapshot_failures_total`, `invoker_package_snapshot_failures_total`, `invoker_retention_deleted_rows_total` | worker | |
 
 ## Example stack
 
@@ -92,7 +95,8 @@ so the number of series does not grow with the fleet.
 
 - `prometheus.yml`: scrapes `api:8080` and `worker:9091`.
 - `alerts.yml`: example rules (fleet metrics stale, intelligence source
-  stale, KEV present, findings past SLA, agents offline). The thresholds are
+  stale, KEV present, findings past SLA, agents offline, alerting stuck, late
+  or failing). The thresholds are
   starting points; tune them to your policy.
 - `grafana/`: provisioned Prometheus data source and the
   **Invoker Patch overview** dashboard (fleet, vulnerabilities, patching,

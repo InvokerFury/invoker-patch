@@ -6,12 +6,12 @@ use leptos::prelude::*;
 use crate::api;
 use crate::app::use_session;
 use crate::components::{
-    Column, DayColumns, EmptyState, LineChart, Segmented, Series, ago, badge, duration, epoch_ms,
-    error_box, loading_block, severity_badge, thousands,
+    Column, DayColumns, EmptyState, Issue, LineChart, Segmented, Series, ago, badge, duration,
+    epoch_ms, error_box, loading_block, severity_badge, thousands,
 };
 use crate::pages::aiops::{Periods, periods, rate_unit, window};
 use crate::pages::compliance::Scope;
-use crate::pages::short_time;
+use crate::time::full_time;
 use crate::types::{FilesystemDay, FleetPoint, PastProblem, ProblemHistory};
 
 const FIGURES: &[(&str, &str)] = &[
@@ -265,13 +265,22 @@ pub fn Problems(
 }
 
 fn past_problem(p: &PastProblem) -> impl IntoView + use<> {
+    let href = Issue {
+        id: p.id,
+        kind: &p.kind,
+        agent_id: p.agent_id.as_deref(),
+        cve_id: None,
+        patch_job_id: None,
+        details: &p.details,
+    }
+    .href();
     let lasted = duration(Some(&p.created_at), p.resolved_at.as_deref());
     view! {
         <li>
             {severity_badge(Some(&p.severity))}
             <div class="grow">
-                <span class="line" title=p.title.clone()>{p.title.clone()}</span>
-                <span class="muted small line" title=format!("{} UTC", short_time(&p.created_at))>"Began "{ago(Some(&p.created_at))}
+                <a class="line" href=href title=p.title.clone()>{p.title.clone()}</a>
+                <span class="muted small line" title=full_time(&p.created_at)>"Began "{ago(Some(&p.created_at))}
                     {p.resolved_at.is_some().then(|| format!(", lasted {lasted}"))}</span>
             </div>
             {if p.resolved_at.is_some() { badge("badge", "Over") } else { badge("badge warn", "Not over") }}

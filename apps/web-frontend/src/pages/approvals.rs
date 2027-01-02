@@ -13,7 +13,7 @@ use crate::components::{
     options, table_rows, thousands, use_toasts,
 };
 use crate::live::{self, use_live};
-use crate::pages::short_time;
+use crate::time::full_time;
 use crate::types::{ActionPolicy, Decision, HostGroup, MaintenanceWindow, Page, Waiting};
 
 const PAGE: i64 = 50;
@@ -174,7 +174,7 @@ pub fn DecisionsPage() -> impl IntoView {
                             <td class="hide-sm">{label(ACTIONS, &d.action).to_owned()}</td>
                             <td>{if d.outcome == "approved" { badge("badge ok", "Approved") } else { badge("badge bad", "Rejected") }}
                                 {d.reboot.then(|| view! { " "{badge("badge warn", "Reboot allowed")} })}</td>
-                            <td>{d.decider_name}" "{by}<div class="muted small">{short_time(&d.decided_at)}" UTC"</div></td>
+                            <td>{d.decider_name}" "{by}<div class="muted small">{full_time(&d.decided_at)}</div></td>
                             <td class="num hide-md">{if d.hosts > 0 { thousands(d.hosts) } else { "–".into() }}</td>
                             <td class="hide-md">{risk_badge(&d.risk)}</td>
                             <td class="hide-lg">{d.requester_name}</td>

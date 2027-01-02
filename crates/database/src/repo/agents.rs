@@ -1,8 +1,10 @@
+use invoker_agent_protocol::Instance;
 use serde::Serialize;
 use sqlx::{FromRow, PgExecutor, PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::identity::health_sql;
 use super::maintenance::HOST_UNTIL;
 use crate::{DbError, DbResult, Page, PageRequest, like_pattern};
 
@@ -81,6 +83,11 @@ pub struct Host {
     /// Installed module streams past their retirement date.
     #[schema(value_type = Vec<RetiredModule>)]
     pub retired_modules: sqlx::types::Json<Vec<RetiredModule>>,
+    /// Whether it is certain which machine this is: `ok`, `conflict` (another
+    /// one uses its certificate), `warning` (it shares its machine-id, VM UUID
+    /// or name with another host), `unknown` (agent before 0.11), or null when
+    /// revoked.
+    pub identity_health: Option<String>,
     /// Groups the host belongs to (ids and names in the same order).
     pub group_ids: Vec<Uuid>,
     pub group_names: Vec<String>,
@@ -131,7 +138,8 @@ const HOST_SELECT: &str = "SELECT a.id, a.hostname, a.fqdn, \
 pub struct HostFilter {
     /// Case-insensitive match on hostname, FQDN or IP address.
     pub search: Option<String>,
-    /// `online`, `offline` or `revoked`.
+    /// `online`, `offline`, `revoked`, or `failed_service` for active hosts
+    /// with a failed systemd service.
     pub state: Option<String>,
     pub os_distro: Option<String>,
     pub reboot_required: Option<bool>,
@@ -149,6 +157,8 @@ pub struct HostFilter {
     /// `current` (no update available), `pending` or `problem` (the last
     /// update check failed).
     pub updates: Option<String>,
+    /// Only hosts with (or without) an identity conflict or warning.
+    pub identity_problem: Option<bool>,
     /// One of [`HOST_SORTS`]; `hostname` by default.
     pub sort: Option<String>,
 }
@@ -184,6 +194,8 @@ pub async fn list(
              OR a.facts->>'ip_addresses' ILIKE $2) \
         AND ($3::text IS NULL \
              OR ($3 = 'revoked' AND a.status = 'revoked') \
+             OR ($3 = 'failed_service' AND a.status = 'active' \
+                 AND EXISTS (SELECT 1 FROM host_services v WHERE v.agent_id = a.id AND v.state = 'failed')) \
              OR ($3 = 'online' AND a.status = 'active' AND a.last_seen_at > now() - make_interval(secs => $1)) \
              OR ($3 = 'offline' AND a.status = 'active' AND (a.last_seen_at IS NULL OR a.last_seen_at <= now() - make_interval(secs => $1)))) \
         AND ($4::text IS NULL OR os.distro_id = $4) \
@@ -199,6 +211,13 @@ pub async fn list(
              OR ($11 = 'pending' AND a.updates_state = 'ok' AND a.update_count > 0) \
              OR ($11 = 'problem' AND a.updates_state <> 'ok')) \
         AND ($12::uuid[] IS NULL OR a.id = ANY($12))";
+    let identity = health_sql();
+    // Costs a look at other hosts, so only when it is asked for.
+    let problem = match f.identity_problem {
+        Some(true) => format!(" AND {identity} IN ('conflict', 'warning')"),
+        Some(false) => format!(" AND COALESCE({identity}, '') NOT IN ('conflict', 'warning')"),
+        None => String::new(),
+    };
     // ORDER BY from a fixed allow-list.
     let order = match f.sort.as_deref() {
         Some("risk") => {
@@ -213,7 +232,8 @@ pub async fn list(
         _ => "lower(a.hostname), a.id",
     };
     let items = sqlx::query_as::<_, Host>(sqlx::AssertSqlSafe(format!(
-        "{HOST_SELECT}, {HOST_UNTIL} AS maintenance_until{WHERE} ORDER BY {order} LIMIT $13 OFFSET $14"
+        "{HOST_SELECT}, {HOST_UNTIL} AS maintenance_until, {identity} AS identity_health{WHERE}{problem} \
+         ORDER BY {order} LIMIT $13 OFFSET $14"
     )))
     .bind(secs)
     .bind(&pattern)
@@ -231,21 +251,23 @@ pub async fn list(
     .bind(page.offset)
     .fetch_all(pool)
     .await?;
-    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*){WHERE}")))
-        .bind(secs)
-        .bind(&pattern)
-        .bind(f.state.as_deref())
-        .bind(f.os_distro.as_deref())
-        .bind(f.reboot_required)
-        .bind(f.security_updates)
-        .bind(f.vulnerable)
-        .bind(f.group_id)
-        .bind(f.environment.as_deref())
-        .bind(f.end_of_life)
-        .bind(f.updates.as_deref())
-        .bind(allowed)
-        .fetch_one(pool)
-        .await?;
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*){WHERE}{problem}"
+    )))
+    .bind(secs)
+    .bind(&pattern)
+    .bind(f.state.as_deref())
+    .bind(f.os_distro.as_deref())
+    .bind(f.reboot_required)
+    .bind(f.security_updates)
+    .bind(f.vulnerable)
+    .bind(f.group_id)
+    .bind(f.environment.as_deref())
+    .bind(f.end_of_life)
+    .bind(f.updates.as_deref())
+    .bind(allowed)
+    .fetch_one(pool)
+    .await?;
     Ok(Page {
         items,
         total,
@@ -256,8 +278,9 @@ pub async fn list(
 
 pub async fn get(pool: &PgPool, id: Uuid, offline_after_secs: i64) -> DbResult<HostDetail> {
     sqlx::query_as::<_, HostDetail>(sqlx::AssertSqlSafe(format!(
-        "{HOST_SELECT}, {HOST_UNTIL} AS maintenance_until, a.machine_id, a.facts, a.health FROM agents a \
-         LEFT JOIN operating_systems os ON os.id = a.operating_system_id WHERE a.id = $2"
+        "{HOST_SELECT}, {HOST_UNTIL} AS maintenance_until, {identity} AS identity_health, a.machine_id, a.facts, a.health \
+         FROM agents a LEFT JOIN operating_systems os ON os.id = a.operating_system_id WHERE a.id = $2",
+        identity = health_sql()
     )))
     .bind(offline_after_secs as f64)
     .bind(id)
@@ -266,28 +289,62 @@ pub async fn get(pool: &PgPool, id: Uuid, offline_after_secs: i64) -> DbResult<H
     .ok_or(DbError::NotFound)
 }
 
-/// Create or re-activate the agent for a machine id of the current customer. Returns (id, re-enrolled).
-pub async fn upsert_enrolled(
+/// What a machine says about itself when it enrolls.
+#[derive(Clone, Copy, Debug)]
+pub struct Enrolling<'a> {
+    pub machine_id: &'a str,
+    pub hostname: &'a str,
+    pub agent_version: &'a str,
+    pub vm_uuid: Option<Uuid>,
+    pub token_id: Uuid,
+}
+
+/// Add a host. Always a new one, whatever it shares with another: which host a
+/// machine is, only its key or a token for that host can show.
+pub async fn insert_enrolled(
     tx: &mut Transaction<'_, Postgres>,
-    machine_id: &str,
-    hostname: &str,
-    agent_version: &str,
-    token_id: Uuid,
-) -> DbResult<(Uuid, bool)> {
-    sqlx::query_as(
-        "INSERT INTO agents (machine_id, hostname, agent_version, enrolled_with) VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (tenant_id, machine_id) DO UPDATE SET hostname = EXCLUDED.hostname, \
-           agent_version = EXCLUDED.agent_version, enrolled_with = EXCLUDED.enrolled_with, \
-           status = 'active', revoked_at = NULL, enrolled_at = now(), updated_at = now() \
-         RETURNING id, (xmax <> 0) AS reenrolled",
+    e: &Enrolling<'_>,
+) -> DbResult<Uuid> {
+    sqlx::query_scalar(
+        "INSERT INTO agents (machine_id, hostname, agent_version, enrolled_with, vm_uuid) \
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
-    .bind(machine_id)
-    .bind(hostname)
-    .bind(agent_version)
-    .bind(token_id)
+    .bind(e.machine_id)
+    .bind(e.hostname)
+    .bind(e.agent_version)
+    .bind(e.token_id)
+    .bind(e.vm_uuid)
     .fetch_one(&mut **tx)
     .await
     .map_err(DbError::classify)
+}
+
+/// Continue a host with its history, after the caller checked that it may.
+/// Its earlier certificates stop working.
+pub async fn continue_enrolled(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    e: &Enrolling<'_>,
+) -> DbResult<()> {
+    let res = sqlx::query(
+        "UPDATE agents SET machine_id = $2, hostname = $3, agent_version = $4, enrolled_with = $5, \
+           vm_uuid = COALESCE($6, vm_uuid), status = 'active', revoked_at = NULL, enrolled_at = now(), \
+           updated_at = now() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(e.machine_id)
+    .bind(e.hostname)
+    .bind(e.agent_version)
+    .bind(e.token_id)
+    .bind(e.vm_uuid)
+    .execute(&mut **tx)
+    .await
+    .map_err(DbError::classify)?;
+    if res.rows_affected() == 0 {
+        return Err(DbError::NotFound);
+    }
+    revoke_certificates(&mut **tx, id, "re-enrolled").await?;
+    Ok(())
 }
 
 pub struct NewCertificate<'a> {
@@ -355,21 +412,28 @@ pub async fn supersede_older_certificates(
     .rows_affected())
 }
 
-/// True when the certificate is current, unrevoked and its agent is active.
 /// The customer of an active agent with this certificate; `None` if the
-/// certificate must be refused.
+/// certificate must be refused. And whether the system that sends the request
+/// is known to hold the identity: if not, ask [`super::identity::admit`].
 pub async fn authenticate_certificate(
     db: impl PgExecutor<'_>,
     agent_id: Uuid,
     serial_hex: &str,
-) -> DbResult<Option<Uuid>> {
-    Ok(sqlx::query_scalar(
-        "SELECT a.tenant_id FROM agent_certificates c JOIN agents a ON a.id = c.agent_id \
+    instance: Option<&Instance>,
+) -> DbResult<Option<(Uuid, bool)>> {
+    // The name counts only where the system has no UUID, see `name_key` there.
+    Ok(sqlx::query_as(
+        "SELECT a.tenant_id, EXISTS (SELECT 1 FROM agent_instances n WHERE n.agent_id = a.id AND n.state = 'current' \
+             AND n.boot_id = $3 AND n.machine_id = $4 AND n.name_key = $5) \
+         FROM agent_certificates c JOIN agents a ON a.id = c.agent_id \
          WHERE c.serial = $2 AND c.agent_id = $1 AND c.revoked_at IS NULL \
            AND c.not_after > now() AND a.status = 'active'",
     )
     .bind(agent_id)
     .bind(serial_hex)
+    .bind(instance.map(|i| i.boot_id))
+    .bind(instance.map(|i| i.machine_id.as_str()))
+    .bind(instance.map(super::identity::name_key))
     .fetch_optional(db)
     .await?)
 }

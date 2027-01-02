@@ -57,7 +57,7 @@ pub fn use_live() -> Live {
     expect_context::<Live>()
 }
 
-fn visible() -> bool {
+pub fn visible() -> bool {
     document().visibility_state() == VisibilityState::Visible
 }
 
@@ -195,6 +195,16 @@ pub fn every(secs: u64, f: impl Fn() + 'static) {
     if let Ok(h) = set_interval_with_handle(f, Duration::from_secs(secs)) {
         on_cleanup(move || h.clear());
     }
+}
+
+/// Like [`every`], but waits while the user is filling in a form or has a
+/// menu or a question open, which a redraw would take away.
+pub fn every_idle(secs: u64, f: impl Fn() + 'static) {
+    every(secs, move || {
+        if !busy() {
+            f();
+        }
+    });
 }
 
 fn run_after<F: Fn() + 'static>(

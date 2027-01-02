@@ -270,7 +270,8 @@ pub struct AgentChannelConfig {
     /// Seconds between two samples of CPU, memory, disk and network use;
     /// 0 turns them off, otherwise 15 to 3600.
     pub metrics_interval_secs: u32,
-    /// An agent is shown offline after this long without a heartbeat.
+    /// An agent is shown offline after this long without a heartbeat, but
+    /// never before three heartbeats are missing.
     pub offline_after_secs: i64,
     /// Maximum decompressed request body on the agent channel.
     pub max_body_bytes: usize,
@@ -291,15 +292,16 @@ pub struct AgentChannelConfig {
 }
 
 impl AgentChannelConfig {
-    /// A newest sample older than this says nothing about a host now.
-    /// Samples travel with heartbeats.
-    /// From here on a host counts as offline. One heartbeat may be late or
-    /// lost, whatever the interval is.
+    /// From here on a host counts as offline, in the dashboard, the API and
+    /// the alerts alike. One heartbeat may be late or lost, whatever the
+    /// interval is.
     pub fn silent_secs(&self) -> i64 {
         self.offline_after_secs
             .max(3 * i64::from(self.heartbeat_interval_secs))
     }
 
+    /// A newest sample older than this says nothing about a host now.
+    /// Samples travel with heartbeats.
     pub fn metrics_stale_secs(&self) -> i64 {
         let interval = self.metrics_interval_secs.max(self.heartbeat_interval_secs);
         self.offline_after_secs.max(3 * i64::from(interval))
@@ -318,7 +320,7 @@ impl Default for AgentChannelConfig {
             heartbeat_interval_secs: 60,
             inventory_interval_secs: 3600,
             metrics_interval_secs: 60,
-            offline_after_secs: 300,
+            offline_after_secs: 180,
             max_body_bytes: 32 * 1024 * 1024,
             max_connections: 4096,
             idle_timeout_secs: 30,
@@ -806,6 +808,11 @@ pub struct NotificationConfig {
     pub telegram_api_url: String,
     /// Timeout for one send.
     pub send_timeout_secs: u64,
+    /// The worker calls this address once a minute while alerts are found and
+    /// sent, and stops when they are not. A service outside this server that
+    /// expects the call (Healthchecks, Uptime Kuma and others) then raises the
+    /// alarm, which Invoker cannot do about itself. Empty turns it off.
+    pub watchdog_url: String,
     /// Raise a "likely to be exploited" alert for open findings whose CVE
     /// has an EPSS probability at or above this (0..1).
     pub epss_alert_threshold: f64,
@@ -860,6 +867,7 @@ impl Default for NotificationConfig {
             public_url: String::new(),
             telegram_api_url: "https://api.telegram.org".into(),
             send_timeout_secs: 30,
+            watchdog_url: String::new(),
             epss_alert_threshold: 0.5,
             ignored_services: vec!["getty@*".into(), "run-*".into()],
             cpu_alert_percent: 90,
@@ -867,7 +875,7 @@ impl Default for NotificationConfig {
             disk_alert_percent: 90,
             disk_full_alert_days: 7,
             load_alert_per_core: 2.0,
-            offline_alert_minutes: 5,
+            offline_alert_minutes: 3,
             swap_alert_percent: 80,
             disk_latency_alert_ms: 50,
             interface_alert_percent: 90,
@@ -1003,6 +1011,26 @@ impl NotificationConfig {
     }
 }
 
+/// Looking for a newer release of this platform.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdatesConfig {
+    /// Let the worker ask twice a day. Nothing is installed.
+    pub enabled: bool,
+    /// Describes the newest release like the API of GitHub. Point it at an
+    /// internal mirror for air-gapped sites.
+    pub url: String,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            url: "https://api.github.com/repos/InvokerFury/invoker-patch/releases/latest".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
@@ -1020,6 +1048,7 @@ pub struct AppConfig {
     pub notifications: NotificationConfig,
     pub customers: CustomerConfig,
     pub security_events: SecurityEventsConfig,
+    pub updates: UpdatesConfig,
 }
 
 impl AppConfig {
@@ -1122,6 +1151,9 @@ impl AppConfig {
             && !n.telegram_api_url.starts_with("http://127.0.0.1")
         {
             return invalid("notifications.telegram_api_url must use https");
+        }
+        if !n.watchdog_url.is_empty() && !is_https_or_loopback(&n.watchdog_url) {
+            return invalid("notifications.watchdog_url must be an https URL");
         }
         if !n.public_url.is_empty()
             && !n.public_url.starts_with("https://")
@@ -1319,6 +1351,9 @@ impl AppConfig {
         if self.intel.max_download_bytes < 1024 * 1024 {
             return invalid("intel.max_download_bytes must be at least 1 MiB");
         }
+        if self.updates.enabled && !self.updates.url.starts_with("https://") {
+            return invalid("updates.url must be an https:// URL");
+        }
         Ok(())
     }
 }
@@ -1444,6 +1479,16 @@ mod tests {
         cfg.agent.enabled = true;
         assert!(cfg.validate().is_err());
         cfg.agent.public_endpoint = "https://patch.example.com:8443".into();
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn the_release_check_requires_https() {
+        let mut cfg = AppConfig::default();
+        cfg.database.url = "postgres://x/y".into();
+        cfg.updates.url = "http://mirror.local/latest".into();
+        assert!(cfg.validate().is_err());
+        cfg.updates.enabled = false;
         assert!(cfg.validate().is_ok());
     }
 

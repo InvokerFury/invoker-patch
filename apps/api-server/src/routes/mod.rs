@@ -49,9 +49,11 @@ pub mod runbooks;
 pub mod sessions;
 pub mod soc;
 pub mod tenants;
+pub mod time_settings;
 pub mod tokens;
 pub mod two_factor;
 pub mod users;
+pub mod version;
 pub mod vulns;
 
 /// Marks a route that works without a signed-in user. Every other route has to
@@ -114,7 +116,13 @@ pub fn api_v1() -> Router<AppState> {
         )
         .route("/audit-forwarding/test", post(audit_forwarding::test))
         .route("/proxy", get(proxy::get).put(proxy::set))
+        .route("/version", get(version::get))
         .route("/proxy/test", post(proxy::test))
+        .route(
+            "/time-settings",
+            get(time_settings::get).put(time_settings::set),
+        )
+        .route("/time-settings/check", post(time_settings::check))
         .route("/tenants", get(tenants::list).post(tenants::create))
         .route("/tenants/{id}", patch(tenants::update))
         .route("/users", get(users::list).post(users::create))
@@ -259,6 +267,7 @@ pub fn api_v1() -> Router<AppState> {
         .route("/overview", get(overview::overview))
         .route("/hosts/summary", get(hosts::summary))
         .route("/hosts/{id}", get(hosts::get))
+        .route("/hosts/{id}/identity", get(hosts::identity_report))
         .route("/hosts/{id}/packages", get(hosts::packages))
         .route("/hosts/{id}/updates", get(hosts::updates))
         .route("/hosts/{id}/package-changes", get(hosts::package_changes))
@@ -351,6 +360,12 @@ pub fn api_v1() -> Router<AppState> {
             get(network_devices::traffic),
         )
         .route("/hosts/{id}/revoke", post(hosts::revoke))
+        .route("/hosts/{id}/identity/review", post(hosts::review_identity))
+        .route(
+            "/hosts/{id}/identity/copies/{copy}/adopt",
+            post(hosts::adopt_copy),
+        )
+        .route("/hosts/{id}/recovery-token", post(hosts::recovery_token))
         .route(
             "/enrollment-tokens",
             get(hosts::list_tokens).post(hosts::create_token),
@@ -467,6 +482,7 @@ pub fn api_v1() -> Router<AppState> {
         .route("/alerts/overview", get(alerts::overview))
         .route("/alerts/read-all", post(alerts::mark_all_read))
         .route("/alerts/{id}/read", post(alerts::mark_read))
+        .route("/alerts/{id}/trace", get(alerts::trace))
         .route("/alerts/{id}/fix", get(fix::get))
         .route("/alerts/{id}/acknowledge", post(alerts::acknowledge))
         .route(
@@ -525,6 +541,7 @@ pub fn api_v1() -> Router<AppState> {
             "/hosts/{id}/external-context",
             get(integrations::host_context),
         )
+        .route("/notifications/health", get(notifications::health))
         .route(
             "/notification-channels",
             get(notifications::list_channels).post(notifications::create_channel),

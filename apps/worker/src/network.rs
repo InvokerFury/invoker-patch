@@ -303,13 +303,7 @@ pub async fn scan(pool: &PgPool, stats: &mut ScanStats) -> anyhow::Result<()> {
 }
 
 fn event(kind: &str, p: &Problem) -> NewEvent {
-    let since = p.since.to_offset(time::UtcOffset::UTC);
-    let since = format!(
-        "Since {} {:02}:{:02} UTC.",
-        since.date(),
-        since.hour(),
-        since.minute()
-    );
+    let since = format!("Since {}.", invoker_localtime::full(p.since));
     let found = p.detail.as_deref().unwrap_or("no reason given");
     let port = p.port.as_deref().unwrap_or_default();
     let label = match &p.port {

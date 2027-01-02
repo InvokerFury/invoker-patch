@@ -30,6 +30,7 @@ members = [
     "crates/secrets",
     "crates/security-events",
     "crates/snmp",
+    "crates/localtime",
     "crates/notification",
     "crates/vulnerability-engine",
 ]
@@ -65,7 +66,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 rust-version = "1.90"
 license = "LicenseRef-Proprietary"
@@ -85,6 +86,7 @@ invoker-integrations = { path = "crates/integrations" }
 invoker-cve-intelligence = { path = "crates/cve-intelligence" }
 invoker-database = { path = "crates/database" }
 invoker-egress = { path = "crates/egress" }
+invoker-localtime = { path = "crates/localtime" }
 invoker-notification = { path = "crates/notification" }
 invoker-observability = { path = "crates/observability" }
 invoker-patch-engine = { path = "crates/patch-engine" }

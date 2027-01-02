@@ -225,7 +225,7 @@ fn feeds(data: &[u8]) -> bool {
     kev::parse(data).is_ok()
         | epss::parse(data).is_ok_and(|s| !s.scores.is_empty())
         | nvd::parse_page(data).is_ok_and(|p| !p.items.is_empty())
-        | osv::parse_record(data).is_ok_and(|a| a.is_some())
+        | osv::parse_record(data).is_ok_and(|a| a.is_some_and(|a| !a.affected.is_empty()))
         | !oracle::merge(all).is_empty()
 }
 

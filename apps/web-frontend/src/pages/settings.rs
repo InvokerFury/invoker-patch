@@ -12,6 +12,7 @@ use crate::app::{ErrorBanner, use_brand, use_session};
 use crate::components::{
     Icon, PageHeader, Segmented, ago, badge, error_box, humanize, loading_block, use_toasts,
 };
+use crate::pages::time_settings::TimeCard;
 use crate::theme;
 use crate::types::{Branding, ProxySetting, ProxyTest, SlaPolicy, SourcesResponse};
 
@@ -48,7 +49,7 @@ const AREAS: &[(&str, &str, &str, &str, &str)] = &[
         "/integrations",
         "plug",
         "Integrations",
-        "Wazuh, Zabbix and other systems",
+        "Wazuh and other systems",
         "settings.read",
     ),
     (
@@ -124,9 +125,9 @@ pub fn SettingsPage() -> impl IntoView {
             <section class="card">
                 <div class="card-head"><h2>"Appearance"</h2></div>
                 <p class="muted">"Saved in this browser."</p>
-                <Segmented label="Theme" value=choice options=&[("dark", "Dark"), ("light", "Light")]/>
+                <Segmented label="Theme" value=choice options=&[("dark", "Dark"), ("light", "Light"), ("blue", "Blue")]/>
             </section>
-            {session.can_shared("settings.write").then(|| view! { <ProxyCard/><BrandingCard/> })}
+            {session.can_shared("settings.write").then(|| view! { <TimeCard/><ProxyCard/><BrandingCard/> })}
             <section class="card">
                 <div class="card-head"><h2>"Platform"</h2></div>
                 {move || match health.get() {

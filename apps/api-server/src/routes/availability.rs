@@ -192,7 +192,7 @@ pub async fn applications(
     let (from, to) = period(q.from.as_deref(), q.to.as_deref())?;
     let target = valid_target(q.target.unwrap_or(TARGET))?;
     let all = repo::list(&state.pool, &Scope::default(), &Select::default(), from, to).await?;
-    let known = applications::list(&state.pool, state.cfg.agent.offline_after_secs).await?;
+    let known = applications::list(&state.pool, state.cfg.agent.silent_secs()).await?;
     Ok(Json(
         known
             .into_iter()
