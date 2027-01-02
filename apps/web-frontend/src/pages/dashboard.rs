@@ -14,6 +14,7 @@ use crate::live::{self, every, use_live};
 use crate::pages::fix::{FixButton, FixPanel};
 use crate::pages::frameworks::{FRAMEWORKS, name};
 use crate::pages::history::{FleetHistory, Problems};
+use crate::pages::notifications::AlertingProblems;
 use crate::pages::servers::Servers;
 use crate::pages::{distro_name, short_time};
 use crate::theme;
@@ -250,6 +251,7 @@ pub fn DashboardPage() -> impl IntoView {
             </div>
         </header>
 
+        <AlertingProblems/>
         {move || problems.get().flatten().and_then(|p| match p {
             Err(e) => Some(error_box(&e)),
             Ok(p) => (p.total > 0).then(|| problem_list(p, fixing)),

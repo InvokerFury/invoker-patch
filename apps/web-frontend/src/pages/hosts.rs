@@ -12,7 +12,7 @@ use crate::components::{
     error_box, humanize, loading_block, options, severity_badge, stat_skeletons, table_rows,
     thousands, use_shell, use_toasts,
 };
-use crate::live::{self, every, use_live};
+use crate::live::{self, every, every_idle, use_live};
 use crate::pages::integrations::ExternalTab;
 use crate::pages::maintenance::local_text;
 use crate::pages::runbooks::run_href;
@@ -534,9 +534,11 @@ pub fn HostDetailPage() -> impl IntoView {
             shell.crumb.set(Some(d.host.hostname));
         }
     });
-    use_live().on(&[live::HOSTS, live::VULNERABILITIES], 10, move || {
-        reload.update(|n| *n += 1);
-    });
+    let again = move || reload.update(|n| *n += 1);
+    use_live().on(&[live::HOSTS, live::VULNERABILITIES], 10, again);
+    // Nothing is announced when heartbeats stop, so without this an open page
+    // would show a host online for ever.
+    every_idle(30, again);
 
     view! {
         <p class="back"><a href="/hosts"><Icon name="arrow-left" class="icon sm"/>"All hosts"</a></p>

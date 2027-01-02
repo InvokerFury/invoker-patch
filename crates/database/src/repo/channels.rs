@@ -8,6 +8,7 @@ use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+use super::alert_trace::STAGE;
 use crate::{DbError, DbResult, Page, PageRequest};
 
 #[derive(Debug, Clone, Serialize, FromRow, utoipa::ToSchema)]
@@ -32,12 +33,26 @@ pub struct Channel {
     #[schema(value_type = Option<String>)]
     pub last_failure_at: Option<OffsetDateTime>,
     pub last_error: Option<String>,
+    /// The last test message, which does not say whether alerts arrive.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub last_test_at: Option<OffsetDateTime>,
+    /// Null when the last test was accepted.
+    pub last_test_error: Option<String>,
+    /// Enabled alert rules that send to it. Without one it gets test
+    /// messages only.
+    pub rules: i64,
+    /// It gets every alert, through a rule that was made with it.
+    pub all_alerts: bool,
     pub pending: i64,
     pub dead: i64,
 }
 
 const COLS: &str = "c.id, c.name, c.kind, c.enabled, c.settings, (c.secret IS NOT NULL) AS has_secret, \
     c.secret_hint, c.created_at, c.last_success_at, c.last_failure_at, c.last_error, \
+    c.last_test_at, c.last_test_error, \
+    (SELECT count(*) FROM alert_rules r WHERE r.enabled AND c.id = ANY(r.channel_ids)) AS rules, \
+    EXISTS (SELECT 1 FROM alert_rules r WHERE r.automatic AND r.channel_ids = ARRAY[c.id]) AS all_alerts, \
     (SELECT count(*) FROM notification_deliveries d WHERE d.channel_id = c.id \
        AND d.status IN ('pending', 'sending', 'failed')) AS pending, \
     (SELECT count(*) FROM notification_deliveries d WHERE d.channel_id = c.id AND d.status = 'dead') AS dead \
@@ -147,6 +162,22 @@ pub async fn update(
     Ok(())
 }
 
+/// Remember how the last test of a channel went.
+pub async fn record_test<'e>(
+    db: impl PgExecutor<'e>,
+    id: Uuid,
+    error: Option<&str>,
+) -> DbResult<()> {
+    sqlx::query(
+        "UPDATE notification_channels SET last_test_at = now(), last_test_error = left($2, 1000) WHERE id = $1",
+    )
+    .bind(id)
+    .bind(error)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Delete a channel. Refused while an alert rule or report still uses it.
 pub async fn delete(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
     let used: bool = sqlx::query_scalar(
@@ -170,6 +201,16 @@ pub async fn delete(conn: &mut PgConnection, id: Uuid) -> DbResult<()> {
             "a scheduled report is still sent through this channel".into(),
         ));
     }
+    // Its deliveries go with it. Who was told of an open problem must not be
+    // told again as if it were new.
+    sqlx::query(
+        "UPDATE alert_events e SET told_before = TRUE WHERE e.state <> 'resolved' AND NOT e.told_before \
+         AND EXISTS (SELECT 1 FROM notification_deliveries d \
+           WHERE d.event_id = e.id AND d.channel_id = $1 AND d.status = 'sent')",
+    )
+    .bind(id)
+    .execute(&mut *conn)
+    .await?;
     let n = sqlx::query("DELETE FROM notification_channels WHERE id = $1")
         .bind(id)
         .execute(conn)
@@ -220,15 +261,25 @@ pub struct Delivery {
     pub severity: String,
     pub channel_id: Uuid,
     pub channel_name: String,
+    pub channel_kind: String,
     pub rule_name: Option<String>,
     pub purpose: String,
     pub recovery: bool,
     pub status: String,
+    /// `status` in the words of the alert trace: `queued`, `processing`,
+    /// `retrying`, `delivered`, `dead_letter`, `held` or `suppressed`.
+    pub stage: String,
     pub attempts: i32,
     #[serde(with = "time::serde::rfc3339")]
     #[schema(value_type = String)]
     pub next_attempt_at: OffsetDateTime,
     pub last_error: Option<String>,
+    /// What the service said when it accepted the message.
+    pub response: Option<String>,
+    /// When a worker last took it for sending.
+    #[serde(with = "time::serde::rfc3339::option")]
+    #[schema(value_type = Option<String>)]
+    pub claimed_at: Option<OffsetDateTime>,
     pub ticket_label: Option<String>,
     pub ticket_url: Option<String>,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -243,28 +294,31 @@ pub async fn deliveries(
     pool: &PgPool,
     status: Option<&str>,
     channel: Option<Uuid>,
+    event: Option<i64>,
     page: PageRequest,
 ) -> DbResult<Page<Delivery>> {
     let page = page.clamped();
-    const FILTER: &str =
-        "($1::text IS NULL OR d.status = $1) AND ($2::uuid IS NULL OR d.channel_id = $2)";
+    const FILTER: &str = "($1::text IS NULL OR d.status = $1) AND ($2::uuid IS NULL OR d.channel_id = $2) \
+         AND ($3::bigint IS NULL OR d.event_id = $3)";
     let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM notification_deliveries d WHERE {FILTER}"
     )))
     .bind(status)
     .bind(channel)
+    .bind(event)
     .fetch_one(pool)
     .await?;
     let items = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT d.id, d.event_id, e.title AS event_title, e.severity, d.channel_id, c.name AS channel_name, \
-           r.name AS rule_name, d.purpose, (e.recovery_of IS NOT NULL) AS recovery, d.status, d.attempts, \
-           d.next_attempt_at, d.last_error, d.ticket_label, d.ticket_url, d.sent_at, d.created_at \
+           c.kind AS channel_kind, r.name AS rule_name, d.purpose, (e.recovery_of IS NOT NULL) AS recovery, d.status, {STAGE} AS stage, d.attempts, \
+           d.next_attempt_at, d.last_error, d.response, d.claimed_at, d.ticket_label, d.ticket_url, d.sent_at, d.created_at \
          FROM notification_deliveries d JOIN alert_events e ON e.id = d.event_id \
          JOIN notification_channels c ON c.id = d.channel_id LEFT JOIN alert_rules r ON r.id = d.rule_id \
-         WHERE {FILTER} ORDER BY d.created_at DESC, d.id DESC LIMIT $3 OFFSET $4"
+         WHERE {FILTER} ORDER BY d.created_at DESC, d.id DESC LIMIT $4 OFFSET $5"
     )))
     .bind(status)
     .bind(channel)
+    .bind(event)
     .bind(page.limit)
     .bind(page.offset)
     .fetch_all(pool)

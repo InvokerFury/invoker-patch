@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use invoker_config::NotificationConfig;
+use invoker_database::repo::alert_trace;
 use invoker_database::repo::alerts::{self, Claimed};
 use invoker_database::scope;
 use invoker_notification::{ChannelSettings, Message, Purpose, Sender, Subject, backoff};
@@ -78,7 +79,9 @@ impl Notifier {
             ..TickStats::default()
         };
         loop {
-            let (events, _) = alerts::route_pending(&self.pool, 200).await?;
+            let (events, created) = alerts::route_pending(&self.pool, 200).await?;
+            metrics::counter!("invoker_alert_events_routed_total").increment(events as u64);
+            metrics::counter!("invoker_notification_deliveries_created_total").increment(created);
             stats.routed += events;
             if events < 200 {
                 break;
@@ -89,6 +92,8 @@ impl Notifier {
         let lock = i64::try_from(self.cfg.send_timeout_secs.saturating_mul(4)).unwrap_or(600) + 30;
         let claimed = alerts::claim_due(&self.pool, BATCH, lock).await?;
         for d in claimed {
+            // A slow channel is not a worker that stands still.
+            alert_trace::done(&self.pool, alert_trace::DISPATCH).await?;
             // Two workers must not open two tickets for one problem.
             let _ticket = if matches!(d.channel_kind.as_str(), "jira" | "servicenow") {
                 Some(alerts::lock_ticket(&self.pool, d.channel_id, &ticket_subject(&d)).await?)
@@ -101,8 +106,14 @@ impl Notifier {
                 continue;
             }
             match self.deliver(&d).await {
-                Ok(()) => {
-                    alerts::mark_sent(&self.pool, d.id, d.channel_id).await?;
+                Ok(response) => {
+                    alerts::mark_sent(&self.pool, d.id, d.channel_id, &response).await?;
+                    // An escalation waits on purpose.
+                    if d.purpose == "notify" {
+                        let waited = OffsetDateTime::now_utc() - d.waiting_since;
+                        metrics::histogram!("invoker_notification_latency_seconds", "channel" => d.channel_kind.clone())
+                            .record(waited.as_seconds_f64().max(0.0));
+                    }
                     metrics::counter!("invoker_notifications_sent_total", "channel" => d.channel_kind.clone()).increment(1);
                     tracing::info!(delivery = d.id, event = d.event_id, channel = %d.channel_name, "notification sent");
                     stats.sent += 1;
@@ -133,16 +144,41 @@ impl Notifier {
                 }
             }
         }
-        if let Ok(counts) = alerts::delivery_counts(&self.pool).await {
-            for (status, n) in counts {
-                metrics::gauge!("invoker_notification_deliveries", "status" => status)
-                    .set(n as f64);
-            }
-        }
+        self.report().await?;
+        alert_trace::done(&self.pool, alert_trace::DISPATCH).await?;
         Ok(stats)
     }
 
-    async fn deliver(&self, d: &Claimed) -> Result<(), invoker_notification::SendError> {
+    /// Figures about the queue for Prometheus.
+    async fn report(&self) -> anyhow::Result<()> {
+        // A status that no delivery has any more is 0, not its last figure.
+        const STATUSES: [&str; 7] = [
+            "pending",
+            "sending",
+            "failed",
+            "sent",
+            "dead",
+            "suppressed",
+            "held",
+        ];
+        let counts = alerts::delivery_counts(&self.pool).await?;
+        for status in STATUSES {
+            let n = counts.iter().find(|(s, _)| s == status).map_or(0, |c| c.1);
+            metrics::gauge!("invoker_notification_deliveries", "status" => status).set(n as f64);
+        }
+        let q = alert_trace::queue(&self.pool).await?;
+        metrics::gauge!("invoker_notification_oldest_waiting_seconds")
+            .set(q.oldest_secs.unwrap_or(0) as f64);
+        metrics::gauge!("invoker_notification_overdue").set(q.overdue as f64);
+        metrics::gauge!("invoker_alert_events_unrouted").set(q.unrouted as f64);
+        let failing = alert_trace::failing_channels(&self.pool).await?;
+        metrics::gauge!("invoker_notification_channels_failing").set(failing.len() as f64);
+        metrics::gauge!("invoker_notification_last_pass_timestamp_seconds")
+            .set(OffsetDateTime::now_utc().unix_timestamp() as f64);
+        Ok(())
+    }
+
+    async fn deliver(&self, d: &Claimed) -> Result<String, invoker_notification::SendError> {
         use invoker_notification::SendError;
         let settings = ChannelSettings::from_stored(&d.channel_kind, &d.settings.0)
             .map_err(|e| SendError::permanent(format!("channel settings are invalid: {e}")))?;
@@ -179,7 +215,9 @@ impl Notifier {
         let ticket = sender
             .send_ticket(&settings, secret.as_deref(), &msg, Some(subject))
             .await?;
+        let mut response = String::new();
         if let Some(t) = ticket {
+            response = format!("Ticket {}", t.label);
             let used = alerts::UsedTicket {
                 channel: d.channel_id,
                 subject: &key,
@@ -193,7 +231,7 @@ impl Notifier {
                 tracing::warn!(delivery = d.id, ticket = t.label, error = %e, "the ticket could not be stored");
             }
         }
-        Ok(())
+        Ok(response)
     }
 }
 
@@ -262,11 +300,15 @@ pub async fn run_loop(n: Notifier, mut stop: watch::Receiver<bool>) {
             "no secrets master key is configured: channels with credentials cannot be used"
         );
     }
+    metrics::gauge!("invoker_notification_last_pass_timestamp_seconds").set(0.0);
     loop {
         match n.tick().await {
             Ok(s) if s != TickStats::default() => tracing::debug!(?s, "notification tick"),
             Ok(_) => {}
-            Err(e) => tracing::error!(error = %e, "notification tick failed"),
+            Err(e) => {
+                metrics::counter!("invoker_notification_pass_failures_total").increment(1);
+                tracing::error!(error = %format!("{e:#}"), "notification tick failed");
+            }
         }
         tokio::select! {
             _ = tokio::time::sleep(TICK) => {}

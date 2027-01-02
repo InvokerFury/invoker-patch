@@ -197,6 +197,16 @@ pub fn every(secs: u64, f: impl Fn() + 'static) {
     }
 }
 
+/// Like [`every`], but waits while the user is filling in a form or has a
+/// menu or a question open, which a redraw would take away.
+pub fn every_idle(secs: u64, f: impl Fn() + 'static) {
+    every(secs, move || {
+        if !busy() {
+            f();
+        }
+    });
+}
+
 fn run_after<F: Fn() + 'static>(
     wait_ms: f64,
     f: StoredValue<F, LocalStorage>,

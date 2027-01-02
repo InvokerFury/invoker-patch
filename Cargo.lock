@@ -2378,6 +2378,7 @@ dependencies = [
  "invoker-vulnerability-engine",
  "metrics",
  "metrics-exporter-prometheus",
+ "reqwest",
  "rustls",
  "serde_json",
  "sha2 0.11.3",

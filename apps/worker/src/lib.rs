@@ -39,3 +39,4 @@ pub mod sync;
 pub mod updates;
 
 pub use sync::{Feed, RunOutcome, Syncer};
+pub mod watchdog;

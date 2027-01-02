@@ -13,7 +13,8 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use invoker_audit::AuditEvent;
-use invoker_database::repo::{alerts, channels};
+use invoker_database::repo::alert_trace;
+use invoker_database::repo::{alerts, channels, rules};
 use invoker_database::scope;
 use invoker_database::{Page, PageRequest};
 use invoker_notification::{ChannelSettings, Message, Purpose, Sender};
@@ -56,6 +57,11 @@ pub struct ChannelBody {
     /// On update: remove the stored credential.
     #[serde(default)]
     pub clear_secret: bool,
+    /// `true` sends every alert to this channel, also those that are open now,
+    /// without a rule made by hand; `false` ends that. Left out, nothing
+    /// changes: then only alert rules send to it.
+    #[serde(default)]
+    pub all_alerts: Option<bool>,
 }
 
 fn yes() -> bool {
@@ -94,6 +100,39 @@ fn seal(state: &AppState, id: Uuid, secret: &str) -> ApiResult<(String, String)>
         .seal(&context(id), secret)
         .map_err(|e| ApiError::Internal(anyhow::anyhow!("sealing a credential: {e}")))?;
     Ok((sealed, invoker_secrets::mask(secret)))
+}
+
+/// Make or delete the rule that sends a channel every alert.
+async fn set_all_alerts(
+    tx: &mut sqlx::PgConnection,
+    principal: &Principal,
+    channel: Uuid,
+    wanted: Option<bool>,
+) -> ApiResult<()> {
+    let (action, rule) = match wanted {
+        None => return Ok(()),
+        Some(true) => (
+            "alert_rule.create",
+            rules::send_all(tx, channel, principal.user.id).await?,
+        ),
+        Some(false) => (
+            "alert_rule.delete",
+            rules::send_all_no_more(tx, channel).await?,
+        ),
+    };
+    let Some(rule) = rule else { return Ok(()) };
+    invoker_audit::record(
+        &mut *tx,
+        &principal.actor(),
+        &AuditEvent::new(action)
+            .target("alert_rule", rule.to_string())
+            .details(serde_json::json!({ "all_alerts_of_channel": channel })),
+    )
+    .await?;
+    if wanted == Some(true) {
+        alerts::route_untold(tx, alerts::Way::Rule(rule)).await?;
+    }
+    Ok(())
 }
 
 #[utoipa::path(get, path = "/api/v1/notification-channels", tag = "notifications",
@@ -167,6 +206,7 @@ pub async fn create_channel(
             })),
     )
     .await?;
+    set_all_alerts(&mut tx, &principal, id, body.all_alerts).await?;
     let c = channels::get(&mut *tx, id).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(c)))
@@ -250,6 +290,8 @@ pub async fn update_channel(
             })),
     )
     .await?;
+    set_all_alerts(&mut tx, &principal, id, body.all_alerts).await?;
+    alerts::route_untold(&mut tx, alerts::Way::Channel(id)).await?;
     let c = channels::get(&mut *tx, id).await?;
     tx.commit().await?;
     Ok(Json(c))
@@ -265,6 +307,8 @@ pub async fn delete_channel(
     principal.require(Permission::NotificationsWrite)?;
     let mut tx = state.pool.begin().await?;
     let c = channels::get(&mut *tx, id).await?;
+    // Its own rule goes with it. Others have to be changed first.
+    set_all_alerts(&mut tx, &principal, id, Some(false)).await?;
     channels::delete(&mut tx, id).await?;
     invoker_audit::record(
         &mut *tx,
@@ -283,6 +327,11 @@ pub struct TestResult {
     pub sent: bool,
     /// Why the test failed (never contains the credential).
     pub error: Option<String>,
+    /// What the service said when it accepted the message.
+    pub response: Option<String>,
+    /// Enabled alert rules that send to this channel. With 0, tests arrive
+    /// but alerts do not.
+    pub rules: i64,
 }
 
 /// Send a test message through a channel now, bypassing the queue.
@@ -337,7 +386,11 @@ pub async fn test_channel(
             .map_err(|e| e.message)
     }
     .await;
-    let error = result.err();
+    let (response, error) = match result {
+        Ok(r) => (Some(r), None),
+        Err(e) => (None, Some(e)),
+    };
+    channels::record_test(&state.pool, id, error.as_deref()).await?;
     invoker_audit::record(
         &state.pool,
         &principal.actor(),
@@ -349,6 +402,8 @@ pub async fn test_channel(
     Ok(Json(TestResult {
         sent: error.is_none(),
         error,
+        response,
+        rules: channels::get(&state.pool, id).await?.rules,
     }))
 }
 
@@ -357,6 +412,8 @@ pub struct DeliveryFilter {
     /// pending, sending, sent, failed, dead, suppressed or held.
     pub status: Option<String>,
     pub channel_id: Option<Uuid>,
+    /// Only messages about this alert.
+    pub event_id: Option<i64>,
 }
 
 #[utoipa::path(get, path = "/api/v1/notification-deliveries", tag = "notifications",
@@ -388,9 +445,23 @@ pub async fn list_deliveries(
             &state.pool,
             filter.status.as_deref(),
             filter.channel_id,
+            filter.event_id,
             page,
         )
         .await?,
+    ))
+}
+
+/// Whether alerts can reach people, and what is in the way if not.
+#[utoipa::path(get, path = "/api/v1/notifications/health", tag = "notifications",
+    responses((status = 200, body = alert_trace::Health)))]
+pub async fn health(
+    State(state): State<AppState>,
+    principal: Principal,
+) -> ApiResult<Json<alert_trace::Health>> {
+    principal.require(Permission::NotificationsRead)?;
+    Ok(Json(
+        alert_trace::health(&state.pool, state.cfg.notifications.enabled).await?,
     ))
 }
 

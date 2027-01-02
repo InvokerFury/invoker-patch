@@ -181,10 +181,22 @@ accepts older agents, while an older server does not know what newer agents repo
 ### From 0.10.0 to 0.11.0
 
 Back up the database and the folders `pki` and `secrets`, see [Backup and restore](#backup-and-restore). Upgrade the
-server and the worker first and together. `20270310000001_agent_identity` runs at start-up: it adds four columns to
-`agents`, one to `enrollment_tokens` and two tables, and the machine-id is no longer unique. It keeps all data and
-changes no host. There is no way back except the backup.
+server and the worker first and together. Four migrations run at start-up. They add columns and three tables, and the
+machine-id is no longer unique. They keep all data and change no host. There is no way back except the backup.
 
+- **Alerts start to arrive.** If you have channels but never made an alert rule, each enabled channel now gets every
+  alert, and the alerts that are open are sent once, right after the upgrade. Channels of scheduled reports, Jira and
+  ServiceNow are left out. To stop it, edit the channel and turn off *Send every alert to this channel*. If you have
+  any rule, also a disabled one, none is made.
+- **Rules with *KEV only*** now also send the other kinds that they name, such as *Host: offline*. Before, they sent
+  nothing but vulnerabilities. Open alerts that were held back this way are sent once.
+- **Check that alerts reach you.** The dashboard now warns when no alert rule sends to a channel. Alerts that are open
+  and were sent to nobody go out as soon as a matching rule is added or changed.
+- **Offline after 3 minutes:** this is the new default. A configuration file written by an earlier version keeps its
+  values; for the new ones set `offline_after_secs = 180` under `[agent]` and `offline_alert_minutes = 3` under
+  `[notifications]`, then restart both services. *Notifications > Alert limits* goes before the file.
+- **Watchdog:** set `watchdog_url` to hear of it when the server itself is down, see
+  [Notifications](../operations/notifications.md#is-alerting-itself-working).
 - **Agents:** 0.10.0 agents keep working and keep their identity. Upgrade them to find clones that share one
   certificate; until then these hosts show *Agent too old to tell*. A signed update is enough. The new unit file, which
   `install-agent.sh --upgrade` installs, also shows a name that was only set for the running system.
@@ -194,6 +206,9 @@ changes no host. There is no way back except the backup.
   counts. Upgrade it with `--upgrade` and let it report once before `--reenroll`, or use a recovery token from the
   *Identity* tab.
 - **Several API servers:** stop all of them before the first new one starts. An old one cannot enroll hosts any more.
+- **Check for new releases:** the worker now asks `api.github.com` twice a day for the newest version and sends nothing
+  about your installation. Without internet access nothing breaks. To turn it off, set `enabled = false` under
+  `[updates]` (`INVOKER_UPDATES__ENABLED=false` with Docker).
 
 ### From 0.9.0 to 0.10.0
 

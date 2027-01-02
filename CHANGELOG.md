@@ -4,6 +4,8 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
+
 ### Added
 - The dashboard refreshes at a time of your choice, next to *Refresh*: 30 seconds to 1 hour, *Live* as before, or *Off*.
   The choice is kept in the browser.
@@ -12,6 +14,17 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   that off. Also `GET /api/v1/version`.
 - Filter *With a failed service* in the list of hosts.
 - A third theme, *Blue*, in the top bar and under *Settings*.
+- A new channel gets every alert by itself. A rule by hand is only needed to choose what is sent. In the API:
+  `all_alerts` of a channel.
+- Each alert shows the way of its messages and where they stopped: which rule matched or why none did, when the worker
+  took a message, and what the service answered. Also `GET /api/v1/alerts/{id}/trace`.
+- A warning on the dashboard and under *Notifications* when alerts reach nobody: no channel, no rule, a worker that
+  is stuck, late messages or a failing channel. Also `GET /api/v1/notifications/health`.
+- Alert `notifications.failing` when a channel does not deliver, sent through the other channels.
+- `notifications.watchdog_url`: called once a minute while alerting works, so that a service outside can raise the alarm
+  when the server is down. `GET /health/alerting` of the worker says the same.
+- Metrics and example alerts about alerting itself. See `docs/operations/notifications.md`.
+- Channels show the last test, the last alert and whether a rule sends to them. A test warns when none does.
 - *Identity* on each host: agent UUID, certificate, machine-id, VM UUID, boot id, MAC addresses, what other hosts share
   with it, other machines that use its certificate, and what changed. Hosts with a problem are marked in the list and can
   be filtered. Administrators can mark a warning as reviewed, choose the right one of two machines, or create a token with
@@ -19,17 +32,29 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - `GET /api/v1/hosts/{id}/identity`, `POST .../identity/review`, `POST .../identity/copies/{copy}/adopt`,
   `POST .../recovery-token`, and `identity_problem` for `GET /api/v1/hosts`.
 - `invoker-agent enroll --new-identity` and `install-agent.sh --new-identity`.
+- Alert rules can be edited and turned off in the dashboard.
 
 ### Changed
 - *Integrations* no longer offers Zabbix and Grafana. A Zabbix connection that exists keeps working and can be changed or
   deleted there. `/metrics` stays as it is.
 - Every problem and figure on the dashboard, in the bell and in *Notifications* opens what it is about: the service, check,
   port, CVE or patch job, or the hosts that are offline, instead of a general list.
+- At the upgrade, channels get every alert if no alert rule exists yet. Alerts that are open then are sent once.
+- A host counts as offline after 3 minutes instead of 5 (`agent.offline_after_secs`, `notifications.offline_alert_minutes`).
+  Values in an existing configuration file stay.
+- A new alert rule in the dashboard starts with *Medium and above* instead of *High and above*.
 - Enrolling again keeps the host only when the agent has its earlier files (0.11.0 agent) or with a recovery token.
   The machine-id no longer counts.
 
 ### Fixed
 - Links to a part of the hosts, such as *Offline* or *Reboots needed* on the dashboard, showed all hosts.
+- An alert rule with *Only CISA KEV vulnerabilities* never sent any other alert, also when it named kinds such as
+  *Host: offline*. The option now filters vulnerabilities only. Open alerts that it held back are sent once at the upgrade.
+- The page of a host kept showing *Online* after the host went offline, until it was loaded again.
+- An alert that was open before a rule or channel was added or corrected was never sent. It is now, once.
+- When one part of the search for problems failed, such as reading resources, the parts after it did not run. Silent hosts
+  could go unnoticed this way.
+- The dashboard, the metrics and the alerts use the same limit for *offline*, also with a long heartbeat interval.
 - Cloned machines with the same machine-id are separate hosts. Before, enrolling the second one took over the first and
   cut off its agent.
 - A clone of a machine with an enrolled agent no longer mixes its packages, metrics and heartbeats with those of the

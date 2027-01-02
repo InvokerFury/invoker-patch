@@ -618,7 +618,7 @@ async fn a_filling_filesystem_is_foreseen(pool: PgPool) {
 #[test]
 fn rare_heartbeats_do_not_look_like_silence() {
     let mut cfg = AppConfig::default();
-    assert_eq!(Limits::new(&cfg).offline_secs, Some(300.0));
+    assert_eq!(Limits::new(&cfg).offline_secs, Some(180.0));
     cfg.agent.heartbeat_interval_secs = 600;
     let l = Limits::new(&cfg);
     assert_eq!((l.offline_secs, l.offline_after_secs), (Some(1800.0), 1800));
