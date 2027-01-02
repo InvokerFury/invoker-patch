@@ -1199,7 +1199,7 @@ pub fn RulesPage() -> impl IntoView {
                     <label>"Lowest severity sent"
                         <FilterDropdown label="Lowest severity sent" value=min options={SEVERITIES.iter().map(|s| ((*s).to_owned(), capital(s))).collect::<Vec<_>>()}/>
                     </label>
-                    <p class="muted small">"An offline host is high. High CPU, memory and load, and a needed reboot, are medium."</p>
+                    <p class="muted small">"An offline host, high memory use and a full disk are high. High CPU use and load, and a needed reboot, are medium."</p>
                     <fieldset>
                         <legend>"Alert kinds (none ticked: all)"</legend>
                         {move || kinds.get().unwrap_or_default().into_iter().map(|k| {
