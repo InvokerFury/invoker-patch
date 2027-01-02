@@ -653,7 +653,10 @@ impl Syncer {
         let mut newest: Option<time::OffsetDateTime> = None;
         let mut kept = 0i64;
         while let Some(mut batch) = rx.recv().await {
-            kept += batch.len() as i64;
+            kept += batch
+                .iter()
+                .filter(|a| a.withdrawn.is_some() || !a.affected.is_empty())
+                .count() as i64;
             newest = newest.max(batch.iter().map(|a| a.modified).max());
             self.apply_osv_batch(feed, &mut batch, record_changes, &mut totals)
                 .await?;
@@ -665,7 +668,9 @@ impl Syncer {
         if errors * 100 > total {
             bail!("{errors} of {total} OSV records failed validation");
         }
-        let newest = newest.context("archive has no records for supported releases")?;
+        let newest = newest
+            .filter(|_| kept > 0)
+            .context("archive has no records for supported releases")?;
         let version = rfc3339(newest);
         Ok(RunOutcome {
             records: Some(kept),

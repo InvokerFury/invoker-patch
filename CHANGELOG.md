@@ -67,6 +67,14 @@ Read [the upgrade notes](docs/deployment/README.md#from-0100-to-0110) first.
   heartbeats. The limit is now the one that the dashboard uses.
 - A channel with an old message that was never delivered raised *Messages to … are not delivered* as soon as one new
   message had to be tried again. Only messages lost since the channel last worked count.
+- Telegram refused an alert whose long text has many `&`, `<` or `>`, and it was never delivered.
+- Emails have a `Message-ID`, which some mail servers ask for.
+- A vendor advisory that was corrected and no longer names a release kept its packages marked as vulnerable there. This
+  works for corrections from now on.
+- When an advisory lists several fixed builds of the same package version, a host with the lower one no longer counts as
+  vulnerable. Advisories that are stored already change when the vendor updates them.
+- One alert from Wazuh that cannot be read no longer ends the import of the alerts after it until the next one.
+- When one step of the daily deletion of old data failed, the steps after it did not run.
 
 ## [0.10.0] - 2026-12-29
 

@@ -157,7 +157,9 @@ impl Message {
         out
     }
 
-    /// Telegram HTML body, within the 4096-character message limit.
+    /// Telegram HTML body. Telegram allows 4096 characters, counted without
+    /// tags and with each entity as one, so each text is cut before it is
+    /// escaped: cutting the HTML would leave half a tag, which Telegram refuses.
     pub fn telegram_html(&self) -> String {
         let mut out = format!(
             "<b>{}</b>\n\n{}",
@@ -168,7 +170,10 @@ impl Message {
         if !facts.is_empty() {
             out.push('\n');
             for (k, v) in facts {
-                out.push_str(&format!("\n<b>{k}:</b> {}", html_escape(&v)));
+                out.push_str(&format!(
+                    "\n<b>{k}:</b> {}",
+                    html_escape(&truncate(&v, 250))
+                ));
             }
         }
         if let Some(l) = &self.link {
@@ -177,7 +182,7 @@ impl Message {
                 html_escape(&one_line(l))
             ));
         }
-        truncate(&out, 4000)
+        out
     }
 }
 
@@ -535,6 +540,18 @@ mod tests {
             ..msg()
         };
         assert!(long.telegram_html().chars().count() <= 4000);
+
+        // Escaping makes this text five times as long.
+        let amps = Message {
+            summary: "&".repeat(10_000),
+            hostname: Some("&".repeat(5_000)),
+            ..msg()
+        };
+        let html = amps.telegram_html();
+        assert!(html.ends_with("Open in Invoker Unified Platform</a>"));
+        assert_eq!(html.matches("<b>").count(), html.matches("</b>").count());
+        let shown = html.replace("&amp;", "&");
+        assert!(shown.chars().count() <= 4096, "{}", shown.chars().count());
     }
 
     #[test]

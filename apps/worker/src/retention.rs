@@ -59,81 +59,220 @@ pub struct Purged {
     pub evidence: u64,
 }
 
-/// One retention pass. A period of 0 days keeps that data forever.
+/// The steps that failed. One that fails must not keep the steps after it
+/// from running: their tables would grow without end.
+#[derive(Default)]
+struct Failed(Vec<String>);
+
+impl Failed {
+    async fn step<T: Default, E: std::fmt::Display>(
+        &mut self,
+        name: &str,
+        run: impl Future<Output = Result<T, E>>,
+    ) -> T {
+        run.await.unwrap_or_else(|e| {
+            self.0.push(format!("{name}: {e:#}"));
+            T::default()
+        })
+    }
+
+    fn into_result(self, p: Purged) -> anyhow::Result<Purged> {
+        if self.0.is_empty() {
+            return Ok(p);
+        }
+        anyhow::bail!("{} (everything else was done)", self.0.join("; "))
+    }
+}
+
+/// One retention pass. A period of 0 days keeps that data forever. Every
+/// step runs; the error names those that failed.
 pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Purged> {
     let mut p = Purged::default();
+    let mut failed = Failed::default();
     if cfg.audit_days > 0 {
-        p.audit = invoker_audit::purge_older_than(pool, i64::from(cfg.audit_days)).await?;
+        p.audit = failed
+            .step(
+                "invoker_audit::purge_older_than",
+                invoker_audit::purge_older_than(pool, i64::from(cfg.audit_days)),
+            )
+            .await;
     }
     if cfg.inventory_history_days > 0 {
-        p.inventory_history =
-            inventory::purge_history_older_than(pool, i64::from(cfg.inventory_history_days))
-                .await?;
-        identity::purge_older_than(pool, i64::from(cfg.inventory_history_days)).await?;
-        p.resolved_findings =
-            vulns::purge_resolved_older_than(pool, i64::from(cfg.inventory_history_days)).await?;
+        p.inventory_history = failed
+            .step(
+                "inventory::purge_history_older_than",
+                inventory::purge_history_older_than(pool, i64::from(cfg.inventory_history_days)),
+            )
+            .await;
+        failed
+            .step(
+                "identity::purge_older_than",
+                identity::purge_older_than(pool, i64::from(cfg.inventory_history_days)),
+            )
+            .await;
+        p.resolved_findings = failed
+            .step(
+                "vulns::purge_resolved_older_than",
+                vulns::purge_resolved_older_than(pool, i64::from(cfg.inventory_history_days)),
+            )
+            .await;
     }
     if cfg.cve_history_days > 0 {
-        p.cve_history =
-            cves::purge_history_older_than(pool, i64::from(cfg.cve_history_days)).await?;
+        p.cve_history = failed
+            .step(
+                "cves::purge_history_older_than",
+                cves::purge_history_older_than(pool, i64::from(cfg.cve_history_days)),
+            )
+            .await;
     }
     if cfg.alerts_days > 0 {
-        p.alerts = alerts::purge_older_than(pool, i64::from(cfg.alerts_days)).await?;
+        p.alerts = failed
+            .step(
+                "alerts::purge_older_than",
+                alerts::purge_older_than(pool, i64::from(cfg.alerts_days)),
+            )
+            .await;
     }
     if cfg.compliance_days > 0 {
-        p.compliance = compliance::purge_older_than(pool, i64::from(cfg.compliance_days)).await?;
-        p.package_trend = fleet::purge_older_than(pool, i64::from(cfg.compliance_days)).await?;
+        p.compliance = failed
+            .step(
+                "compliance::purge_older_than",
+                compliance::purge_older_than(pool, i64::from(cfg.compliance_days)),
+            )
+            .await;
+        p.package_trend = failed
+            .step(
+                "fleet::purge_older_than",
+                fleet::purge_older_than(pool, i64::from(cfg.compliance_days)),
+            )
+            .await;
     }
     if cfg.integration_events_days > 0 {
-        p.integration_events =
-            integrations::purge_events_older_than(pool, i64::from(cfg.integration_events_days))
-                .await?;
+        p.integration_events = failed
+            .step(
+                "integrations::purge_events_older_than",
+                integrations::purge_events_older_than(pool, i64::from(cfg.integration_events_days)),
+            )
+            .await;
     }
     if cfg.metrics_days > 0 {
-        p.metric_days = host_metrics::drop_older_than(pool, cfg.metrics_days).await?;
-        container_metrics::drop_older_than(pool, cfg.metrics_days).await?;
-        device_metrics::drop_older_than(pool, cfg.metrics_days).await?;
-        p.snmp_traffic =
-            network_devices::purge_traffic(pool, 10, i64::from(cfg.metrics_days)).await?;
+        p.metric_days = failed
+            .step(
+                "metrics::drop_older_than",
+                host_metrics::drop_older_than(pool, cfg.metrics_days),
+            )
+            .await;
+        failed
+            .step(
+                "container_metrics::drop_older_than",
+                container_metrics::drop_older_than(pool, cfg.metrics_days),
+            )
+            .await;
+        failed
+            .step(
+                "device_metrics::drop_older_than",
+                device_metrics::drop_older_than(pool, cfg.metrics_days),
+            )
+            .await;
+        p.snmp_traffic = failed
+            .step(
+                "network_devices::purge_traffic",
+                network_devices::purge_traffic(pool, 10, i64::from(cfg.metrics_days)),
+            )
+            .await;
     }
     if cfg.metrics_hourly_days > 0 {
-        p.metrics_hourly =
-            host_metrics::purge_hourly_older_than(pool, i64::from(cfg.metrics_hourly_days)).await?;
-        p.container_hours =
-            container_metrics::purge_hourly_older_than(pool, i64::from(cfg.metrics_hourly_days))
-                .await?;
-        p.device_hours =
-            device_metrics::purge_hourly_older_than(pool, i64::from(cfg.metrics_hourly_days))
-                .await?;
-        p.snmp_traffic +=
-            network_devices::purge_traffic(pool, 60, i64::from(cfg.metrics_hourly_days)).await?;
+        p.metrics_hourly = failed
+            .step(
+                "metrics::purge_hourly_older_than",
+                host_metrics::purge_hourly_older_than(pool, i64::from(cfg.metrics_hourly_days)),
+            )
+            .await;
+        p.container_hours = failed
+            .step(
+                "container_metrics::purge_hourly_older_than",
+                container_metrics::purge_hourly_older_than(
+                    pool,
+                    i64::from(cfg.metrics_hourly_days),
+                ),
+            )
+            .await;
+        p.device_hours = failed
+            .step(
+                "device_metrics::purge_hourly_older_than",
+                device_metrics::purge_hourly_older_than(pool, i64::from(cfg.metrics_hourly_days)),
+            )
+            .await;
+        p.snmp_traffic += failed
+            .step(
+                "network_devices::purge_traffic",
+                network_devices::purge_traffic(pool, 60, i64::from(cfg.metrics_hourly_days)),
+            )
+            .await;
         // The forecast needs its days, however short the rest is kept.
         let days = i64::from(cfg.metrics_hourly_days).max(i64::from(HISTORY_DAYS) + 1);
-        p.filesystem_days = forecast::purge_older_than(pool, days).await?;
+        p.filesystem_days = failed
+            .step(
+                "forecast::purge_older_than",
+                forecast::purge_older_than(pool, days),
+            )
+            .await;
     }
     if cfg.availability_days > 0 {
-        p.availability =
-            availability::purge_older_than(pool, i64::from(cfg.availability_days)).await?;
+        p.availability = failed
+            .step(
+                "availability::purge_older_than",
+                availability::purge_older_than(pool, i64::from(cfg.availability_days)),
+            )
+            .await;
         if cfg.metrics_hourly_days > 0 {
             let days = i64::from(cfg.availability_days.max(cfg.metrics_hourly_days));
-            p.external_check_hours = external_checks::purge_hours_older_than(pool, days).await?;
+            p.external_check_hours = failed
+                .step(
+                    "external_checks::purge_hours_older_than",
+                    external_checks::purge_hours_older_than(pool, days),
+                )
+                .await;
         }
     }
     if cfg.ai_questions_days > 0 {
-        p.ai_runs = ai::purge_runs_older_than(pool, i64::from(cfg.ai_questions_days)).await?;
+        p.ai_runs = failed
+            .step(
+                "ai::purge_runs_older_than",
+                ai::purge_runs_older_than(pool, i64::from(cfg.ai_questions_days)),
+            )
+            .await;
     }
     if cfg.runbook_output_days > 0 {
-        p.runbook_outputs =
-            runbooks::purge_output_older_than(pool, i64::from(cfg.runbook_output_days)).await?;
+        p.runbook_outputs = failed
+            .step(
+                "runbooks::purge_output_older_than",
+                runbooks::purge_output_older_than(pool, i64::from(cfg.runbook_output_days)),
+            )
+            .await;
     }
     if cfg.security_events_days > 0 {
-        p.security_event_days =
-            security_events::drop_older_than(pool, cfg.security_events_days).await?;
+        p.security_event_days = failed
+            .step(
+                "security_events::drop_older_than",
+                security_events::drop_older_than(pool, cfg.security_events_days),
+            )
+            .await;
     }
     if cfg.evidence_days > 0 {
-        p.evidence = frameworks::purge(pool, cfg.evidence_days).await?;
+        p.evidence = failed
+            .step(
+                "frameworks::purge",
+                frameworks::purge(pool, cfg.evidence_days),
+            )
+            .await;
     }
-    p.ai_calls = ai::purge_calls_older_than(pool, AI_CALLS_DAYS).await?;
+    p.ai_calls = failed
+        .step(
+            "ai::purge_calls_older_than",
+            ai::purge_calls_older_than(pool, AI_CALLS_DAYS),
+        )
+        .await;
     for (table, n) in [
         ("audit_logs", p.audit),
         ("package_inventory_history", p.inventory_history),
@@ -157,7 +296,7 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
     ] {
         metrics::counter!("invoker_retention_deleted_rows_total", "table" => table).increment(n);
     }
-    Ok(p)
+    failed.into_result(p)
 }
 
 pub async fn run_loop(pool: PgPool, cfg: RetentionConfig, mut stop: watch::Receiver<bool>) {
