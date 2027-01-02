@@ -827,7 +827,7 @@ pub async fn mark_sent(pool: &PgPool, id: i64, channel: Uuid, response: &str) ->
 }
 
 /// Record a failed attempt: retried at `retry_at`, or dead-lettered when
-/// `None`. Returns the new status.
+/// `None`; `next_attempt_at` then says when that was. Returns the new status.
 pub async fn mark_failed(
     pool: &PgPool,
     id: i64,
@@ -840,7 +840,7 @@ pub async fn mark_failed(
     let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE notification_deliveries SET status = $2, last_error = $3, locked_until = NULL, \
-           next_attempt_at = COALESCE($4, next_attempt_at) WHERE id = $1",
+           next_attempt_at = COALESCE($4, now()) WHERE id = $1",
     )
     .bind(id)
     .bind(status)

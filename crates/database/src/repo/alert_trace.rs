@@ -262,13 +262,18 @@ pub async fn failing_channels(pool: &PgPool) -> DbResult<Vec<FailingChannel>> {
 /// Enabled channels that accepted nothing since their last failure.
 pub async fn unproven_channels(pool: &PgPool) -> DbResult<Vec<FailingChannel>> {
     Ok(sqlx::query_as(
+        // A message that it gave up on before it last worked says nothing
+        // about now. `next_attempt_at` of a dead one is when it gave up.
         "SELECT c.id, c.tenant_id, c.name, c.last_error, \
            EXISTS (SELECT 1 FROM notification_deliveries d WHERE d.channel_id = c.id \
-             AND (d.status = 'dead' OR (d.status IN ('failed', 'sending') \
-               AND d.created_at < now() - make_interval(secs => $1)))) AS gave_up \
+             AND ((d.status = 'dead' AND d.next_attempt_at > w.at) \
+               OR (d.status IN ('failed', 'sending') \
+                 AND d.created_at < now() - make_interval(secs => $1)))) AS gave_up \
          FROM notification_channels c \
-         WHERE c.enabled AND c.last_failure_at > GREATEST(COALESCE(c.last_success_at, '-infinity'), \
-             CASE WHEN c.last_test_error IS NULL THEN COALESCE(c.last_test_at, '-infinity') ELSE '-infinity' END) \
+         CROSS JOIN LATERAL (SELECT GREATEST(COALESCE(c.last_success_at, '-infinity'), \
+             CASE WHEN c.last_test_error IS NULL THEN COALESCE(c.last_test_at, '-infinity') \
+               ELSE '-infinity' END) AS at) w \
+         WHERE c.enabled AND c.last_failure_at > w.at \
          ORDER BY c.name",
     )
     .bind(LATE_SECS as f64)
