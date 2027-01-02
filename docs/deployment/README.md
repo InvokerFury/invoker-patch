@@ -206,8 +206,8 @@ machine-id is no longer unique. They keep all data and change no host. There is 
   counts. Upgrade it with `--upgrade` and let it report once before `--reenroll`, or use a recovery token from the
   *Identity* tab.
 - **Several API servers:** stop all of them before the first new one starts. An old one cannot enroll hosts any more.
-- **Check for new releases:** the worker now asks `api.github.com` twice a day for the newest version and sends nothing
-  about your installation. Without internet access nothing breaks. To turn it off, set `enabled = false` under
+- **Check for new releases:** the worker now asks `api.github.com` twice a day for the newest version. The request carries
+  only the version of this server. Without internet access nothing breaks. To turn it off, set `enabled = false` under
   `[updates]` (`INVOKER_UPDATES__ENABLED=false` with Docker).
 
 ### From 0.9.0 to 0.10.0
