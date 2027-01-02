@@ -90,6 +90,7 @@ pub async fn apply_report(
             .await?,
         )
     };
+    super::identity::observe(tx, agent_id, f).await?;
     let facts_json = serde_json::to_value(f).map_err(|e| DbError::Constraint(e.to_string()))?;
     sqlx::query(
         "UPDATE agents SET hostname = $2, fqdn = $3, operating_system_id = $4, kernel_version = $5, \

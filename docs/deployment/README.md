@@ -178,6 +178,22 @@ start-up (set `database.run_migrations = false` to run `invoker-api migrate` man
 Upgrade the server and the worker first, then the agents: a newer server
 accepts older agents, while an older server does not know what newer agents report.
 
+### From 0.10.0 to 0.11.0
+
+Back up the database and the folders `pki` and `secrets`, see [Backup and restore](#backup-and-restore). Upgrade the
+server and the worker first and together. `20270310000001_agent_identity` runs at start-up: it adds three columns to
+`agents`, one to `enrollment_tokens` and two tables, and the machine-id is no longer unique. It keeps all data and
+changes no host. There is no way back except the backup.
+
+- **Agents:** 0.10.0 agents keep working and keep their identity. Upgrade them to find clones that share one
+  certificate; until then these hosts show *Agent too old to tell*. A signed update is enough. The new unit file, which
+  `install-agent.sh --upgrade` installs, also shows a name that was only set for the running system.
+- **Cloned machines:** two machines that took turns as one host do not become two by the upgrade alone. The one that is
+  refused has to be enrolled, see [Identity](agent.md#identity). The original keeps its history.
+- **Enrolling again:** an agent before 0.11 that is enrolled again becomes a new host, because the machine-id no longer
+  counts. Use the 0.11.0 agent, or a recovery token from the *Identity* tab.
+- **Several API servers:** stop all of them before the first new one starts. An old one cannot enroll hosts any more.
+
 ### From 0.9.0 to 0.10.0
 
 Back up the database and the folders `pki` and `secrets`, see [Backup and restore](#backup-and-restore). Upgrade the

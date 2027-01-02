@@ -98,6 +98,7 @@ pub async fn inventory_report(timeout: Duration) -> anyhow::Result<InventoryRepo
         package_manager: Some(pm),
         reboot_required,
         uptime_secs: system::uptime_secs(),
+        identity: Some(system::identity()),
     };
     let report = InventoryReport {
         collected_at: time::OffsetDateTime::now_utc().unix_timestamp(),

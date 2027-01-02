@@ -40,6 +40,9 @@ const RENEW_CHECK_EVERY: Duration = Duration::from_secs(3600);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
 /// A revoked agent keeps checking slowly so an operator sees it, but never hammers the server.
 const REJECTED_RETRY: Duration = Duration::from_secs(900);
+/// A copy of another host: often enough that a server that was moved goes on
+/// soon after the server noticed that the old one is gone.
+const COPIED_RETRY: Duration = Duration::from_secs(120);
 /// Least time between inventories sent early because a service failed, so a
 /// service that keeps failing and recovering does not cause constant scans.
 const SERVICE_REPORT_SPACING: Duration = Duration::from_secs(300);
@@ -55,6 +58,14 @@ struct InventoryAck {
 pub fn backoff(failures: u32) -> Duration {
     let secs = 5u64.saturating_mul(1u64 << failures.min(10));
     Duration::from_secs(secs).min(MAX_BACKOFF)
+}
+
+/// Host name and machine-id, as the inventory reports them.
+fn names() -> (String, String) {
+    (
+        collect::system::hostname(),
+        collect::system::machine_id().unwrap_or_default(),
+    )
 }
 
 struct Agent {
@@ -73,6 +84,8 @@ struct Agent {
     /// so that a restart shows without waiting for the inventory interval.
     reported_outdated: BTreeSet<String>,
     next_outdated_check: Instant,
+    /// Host name and machine-id in that report.
+    reported_name: Option<(String, String)>,
     /// Containers with a problem in that report.
     reported_containers: BTreeSet<String>,
     next_heartbeat: Instant,
@@ -161,6 +174,7 @@ pub async fn run(cfg: AgentConfigFile) -> anyhow::Result<()> {
         inv_failures: 0,
         reboot_required: false,
         reported_failures: None,
+        reported_name: None,
         reported_outdated: BTreeSet::new(),
         reported_containers: BTreeSet::new(),
         next_outdated_check: Instant::now(),
@@ -386,6 +400,7 @@ impl Agent {
                     self.next_inventory = Instant::now();
                 }
                 self.report_service_changes().await;
+                self.report_new_name();
                 self.next_heartbeat = Instant::now() + self.hb_interval();
                 self.next_checks = self.monitor.before(self.next_heartbeat);
             }
@@ -393,6 +408,7 @@ impl Agent {
                 self.hb_failures += 1;
                 let delay = match e {
                     SendError::Rejected(_) => REJECTED_RETRY,
+                    SendError::Copied => COPIED_RETRY,
                     _ => backoff(self.hb_failures).min(self.hb_interval().max(backoff(0))),
                 };
                 tracing::warn!(error = %e, retry_in_secs = delay.as_secs(), "heartbeat failed");
@@ -636,6 +652,18 @@ impl Agent {
         self.reboot_required || std::path::Path::new("/var/run/reboot-required").exists()
     }
 
+    /// Send the inventory at once when the host was renamed or got another
+    /// machine-id, instead of at the next interval.
+    fn report_new_name(&mut self) {
+        if let Some(sent) = &self.reported_name
+            && self.inv_failures == 0
+            && *sent != names()
+        {
+            tracing::info!("host name or machine-id changed; sending the inventory now");
+            self.next_inventory = Instant::now();
+        }
+    }
+
     /// Send the inventory early when a service failed or recovered since the
     /// last report, so an alert does not wait for the inventory interval, and
     /// when a service that needed a restart got one.
@@ -677,11 +705,16 @@ impl Agent {
         let mut failures = None;
         let mut outdated = BTreeSet::new();
         let mut containers = BTreeSet::new();
+        let mut name = None;
         // A spooled report is delivered only if a fresh collection fails;
         // otherwise the fresh one supersedes it.
         let body = match collect::inventory_report(self.cfg.command_timeout()).await {
             Ok(report) => {
                 self.reboot_required = report.facts.reboot_required;
+                name = Some((
+                    report.facts.hostname.clone(),
+                    report.facts.machine_id.clone(),
+                ));
                 failures = report
                     .services
                     .as_deref()
@@ -737,6 +770,7 @@ impl Agent {
                 self.inv_failures = 0;
                 self.reported_failures = failures.map(|f| (f, Instant::now()));
                 self.reported_outdated = outdated;
+                self.reported_name = name;
                 self.reported_containers = containers;
                 self.next_inventory = Instant::now() + self.inv_interval();
             }
@@ -773,6 +807,7 @@ impl Agent {
     fn retry_delay(&self, e: &SendError, failures: u32) -> Duration {
         match e {
             SendError::Rejected(_) => REJECTED_RETRY,
+            SendError::Copied => COPIED_RETRY,
             _ => backoff(failures),
         }
     }

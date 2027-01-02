@@ -5,8 +5,8 @@ use std::time::Duration;
 use invoker_config::RetentionConfig;
 use invoker_database::repo::{
     ai, alerts, availability, compliance, container_metrics, cves, device_metrics, external_checks,
-    fleet, forecast, frameworks, integrations, inventory, metrics as host_metrics, network_devices,
-    runbooks, security_events, vulns,
+    fleet, forecast, frameworks, identity, integrations, inventory, metrics as host_metrics,
+    network_devices, runbooks, security_events, vulns,
 };
 use sqlx::PgPool;
 use tokio::sync::watch;
@@ -69,6 +69,7 @@ pub async fn run_once(pool: &PgPool, cfg: &RetentionConfig) -> anyhow::Result<Pu
         p.inventory_history =
             inventory::purge_history_older_than(pool, i64::from(cfg.inventory_history_days))
                 .await?;
+        identity::purge_older_than(pool, i64::from(cfg.inventory_history_days)).await?;
         p.resolved_findings =
             vulns::purge_resolved_older_than(pool, i64::from(cfg.inventory_history_days)).await?;
     }

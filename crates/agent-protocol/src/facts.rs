@@ -122,6 +122,9 @@ pub struct HostFacts {
     pub package_manager: Option<PackageManager>,
     pub reboot_required: bool,
     pub uptime_secs: u64,
+    /// Agents before 0.11 leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::HostIdentity>,
 }
 
 impl HostFacts {
@@ -154,6 +157,9 @@ impl HostFacts {
         for a in &self.ip_addresses {
             a.parse::<std::net::IpAddr>()
                 .map_err(|_| invalid("ip_addresses", "not an IP address"))?;
+        }
+        if let Some(i) = &self.identity {
+            i.validate()?;
         }
         Ok(())
     }
@@ -452,6 +458,7 @@ mod tests {
             package_manager: Some(PackageManager::Dnf),
             reboot_required: false,
             uptime_secs: 100,
+            identity: None,
         }
     }
 

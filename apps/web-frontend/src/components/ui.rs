@@ -477,6 +477,24 @@ pub fn TabNavigation(
     label: &'static str,
 ) -> impl IntoView {
     let list = NodeRef::<leptos::html::Div>::new();
+    // A long list scrolls sideways: keep the open tab in sight.
+    Effect::new(move || {
+        active.track();
+        tabs.track();
+        request_animation_frame(move || {
+            let Some(l) = list.try_get_untracked().flatten() else {
+                return;
+            };
+            if let Some(tab) = l.query_selector("[aria-selected='true']").ok().flatten() {
+                let (l_box, tab) = (l.get_bounding_client_rect(), tab.get_bounding_client_rect());
+                let hidden =
+                    (tab.right() - l_box.right()).max(0.0) - (l_box.left() - tab.left()).max(0.0);
+                if hidden != 0.0 {
+                    l.set_scroll_left(l.scroll_left() + hidden.round() as i32);
+                }
+            }
+        });
+    });
     let on_key = move |e: leptos::ev::KeyboardEvent| {
         let step = match e.key().as_str() {
             "ArrowRight" => 1,

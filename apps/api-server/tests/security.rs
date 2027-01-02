@@ -1298,6 +1298,10 @@ async fn rest_of_a_customer(h: &Harness, pool: &PgPool) {
     for sql in [
         "INSERT INTO agent_certificates (serial, agent_id, fingerprint_sha256, not_before, not_after) \
          SELECT md5(id::text), id, md5(id::text) || md5(id::text), now(), now() + interval '1 day' FROM agents",
+        "INSERT INTO agent_instances (agent_id, boot_id, machine_id, hostname, state) \
+         SELECT id, gen_random_uuid(), machine_id, 'zzhidden', 'refused' FROM agents",
+        "INSERT INTO agent_identity_history (agent_id, field, old_value, new_value) \
+         SELECT id, 'hostname', 'zzhidden', 'zzhidden-2' FROM agents",
         "INSERT INTO maintenance_windows (name, days_of_week, start_time, duration_minutes) VALUES ('zzhidden', '{1}', '01:00', 60)",
         "INSERT INTO notification_channels (name, kind) VALUES ('zzhidden', 'webhook')",
         "INSERT INTO alert_limits (group_id, limits, updater_name) SELECT id, '{\"cpu_alert_percent\": 77}', 'zzhidden' FROM host_groups LIMIT 1",

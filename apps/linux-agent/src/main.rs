@@ -59,9 +59,13 @@ enum Command {
         /// Extra CA certificate (PEM) to trust for the API, e.g. an internal CA.
         #[arg(long)]
         api_ca_file: Option<PathBuf>,
-        /// Replace an existing enrollment on this host.
+        /// Enroll again. The host keeps its history on the server, unless this
+        /// machine is a clone: then it becomes a new host.
         #[arg(long)]
         force: bool,
+        /// Always become a new host, also where this machine was one before.
+        #[arg(long, requires = "force")]
+        new_identity: bool,
     },
     /// Run the agent (heartbeats, inventory, certificate renewal).
     Run,
@@ -216,6 +220,23 @@ fn main() -> anyhow::Result<()> {
                 }
                 println!("cert expires:   {}", st.cert_not_after()?);
                 println!(
+                    "cert SHA-256:   {}",
+                    invoker_pki::pem_fingerprint(&st.cert_pem)?
+                );
+                let me = collect::system::identity();
+                let id = |v: Option<uuid::Uuid>| v.map_or("not available".into(), |v| v.to_string());
+                println!("hostname:       {}", collect::system::hostname());
+                println!(
+                    "machine id:     {}",
+                    collect::system::machine_id().unwrap_or_else(|_| "not available".into())
+                );
+                println!("vm uuid:        {}", id(me.vm_uuid));
+                println!("boot id:        {}", id(me.boot_id));
+                println!(
+                    "runs on:        {}",
+                    me.hypervisor.as_deref().unwrap_or("unknown")
+                );
+                println!(
                     "heartbeat:      {}s",
                     st.identity.config.heartbeat_interval_secs
                 );
@@ -232,6 +253,7 @@ fn main() -> anyhow::Result<()> {
                 ca_fingerprint,
                 api_ca_file,
                 force,
+                new_identity,
             } => {
                 enroll::enroll(
                     &cfg,
@@ -240,6 +262,7 @@ fn main() -> anyhow::Result<()> {
                     ca_fingerprint.as_deref(),
                     api_ca_file.as_deref(),
                     force,
+                    new_identity,
                 )
                 .await
             }

@@ -16,6 +16,7 @@ pub mod docker;
 pub mod enroll;
 pub mod facts;
 pub mod health;
+pub mod identity;
 pub mod jobs;
 pub mod monitor;
 pub mod release;
@@ -26,6 +27,7 @@ pub mod telemetry;
 
 pub use enroll::*;
 pub use facts::*;
+pub use identity::{HostIdentity, Instance, PreviousIdentity};
 
 /// Protocol version. Bumped on incompatible changes; the server rejects
 /// agents speaking an unsupported major version.
@@ -36,6 +38,8 @@ pub mod headers {
     pub const PROTOCOL: &str = "x-invoker-protocol";
     pub const TIMESTAMP: &str = "x-invoker-timestamp";
     pub const NONCE: &str = "x-invoker-nonce";
+    /// An [`crate::Instance`]. Agents before 0.11 do not send it.
+    pub const INSTANCE: &str = "x-invoker-instance";
 }
 
 /// Paths on the agent (mTLS) listener.
