@@ -163,6 +163,7 @@ comes first, and of the SOC only the core with Wazuh. Slices 10a and 10b were ad
 | 28 | 1 | One identity for each enrolled machine, also for clones | Clones of one template are separate hosts, and a copied certificate is refused and shown ([ADR-0027](adr/0027-host-identity.md), [identity](../deployment/agent.md#identity)). Tested on containers and simulated machines, not yet on Proxmox, VMware or Hyper-V | done |
 | 29 | 2 | Alerts reach people without a rule, and say where they stopped | A host that stops is one message in the mailbox; a channel or worker that fails is shown ([notifications](../operations/notifications.md#is-alerting-itself-working)). Email tested with Postfix on the same machine only | done |
 | 30 | 5 | Dashboard for daily use: refresh at a chosen time, problems that open their cause, the version with a notice of newer releases, a blue theme | Every problem leads to what it is about, and a newer release shows to administrators only ([design system](../development/ui-redesign.md)) | done |
+| 31 | 1 | One time zone and format for the installation, and a look at the clock of the server | Dashboard, messages and PDF show the chosen zone, and a wrong clock raises an alert ([time](../operations/time.md)). Not tried with a public NTP server or a real chrony machine | done |
 
 The dashboard part of phase 5 is not left to the end: each slice brings its own
 pages, and slice 14 brings them together.

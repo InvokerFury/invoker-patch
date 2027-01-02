@@ -68,12 +68,13 @@ Do this once, in this order.
 | 1. Change the first password | *My Account* | The installer created it |
 | 2. Turn on two-factor login | *My Account > Two-factor login* | A stolen password alone is then not enough |
 | 3. Add a second administrator | *Users > Add user* | Someone else has to approve patch jobs |
-| 4. Wait for the security data | *CVE Intelligence* | Sources must be *Current* before the results are complete |
-| 5. Enroll the first host | *Enroll Hosts* | See [Add a host](#add-a-host) |
-| 6. Create groups | *Hosts > Groups* | For filters, reports, alerts and schedules |
-| 7. Set the criticality of each host | Host > *Vulnerabilities* > *Host context* | It feeds the risk score and the order of patching |
-| 8. Create a channel | *Notifications > Channels* | It gets every alert. Without one, alerts stay in the dashboard |
-| 9. Run a small patch job on a test host | *Patch Jobs* | Learn the flow before production |
+| 4. Check the time zone | *Settings > Time* | It is Asia/Jakarta (WIB) until you choose another |
+| 5. Wait for the security data | *CVE Intelligence* | Sources must be *Current* before the results are complete |
+| 6. Enroll the first host | *Enroll Hosts* | See [Add a host](#add-a-host) |
+| 7. Create groups | *Hosts > Groups* | For filters, reports, alerts and schedules |
+| 8. Set the criticality of each host | Host > *Vulnerabilities* > *Host context* | It feeds the risk score and the order of patching |
+| 9. Create a channel | *Notifications > Channels* | It gets every alert. Without one, alerts stay in the dashboard |
+| 10. Run a small patch job on a test host | *Patch Jobs* | Learn the flow before production |
 
 ## 3. Find your way around
 
@@ -106,7 +107,7 @@ Click **How to fix** next to a problem. You see what it means, the steps to repa
 - The menu beside **Refresh** on the dashboard sets how often it loads new data by itself: **Live** (when something changes, and every minute), every 30 seconds up to every hour, or **Off**. This is for your browser only.
 - Below your name at the bottom left is the version of the server. A yellow **!** beside it means that a newer release is published; click it to read what is new. Only administrators see it, and nothing is installed by itself.
 - **Customize** on the dashboard chooses its panels, for your browser only.
-- Times marked *UTC* are UTC. Jakarta (WIB) is UTC+7.
+- Times are in the time zone under *Settings > Time*, WIB at first. Days that are counted, such as in *Availability (SLA)*, are marked *UTC*.
 
 ## 4. Hosts
 
@@ -620,7 +621,8 @@ Single sign-on with OpenID Connect and mandatory two-factor login are set up on 
 
 ## 18. Settings, proxy and integrations
 
-- **Theme**: dark or light, for your browser.
+- **Theme**: dark, light or blue, for your browser.
+- **Time**: time zone, date format and 12 or 24 hours, for everyone: dashboard, alerts, emails and PDF reports. Below it you see whether the clock of the server is right, compared with time servers (NTP) of the system or your own. Invoker warns about a wrong clock and does not set it. CSV files and the API stay in UTC. More: [Time](../operations/time.md).
 - **Outbound proxy**: for a server without direct internet access. Enter the address, list internal names under *Reached without the proxy*, save, then **Test the saved setting**. Hosts have a setting of their own: [Outbound proxy](../operations/proxy.md).
 - **Branding**: name and logo of your organization in the menu, on the login page and on PDF reports.
 - **Customers**: serve several customers from one installation, each with its own users and hosts. Only users of the first customer see it. See [Customers](../operations/tenants.md).
@@ -693,6 +695,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 | A page or button is missing | Your role does not include it. |
 | A host is *Offline* | On the host: `systemctl status invoker-agent` and `journalctl -u invoker-agent`. Check TCP 8443 to the server. |
 | A host is *Not assessed* | Open its *Vulnerabilities* tab. Often the source for its distribution has not been loaded yet. |
+| Times are wrong, or in another time zone | *Settings > Time* |
 | The dry-run found nothing for a CVE | The mirror of the host does not have the fix yet. |
 | `plan_changed` | The updates changed after the approval. Click **Plan again**. |
 | *Restart needed* stays after patching | The service still runs old files. See [Service restarts](#10-service-restarts). |

@@ -195,6 +195,7 @@ agent refuses to apply a transaction that differs from the approved plan.
 | `crates/vulnerability-engine` | Distribution-aware matching and risk score |
 | `crates/patch-engine` | Patch selection, windows and rollout rules |
 | `crates/notification`, `crates/secrets` | Alert channels, tickets and syslog; encrypted credentials and key sources |
+| `crates/localtime` | Times in the chosen time zone and format |
 | `crates/egress` | Outbound proxy for connections to the internet |
 | `crates/security-events`, `crates/redact` | Security events of other products in one form; removing secrets from text |
 | `crates/external-checks` | Checks of websites, ports, certificates and domains |
@@ -218,7 +219,7 @@ agent refuses to apply a transaction that differs from the approved plan.
 | Vulnerabilities | [CVE intelligence](docs/operations/cve-intelligence.md) · [Assessment](docs/operations/vulnerability-assessment.md) · [Risk score](docs/operations/risk-scoring.md) · [Accepted CVEs](docs/operations/exceptions.md) |
 | Operate | [Approvals and policies](docs/operations/approvals.md) · [AI](docs/operations/ai.md) · [Customers](docs/operations/tenants.md) · [CIS benchmarks](docs/operations/benchmarks.md) · [Applications](docs/operations/applications.md) · [Docker](docs/operations/docker.md) · [Branding](docs/operations/branding.md) · [Patching](docs/operations/patching.md) · [Health checks](docs/operations/health-checks.md) · [Service checks](docs/operations/service-checks.md) · [External checks](docs/operations/external-checks.md) · [Availability (SLA)](docs/operations/availability.md) · [Maintenance periods](docs/operations/maintenance.md) · [Network devices](docs/operations/network-devices.md) · [Service restarts](docs/operations/service-restarts.md) · [Compliance](docs/operations/compliance.md) · [PCI DSS and ISO 27001](docs/operations/frameworks.md) · [Risk register](docs/operations/risks.md) · [Notifications](docs/operations/notifications.md) · [Alert dependencies](docs/operations/alert-dependencies.md) · [Agent updates](docs/operations/agent-updates.md) |
 | Integrate | [Integrations](docs/operations/integrations.md) · [Security events](docs/operations/security-events.md) · [Audit log to a SIEM](docs/operations/audit-forwarding.md) · [Metrics](docs/operations/metrics.md) · API reference at `/api/v1/openapi.json` |
-| Run at scale | [Capacity](docs/operations/capacity.md) · [Disaster recovery](docs/operations/disaster-recovery.md) · [Retention](docs/operations/retention.md) · [Outbound proxy](docs/operations/proxy.md) |
+| Run at scale | [Capacity](docs/operations/capacity.md) · [Disaster recovery](docs/operations/disaster-recovery.md) · [Retention](docs/operations/retention.md) · [Time zone and NTP](docs/operations/time.md) · [Outbound proxy](docs/operations/proxy.md) |
 | Develop | [Product](docs/PRODUCT.md) · [Architecture](docs/architecture/overview.md) · [Development](docs/development/README.md) · [Design system](docs/development/ui-redesign.md) · [Decisions](docs/architecture/adr) · [Host access](docs/security/host-access.md) · [Threat model](docs/security/threat-model.md) · [Security testing](docs/security/testing.md) |
 
 ## Known limits

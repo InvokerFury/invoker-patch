@@ -69,12 +69,13 @@ Lakukan sekali, dengan urutan ini.
 | 1. Ganti password pertama | *My Account* | Password itu dibuat oleh installer |
 | 2. Aktifkan login dua faktor | *My Account > Two-factor login* | Password yang dicuri saja jadi tidak cukup |
 | 3. Tambah administrator kedua | *Users > Add user* | Patch job harus disetujui orang lain |
-| 4. Tunggu data keamanan | *CVE Intelligence* | Sumber harus *Current* supaya hasilnya lengkap |
-| 5. Daftarkan host pertama | *Enroll Hosts* | Lihat [Menambah host](#menambah-host) |
-| 6. Buat grup | *Hosts > Groups* | Untuk filter, laporan, alert dan jadwal |
-| 7. Tentukan tingkat kepentingan setiap host | Host > *Vulnerabilities* > *Host context* | Memengaruhi skor risiko dan urutan patch |
-| 8. Buat channel | *Notifications > Channels* | Channel menerima semua alert. Tanpa channel, alert hanya tampil di dashboard |
-| 9. Jalankan patch job kecil di host uji | *Patch Jobs* | Kenali alurnya sebelum produksi |
+| 4. Periksa zona waktu | *Settings > Time* | Awalnya Asia/Jakarta (WIB) |
+| 5. Tunggu data keamanan | *CVE Intelligence* | Sumber harus *Current* supaya hasilnya lengkap |
+| 6. Daftarkan host pertama | *Enroll Hosts* | Lihat [Menambah host](#menambah-host) |
+| 7. Buat grup | *Hosts > Groups* | Untuk filter, laporan, alert dan jadwal |
+| 8. Tentukan tingkat kepentingan setiap host | Host > *Vulnerabilities* > *Host context* | Memengaruhi skor risiko dan urutan patch |
+| 9. Buat channel | *Notifications > Channels* | Channel menerima semua alert. Tanpa channel, alert hanya tampil di dashboard |
+| 10. Jalankan patch job kecil di host uji | *Patch Jobs* | Kenali alurnya sebelum produksi |
 
 ## 3. Mengenal dashboard
 
@@ -107,7 +108,7 @@ Klik **How to fix** di samping sebuah masalah. Anda melihat artinya, langkah unt
 - Menu di samping **Refresh** di dashboard mengatur seberapa sering datanya dimuat ulang sendiri: **Live** (begitu ada perubahan, dan setiap menit), setiap 30 detik sampai setiap jam, atau **Off**. Hanya untuk browser Anda.
 - Di bawah nama Anda di kiri bawah ada versi server. Tanda **!** kuning di sampingnya berarti ada rilis yang lebih baru; klik untuk membaca isinya. Hanya administrator yang melihatnya, dan tidak ada yang dipasang otomatis.
 - **Customize** di dashboard mengatur panel yang tampil, hanya untuk browser Anda.
-- Waktu bertanda *UTC* adalah UTC. WIB adalah UTC+7.
+- Waktu tampil menurut zona waktu di *Settings > Time*, awalnya WIB. Hari yang dihitung, misalnya di *Availability (SLA)*, bertanda *UTC*.
 
 ## 4. Host
 
@@ -621,7 +622,8 @@ Single sign-on dengan OpenID Connect dan kewajiban login dua faktor diatur di se
 
 ## 18. Pengaturan, proxy dan integrasi
 
-- **Theme**: gelap atau terang, untuk browser Anda.
+- **Theme**: gelap, terang atau biru, untuk browser Anda.
+- **Time**: zona waktu, format tanggal, dan 12 atau 24 jam, berlaku untuk semua: dashboard, alert, email dan laporan PDF. Di bawahnya terlihat apakah jam server tepat, dibandingkan dengan server waktu (NTP) dari sistem atau pilihan Anda. Invoker memberi peringatan kalau jamnya salah, tetapi tidak mengubahnya. File CSV dan API tetap UTC. Selengkapnya: [Time](../operations/time.md).
 - **Outbound proxy**: untuk server tanpa akses internet langsung. Isi alamatnya, daftarkan nama internal di *Reached without the proxy*, simpan, lalu klik **Test the saved setting**. Host punya pengaturan sendiri: [Outbound proxy](../operations/proxy.md).
 - **Branding**: nama dan logo organisasi Anda di menu, halaman login dan laporan PDF.
 - **Customers**: layani beberapa pelanggan dari satu instalasi, masing-masing dengan user dan host sendiri. Hanya user dari pelanggan pertama yang melihatnya. Lihat [Customers](../operations/tenants.md).
@@ -694,6 +696,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
 | Halaman atau tombol tidak ada | Role Anda tidak memilikinya. |
 | Host *Offline* | Di host: `systemctl status invoker-agent` dan `journalctl -u invoker-agent`. Periksa TCP 8443 ke server. |
 | Host *Not assessed* | Buka tab *Vulnerabilities*-nya. Sering kali sumber data untuk distribusinya belum dimuat. |
+| Waktunya salah, atau zona waktunya lain | *Settings > Time* |
 | Dry-run tidak menemukan apa pun untuk sebuah CVE | Mirror host belum punya perbaikannya. |
 | `plan_changed` | Update berubah setelah disetujui. Klik **Plan again**. |
 | *Restart needed* tetap ada setelah patch | Service masih memakai file lama. Lihat [Restart service](#10-restart-service). |
