@@ -139,7 +139,7 @@ async fn window_state(
         None => {
             let next = w
                 .next_start(now)
-                .map(|t| format!(" (next opens {t})"))
+                .map(|t| format!(" (next opens {})", invoker_localtime::full(t)))
                 .unwrap_or_default();
             Ok((
                 false,

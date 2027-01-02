@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use invoker_audit::AuditEvent;
 use invoker_database::repo::report_schedules::valid_timezone;
 use invoker_database::repo::time_settings::{self, ClockCheck, TimeDisplay, TimeSettings};
+use invoker_database::scope;
 use invoker_external_checks::ntp;
 use invoker_rbac::Permission;
 use serde::{Deserialize, Serialize};
@@ -128,21 +129,26 @@ pub async fn set(
         poll_minutes: body.poll_minutes,
         check_asked_at: OffsetDateTime::now_utc(),
     };
-    let mut tx = state.pool.begin().await?;
-    time_settings::set(&mut *tx, &new).await?;
-    invoker_audit::record(
-        &mut *tx,
-        &principal.actor(),
-        &AuditEvent::new("time_settings.update")
-            .target("time_settings", "time_settings")
-            .details(serde_json::json!({
-                "timezone": new.display.timezone, "date_format": new.display.date_format,
-                "hour12": new.display.hour12, "ntp_source": new.ntp_source,
-                "ntp_servers": new.ntp_servers, "poll_minutes": new.poll_minutes,
-            })),
-    )
+    // Requests cannot write this table, so that no customer ever can.
+    scope::platform(async {
+        let mut tx = state.pool.begin().await?;
+        time_settings::set(&mut *tx, &new).await?;
+        invoker_audit::record(
+            &mut *tx,
+            &principal.actor(),
+            &AuditEvent::new("time_settings.update")
+                .target("time_settings", "time_settings")
+                .details(serde_json::json!({
+                    "timezone": new.display.timezone, "date_format": new.display.date_format,
+                    "hour12": new.display.hour12, "ntp_source": new.ntp_source,
+                    "ntp_servers": new.ntp_servers, "poll_minutes": new.poll_minutes,
+                })),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok::<_, ApiError>(())
+    })
     .await?;
-    tx.commit().await?;
     view(&state).await
 }
 
@@ -152,6 +158,6 @@ pub async fn set(
     responses((status = 202), (status = 403)))]
 pub async fn check(State(state): State<AppState>, principal: Principal) -> ApiResult<StatusCode> {
     principal.require_platform(Permission::SettingsWrite)?;
-    time_settings::ask_check(&state.pool).await?;
+    scope::platform(time_settings::ask_check(&state.pool)).await?;
     Ok(StatusCode::ACCEPTED)
 }
